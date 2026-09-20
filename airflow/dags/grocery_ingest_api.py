@@ -13,7 +13,7 @@ For a full historical backfill, pass DAG params:
   {"start_dt": "2026-01-01T00:00:00", "end_dt": "2026-03-22T23:59:59"}
 Incremental tables will use those bounds instead of the watermark.
 
-Tables: 27 across 8 schemas.
+Tables: 32 across 9 schemas.
 
 Schedule: None — trigger manually or via Airflow API.
 """
@@ -115,6 +115,27 @@ TABLE_CONFIGS = [
      "raw_pos", "transaction_items", "item_id",
      "incremental", "transaction_dt", "start_dt", "end_dt"),
 
+    ("pos_returns", "/grocery/pos/returns",
+     "raw_pos", "returns", "return_id",
+     "incremental", "return_dt", "start_dt", "end_dt"),
+
+    ("pos_return_items", "/grocery/pos/return-items",
+     "raw_pos", "return_items", "return_item_id",
+     "full", None, None, None),
+
+    # ── Online (e-commerce orders, t_24fae529) ──────────────────────────────
+    ("online_orders", "/grocery/online/orders",
+     "raw_online", "orders", "order_id",
+     "incremental", "placed_dt", "start_dt", "end_dt"),
+
+    ("online_order_items", "/grocery/online/order-items",
+     "raw_online", "order_items", "item_id",
+     "incremental", "placed_dt", "start_dt", "end_dt"),
+
+    ("online_order_events", "/grocery/online/order-events",
+     "raw_online", "order_events", "event_id",
+     "full", None, None, None),
+
     # ── Timeclock ────────────────────────────────────────────────────────────
     ("timeclock_events", "/grocery/timeclock/events",
      "raw_timeclock", "events", "event_id",
@@ -192,6 +213,7 @@ _PREFIX_TO_GROUP = {
     "transport_": "transport",
     "inv_": "inv",
     "pricing_": "pricing",
+    "online_": "online",
 }
 
 
@@ -569,7 +591,7 @@ default_args = {
 with DAG(
     dag_id="grocery_ingest_api",
     description=(
-        "API-based ingestion grocery source → EDW raw (27 tables, 8 schemas). "
+        "API-based ingestion grocery source → EDW raw (32 tables, 9 schemas). "
         "Alternative to Meltano tap-postgres. Pass {start_dt, end_dt} params "
         "for incremental backfill override."
     ),
