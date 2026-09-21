@@ -105,10 +105,21 @@ docker exec airflow-apiserver airflow dags unpause grocery_complete_pipeline
 
 Step 3 must be **run to completion** before anything reads the platform. Between
 step 2 and the end of the rebuild the raw layer is legitimately empty and no run
-is in flight, so an at-rest guard passes and a "raw empty-ish (0)" / "0 of 0
-populated marts" verdict measures the recovery, not the data. On 2026-09-21 a
-gate run landed exactly in that window and reported the platform as broken
-(t_657cebc3).
+is in flight. An at-rest guard that only looks at in-flight `dag_run` rows passes
+in that window, and on 2026-09-21 a `full-cycle.sh --verify` landed exactly in it
+and reported the platform as broken — "raw empty-ish (0)", "only 0 of 0 populated
+marts" and four unreadable parities, 32s after the failed load ended and 40s
+before the rebuild started (t_657cebc3, t_77ac6468).
+
+`full-cycle.sh` now treats that state as a refusal, not a finding: when the raw
+layer is empty (or the marts are) and the last *ended* `grocery_ingest_api` /
+`grocery_complete_pipeline` run is not `success`, `--verify` exits 3 with "raw
+layer mid-rebuild / last load did not succeed — cannot verify" and prints the
+re-run commands above, instead of a FAIL list about rows that are missing because
+the platform is mid-reload. The distinction is the run state, not the emptiness:
+an empty layer behind a successful load is still a data failure (the raw layer
+went missing after it was loaded), and so are empty marts behind a successful
+load when the transform never ran.
 
 ## One writer on the raw layer
 

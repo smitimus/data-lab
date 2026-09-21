@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Offline tests for the full-cycle.sh "at-rest" guard.
 #
-# Only the two docker calls the guard makes (the dag_run query and the
-# superset-setup inspect) are stubbed; every other docker call falls through to
-# the real binary, so the script's real control flow is exercised. No Airflow
-# state is written: the stub is the only thing that lies about it.
+# The guard's own docker calls (its two dag_run queries and the superset-setup
+# inspect) are stubbed, and so are — in the empty-* cases — the two EDW
+# measurements that decide "this layer is empty", so the recovery verdicts can be
+# exercised without a running stack and without touching a real platform. Every
+# other docker call falls through to the real binary, so the script's real
+# control flow is exercised and the at-rest control case measures the live
+# instance. No Airflow state is written: the stub is the only thing that lies
+# about it.
 #
-# usage: bash run-guard-tests.sh [path/to/full-cycle.sh]
+# usage: bash test-full-cycle-guard.sh [path/to/full-cycle.sh]
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -20,18 +24,42 @@ export REAL_DOCKER="$(command -v -p docker)"
 cat > "$STUB/docker" <<'EOS'
 #!/usr/bin/env bash
 # FC_TEST_MODE: atrest | inflight | inflight-dbt | seeding | nodb
+#             | empty-failed-load | empty-load-ok | empty-no-load
+#
+# The guard asks the Airflow metadata db two different questions; they are told
+# apart by the state filter the guard uses — the in-flight query asks for
+# ('running','queued'), the "last load" one for ('success','failed'). The empty-*
+# modes also answer the two EDW measurements (raw n_live_tup sum, mart row
+# probe), so an empty-layer verdict can be exercised with no stack running and
+# without touching a real platform. Every other call falls through to the real
+# docker binary.
 MODE="${FC_TEST_MODE:-atrest}"
 case "$1" in
   exec)
     case "$*" in
       *dag_run*)
-        case "$MODE" in
-          nodb)         echo "psql: error: could not connect to server" >&2; exit 2 ;;
-          inflight)     printf '%s\n' "grocery_complete_pipeline manual_fullcycle_1789958717 running" "" ;;
-          inflight-dbt) printf '%s\n' "grocery_dbt scheduled__2026-09-21T00:00:00+00:00 queued" "grocery_dbt_extra some_other_dag running" ;;
-          *)            printf '%s\n' "" ;;
+        if [ "$MODE" = "nodb" ]; then
+          echo "psql: error: could not connect to server" >&2; exit 2
+        fi
+        case "$*" in
+          *"'success','failed'"*)   # last ended load-dag run
+            case "$MODE" in
+              empty-failed-load) printf '%s\n' "grocery_ingest_api t7c88f2f9-verify2 failed" ;;
+              empty-load-ok)     printf '%s\n' "grocery_ingest_api manual__2026-09-21T04:09:46.161775+00:00 success" ;;
+              *)                 printf '%s\n' "" ;;
+            esac ;;
+          *)                        # in-flight runs
+            case "$MODE" in
+              inflight)     printf '%s\n' "grocery_complete_pipeline manual_fullcycle_1789958717 running" "" ;;
+              inflight-dbt) printf '%s\n' "grocery_dbt scheduled__2026-09-21T00:00:00+00:00 queued" "grocery_dbt_extra some_other_dag running" ;;
+              *)            printf '%s\n' "" ;;
+            esac ;;
         esac
         exit 0 ;;
+      *n_live_tup*)     # raw layer row estimate
+        case "$MODE" in empty-*) echo "0";      exit 0 ;; esac ;;
+      *query_to_xml*)   # mart row probe
+        case "$MODE" in empty-*) echo "0|0|(none)"; exit 0 ;; esac ;;
     esac ;;
   inspect)
     if [ "${2:-}" = "superset-setup" ]; then
@@ -100,6 +128,22 @@ else
   check "control log present" 1
 fi
 
+# 6. the recovery window this gate could not see (t_77ac6468): the raw layer was
+#    dropped by the documented repair and the rebuild has not started, so the
+#    last load ended `failed`. Empty layer + a load that did not succeed is
+#    "recovering" -> refuse; never a FAIL list about the rows that are missing
+#    because the platform is mid-reload.
+run_case "empty-raw-last-load-failed" empty-failed-load 3 \
+  "raw layer mid-rebuild / last load did not succeed — cannot verify" "FAIL"
+# 7. control for case 6: the same empty layer behind a SUCCESSFUL load is a real
+#    data finding (the raw layer went missing after it was loaded) -> FAIL, and
+#    the gate must not blanket-refuse whenever a layer is empty.
+run_case "empty-raw-last-load-succeeded" empty-load-ok not3 "raw empty-ish (0)" "REFUSED"
+# 8. no load has ever ended (fresh wipe, pipeline not triggered yet): nothing has
+#    loaded this platform, so there is no data verdict to give
+run_case "empty-raw-no-load-ever" empty-no-load 3 \
+  "no load has succeeded yet — cannot verify" "FAIL"
+
 echo
-if [ "$FAILS" = 0 ]; then echo "GUARD TESTS: PASS (5 cases, $CHECKS assertions)"; exit 0
+if [ "$FAILS" = 0 ]; then echo "GUARD TESTS: PASS (8 cases, $CHECKS assertions)"; exit 0
 else echo "GUARD TESTS: FAIL ($FAILS of $CHECKS assertions)"; exit 1; fi
