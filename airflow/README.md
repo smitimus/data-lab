@@ -171,66 +171,98 @@ watermark column is monotone in insert order and immutable afterwards, and each
 switch is justified against the source's own write pattern in a comment on its
 `TABLE_CONFIGS` entry (read the generator, don't assume).
 
-### The return routes watermark on the insert clock (t_b474c79e, source t_5d2e2ab0)
+### Backdated date columns need the insert clock (t_b474c79e, t_886f7d67)
 
-`pos.returns.return_dt` is **not** an insert timestamp: the source generator stamps
-`return_dt = txn_dt + random(2..21) days`, clamped to the tick, for transactions
-aged 2-14 days. A nightly batch is INSERTed at tick time with most of its rows dated
-in the past, so a `[MAX(return_dt), now]` window loses everything a later batch
-backdates below the watermark — permanently and silently (the run reconciliation
-only knows the *requested window's* advertised total, and `verify_raw_vs_source`
-only fails on excess).
+Six tables used to watermark on a date column the source's generator **backdates**,
+which is the one property a watermark column must not have: a batch is INSERTed at
+tick time while most of its rows are dated in the past, so a `[MAX(<date column>),
+now]` window can never see the rows a later batch backdates below the watermark.
+The loss is permanent and silent — the run reconciliation only knows the *requested
+window's* advertised total (a row that never entered a window was never advertised),
+and `verify_raw_vs_source` fails on excess only.
 
-That is closed at the source as of verisim `373cbe3`: both return routes take
-`created_after` / `created_before`, filtering `pos.returns.created_at` — the insert
-clock, `DEFAULT NOW()`, written by the same statement as the row — and
-`/grocery/pos/return-items` returns that column with every line, so a line can carry
-a watermark of its own. Both `TABLE_CONFIGS` entries watermark on `created_at` with
-those bounds, which makes the delta the batch itself instead of a window wide enough
-to be safe. Measured on the dev source's newest batch (80 returns / 109 lines
-inserted 2026-09-21T07:08:27Z, `return_dt` reaching back to 2026-08-24): the old
-`[MAX(return_dt), now]` window reached **53/80 returns and 74/109 lines**, the
-`created_at` window **80/80 and 109/109**, with `total` matching SQL exactly.
+| table | date column it used to watermark on | why that column is backdated |
+|---|---|---|
+| `pos_returns`, `pos_return_items` | `return_dt` | `return_dt = txn_dt + randint(2, 21)` days, clamped to the tick, for transactions aged 2-14 days |
+| `pos_transactions`, `pos_transaction_items` | `transaction_dt` | the backfill replays a day hour by hour (`main.py` calls `pos.generate_pos_transactions(..., sim_dt=hour boundary)`), so a whole hour's batch is the hour it belongs to, not the moment it was written |
+| `online_orders`, `online_order_items` | `placed_dt` | same replay: `online.generate_online_orders(..., sim_dt)` writes `placed_dt = sim_dt` |
 
-Two things to know before copying this shape onto another table:
+All six now take `created_after` / `created_before` on the source and watermark on
+`created_at` — the insert clock, `DEFAULT NOW()`, written by the same statement as
+the row, so it is monotone in insert order and immutable. The two item routes have
+no timestamp of their own and join the header's clock (`pos.transactions.created_at`,
+`online.orders.created_at`); `online.order_items` has no `created_at` column of its
+own either, which is why the routes gained it in the payload rather than in the
+table. `start_dt`/`end_dt` still filter the date columns on every one of these
+routes, unchanged in meaning.
 
-- **`created_at` is the watermark, not the window.** `start_dt`/`end_dt` still bound
-  `return_dt` on both routes, unchanged. A *params-driven* run (the full-reload
+Measured cases, both on the dev slot:
+
+- the source's `2026-09-21T07:08:27Z` returns batch (80 returns / 109 lines, whose
+  `return_dt` reached back to 2026-08-24): the old `[MAX(return_dt), now]` window
+  reached **53/80 returns and 74/109 lines**; the `created_at` window **80/80 and
+  109/109**, with `total` matching SQL exactly.
+- a POS gap-fill (the backfill replaying the early hours of 2026-09-21): 10
+  transactions — `transaction_dt` 00:00/01:00/02:00, `created_at` 03:19:17 and
+  03:50:34 — sat at-or-below raw's own `MAX(transaction_dt)`
+  (`2026-09-21T03:24:18.390145-04`) out of 95031 source rows against raw's 95009,
+  with 129 of the 550069 transaction lines. Those rows were **already** below the
+  watermark, i.e. beyond any `created_at` window that starts at raw's own
+  `MAX(created_at)` as well — the insert clock prices the *delta*, it does not
+  reach backwards. They were healed with a one-off `full` run on the two entries
+  before the switch (`full` TRUNCATEs and re-reads the relation, so the result is
+  an exact mirror), verified key-for-key: 95031 of 95031 transactions, md5 over
+  the sorted key list identical on both sides, 0 missing / 0 stale. One of the 10
+  (`837b2ab3-8ccd-4ebc-88ad-cf93dfed8ce2`) was the live dbt WARN
+  `relationships_stg_pos_loyalty_point_transactions...` — the loyalty-point row is
+  on the insert clock and had loaded fine; the transaction it references had not.
+
+Three things to know before copying this shape onto another table:
+
+- **`created_at` is the watermark, not the only window.** `start_dt`/`end_dt` still
+  bound the date columns on these routes. A *params-driven* run (the full-reload
   recipe below) reads the hardcoded `params_conf["start_dt"]/["end_dt"]` keys and
   applies those values to `created_after`/`created_before` now — harmless for
   `2000-01-01 → 2100-01-01`, which covers every row that exists, but no longer a
-  `return_dt` window. A narrow historical `return_dt` window is a `full`-strategy
-  load, not a params run of these two entries.
+  `return_dt`/`transaction_dt` window. A narrow historical window on the date
+  column is a `full`-strategy load, not a params run of these entries.
 - **Adopting a new watermark column takes two runs.** The column reaches the raw
   table only with the load that carries it (`_detect_schema_drift` auto-ALTERs a new
   payload column in as TEXT), so the *first* load has no watermark to read:
   `ingest_table` falls back to the last `INCREMENTAL_FALLBACK_DAYS` (365) days and
   logs a WARNING naming the column. That is complete only if the table's whole
-  history sits inside the horizon — true for the returns tables (every row of both
-  is an insert of the current day), and verified key-for-key against the source
-  rather than by row count, because neither the run's reconciliation nor
+  history sits inside the horizon — true for these six (every row of all of them is
+  an insert of the current day on the dev dataset), and verified key-for-key against
+  the source rather than by row count, because neither the run's reconciliation nor
   `verify_raw_vs_source` can see a row that never entered the window. A table whose
-  history is older than the horizon owes the param-driven full reload below.
+  history is older than the horizon owes the param-driven full reload below. The
+  transition is per entry: `pos_return_items` took it in t_b474c79e, the online pair
+  took it in t_886f7d67, and the POS pair did *not*, because the gap heal that
+  preceded their switch was itself a load of the new payload and delivered the
+  column.
+- **A gap that is already below the watermark is not healed by the switch.** The
+  insert clock makes the delta exact from the moment it is adopted; it cannot reach
+  rows that landed under an older watermark. Measure key-for-key against the source
+  before switching (the run may take longer than one ingest cycle), and heal with the
+  recipe below or a one-off `full` run on that entry.
 
 The bounded reach-back that `pos_returns` and `pos_return_items` used between
-t_4788529f and this change (21 days of `return_dt` — the generator's own maximum
+t_4788529f and t_b474c79e (21 days of `return_dt` — the generator's own maximum
 offset) is still implemented and tested, with **no table registered**: it is the
-shape a backdating watermark needs. `pos.transactions.transaction_dt` and
-`online.orders.placed_dt` are backdated against `created_at` the same way after any
-backfill (measured by the verisim side on a fresh local seed: 89320 of 92741
-transactions and 10699 of 11062 orders sat more than a day below the table's own
-last insert; steady-state realtime watermarks are correct, a gap-fill lands below
-them), and neither route exposes an insert-clock window yet. Register a table there
-rather than inventing a second mechanism if one of them starts losing rows.
+shape a backdating watermark needs, and every table that needed it is now on its
+route's insert clock. Register a table there rather than inventing a second
+mechanism if a route with a backdating watermark turns up without one.
 
-`dags/tests/test_incremental_watermarks.py` pins all of it: both tables on the
+`dags/tests/test_incremental_watermarks.py` pins all of it: all six tables on the
 insert clock with the right bound names, no configured lookback while the mechanism
 still shifts a window when one is registered, the transition fallback (with its
 WARNING), the param window landing on the `created_at` bounds, and — against the
-running source — that both routes really declare `created_after`/`created_before`
-(FastAPI ignores an unknown query parameter *silently*, so a config naming a bound
-the route does not implement reads as a windowed fetch while returning the whole
-table — the failure mode `online_order_items` spent a run on):
+running source — that all six routes really declare `created_after`/`created_before`
+*and* really filter on them (FastAPI ignores an unknown query parameter *silently*,
+so a config naming a bound the route does not implement reads as a windowed fetch
+while returning the whole table — the failure mode `online_order_items` spent a run
+on; the filter check compares the route's `total` for a one-batch window against the
+source's own SQL count for it):
 
 ```bash
 docker exec airflow-worker python /opt/airflow/dags/tests/test_incremental_watermarks.py

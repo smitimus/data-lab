@@ -138,17 +138,21 @@ FETCH_RETRY_BACKOFF = 2.0  # seconds; exponential per attempt, capped at 30s
 #
 # What the entries empty at that switch, and why the mechanism stays: the shape
 # recurs, and this is the only tested implementation of it.
-# `pos.transactions.transaction_dt` and `online.orders.placed_dt` are backdated
-# against `created_at` the same way after any backfill (measured by verisim-dev
-# on a fresh local seed: 89320 of 92741 transactions and 10699 of 11062 orders
-# more than a day below the table's own last insert; steady-state realtime
-# watermarks are correct, a gap-fill lands below them). Both are still on their
-# date columns, and neither route exposes a created_at window yet — an entry
-# here is the bounded fix if one of them starts landing below its watermark
-# before the source offers one. A bounded window is a heal, not a guarantee: a
-# reseed/backfill burst that backdates further than N in one wall-clock stretch
-# lands below it, and is what the param-driven full reload is for
-# (airflow/README.md → "Forcing a full reload").
+# The recurrence is no longer hypothetical. `pos.transactions.transaction_dt`
+# and `online.orders.placed_dt` are backdated the same way after any backfill
+# (measured by verisim-dev on a fresh local seed: 89320 of 92741 transactions
+# and 10699 of 11062 orders more than a day below the table's own last insert),
+# and on the dev slot a POS gap-fill did land the losing rows — 10 transactions
+# and 129 lines below raw's watermark, the source of the live dbt WARN
+# `relationships_stg_pos_loyalty_point_transactions...`. That was fixed the same
+# way as the returns (t_886f7d67) rather than by registering an entry here:
+# every table this mechanism was built for is now on its route's insert clock,
+# and a bounded window is a heal, not a guarantee — a reseed/backfill burst that
+# backdates further than N in one wall-clock stretch lands below it, and is what
+# the param-driven full reload is for (airflow/README.md → "Forcing a full
+# reload"). Register one here only for a watermark column whose route still has
+# no insert clock; the entry is config (watermark_col, api_start_param,
+# api_end_param) and has to shift the *configured* bounds.
 INCREMENTAL_LOOKBACK_DAYS: dict[str, int] = {}
 
 # ---------------------------------------------------------------------------
@@ -245,13 +249,54 @@ TABLE_CONFIGS = [
      "raw_pos", "loyalty_point_transactions", "pt_id",
      "incremental", "created_at", "start_dt", "end_dt"),
 
+    # Incremental on the INSERT clock since t_886f7d67 (source side: verisim
+    # `4ec85ec`, card t_6d2ebc52) — the same switch as the return tables above,
+    # for the same reason, on the table that motivated the whole mechanism.
+    # `transaction_dt` is BACKDATED by the source's backfill path: `main.py`
+    # replays a day hour by hour and calls `pos.generate_pos_transactions(...,
+    # sim_dt=hour boundary)`, so a whole hour's batch is INSERTed at tick time
+    # carrying the hour it belongs to. Measured on the dev slot before this
+    # change: source 95031 transactions against raw 95009, of which 10 sat
+    # at-or-below raw's own MAX(transaction_dt)
+    # (2026-09-21T03:24:18.390145-04) and no `[watermark, now]` window could
+    # ever reach them — the gap-fill batches inserted at 03:19:17 and 03:50:34,
+    # each carrying `transaction_dt` 00:00/01:00/02:00 — plus 129 of that
+    # table's 550069 lines. One of the 10
+    # (`837b2ab3-8ccd-4ebc-88ad-cf93dfed8ce2`) is the live dbt WARN
+    # `relationships_stg_pos_loyalty_point_transactions...`: the loyalty-point
+    # row is on the insert clock and loaded fine, the transaction it references
+    # was not (t_b474c79e filed this, rather than fixing it there).
+    #
+    # Healed *before* the switch, by a one-off `full` run on this entry
+    # (truncate + re-read the whole relation: an exact mirror, per entry)
+    # rather than by the param-driven recipe, which applies its 100-year window
+    # to every incremental table in the run. After the heal: 95031 of 95031
+    # rows key-for-key against the source, 0 missing / 0 stale, and `created_at`
+    # present for every row (the payload auto-ALTER in `_detect_schema_drift`
+    # adds it as TEXT) — which is why the switch's own transition branch did not
+    # fire for this pair.
+    #
+    # Caveat, unchanged in shape: a params-driven run reads the hardcoded
+    # `params_conf["start_dt"]/["end_dt"]` keys and now applies them to
+    # `created_after`/`created_before` (harmless for the documented
+    # `2000-01-01 → 2100-01-01` full reload). `/grocery/pos/transactions` used to
+    # *require* `start_dt`/`end_dt`; verisim `4ec85ec` relaxed both to optional,
+    # which is what made this swap a two-field change instead of a 422.
     ("pos_transactions", "/grocery/pos/transactions",
      "raw_pos", "transactions", "transaction_id",
-     "incremental", "transaction_dt", "start_dt", "end_dt"),
+     "incremental", "created_at", "created_after", "created_before"),
 
+    # Same switch, same window (t_886f7d67). The route returns the header's
+    # `created_at` with every line: a transaction line has no timestamp of its
+    # own, so the only clock it used to inherit was the backdated
+    # `transaction_dt` — and the 129 lines that were missing from raw belonged
+    # to the 10 unreachable transactions above. The column reaches the raw table
+    # with the first load of this route (`_detect_schema_drift` ALTERs it in as
+    # TEXT); here the heal delivered it, so this entry watermarks on it from its
+    # first post-switch run.
     ("pos_transaction_items", "/grocery/pos/transaction-items",
      "raw_pos", "transaction_items", "item_id",
-     "incremental", "transaction_dt", "start_dt", "end_dt"),
+     "incremental", "created_at", "created_after", "created_before"),
 
     # Incremental on the INSERT clock since t_b474c79e (source side: verisim
     # `373cbe3`, card t_5d2e2ab0). `created_after`/`created_before` filter
@@ -296,32 +341,43 @@ TABLE_CONFIGS = [
      "incremental", "created_at", "created_after", "created_before"),
 
     # ── Online (e-commerce orders, t_24fae529) ──────────────────────────────
+    # Incremental on the INSERT clock since t_886f7d67 (source side: verisim
+    # `4ec85ec`, card t_6d2ebc52), the same switch as the POS pair above.
+    # `placed_dt` — the watermark from t_34d4d575 — is the tick time in steady
+    # state, and that is exactly what made it look safe. It is not: the source's
+    # backfill path replays a day hour by hour (`main.py` →
+    # `online.generate_online_orders(conn, cfg, sim_dt, ...)` with `sim_dt` at
+    # the hour boundary, and the INSERT writes `placed_dt = sim_dt`), so a
+    # gap-fill lands orders *below* MAX(placed_dt) and a `[watermark, now]`
+    # window loses them permanently — the run reconciliation only knows the
+    # requested window's advertised total, and `verify_raw_vs_source` fails on
+    # excess only.
+    # `created_at` is `DEFAULT NOW()`, written by the same statement as the row:
+    # monotone in insert order and immutable, so the delta is the batch itself.
+    # Measured before the switch on the dev slot: this table had NO such gap
+    # (11080 orders / 210114 lines, key-for-key identical to the source), so
+    # nothing was healed here and this is the pair that took the transition
+    # branch (no `created_at` column in raw yet → bounded fallback + WARNING,
+    # then watermark) rather than being healed first.
     ("online_orders", "/grocery/online/orders",
      "raw_online", "orders", "order_id",
-     "incremental", "placed_dt", "start_dt", "end_dt"),
+     "incremental", "created_at", "created_after", "created_before"),
 
-    # Incremental on placed_dt since t_34d4d575. The route gained optional
-    # start_dt/end_dt on placed_dt in verisim ee9c73a (t_d7892e10); before that a
-    # whole-table reload was the only load the source offered (t_7c88f2f9), which
-    # is why this — 210114 rows, and the largest raw table in the EDW — was
-    # configured `full`.
+    # Incremental since t_34d4d575, on the insert clock since t_886f7d67 (the
+    # same switch as its header — the line has no timestamp of its own, so the
+    # route joins `o.created_at` from `online.orders` and returns it per row).
     #
-    # What makes the watermark safe is the source's own write pattern, read from
-    # the generator (models/online.py): orders and their items are INSERTed in one
-    # transaction with placed_dt = the tick time, and no code path updates or
-    # deletes an order item (the lifecycle only moves the *header*'s status, it
-    # never touches placed_dt). So placed_dt is monotone in insert order and
-    # immutable afterwards, and the watermark delta is exactly the new rows.
-    # Measured on dev 2026-09-21: 210114 rows / 45 page requests / 31.2 s in the
-    # 06:28 run became 75 rows in 1 request / 0.4 s in the 06:44 run (6 requests
-    # counting the page-size and window-total probes). The 75 are the tie cluster
-    # on the current MAX(placed_dt) — the window is inclusive, so re-reading them
-    # is deliberate and cheap.
+    # Why the table went incremental at all (t_34d4d575, still true): before
+    # verisim ee9c73a (t_d7892e10) the route offered no window at all, so a
+    # whole-table reload was the only load available (t_7c88f2f9) — 210114 rows,
+    # the largest raw table in the EDW. The header+line pair is INSERTed in one
+    # transaction; the lifecycle only moves the *header*'s status and never
+    # touches `placed_dt`/`created_at`.
     #
     # Trade-off, stated because it is not free: each full reload healed any past
-    # gap on every run; this load does not, and a missed delta stays missed. Two
-    # things keep that honest — the run reconciliation still fails the task when
-    # the requested window advertises more rows than landed, and
+    # gap on every run; this load does not, and a missed delta stays missed.
+    # Two things keep that honest — the run reconciliation still fails the task
+    # when the requested window advertises more rows than landed, and
     # verify_raw_vs_source still fails when the raw table holds rows the source
     # does not (a reseeded source under a populated raw table is the case a
     # watermark load cannot see). To put the whole history back in, pass the DAG
@@ -330,7 +386,7 @@ TABLE_CONFIGS = [
     # table, and the whole ingest 1691 requests / 117.7 s).
     ("online_order_items", "/grocery/online/order-items",
      "raw_online", "order_items", "item_id",
-     "incremental", "placed_dt", "start_dt", "end_dt"),
+     "incremental", "created_at", "created_after", "created_before"),
 
     ("online_order_events", "/grocery/online/order-events",
      "raw_online", "order_events", "event_id",
@@ -622,9 +678,13 @@ def _effective_limit(path: str, params: dict | None = None) -> int:
     the probe stays.
 
     The probe carries the caller's filter parameters: routes whose window is a
-    required parameter (`/grocery/pos/transactions` takes `start_dt: Query(...)`)
-    answer 422 to a bare `limit`/`offset` request, which would otherwise look
-    like "this route accepts no page size above 1000".
+    required parameter used to answer 422 to a bare `limit`/`offset` request,
+    which would otherwise look like "this route accepts no page size above
+    1000". No route requires a window any more — `/grocery/pos/transactions`
+    was the last one and both of its bounds became optional in verisim
+    `4ec85ec` (t_6d2ebc52) — but the reason to pass them is unchanged: the
+    window is part of what the route accepts, and the page size is probed
+    against the request the loader will actually make.
     """
     if path in _PAGE_LIMIT_CACHE:
         return _PAGE_LIMIT_CACHE[path]
@@ -1236,23 +1296,30 @@ def ingest_table(
                 # column this config watermarks on. That is a transition, not a
                 # steady state — it happens on the first run after a table
                 # adopts a new watermark column, which reaches the raw table
-                # only with the load that carries it (here, `created_at` on
-                # return_items, added by `_detect_schema_drift` as TEXT during
-                # the fetch). There is no delta to compute, so the load takes
-                # the same bounded fallback a brand-new table takes, and the
-                # column is in place for the next run.
+                # only with the load that carries it (added by
+                # `_detect_schema_drift` as TEXT during the fetch).
+                # It has fired twice: `created_at` on return_items (t_b474c79e)
+                # and on the online pair (t_886f7d67 — the POS pair never
+                # reached it, because the gap heal that preceded their switch
+                # was itself a load of the new payload and delivered the column).
+                # There is no delta to compute, so the load takes the same
+                # bounded fallback a brand-new table takes, and the column is in
+                # place for the next run.
                 #
                 # Bounded is the word that matters: a row older than the fallback
                 # horizon is outside this window and every later one, so this
                 # branch is only complete when the table's whole history sits
                 # inside the horizon (true for the returns tables — every row of
-                # both is an insert of the current day). Otherwise the adoption
-                # owes a param-driven full reload (airflow/README.md →
-                # "Forcing a full reload") or a one-off `full` run: nothing here
-                # would notice the shortfall, because the run reconciliation only
-                # knows the *requested window's* advertised total and
-                # verify_raw_vs_source fails on excess only. Verify an adoption
-                # against the source key-for-key rather than by row count.
+                # both is an insert of the current day — and for the four
+                # backdated tables: their sources are minutes-to-hours old
+                # datasets whose earliest insert is the seed of the same day).
+                # Otherwise the adoption owes a param-driven full reload
+                # (airflow/README.md → "Forcing a full reload") or a one-off
+                # `full` run: nothing here would notice the shortfall, because
+                # the run reconciliation only knows the *requested window's*
+                # advertised total and verify_raw_vs_source fails on excess only.
+                # Verify an adoption against the source key-for-key rather than
+                # by row count.
                 fb = datetime.now(timezone.utc) - timedelta(days=INCREMENTAL_FALLBACK_DAYS)
                 start = fb.isoformat()
                 end = now_iso
