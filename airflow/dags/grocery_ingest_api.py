@@ -82,11 +82,17 @@ EDW_CONN = {
     "user": "postgres",
     "password": "postgres",
 }
-PAGE_SIZE = 1000
-API_MAX_LIMIT = 1000  # Verisim API cap (returns 422 if exceeded)
-SMALL_TABLE_THRESHOLD = API_MAX_LIMIT  # full-refresh tables under this limit fetch in one request (avoids offset-pagination race)
+PAGE_SIZE = 1000  # legacy default page size; the effective page is probed per route (_effective_limit)
+PREFERRED_LIMIT = 10_000  # largest page this API accepts on most routes (422 above it, measured)
+API_MAX_LIMIT = 1000  # every route accepts this page size — last resort for the probe
+PAGE_OVERLAP_FRACTION = 2  # consecutive pages overlap by 1/N of the page size — must exceed the biggest tie cluster (see _fetch_pages)
+SMALL_TABLE_THRESHOLD = API_MAX_LIMIT  # kept for compatibility: page size below which one request suffices
 MAX_PAGES = 10_000  # safety cap: fail if pagination exceeds this (infinite loop guard for volatile endpoints)
 DISTINCT_TRACK_MAX = 1_000_000  # primary keys held in memory to verify a load landed everything the source advertised
+_PAGE_LIMIT_CACHE: dict = {}  # path -> largest `limit` the route accepts (probed once)
+_WINDOW_CACHE: dict = {}  # path -> (start_param, end_param) the route accepts, or None
+_ROUTE_PARAMS_CACHE: dict = {}  # path -> set of query parameters the route declares (None = spec unreadable)
+WINDOW_FAR_FUTURE = "2100-01-01"  # end bound for a full load: history tables hold future-dated rows (schedules)
 INCREMENTAL_FALLBACK_DAYS = 365  # lookback when raw table is empty
 FETCH_RETRIES = 4  # attempts per page request before failing the task (no partial-load-on-error)
 FETCH_RETRY_BACKOFF = 2.0  # seconds; exponential per attempt, capped at 30s
@@ -190,9 +196,14 @@ TABLE_CONFIGS = [
      "raw_online", "orders", "order_id",
      "incremental", "placed_dt", "start_dt", "end_dt"),
 
+    # The source route for order items takes no date filter (only order_id,
+    # limit, offset), so it cannot be loaded incrementally — an "incremental"
+    # config here used to declare start_dt/end_dt that FastAPI silently ignored,
+    # which made every run fetch the whole 210k-row table through the bisection
+    # path. A full reload is what the source actually offers (t_7c88f2f9).
     ("online_order_items", "/grocery/online/order-items",
      "raw_online", "order_items", "item_id",
-     "incremental", "placed_dt", "start_dt", "end_dt"),
+     "full", None, None, None),
 
     ("online_order_events", "/grocery/online/order-events",
      "raw_online", "order_events", "event_id",
@@ -458,8 +469,120 @@ def _parse_window(val: str):
     return datetime.fromisoformat(val), False
 
 
+def _fmt_param(val: str, param: str | None) -> str:
+    """Format a bound for the endpoint: `*_date` params take YYYY-MM-DD, others ISO."""
+    return val[:10] if param and param.endswith("_date") else val
+
+
 def _fmt_window(dt: datetime, date_only: bool) -> str:
     return dt.strftime("%Y-%m-%d") if date_only else dt.isoformat()
+
+
+def _effective_limit(path: str, params: dict | None = None) -> int:
+    """Largest `limit` this endpoint accepts — probed once per route, then cached.
+
+    The DAG used to hard-code a 1000-row cap (a comment claimed the API returned
+    422 above it). It does not: most routes accept 10000 and a few accept 5000
+    (`/grocery/pos/loyalty-members`), while 20000 is refused. Since every page
+    boundary is a chance for the source's unstable ORDER BY to lose a row
+    (t_7c88f2f9), a 10x larger page means 10x fewer boundaries — and for tables
+    that fit in one page it removes paging entirely.
+
+    The probe carries the caller's filter parameters: routes whose window is a
+    required parameter (`/grocery/pos/transactions` takes `start_dt: Query(...)`)
+    answer 422 to a bare `limit`/`offset` request, which would otherwise look
+    like "this route accepts no page size above 1000".
+    """
+    if path in _PAGE_LIMIT_CACHE:
+        return _PAGE_LIMIT_CACHE[path]
+    base = dict(params or {})
+    for limit in (PREFERRED_LIMIT, 5000, API_MAX_LIMIT):
+        try:
+            resp = _request_page(f"{VERISIM_API_URL}{path}",
+                                 {**base, "limit": limit, "offset": 0}, 120, path)
+        except Exception:                                            # noqa: BLE001
+            break  # transport trouble: fall through to the conservative page size
+        if resp.status_code < 400:
+            log.info("%s: page size %d accepted (using it for every request)", path, limit)
+            _PAGE_LIMIT_CACHE[path] = limit
+            return limit
+    log.warning("%s: no probed page size accepted — falling back to %d rows/request",
+                path, API_MAX_LIMIT)
+    _PAGE_LIMIT_CACHE[path] = API_MAX_LIMIT
+    return API_MAX_LIMIT
+
+
+def _spec_path_matches(spec_path: str, request_path: str) -> bool:
+    """Does OpenAPI path `spec_path` serve `request_path`?
+
+    Most grocery routes are declared with an industry placeholder
+    (`/{industry}/pos/transactions`) while the ingest calls the concrete form
+    (`/grocery/pos/transactions`), so an exact string compare finds nothing and
+    marks a perfectly good window as unsupported.
+    """
+    spec_parts = spec_path.strip("/").split("/")
+    req_parts = request_path.strip("/").split("/")
+    if len(spec_parts) != len(req_parts):
+        return False
+    return all(part == req or (part.startswith("{") and part.endswith("}"))
+               for part, req in zip(spec_parts, req_parts))
+
+
+def _route_query_params(path: str) -> set | None:
+    """Query parameters this route declares, from the API's own OpenAPI document.
+
+    Matches concrete and templated spec paths. Cached per path. Returns None when
+    the document cannot be read, which callers treat as "unknown" (trust the
+    config) rather than "no parameters" (do not).
+    """
+    if path in _ROUTE_PARAMS_CACHE:
+        return _ROUTE_PARAMS_CACHE[path]
+    names: set | None = None
+    try:
+        resp = _request_page(f"{VERISIM_API_URL}/openapi.json", {}, 60, "/openapi.json")
+        resp.raise_for_status()
+        names = set()
+        for spec_path, methods in resp.json().get("paths", {}).items():
+            if not _spec_path_matches(spec_path, path):
+                continue
+            for method in methods.values():
+                if not isinstance(method, dict):
+                    continue
+                names |= {p.get("name") for p in method.get("parameters", [])
+                          if p.get("in") == "query"}
+    except Exception as exc:                                         # noqa: BLE001
+        log.info("%s: could not read the OpenAPI spec (%s)", path, exc)
+    _ROUTE_PARAMS_CACHE[path] = names
+    return names
+
+
+def _discover_window(path: str) -> tuple[str, str] | None:
+    """Window parameters this route accepts even though TABLE_CONFIGS names none.
+
+    Read from the API's own OpenAPI document and cached per path. Several routes
+    take start/end filters the ingest config does not use — `/grocery/hr/schedules`
+    takes `start_date`/`end_date` and `/grocery/online/order-events` takes
+    `start_dt`/`end_dt`. Fetching those tables whole means offset paging, and the
+    source's `ORDER BY <non-unique column> LIMIT/OFFSET` loses rows across page
+    boundaries: measured on the dev source, hr_schedules lost 5 of 2094 rows and
+    order-events lost 271 of 59161, with the API still advertising `total` (the
+    duplicates absorb the count). Using the route's window makes the load complete
+    by construction (t_7c88f2f9).
+
+    Returns None when the route has no such pair (or the spec cannot be read) —
+    callers then page and rely on the load reconciliation.
+    """
+    if path in _WINDOW_CACHE:
+        return _WINDOW_CACHE[path]
+    found: tuple[str, str] | None = None
+    names = _route_query_params(path)
+    if names:
+        for pair in (("start_dt", "end_dt"), ("start_date", "end_date")):
+            if set(pair) <= names:
+                found = pair
+                break
+    _WINDOW_CACHE[path] = found
+    return found
 
 
 def _probe_window(path: str, params: dict) -> int | None:
@@ -477,7 +600,7 @@ def _probe_window(path: str, params: dict) -> int | None:
 
 
 def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
-               single_limit: int = API_MAX_LIMIT):
+               single_limit: int | None = None):
     """Yield every row matching `params` without ever paging inside a window.
 
     Why this exists (t_7c88f2f9): the source views page with
@@ -500,6 +623,8 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
     window that cannot shrink further (0-width, or day granularity for a
     `*_date` parameter) falls back to the offset pager with a warning.
     """
+    if not single_limit:
+        single_limit = _effective_limit(path, params)
     start_raw, end_raw = params[start_key], params[end_key]
     start_dt, date_only = _parse_window(start_raw)
     end_dt, _ = _parse_window(end_raw)
@@ -550,14 +675,30 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
 def _fetch_pages(path: str, params: dict, max_page_fetch: int | None = None):
     """Generator: yield one page of rows at a time, never accumulating all rows in memory.
 
+    Consecutive pages deliberately **overlap** by 1/PAGE_OVERLAP_FRACTION of the
+    page size. The source views order by a non-unique column, so a row sitting in
+    a tie cluster that straddles a page boundary can be pushed into the previous
+    page and another row pulled in its place: both requests then return a full
+    page, `total` still matches, and a row is silently never returned by any page
+    (measured: 332 of 5986 loyalty members, 273 of 7140 price-history rows, 5 of
+    2094 hr_schedules rows). Overlapping pages put every boundary row inside two
+    requests, and the primary-key upsert makes the repetition harmless.
+
+    The overlap must exceed the largest group of rows sharing the sort key, or a
+    row can still slip through both requests — measured clusters: 100
+    (return-items), 307 (order-events), 495 (price-history), 1907 (order-items),
+    4674 (transaction-items), 5656 (loyalty members, i.e. wider than that route's
+    5000-row page cap: completeness there is not guaranteed by paging at all and
+    is only *detected* by the load reconciliation).
+
     Pagination stops when one of these conditions is met (checked in order):
     1. Empty page → source has no more data (return)
     2. Page has fewer rows than requested → last page (return)
     3. Page count exceeds MAX_PAGES → RuntimeError (infinite-loop guard)
     4. offset >= snapshot_total from the API's `total` field → boundary reached (return)
 
-    When max_page_fetch is set the first request uses that limit (avoids offset-pagination
-    race for small tables), then falls back to PAGE_SIZE for subsequent pages.
+    The page size is the largest the route accepts (see _effective_limit), so a
+    table that fits in one page is fetched whole and never crosses a boundary.
 
     Transport errors and 5xx responses are retried (see _request_page) and raise
     RuntimeError once retries are exhausted. If the API advertised a `total` and
@@ -565,12 +706,15 @@ def _fetch_pages(path: str, params: dict, max_page_fetch: int | None = None):
     silently-dropped rows are a partial load posing as success.
     """
     url = f"{VERISIM_API_URL}{path}"
-    page_limit = max_page_fetch or PAGE_SIZE
+    page_limit = max_page_fetch or _effective_limit(path, params)
+    step = max(1, page_limit - page_limit // PAGE_OVERLAP_FRACTION)
     offset = 0
     snapshot_total = None
     pages = 0
     fetched = 0
-    timeout_s = 120 if max_page_fetch else 60
+    timeout_s = 120
+    log.info("%s: paging with limit=%d, step=%d (pages overlap by %d rows)",
+             path, page_limit, step, page_limit - step)
 
     while True:
         p = {**params, "limit": page_limit, "offset": offset}
@@ -604,17 +748,12 @@ def _fetch_pages(path: str, params: dict, max_page_fetch: int | None = None):
             _assert_complete(path, fetched, snapshot_total, offset + len(page))
             return
 
-        offset += page_limit
+        offset += step
 
         # Snapshot boundary: we've consumed all rows that existed when we started
         if snapshot_total is not None and offset >= snapshot_total:
             log.info("  %s: reached snapshot boundary (offset=%d, total=%d)", path, offset, snapshot_total)
             return
-
-        # After the first oversized request, switch to standard page size
-        if page_limit != PAGE_SIZE:
-            page_limit = PAGE_SIZE
-            timeout_s = 60
 
 
 def _coerce(val: Any) -> Any:
@@ -856,8 +995,15 @@ def ingest_table(
                 log.info("[%s] truncated %s.%s for full reload", task_id, raw_schema, raw_table)
             # If the endpoint requires date params, pass a wide window covering all history
             if api_start_param:
-                fetch_params: dict = {api_start_param: "2000-01-01", api_end_param: now_iso[:10]}
-                log.info("[%s] full reload with date window 2000-01-01 → %s", task_id, now_iso[:10])
+                # End bound is deliberately far in the future, not "today": a full
+                # load means every row the source holds, and history tables carry
+                # future-dated rows — hr.schedules keeps a week of shifts ahead,
+                # and a `today` bound silently dropped 631 of its 2094 rows
+                # (t_7c88f2f9).
+                fetch_params: dict = {api_start_param: "2000-01-01",
+                                      api_end_param: WINDOW_FAR_FUTURE}
+                log.info("[%s] full reload with date window 2000-01-01 → %s",
+                         task_id, WINDOW_FAR_FUTURE)
             else:
                 fetch_params = {}
 
@@ -877,29 +1023,61 @@ def ingest_table(
                 log.info("[%s] no table yet — fallback window: %s → %s", task_id, start, end)
 
             # Some endpoints expect date-only (YYYY-MM-DD) not full ISO timestamps
-            def _fmt(val, param):
-                return val[:10] if param and param.endswith("_date") else val
             fetch_params = {
-                api_start_param: _fmt(start, api_start_param),
-                api_end_param:   _fmt(end,   api_end_param),
+                api_start_param: _fmt_param(start, api_start_param),
+                api_end_param:   _fmt_param(end,   api_end_param),
             }
 
-        # Fetch mode. Where the endpoint accepts a window, fetch window-at-a-time
+        # Fetch mode. Where a window is available, fetch window-at-a-time
         # (_fetch_all): paging *inside* a window is not safe against the source
         # views' non-unique ORDER BY, and the loss is invisible because the API's
-        # own row count still matches. Endpoints with no window parameter can only
-        # be paged; the reconciliation below is what catches a shortfall there.
+        # own row count still matches. A route whose config names no window is
+        # checked against the API's OpenAPI document (_discover_window) — several
+        # accept one the config does not use. What is left can only be paged:
+        # those pages overlap by design (_fetch_pages) and the reconciliation
+        # below still fails the task if a row cannot be reached at all.
         window_keys = (api_start_param, api_end_param) if (
             api_start_param and api_end_param) else None
+        if window_keys:
+            # Only trust the configured window if the route really declares those
+            # parameters. FastAPI silently ignores unknown query parameters, so a
+            # config that names a window the route does not accept looks like a
+            # windowed fetch while returning the whole table for every "window" —
+            # `online_order_items` did exactly that and spent its run splitting a
+            # year into 43 pieces that each reported all 210114 rows.
+            route_params = _route_query_params(api_path)
+            if route_params is not None and not set(window_keys) <= route_params:
+                log.warning(
+                    "[%s] config declares %s/%s but %s does not accept them "
+                    "(route params: %s) — paging with overlap instead of paging "
+                    "inside a window that does not filter",
+                    task_id, api_start_param, api_end_param, api_path,
+                    ", ".join(sorted(route_params)) or "none")
+                window_keys = None
+        if window_keys is None:
+            window_keys = _discover_window(api_path)
+            if window_keys:
+                start_key, end_key = window_keys
+                lo_dt = datetime.now(timezone.utc) - timedelta(
+                    days=INCREMENTAL_FALLBACK_DAYS)
+                lo = ("2000-01-01" if strategy == "full" else lo_dt.isoformat())
+                hi = WINDOW_FAR_FUTURE if strategy == "full" else now_iso
+                fetch_params = {
+                    start_key: _fmt_param(lo, start_key),
+                    end_key:   _fmt_param(hi, end_key),
+                }
+                log.info("[%s] route accepts %s/%s — fetching %s → %s instead of paging",
+                         task_id, start_key, end_key,
+                         fetch_params[start_key], fetch_params[end_key])
+        limit = _effective_limit(api_path, fetch_params)
         expected = _probe_window(api_path, fetch_params)
         if expected is not None:
             log.info("[%s] source reports %d rows for the requested window",
                      task_id, expected)
         page_iter = (
-            _fetch_all(api_path, fetch_params, *window_keys) if window_keys
-            else _fetch_pages(api_path, fetch_params,
-                              max_page_fetch=SMALL_TABLE_THRESHOLD
-                              if strategy == "full" else None)
+            _fetch_all(api_path, fetch_params, *window_keys, single_limit=limit)
+            if window_keys
+            else _fetch_pages(api_path, fetch_params, max_page_fetch=limit)
         )
 
         # Stream page-by-page into Postgres — never hold the full dataset in memory.
@@ -945,7 +1123,13 @@ def ingest_table(
             expected_after = _probe_window(api_path, fetch_params)
             bar = expected if expected_after is None else min(expected, expected_after)
             landed = len(seen_pks)
-            if landed < bar:
+            if landed < bar and task_id in SOURCE_PARTIAL:
+                # `active_only` endpoints serve a subset of their relation by
+                # design, so a shortfall here is expected (see SOURCE_PARTIAL).
+                log.info("[%s] subset endpoint — %d distinct rows landed vs %d "
+                         "advertised; shortfall expected, not a failure",
+                         task_id, landed, bar)
+            elif landed < bar:
                 raise RuntimeError(
                     f"[{task_id}] {api_path}: source advertised {bar} rows for the "
                     f"requested window (probes {expected}/{expected_after}) but only "
@@ -953,8 +1137,9 @@ def ingest_table(
                     f"are unreachable through the API's paging. Refusing to report a "
                     f"partial load as success (see _fetch_all)."
                 )
-            log.info("[%s] reconciliation ok — %d distinct rows landed vs %d advertised",
-                     task_id, landed, bar)
+            else:
+                log.info("[%s] reconciliation ok — %d distinct rows landed vs %d advertised",
+                         task_id, landed, bar)
 
         log.info("[%s] done — %d total rows written to %s.%s", task_id, written, raw_schema, raw_table)
 
