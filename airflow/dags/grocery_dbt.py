@@ -4,7 +4,8 @@ Grocery dbt DAG
 Transforms raw_* schemas → staging → marts via dbt.
 
 Task flow:
-  staging group (all models in parallel, max 4 at a time)
+  check_source_freshness → dbt_test_sources            (raw-layer contract gate)
+    → staging group (all models in parallel, max 4 at a time)
     → marts group (all models in parallel, max 4 at a time)
     → dbt_test_staging (parallel with marts)
   marts group → dbt_test_marts
@@ -126,6 +127,22 @@ with DAG(
                 execution_timeout=timedelta(minutes=10),
             )
 
+    # Raw-layer contract gate (t_77692c68). The source-level `not_null`/`unique`
+    # tests declared under `sources:` in models/sources.yml hang off SOURCE nodes,
+    # so no path selector (`staging`/`marts`) and no tag could ever reach them:
+    # 98 of the project's 608 tests were in no DAG selection and had never run.
+    # They read raw_* only, so this runs before any transform and cannot race the
+    # layers it inspects — and a broken raw layer stops the run before it spends
+    # 30 minutes building marts on it.
+    # `source:*` also selects standalone tests whose SQL reads a source — the two
+    # post_marts e2e asserts do — and those must wait for run_marts, hence the
+    # exclude (same reason as dbt_test_staging's).
+    t_test_sources = BashOperator(
+        task_id="dbt_test_sources",
+        bash_command=DBT.format(cmd="test --select source:* --exclude tag:post_marts"),
+        execution_timeout=timedelta(minutes=10),
+    )
+
     t_test_staging = BashOperator(
         task_id="dbt_test_staging",
         # post_marts tests reference mart tables (cross-layer e2e asserts) —
@@ -152,6 +169,6 @@ with DAG(
         execution_timeout=timedelta(minutes=10),
     )
 
-    t_freshness >> staging_group >> t_run_intermediate >> t_run_marts
+    t_freshness >> t_test_sources >> staging_group >> t_run_intermediate >> t_run_marts
     staging_group >> t_test_staging
     t_run_marts >> t_test_marts
