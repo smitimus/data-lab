@@ -42,6 +42,15 @@ bash test-dataset-metadata-gate.sh # offline tests for superset/verify_dataset_m
                                 # the stale-dataset gate (fixture lists through the gate's
                                 # EDW_LIST/SUP_LIST/SUP_DS_LIST hooks; no state touched)
 
+bash test-bind-dashboard-layout.sh # offline tests for superset/dashboards/bind_dashboard_layout.py —
+                                # the export's bind + prune-to-closure pass: a retired
+                                # dashboard takes its charts, their datasets and an
+                                # unreferenced database with it (an orphan is never
+                                # imported, and install.sh's check_zip_landed reports
+                                # it MISSING); synthetic bundle, no state touched.
+                                # Needs PyYAML — this one runs on the workstation with
+                                # the tool, not on the slot
+
 bash e2e-test.sh                # data-correctness checks against a running stack
 
 Exit 0 = all tests pass, 1 = any test fails.

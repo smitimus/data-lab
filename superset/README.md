@@ -30,8 +30,16 @@ BI and dashboarding platform. Pre-loaded with dashboards built on the verisim gr
     CHART node to the uuid of the chart it names (through the `_<id>.yaml` suffix
     of the bundled chart file), refuses a node whose chart the bundle does not
     ship, drops a chart that appears twice on one dashboard (legacy layout next
-    to the current one), and drops dashboards listed in `retired_dashboards.txt`.
-    `--check` asserts all of it without writing. Run it after re-exporting.
+    to the current one), and drops dashboards listed in `retired_dashboards.txt`
+    — and then prunes the archive to the CLOSURE of the dashboards it still
+    ships: a chart no shipped layout names, a dataset no shipped chart points at
+    and a database no shipped dataset points at are dropped too, because the
+    importer never imports them while `check_zip_landed()` demands that every
+    bundled object landed (retiring a dashboard without its charts turns
+    `--dashboards-only` red with "only 10/18 charts present"). `--check` asserts
+    all of it without writing — bindings, no orphans, no retired dashboard. Run
+    it after re-exporting. Asserted offline by
+    `bash e2e-testing/test-bind-dashboard-layout.sh`.
   - `repair_query_context.py` is the sibling repair: every chart must carry a
     `query_context` or the tile renders "Chart has no query context saved".
   - `normalise_chart_metrics.py` is the third repair, for the *metric key of the
@@ -51,6 +59,21 @@ BI and dashboarding platform. Pre-loaded with dashboards built on the verisim gr
     updates, never deletes), so `install.sh`'s `retire_dashboards()` deletes them
     by uuid on every import — that is how an instance that imported an older
     bundle converges on the current one.
+  - **A dashboard the bundle ships must carry a `slug`.** Superset's importer
+    resolves an imported dashboard by uuid first and, when that misses, by the
+    model's unique constraint — for `dashboards` that is `slug`
+    (`commands/dashboard/importers/v1/utils.py`, then `models/helpers.py`
+    `ImportFromDictMixin.import_from_dict` via `cls._unique_constraints()`). A
+    bundled dashboard with `slug: null` has nothing to match on, so every import
+    creates a SECOND dashboard with the same title next to the one the scripted
+    seed already built — plus a parallel generation of its charts, since chart
+    identity is the uuid. That is how "Grocery Overview" had two owners
+    (t_23a97d10, retired 2026-09-21): `Grocery_Operations_5.yaml` ships
+    `slug: grocery-operations` and updates the seed's row in place, one row;
+    `Grocery_Overview_4.yaml` shipped `slug: null` and produced a 12th dashboard
+    where the gates expect 11. The rule of thumb: a dashboard the bundle cannot
+    converge onto an existing row belongs in `retired_dashboards.txt`, not in the
+    bundle — the scripted seeds own the dashboards they build.
 - **...and the links are a contract too** (`install.sh`'s
   `reconcile_dashboard_links()`, right after the import). A dashboard stores its
   charts twice: `position_json` (the tiles) and `dashboard_slices` (the links the
@@ -59,11 +82,21 @@ BI and dashboarding platform. Pre-loaded with dashboards built on the verisim gr
   that is linked but unplaced in the layout is still DRAWN, as an extra tile. So
   after the import `install.sh` makes each bundled dashboard's links equal the
   chart ids its `position_json` names: it unlinks the orphans and re-links a
-  layout slot that lost its link (which `superset/setup.py`'s grocery seed does
-  on every run, by replacing dash 3's links with its own chart generation). No
-  `slices` row is created or deleted; the reconcile is idempotent, so a second
-  `--dashboards-only` reports `0 orphan link(s) unlinked, 0 missing link(s)
-  linked`. Asserted offline by `bash e2e-testing/test-install-dashboards.sh`.
+  layout slot that lost its link. No `slices` row is created or deleted; the
+  reconcile is idempotent, so a second `--dashboards-only` reports `0 orphan
+  link(s) unlinked, 0 missing link(s) linked`. Asserted offline by
+  `bash e2e-testing/test-install-dashboards.sh`.
+- **The seeds own their dashboards, and assert the same link invariant.** A seed
+  addresses its own dashboard by SLUG (`grocery-operations`, `grocery-overview`,
+  `data-quality-ops`, ...), never by title, and links exactly the charts its
+  layout places — `link_charts_to_dashboard()` REPLACES `dashboard.slices`, so a
+  title lookup that lands on somebody else's row rewrites that row's links and
+  drops it to "There is no chart definition associated with this component"
+  tiles (this is what `superset/setup.py` used to do to the bundled Grocery
+  Overview, and why the seed now resolves `grocery-overview` and leaves a
+  same-titled dashboard it cannot prove is its own completely alone).
+  `GROCERY_OVERVIEW_LAYOUT` lists every chart the seed creates, because a chart
+  that is linked but unplaced is still drawn as an extra tile.
 - **Dataset column metadata is a snapshot — the seeds refresh it.** A dataset's column list (`table_columns`) is read once, at registration. The marts are CTAS-built on every dbt run, so a mart gaining or renaming a column leaves the dataset stale, and a chart that touches a new column then fails in the *browser* while every API and DB gate stays green (the real case: `mart_hourly_sales_pattern` gaining `as_of_date`, which the seeds point `main_dttm_col` at). Every seed therefore refreshes the datasets it binds charts to, through `_superset_dataset_metadata.py`:
   - `setup.py`, `create_missing_dashboards.py`, `create_grocery_ops_dashboard.py` refresh after resolving datasets and before setting `main_dttm_col` / building charts;
   - `create_data_quality_dashboard.py` calls the same helper,

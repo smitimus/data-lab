@@ -52,7 +52,17 @@ For every `dashboards/*.yaml` in the bundle:
      left empty are removed from the grid, so a dashboard renders each of its
      charts once.
   3. dashboards listed in `retired_dashboards.txt` are dropped from the bundle
-     entirely (see that file: a layout whose charts no longer exist anywhere).
+     entirely (see that file: a layout whose charts no longer exist anywhere, or
+     a dashboard a seed script already builds).
+  4. the archive is then pruned to the CLOSURE of the dashboards it still ships:
+     a chart no shipped layout names is dropped, a dataset no shipped chart (and
+     no native filter) points at is dropped, a database no shipped dataset points
+     at is dropped. Superset's dashboard import only imports a chart a layout
+     names, so an orphan chart is never imported — and install.sh's
+     `check_zip_landed()` asserts that EVERY bundled object landed, so an orphan
+     in the archive fails `install.sh --dashboards-only` with "only 10/18 charts
+     present". Dropping a dashboard therefore has to take its now-orphan charts
+     (and their datasets) with it; that is what step 4 does.
 
 Nothing else changes: the `position:` block is the only part of a dashboard file
 that is rewritten, and it round-trips through yaml before it is written.
@@ -65,12 +75,14 @@ instance — the import is additive and never deletes — which is what install.
 `retire_dashboards()` does from the same `retired_dashboards.txt`.
 
 Usage:
-    python3 superset/dashboards/bind_dashboard_layout.py [--check] [ZIP]
+    python3 superset/dashboards/bind_dashboard_layout.py [--check] [--retired FILE] [ZIP]
 
+    --retired  the retired-dashboard list to read (default: the one next to this
+               script; a test points it at a fixture)
     --check   report only, change nothing; exit 1 if any CHART node is unbound,
-              duplicated, names a chart the bundle does not ship, or if a
-              retired dashboard is still in the bundle (usable as a CI
-              assertion).
+              duplicated, names a chart the bundle does not ship, if a retired
+              dashboard is still in the bundle, or if the archive ships anything
+              no dashboard needs (usable as a CI assertion).
 """
 
 import argparse
@@ -293,12 +305,114 @@ def rebind_dashboard(text, charts, name):
     )}
 
 
+def _effective(entries, filename, replacements):
+    """An archive entry's bytes as they will be after this run."""
+    for info, data in entries:
+        if info.filename == filename:
+            return replacements.get(filename, data)
+    raise SystemExit("no such entry: %s" % filename)
+
+
+def named_chart_uuids(text):
+    """The (lowercased) chart uuids a dashboard's layout names."""
+    pos = (yaml.safe_load(text) or {}).get("position") or {}
+    out = set()
+    for node in pos.values():
+        if isinstance(node, dict) and node.get("type") == "CHART":
+            uuid = str((node.get("meta") or {}).get("uuid") or "").lower()
+            if uuid:
+                out.add(uuid)
+    return out
+
+
+def _objects(data):
+    """The document(s) in one datasets/ or databases/ entry (one per file)."""
+    try:
+        doc = yaml.safe_load(data.decode("utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise SystemExit("a datasets/databases entry is not a single YAML document "
+                         "(%s) — refusing to prune" % exc)
+    if isinstance(doc, list):
+        raise SystemExit("a datasets/databases entry holds %d objects; the export "
+                         "writes one per file — refusing to prune" % len(doc))
+    return [doc]
+
+
+def closure_orphans(entries, survivors, replacements):
+    """
+    [(filename, action, detail)] for everything the surviving dashboards do not
+    need. Superset's dashboard import imports a chart only when a shipped layout
+    names it, a dataset only when a shipped chart (or a native filter) points at
+    it, and a database only when a shipped dataset points at it — so anything
+    outside that closure is never imported, and install.sh's check_zip_landed()
+    reports it MISSING and fails the run.
+    """
+    needed_charts = set()
+    for text in survivors.values():
+        needed_charts |= named_chart_uuids(text)
+
+    chart_datasets = {}
+    for info, data in entries:
+        fn = info.filename
+        if "/charts/" not in fn or not fn.endswith(".yaml"):
+            continue
+        doc = yaml.safe_load(_effective(entries, fn, replacements).decode("utf-8")) or {}
+        chart_datasets[str(doc.get("uuid") or "").lower()] = str(
+            doc.get("dataset_uuid") or ""
+        ).lower()
+    needed_datasets = {chart_datasets[u] for u in needed_charts if u in chart_datasets}
+
+    reports = []
+    for info, data in entries:
+        fn = info.filename
+        if "/charts/" in fn and fn.endswith(".yaml"):
+            doc = yaml.safe_load(_effective(entries, fn, replacements).decode("utf-8")) or {}
+            if str(doc.get("uuid") or "").lower() not in needed_charts:
+                reports.append(
+                    (fn, "orphan-chart",
+                     "%s — no shipped dashboard names it, so the import skips it"
+                     % (doc.get("slice_name") or os.path.basename(fn)))
+                )
+    dataset_docs = {}
+    for info, data in entries:
+        fn = info.filename
+        if "/datasets/" not in fn or not fn.endswith(".yaml"):
+            continue
+        doc = _objects(data)[0]
+        uuid = str(doc.get("uuid") or "").lower()
+        dataset_docs[fn] = doc
+        if uuid not in needed_datasets:
+            reports.append(
+                (fn, "orphan-dataset",
+                 "%s.%s — no shipped chart points at it"
+                 % (doc.get("schema"), doc.get("table_name")))
+            )
+    needed_databases = {
+        str(doc.get("database_uuid") or "").lower()
+        for fn, doc in dataset_docs.items()
+        if fn not in {r[0] for r in reports if r[1] == "orphan-dataset"}
+    }
+    for info, data in entries:
+        fn = info.filename
+        if "/databases/" not in fn or not fn.endswith(".yaml"):
+            continue
+        doc = _objects(data)[0]
+        if str(doc.get("uuid") or "").lower() not in needed_databases:
+            reports.append(
+                (fn, "orphan-database",
+                 "%s — no shipped dataset points at it" % (doc.get("database_name") or fn))
+            )
+    return reports
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="Bind the bundled dashboards' layout to their chart uuids."
     )
     ap.add_argument("zip", nargs="?", default=DEFAULT_ZIP, help="bundle to repair (default: %(default)s)")
     ap.add_argument("--check", action="store_true", help="report only; exit 1 if the bundle is not bound")
+    ap.add_argument("--retired", default=RETIRED_FILE,
+                    help="retired-dashboard list (default: %(default)s)")
     args = ap.parse_args()
 
     if not os.path.isfile(args.zip):
@@ -306,7 +420,7 @@ def main():
 
     entries = read_entries(args.zip)
     charts = chart_index(entries)
-    retired = read_retired()
+    retired = read_retired(args.retired)
     dash_files = [
         (i, d) for i, d in entries
         if "/dashboards/" in i.filename and i.filename.endswith(".yaml")
@@ -315,9 +429,11 @@ def main():
     replacements = {}
     dropped = set()
     reports = []
+    survivors = {}          # dashboards/<file>.yaml -> its effective text
     for info, data in dash_files:
         name = os.path.basename(info.filename)
-        doc = yaml.safe_load(data.decode("utf-8")) or {}
+        text = data.decode("utf-8")
+        doc = yaml.safe_load(text) or {}
         uuid = str(doc.get("uuid") or "").lower()
         if uuid and uuid in retired:
             dropped.add(info.filename)
@@ -330,20 +446,28 @@ def main():
                 }
             )
             continue
-        new_text, report = rebind_dashboard(data.decode("utf-8"), charts, name)
+        new_text, report = rebind_dashboard(text, charts, name)
         report["file"] = name
         reports.append(report)
         if new_text is not None:
             replacements[info.filename] = new_text.encode("utf-8")
+            text = new_text
+        survivors[info.filename] = text
 
-    reports.sort(key=lambda r: r["file"])
+    # Step 4: ship exactly the closure of the dashboards that survive.
+    for fn, action, detail in closure_orphans(entries, survivors, replacements):
+        dropped.add(fn)
+        reports.append({"file": os.path.basename(fn), "action": action, "detail": detail})
+
+    reports.sort(key=lambda r: (r["file"], r["action"]))
     for r in reports:
         print("  %-18s %-56s %s" % (r["action"], r["file"], r["detail"]))
 
     need = sum(1 for r in reports if r["action"] != "ok")
+    retired_n = sum(1 for r in reports if r["action"] == "retired")
     print(
-        "\n%s: %d dashboards, %d charts — %d need repair, %d already bound"
-        % (os.path.basename(args.zip), len(reports), len(charts), need, len(reports) - need)
+        "\n%s: %d dashboard(s) shipped, %d chart(s) — %d need repair, %d already bound"
+        % (os.path.basename(args.zip), len(dash_files), len(charts), need, len(reports) - need)
     )
 
     if args.check:
@@ -366,6 +490,7 @@ def main():
         if gone in after_names:
             raise SystemExit("%s: still in the archive after the rewrite" % gone)
     after_charts = chart_index(after)
+    after_survivors = {}
     for info, data in after:
         if "/dashboards/" not in info.filename or not info.filename.endswith(".yaml"):
             continue
@@ -384,9 +509,20 @@ def main():
         unknown = [u for u in uuids if u not in {c["uuid"].lower() for c in after_charts.values()}]
         if unknown:
             raise SystemExit("%s: tiles name charts the bundle does not ship: %s" % (info.filename, unknown))
+        after_survivors[info.filename] = data.decode("utf-8")
+    # ...and that nothing outside the closure is left behind (the reverse
+    # assertion: a chart/dataset/database no dashboard needs would be skipped by
+    # the import and reported MISSING by install.sh's check_zip_landed).
+    leftovers = closure_orphans(after, after_survivors, {})
+    if leftovers:
+        raise SystemExit(
+            "still shipping %d object(s) no dashboard needs: %s"
+            % (len(leftovers), ", ".join(fn for fn, _a, _d in leftovers))
+        )
     print(
-        "wrote %s — %d dashboard(s) bound, %d dropped, %d chart(s) shipped"
-        % (args.zip, len(reports) - len(dropped), len(dropped), len(after_charts))
+        "wrote %s — %d dashboard(s) left, %d entry(ies) dropped (%d retired), "
+        "%d chart(s) shipped"
+        % (args.zip, len(survivors), len(dropped), retired_n, len(after_charts))
     )
     return 0
 
