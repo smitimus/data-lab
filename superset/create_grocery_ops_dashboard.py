@@ -130,35 +130,15 @@ def build_chart_payload(ds_id, slice_name, viz_type, params_extra, token=None, b
         except Exception:
             pass
     
-    # pie and big_number charts expect singular "metric", not "metrics".
-    #
-    # This is not just cosmetic. The Echarts pie plugin builds its query as
-    #     orderby: [[metric, false]]        (only when sort_by_metric is set)
-    # so a chart whose params carry the plural "metrics" (and therefore no
-    # `metric` at all) sends `orderby: [[null, false]]`, which the
-    # /api/v1/chart/data validator rejects with
-    #     Request is incorrect:
-    #     {'queries': {0: {'orderby': {0: {0: ['Field may not be null.']}}}}}
-    # and the tile renders "Unexpected error" forever — even though the chart's
-    # stored query_context is perfectly valid. Charts seeded before this
-    # normalisation landed are still on live instances and still render, so the
-    # payload built here must be able to *repair* them (see create_chart).
-    #
-    # Normalise unconditionally: exactly one non-null "metric", plural key dropped.
-    if viz_type in ("pie", "big_number_total", "big_number"):
-        plural = base_params.pop("metrics", None)
-        if base_params.get("metric") is None:
-            if isinstance(plural, list) and len(plural) > 0:
-                base_params["metric"] = plural[0]
-            elif isinstance(plural, dict):
-                base_params["metric"] = plural
-        if base_params.get("metric") is None:
-            # A definition error in CHARTS, not a data condition: seeding this
-            # would produce a tile that can never render.
-            raise ValueError(
-                f"{slice_name}: {viz_type} chart has no metric — give it "
-                "params['metrics'] (or params['metric']) so it can render"
-            )
+    # pie / big_number charts read the SINGULAR "metric"; without it the tile
+    # renders "Unexpected error" forever (orderby: [[null, false]]). The rule and
+    # its rationale live in ONE place — superset/_superset_chart_params.py — so
+    # the seed, the offline bundle repair and the bundle's regression gate cannot
+    # drift apart. Normalise unconditionally: charts seeded before the rule
+    # landed are still on live instances, so the payload built here must be able
+    # to *repair* them as well as create them (see create_chart).
+    from _superset_chart_params import normalise_metric_params
+    normalise_metric_params(viz_type, base_params, slice_name)
     
     return {
         "slice_name": slice_name,

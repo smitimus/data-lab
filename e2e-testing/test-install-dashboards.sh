@@ -16,7 +16,11 @@
 #   3. report per object — every bundled dashboard/chart/dataset present or
 #      MISSING, plus the gate's own two assertions (datasource_id,
 #      query_context) — and let the verdict decide the exit status of
-#      `--dashboards-only`.
+#      `--dashboards-only`;
+#   4. assert the REAL bundle in the repo — not just the synthetic fixture —
+#      carries no pie / big_number chart with only the plural `metrics`; that
+#      shape renders "Unexpected error" forever, invisibly to every API and DB
+#      gate, and a re-exported bundle must not be able to re-introduce it.
 #
 # The bundle is synthetic but built with the real bundle's shape (dashboards/,
 # charts/, datasets/<db>/, databases/, metadata.yaml, `uuid:`, `table_name:`,
@@ -261,6 +265,77 @@ echo
 echo "== install path still backgrounds the import behind the mart gate =="
 grep -qF 'superset_dashboards' "$SRC" && ok "main() calls superset_dashboards" || bad "main() does not gate on superset_dashboards"
 grep -qF 'wait_for_marts' "$SRC" && ok "the mart wait is present" || bad "no mart wait"
+
+echo
+echo "== the bundle the repo SHIPS: no pie/big_number chart without the singular metric =="
+# The fixture above is synthetic; this reads the real bundle install.sh would
+# import, through the stdlib-only gate in lib/bundle_metrics.py (a guest running
+# this suite has no PyYAML). See that file for why this shape is fatal: the tile
+# renders "Unexpected error" forever while every API and DB gate stays green.
+BUNDLE_DIR="$(cd "$H/.." && pwd)/superset/dashboards"
+BUNDLES=("$BUNDLE_DIR"/*.zip)
+if [ ! -e "${BUNDLES[0]}" ]; then
+  bad "no bundled dashboard zip found in $BUNDLE_DIR"
+else
+  for bundle in "${BUNDLES[@]}"; do
+    label="bundle $(basename "$bundle")"
+    OUT_BUNDLE="$(python3 "$H/lib/bundle_metrics.py" "$bundle" 2>&1)"; BUNDLE_RC=$?
+    printf '%s\n' "$OUT_BUNDLE" | sed 's/^/    /'
+    rc_is "$label: singular metric on every pie/big_number chart" "$BUNDLE_RC" 0
+  done
+fi
+
+echo
+echo "== ...and that gate fails on the shape it exists for (control) =="
+# A gate that only ever sees a clean bundle proves nothing: build the shape the
+# defect had (a pie whose params carry the plural metrics and no metric) and
+# require the gate to refuse it. Both controls are synthetic, 1 chart each.
+cat > "$WORK/mkchart.py" <<'PY'
+import sys, zipfile
+
+FLAVOURS = {
+    "plural": "  metrics:\n  - expressionType: SIMPLE\n    aggregate: SUM\n    label: SUM(quantity_on_hand)\n",
+    "singular": "  metric:\n    expressionType: SIMPLE\n    aggregate: SUM\n    label: SUM(quantity_on_hand)\n",
+    "null": "  metric: null\n  metrics:\n  - expressionType: SIMPLE\n    aggregate: SUM\n    label: SUM(quantity_on_hand)\n",
+}
+body = ("""slice_name: Stock Aging Breakdown
+viz_type: pie
+params:
+  datasource: 15__table
+  viz_type: pie
+  time_range: No filter
+  adhoc_filters: []
+%s  groupby:
+  - stock_aging_category
+  row_limit: 10
+query_context: '{"datasource": {"id": 15, "type": "table"}, "queries": []}'
+uuid: a25b3b1f-052a-420e-a7a4-06eeed88b5c3
+dataset_uuid: 19e463d2-35f2-460a-8ac1-b679678d2463
+""" % FLAVOURS[sys.argv[2]])
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("chart_export/charts/Stock_Aging_Breakdown_37.yaml", body)
+PY
+for flavour in plural null; do
+  python3 "$WORK/mkchart.py" "$WORK/gate-$flavour.zip" "$flavour"
+  OUT_GATE="$(python3 "$H/lib/bundle_metrics.py" "$WORK/gate-$flavour.zip" 2>&1)"; GATE_RC=$?
+  printf '%s\n' "$OUT_GATE" | sed 's/^/    /'
+  rc_is "gate refuses the $flavour shape" "$GATE_RC" 1
+  contains "gate names the $flavour offence" "$OUT_GATE" "VIOLATION"
+done
+python3 "$WORK/mkchart.py" "$WORK/gate-singular.zip" singular
+OUT_GATE="$(python3 "$H/lib/bundle_metrics.py" "$WORK/gate-singular.zip" 2>&1)"; GATE_RC=$?
+rc_is "gate accepts the singular shape" "$GATE_RC" 0
+absent "gate reports no offence for the singular shape" "$OUT_GATE" "VIOLATION"
+
+echo
+echo "== wiring: one rule, shared by the seed, the bundle repair and this gate =="
+ROOT="$(cd "$H/.." && pwd)"
+grep -qF '_superset_chart_params.py' "$ROOT/init.sh" \
+  && ok "init.sh copies the shared rule into _conf" || bad "init.sh does not copy the shared rule"
+grep -qF 'normalise_metric_params' "$ROOT/superset/create_grocery_ops_dashboard.py" \
+  && ok "the grocery-ops seed applies the rule" || bad "the seed normalises its charts inline"
+grep -qF 'normalise_metric_params' "$ROOT/superset/dashboards/normalise_chart_metrics.py" \
+  && ok "the offline bundle repair applies the rule" || bad "the bundle repair does not apply the rule"
 
 echo
 echo "test-install-dashboards.sh: $PASS passed, $FAIL failed"

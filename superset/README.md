@@ -34,6 +34,18 @@ BI and dashboarding platform. Pre-loaded with dashboards built on the verisim gr
     `--check` asserts all of it without writing. Run it after re-exporting.
   - `repair_query_context.py` is the sibling repair: every chart must carry a
     `query_context` or the tile renders "Chart has no query context saved".
+  - `normalise_chart_metrics.py` is the third repair, for the *metric key of the
+    chart family that reads it*: a pie / big_number / big_number_total chart
+    reads the singular `params.metric`, and one carrying only the plural
+    `metrics` sends `orderby: [[null, false]]` — Superset answers 400 "Field may
+    not be null" and the tile renders "Unexpected error" forever *while its
+    query_context, every API call and every DB gate stay green* (proved live
+    2026-09-21). The rule itself lives in `superset/_superset_chart_params.py`
+    and is applied by `create_grocery_ops_dashboard.py` to everything it seeds,
+    so the seed and this repair cannot drift; `--check` is the dev-side
+    assertion and `e2e-testing/lib/bundle_metrics.py` (run from
+    `bash e2e-testing/test-install-dashboards.sh`) asserts the shipped bundle.
+    Run all three repairs after re-exporting a bundle.
   - `retired_dashboards.txt` lists dashboards an older bundle shipped and the
     current one does not. The import is additive (`overwrite=true` re-creates and
     updates, never deletes), so `install.sh`'s `retire_dashboards()` deletes them
