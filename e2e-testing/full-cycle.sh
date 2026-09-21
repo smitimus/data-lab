@@ -182,6 +182,29 @@ phase_verify() {
   [ "${raw:-0}" -gt 100000 ] && pass "raw populated ($raw rows)" || fail "raw empty-ish ($raw)"
   [ "${mart_tbls:-0}" -ge 42 ] && pass "42 marts populated" || fail "only $mart_tbls populated marts"
 
+  # 8b-ii: the EDW must not hold MORE rows than the source it was loaded from.
+  # A row-count floor is not a data-correctness check: on 2026-09-21 the ingest
+  # was reading the *previous* host's Verisim through a stale IP and loaded
+  # 1,136,360 foreign transactions against a 98,112-row source, and every check
+  # above still passed (t_05b48b69). The full per-table invariant runs in the
+  # ingest DAG (verify_raw_vs_source); these are the load-bearing tables.
+  check_no_excess() {  # check_no_excess <raw relation> <source relation>
+    local r s
+    r=$(docker exec postgres psql -U postgres -d grocery -tAc "select count(*) from $1" 2>/dev/null | tr -d ' ')
+    s=$(docker exec verisim-grocery psql -U verisim -d grocery -tAc "select count(*) from $2" 2>/dev/null | tr -d ' ')
+    if [ -z "$r" ] || [ -z "$s" ]; then fail "parity $1 vs $2 (unreadable)"; return; fi
+    echo "  parity $1=$r <= $2=$s"
+    if [ "$r" -gt "$s" ]; then
+      fail "parity $1 vs $2 ($r raw > $s source)"
+    else
+      pass "parity $2 ($r of $s rows)"
+    fi
+  }
+  check_no_excess raw_pos.transactions pos.transactions
+  check_no_excess raw_pos.transaction_items pos.transaction_items
+  check_no_excess raw_timeclock.events timeclock.events
+  check_no_excess raw_hr.employees hr.employees
+
   # 8c: service endpoints
   for svc in "8080/health|airflow" "8088/|superset" "8082/|dbt-docs" "8010/health|verisim-api" "8501/|verisim-ui"; do
     local url name code
