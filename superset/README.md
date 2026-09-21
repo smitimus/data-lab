@@ -86,6 +86,34 @@ BI and dashboarding platform. Pre-loaded with dashboards built on the verisim gr
   reconcile is idempotent, so a second `--dashboards-only` reports `0 orphan
   link(s) unlinked, 0 missing link(s) linked`. Asserted offline by
   `bash e2e-testing/test-install-dashboards.sh`.
+- **...and the chart ROWS an import displaces are deleted, not left dead**
+  (`install.sh`'s `prune_superseded_charts()`, right after the link reconcile).
+  A dashboard converges onto an existing row through its `slug`; a CHART has no
+  such identity — `commands/chart/importers/v1/utils.py`'s `import_chart()`
+  looks the chart up by `uuid` and nothing else — so an export's chart and a
+  scripted seed's chart of the same name on the same dataset are two `slices`
+  rows that can never merge. On a virgin instance the seed runs first (it is a
+  compose service; the import only runs once the marts exist), so the import adds
+  its own generation and points the layout at it: Grocery Operations ends up with
+  its 10 charts twice (seed ids 9–18, bundle ids 97–106), the seed's rows linked
+  to nothing and placed nowhere (measured 2026-09-21, t_a0dc1643).
+  **Grocery Operations has one owner, and the bundle's layout decides it.** The
+  seed's generation is the FALLBACK a fresh instance renders before the import
+  has run — that is what a wipe cycle has (full-cycle.sh runs no import) and what
+  its `11+ dashboards` and DOM gates certify — and the import supersedes it on
+  every instance that runs the documented install step. What the import displaces
+  is then deleted, under three conditions, all of them required: no dashboard's
+  `position_json` names it, no dashboard links it in `dashboard_slices` (the
+  precedent is `create_data_quality_dashboard.py`'s `_prune_duplicate_chart()`:
+  unlink first, and delete only a chart no other dashboard uses — which is why
+  dashboard 3's `Labor Cost % of Revenue` is kept, it is linked there), and a
+  chart a dashboard THIS IMPORT SHIPPED places carries the same `slice_name` AND
+  the same `datasource_id`. Scoped to the imported dashboards' uuids, so another
+  dashboard's charts are never candidates; idempotent, and the DELETE goes
+  through the API so Superset's own relationship handling runs. A chart another
+  dashboard still uses is left alone (it renders nowhere on the imported one
+  anyway: the layout does not name it). Asserted offline by
+  `bash e2e-testing/test-install-dashboards.sh`.
 - **The seeds own their dashboards, and assert the same link invariant.** A seed
   addresses its own dashboard by SLUG (`grocery-operations`, `grocery-overview`,
   `data-quality-ops`, ...), never by title, and links exactly the charts its

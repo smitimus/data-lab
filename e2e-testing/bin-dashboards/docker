@@ -31,6 +31,15 @@ lost its link — the seed-replaces-the-links direction), dashboard 21 is alread
 consistent. STUB_LINK_STATE names the file the stub reads/writes that state in:
 absent = the pre-import (broken) instance, "reconciled" after the write query
 runs, which is what makes a second `--dashboards-only` a no-op in the test.
+
+The CHART ROWS a previous seed generation left behind are modelled the same way,
+because install.sh prunes them after the reconcile (prune_superseded_charts):
+the SELECT that hunts for a chart no layout names, no dashboard links and a
+placed same-name/same-dataset chart shadows answers two rows (ids 3 and 4, the
+fixture's own chart names) until that run's DELETE calls land, then none.
+STUB_PRUNE_STATE names the file that flips, and STUB_SCENARIO=prune422 makes the
+chart DELETE answer 422 (the API refusing a chart it still considers referenced)
+so the test can require the run to go red on it.
 """
 import os
 import re
@@ -40,6 +49,7 @@ import zipfile
 SCENARIO = os.environ.get("STUB_SCENARIO", "clean")
 ZIP = os.environ["STUB_ZIP"]
 LINK_STATE = os.environ.get("STUB_LINK_STATE", "")
+PRUNE_STATE = os.environ.get("STUB_PRUNE_STATE", "")
 
 z = zipfile.ZipFile(ZIP)
 
@@ -65,7 +75,7 @@ CHART_NAMES = [n.rsplit("/", 1)[1][:-5].replace("_", " ") for n in objects("char
 
 # 42 is the gate's bar (dbt materialises 42 mart models); the bundled datasets
 # are part of that 42 on a real host, so fill up to 42 + the bundled ones.
-if SCENARIO in ("clean", "broken", "partial", "import422", "missingmart", "nologin", "dangling"):
+if SCENARIO in ("clean", "broken", "partial", "import422", "missingmart", "nologin", "dangling", "prune422"):
     ALL_MARTS = MART_TABLES + ["mart_extra_%02d" % i for i in range(1, 43)]
 else:
     ALL_MARTS = []
@@ -128,6 +138,29 @@ def reconcile():
     return "%d|%d" % (unlinked, linked)
 
 
+# The chart rows a previous seed generation left behind: same name and same
+# dataset as a chart the imported layout places, named by no layout, linked to no
+# dashboard. install.sh deletes them (prune_superseded_charts) — so the SELECT
+# answers them once, and nothing the second time. Dashboard 3's copy of a chart
+# also linked there is the other half of the rule (a chart another dashboard uses
+# is never a candidate), so the fixture keeps one row (id 5) that the stub never
+# reports as superseded.
+SUPERSEDED = [(3, CHART_NAMES[0] if CHART_NAMES else "Chart 01"),
+              (4, CHART_NAMES[1] if len(CHART_NAMES) > 1 else "Chart 02")]
+
+
+def superseded_rows():
+    if PRUNE_STATE:
+        try:
+            if open(PRUNE_STATE).read().strip() == "pruned":
+                return ""
+        except OSError:
+            pass
+        with open(PRUNE_STATE, "w") as fh:
+            fh.write("pruned\n")
+    return "\n".join("%d|%s" % row for row in SUPERSEDED)
+
+
 def answer(sql):
     s = re.sub(r"\s+", " ", sql).strip()
     if "information_schema.tables where table_schema='mart'" in s:
@@ -150,6 +183,8 @@ def answer(sql):
     if "select uuid from tables" in s:
         return "\n".join(DS_UUIDS)
     # install.sh's post-import link reconcile, in the order it asks:
+    if "s.id || '|' || s.slice_name" in s:
+        return superseded_rows()
     if "delete from dashboard_slices" in s:
         return reconcile()
     if "select count(*) from named n where not exists" in s:

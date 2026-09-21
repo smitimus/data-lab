@@ -35,7 +35,9 @@ bash test-mart-probe.sh         # the mart row probe against a real EDW: adds on
                                 # dying (t_0675c2ca). Needs the stack up; creates and drops
                                 # mart.zz_probe_empty_tmp
 
-bash test-install-dashboards.sh # offline tests for install.sh's bundled-dashboard import
+bash test-install-dashboards.sh # offline tests for install.sh's bundled-dashboard import and
+                                # the two converges that follow it: the link reconcile, and
+                                # the prune of the chart generation the import displaced
                                 # (stub docker/curl, synthetic bundle, no state touched)
 
 bash test-dataset-metadata-gate.sh # offline tests for superset/verify_dataset_metadata.sh —

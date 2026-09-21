@@ -1,8 +1,32 @@
 #!/usr/bin/env python3
 """
-Create Grocery Operations dashboard in Superset via REST API.
+Create the Grocery Operations dashboard in Superset via REST API.
 
-Creates datasets for 4 new mart tables, builds charts, assembles a dashboard.
+Creates/refreshes the datasets for the 4 mart tables it needs, builds the 10
+charts, assembles the dashboard, and links exactly the charts its layout places.
+
+WHO OWNS THIS DASHBOARD
+-----------------------
+The bundle ships it too (`superset/dashboards/verisim_grocery_dashboards.zip`,
+`dashboards/Grocery_Operations_5.yaml`), and on every instance that runs the
+documented install step the BUNDLE's layout and chart generation are the ones
+that render: the export converges onto this seed's dashboard row (its `slug:
+grocery-operations` is the unique constraint the importer falls back to) and the
+layout then names the bundle's charts. What this script builds is the FALLBACK a
+fresh instance shows before the marts exist and install.sh's import has run — a
+wipe cycle has no import at all, and that is the instance the e2e gates certify.
+
+The two chart generations cannot merge: a dashboard converges by slug, a CHART
+only by `uuid` (`commands/chart/importers/v1/utils.py`'s `import_chart()`), so a
+chart this seed created before the import is a SECOND `slices` row with the same
+name on the same dataset. install.sh's `prune_superseded_charts()` deletes that
+displaced generation after the import (no layout names it, no dashboard links
+it, and the imported layout places the same name on the same dataset — see
+superset/README.md). The seed's own idempotence is by name+dataset
+(`_find_chart_ids`, oldest first): re-running it on an instance whose generation
+the prune removed re-uses and repairs the bundle's row in place instead of
+appending another copy — `import_chart()` overwrites a chart it matches by uuid,
+so the next `--dashboards-only` restores the export's own payloads.
 
 Usage:
   python3 create_grocery_ops_dashboard.py [--superset-url URL] [--username USER] [--password PASS]

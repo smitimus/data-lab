@@ -47,6 +47,9 @@ export STUB_IMPORT_LOG="$WORK/import-calls.jsonl"
 # that a second --dashboards-only is a no-op.
 STATE="$WORK/link-state"
 export STUB_LINK_STATE="$STATE"
+# The chart rows a previous seed generation left behind, which install.sh prunes
+# after the reconcile: the stub reports them once, then not again.
+export STUB_PRUNE_STATE="$WORK/prune-state"
 export PATH="$H/bin-dashboards:$PATH"
 
 [ -f "$SRC" ] || { echo "install.sh not found at $SRC"; exit 1; }
@@ -174,11 +177,37 @@ contains clean "$CASE_OUT" 'dashboard 22 "Verisim Overview 3": 4 tile link(s) fo
 contains clean "$CASE_OUT" "reconciled: 8 orphan link(s) unlinked, 1 missing link(s) linked"
 
 echo
+echo "== ...and the chart rows the import displaced are deleted, not left dead =="
+# A chart converges by uuid only, so the generation a seed built before the
+# import is a second row per chart name next to the one the layout places. The
+# prune (prune_superseded_charts) deletes the ones no layout names and no
+# dashboard links; the fixture's rows 3 and 4 are the two it reports.
+contains clean "$CASE_OUT" "pruned: 2 superseded chart(s)"
+contains clean "$CASE_OUT" "pruned superseded chart 'Chart 01 Daily Revenue' (id=3)"
+contains clean "$CASE_OUT" "pruned superseded chart 'Chart 02 Location Performance' (id=4)"
+
+echo
 echo "== ...and a second run is a no-op (the links already match the layouts) =="
 run_case clean-again 0 "$WORK/tree"
 contains clean-again "$CASE_OUT" "reconciled: 0 orphan link(s) unlinked, 0 missing link(s) linked"
 contains clean-again "$CASE_OUT" 'dashboard 20 "Verisim Overview 1": 8 tile link(s) for 8 layout slot(s)'
 absent clean-again "$CASE_OUT" "(was 16)"
+contains clean-again "$CASE_OUT" "pruned: 0 superseded chart(s)"
+absent clean-again "$CASE_OUT" "pruned superseded chart"
+
+echo
+echo "== the prune's own DELETE calls go to the chart API, one per row =="
+for needle in '"DELETE"' '"http://localhost:8088/api/v1/chart/3"' '"http://localhost:8088/api/v1/chart/4"' 'Bearer STUB.TOKEN'; do
+  if grep -qF -- "$needle" "$STUB_IMPORT_LOG"; then ok "prune call carries $needle"; else bad "prune call missing $needle"; fi
+done
+
+echo
+echo "== a delete the API refuses fails the run (a chart it still references) =="
+rm -f "$STATE" "$STUB_PRUNE_STATE"
+run_case prune422 1 "$WORK/tree"
+contains prune422 "$CASE_OUT" "prune superseded chart 'Chart 01 Daily Revenue' (id=3) -> HTTP 422"
+contains prune422 "$CASE_OUT" "Superset dashboards incomplete"
+absent prune422 "$CASE_OUT" "pruned: 2 superseded chart(s)"
 
 echo
 echo "== a layout slot with no chart behind it fails the run (a tile that cannot render) =="
@@ -330,6 +359,9 @@ absent "gate reports no offence for the singular shape" "$OUT_GATE" "VIOLATION"
 echo
 echo "== wiring: one rule, shared by the seed, the bundle repair and this gate =="
 ROOT="$(cd "$H/.." && pwd)"
+grep -qF 'prune_superseded_charts "$dash_pairs"' "$SRC" \
+  && ok "the install step prunes the chart rows an import displaced" \
+  || bad "install.sh never prunes a superseded chart generation"
 grep -qF '_superset_chart_params.py' "$ROOT/init.sh" \
   && ok "init.sh copies the shared rule into _conf" || bad "init.sh does not copy the shared rule"
 grep -qF 'normalise_metric_params' "$ROOT/superset/create_grocery_ops_dashboard.py" \

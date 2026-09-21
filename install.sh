@@ -635,6 +635,109 @@ select (select count(*) from dropped) || '|' || (select count(*) from added)")"
 }
 
 # ------------------------------------------------------------
+# prune_superseded_charts LIST — delete the chart ROWS this import displaced.
+#
+# WHY
+# ---
+# A dashboard converges onto an existing row through its `slug`, but a CHART has
+# no such identity: superset/commands/chart/importers/v1/utils.py's import_chart()
+# looks the chart up by `uuid` and nothing else, so an export's chart and the
+# scripted seed's chart of the same name on the same dataset are two rows that
+# can never merge. On a virgin instance the seed runs first (it is a compose
+# service; the import only runs once the marts exist), so the import adds its own
+# generation next to the seed's and points the layout at it — Grocery Operations
+# ends up with 10 charts named twice (seed ids 9-18, bundle ids 97-106), the
+# seed's rows linked to nothing and placed nowhere.
+#
+# The two generations are not interchangeable rows to keep around: the seed's is
+# the FALLBACK a fresh instance renders before the import has run (a wipe cycle
+# has no import at all, and full-cycle.sh still certifies 11 dashboards on it),
+# and the import's is what every instance that runs the documented install step
+# renders. Grocery Operations has one owner — the bundle's layout — so what the
+# import displaces is deleted here rather than left as dead rows.
+#
+# WHAT IT DOES
+# ------------
+# Deletes a `slices` row only when ALL of these hold:
+#   * no dashboard's position_json names it (no tile renders it);
+#   * no dashboard links it (dashboard_slices) — the precedent is
+#     superset/create_data_quality_dashboard.py's _prune_duplicate_chart():
+#     unlink first, and delete only a chart no other dashboard uses (Grocery
+#     Operations' "Labor Cost % of Revenue" is exactly that case: dashboard 3
+#     links it, so it is kept);
+#   * a chart a dashboard THIS IMPORT SHIPPED names carries the same slice_name
+#     AND the same datasource_id — i.e. it is a superseded generation of a chart
+#     the import placed, never an unrelated chart.
+# Scoped to the imported dashboards' uuids, so another dashboard's charts are
+# never candidates, and idempotent: a second run finds nothing and reports 0.
+# A chart whose DELETE the API refuses (422, still referenced) fails the run —
+# the predicate above says it cannot be.
+# 0 = nothing to prune, or every delete answered 200/204/404; 1 = a delete failed.
+# ------------------------------------------------------------
+prune_superseded_charts() { # LIST (uuid<TAB>title lines)
+  local list="${1:-}" uuids rows id name tok code body pruned=0 bad=0
+  [[ -n "$list" ]] || return 0
+  # Only uuid-shaped lines: a bundle file whose uuid could not be read must not
+  # turn into a SQL fragment.
+  uuids="$(printf '%s\n' "$list" | cut -f1 | tr 'A-Z' 'a-z' \
+           | grep -E '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' \
+           | sed "s/^/'/; s/\$/'/" | paste -sd, -)"
+  [[ -n "$uuids" ]] || return 0
+
+  rows="$(psql_q "$SUP_META_DB" "
+with targets as (select id from dashboards where lower(uuid::text) in ($uuids)),
+     placed as (
+       select distinct (e.v->'meta'->>'chartId')::int as slice_id
+         from dashboards d, jsonb_each(d.position_json::jsonb) as e(k, v)
+        where d.id in (select id from targets)
+          and e.v->>'type' = 'CHART'
+          and e.v->'meta'->>'chartId' ~ '^[0-9]+\$'),
+     named as (
+       select distinct (e.v->'meta'->>'chartId')::int as slice_id
+         from dashboards d, jsonb_each(d.position_json::jsonb) as e(k, v)
+        where e.v->>'type' = 'CHART'
+          and e.v->'meta'->>'chartId' ~ '^[0-9]+\$')
+select s.id || '|' || s.slice_name
+  from slices s
+ where not exists (select 1 from named n where n.slice_id = s.id)
+   and not exists (select 1 from dashboard_slices ds where ds.slice_id = s.id)
+   and exists (select 1 from slices t join placed p on p.slice_id = t.id
+                where t.slice_name = s.slice_name
+                  and t.datasource_id is not distinct from s.datasource_id)
+ order by s.id")"
+
+  if [[ -z "$rows" ]]; then
+    log "  pruned: 0 superseded chart(s) — every chart the import displaces is already gone"
+    return 0
+  fi
+  tok="$(superset_token)"
+  if [[ -z "$tok" ]]; then
+    warn "could not authenticate to Superset (admin/admin) — superseded charts NOT pruned"
+    return 1
+  fi
+  body="$(mktemp)"
+  while IFS='|' read -r id name; do
+    [[ -n "${id:-}" ]] || continue
+    [[ "$id" =~ ^[0-9]+$ ]] || continue
+    code="$(curl -s --max-time 30 -o "$body" -w '%{http_code}' \
+        -X DELETE "$SUP_URL/api/v1/chart/$id" \
+        -H "Authorization: Bearer $tok" 2>/dev/null || echo 000)"
+    case "$code" in
+      200|204|404)
+        log "  pruned superseded chart '$name' (id=$id) — the imported layout places the same name on the same dataset"
+        pruned=$((pruned + 1)) ;;
+      *)
+        warn "prune superseded chart '$name' (id=$id) -> HTTP $code"
+        report_import_body "$body"
+        bad=1 ;;
+    esac
+  done <<<"$rows"
+  rm -f "$body"
+  log "  pruned: $pruned superseded chart(s)"
+  return $bad
+}
+
+# ------------------------------------------------------------
 verify_superset() { # 0 = the metaschema passes the gate's own dashboard assertions
   local n_dash n_charts n_null_ds n_null_qc per dead bad=0
   n_dash="$(psql_q "$SUP_META_DB" 'select count(*) from dashboards')"
@@ -741,6 +844,14 @@ superset_dashboards() {
   # doing when this run's import actually landed the layouts being reconciled.
   if [[ "$imported" == "1" ]]; then
     reconcile_dashboard_links "$dash_pairs" || rc=1
+    # ...and neither is a chart ROW the import displaced. A chart has no slug to
+    # converge on — import_chart() matches by uuid alone — so the generation the
+    # scripted seed built before the import is a second row per chart name next
+    # to the one the layout now places. The layout's is the one that stands for a
+    # dashboard the bundle ships, so the one it displaced is deleted here; see
+    # prune_superseded_charts() for the predicate and why it cannot touch a chart
+    # another dashboard uses.
+    prune_superseded_charts "$dash_pairs" || rc=1
   fi
   verify_superset || rc=1
   return $rc

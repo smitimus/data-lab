@@ -70,6 +70,15 @@ def main(argv):
         else:
             body = json.dumps({"message": "OK"})
             code = "200"
+    elif "/api/v1/chart/" in url:
+        # install.sh's prune of a superseded chart generation. prune422 is the
+        # API refusing a chart it still considers referenced.
+        if SCENARIO == "prune422":
+            body = json.dumps({"message": "Chart is used by a dashboard"})
+            code = "422"
+        else:
+            body = json.dumps({"message": "OK"})
+            code = "200"
     else:
         body, code = "", "404"
 
