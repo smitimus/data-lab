@@ -140,6 +140,7 @@ contains clean "$CASE_OUT" "3/3 dashboards present in Superset"
 contains clean "$CASE_OUT" "18/18 charts present in Superset"
 contains clean "$CASE_OUT" "8/8 datasets present in Superset"
 contains clean "$CASE_OUT" "every chart has a query_context"
+contains clean "$CASE_OUT" "refreshed verisim_grocery_dashboards.zip charts"
 contains clean "$CASE_OUT" "dashboards: 14 (>= 11)"
 contains clean "$CASE_OUT" "per dashboard:"
 contains clean "$CASE_OUT" "dashboards-only complete."
@@ -165,6 +166,15 @@ contains import422 "$CASE_OUT" "HTTP 422"
 contains import422 "$CASE_OUT" "was not passed"
 contains import422 "$CASE_OUT" "nothing was imported: the request is atomic"
 absent import422 "$CASE_OUT" "imported verisim_grocery_dashboards.zip"
+
+echo
+echo "== the chart refresh is rejected (HTTP 422): exit 1, charts left as they were =="
+run_case chart422 1 "$WORK/tree"
+contains chart422 "$CASE_OUT" "imported verisim_grocery_dashboards.zip (HTTP 200, overwrite=true)"
+contains chart422 "$CASE_OUT" "chart refresh for verisim_grocery_dashboards.zip -> HTTP 422"
+contains chart422 "$CASE_OUT" "charts kept their old query_context"
+contains chart422 "$CASE_OUT" "Chart already exists and \`overwrite=true\` was not passed"
+contains chart422 "$CASE_OUT" "Superset dashboards incomplete"
 
 echo
 echo "== login refused: exit 1, nothing claimed as imported =="
@@ -214,6 +224,13 @@ echo "== the import call itself (formData + password map + overwrite + token) ==
 for needle in 'formData=@' 'databases/Grocery.yaml' '"overwrite=true"' 'Bearer STUB.TOKEN'; do
   if grep -qF -- "$needle" "$STUB_IMPORT_LOG"; then ok "import call carries $needle"; else bad "import call missing $needle"; fi
 done
+
+echo "== the bundle's charts are refreshed through the CHART importer =="
+if grep -qF '/api/v1/chart/import/' "$STUB_IMPORT_LOG"; then
+  ok "chart refresh posted to /api/v1/chart/import/ (the importer that honours overwrite)"
+else
+  bad "no chart refresh call — an existing chart would keep whatever query_context it had"
+fi
 
 echo
 echo "== install path still backgrounds the import behind the mart gate =="
