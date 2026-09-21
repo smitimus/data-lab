@@ -84,6 +84,12 @@ foreign history would sit there forever.
 The raw layer is derived data: drop it and let the ingest rebuild it from the source.
 
 ```bash
+# 0. NOT while anything is loading. Dropping the raw layer is a write: it is
+#    outside the per-table ingest lock, so it can only be safe when no load is
+#    in flight. If this returns rows, wait for them (or stop them) first.
+docker exec postgres psql -U postgres -d grocery -c \
+  "select dag_id, run_id, state from dag_run where state in ('queued','running')"
+
 # 1. read the state first — this is what you are about to throw away
 docker exec postgres psql -U postgres -d grocery -c \
   "select schemaname, sum(n_live_tup) from pg_stat_user_tables group by 1 order by 1"
@@ -95,6 +101,38 @@ docker exec postgres psql -U postgres -d grocery -tAc \
 
 # 3. one fresh run rebuilds raw → staging → marts from scratch
 docker exec airflow-apiserver airflow dags unpause grocery_complete_pipeline
+```
+
+Step 3 must be **run to completion** before anything reads the platform. Between
+step 2 and the end of the rebuild the raw layer is legitimately empty and no run
+is in flight, so an at-rest guard passes and a "raw empty-ish (0)" / "0 of 0
+populated marts" verdict measures the recovery, not the data. On 2026-09-21 a
+gate run landed exactly in that window and reported the platform as broken
+(t_657cebc3).
+
+## One writer on the raw layer
+
+`grocery_ingest_api` TRUNCATEs (or drops) each raw table before it refills it, so
+two loaders on one table destroy each other. Two guards, because either alone has
+a hole:
+
+- `max_active_runs=1` on `grocery_ingest_api` and on `grocery_complete_pipeline`
+  (which triggers it) keeps two DagRuns of the same DAG on one scheduler apart.
+  It cannot see a second Airflow, a hand-run loader, `airflow tasks test`, or an
+  out-of-band DDL.
+- A per-table, session-scoped advisory lock in `ingest_table`
+  (`INGEST_LOCK_NAMESPACE`, wait bounded by `INGEST_LOCK_WAIT_S`, default 900 s)
+  serialises every writer that goes through the database, from any host. A second
+  loader waits and then fails naming the table and the holder; a killed task
+  cannot leave a table locked. Different tables do not block each other.
+
+So: never add a path that loads a raw table without going through `ingest_table`
+(or taking the same lock), and never drop raw schemas while a load is in flight.
+`dags/tests/test_ingest_serialization.py` enforces both the configuration and the
+lock behaviour:
+
+```bash
+docker exec airflow-worker python /opt/airflow/dags/tests/test_ingest_serialization.py
 ```
 
 On 2026-09-21 this was the last step between the dev slot and a green run: the raw

@@ -51,6 +51,23 @@ until `transform` completes, so `--verify` refuses rather than reporting the
 pipeline's own progress as a data failure ("only 0 populated marts", "N charts
 missing query_context"). Wait for the runs to finish and re-run `--verify`.
 
+## Which slot to run this on
+
+`full-cycle.sh --verify` produces a verdict, so it belongs on the **test** slot
+(CT107, 192.168.1.7): a verification loop must not share a host with the
+development loop (dev, CT106 / 192.168.1.6).
+
+- On the test slot it judges a revision that is already committed — confirm the
+  checkout is at the revision you mean (`git -C /opt/data-lab log -1`), or the
+  green verdict is for code nobody is shipping.
+- A run on dev while an agent is editing, or while a loader is rebuilding the raw
+  layer, is what produced the "raw empty-ish (0)" / "only 0 of 0 populated marts"
+  verdict on 2026-09-21: a correct FAIL about a platform mid-rebuild, read as a
+  data problem (t_657cebc3).
+- The at-rest guard only refuses for tracked DAG runs. It cannot see a
+  `drop schema raw_* cascade` in the gap between the drop and the rebuild, so a
+  verdict taken on a slot that is recovering means nothing even at exit 0.
+
 ## Test Phases
 
 1. Pre-flight Checks — services healthy, APIs responsive

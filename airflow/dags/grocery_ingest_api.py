@@ -91,6 +91,32 @@ FETCH_RETRIES = 4  # attempts per page request before failing the task (no parti
 FETCH_RETRY_BACKOFF = 2.0  # seconds; exponential per attempt, capped at 30s
 
 # ---------------------------------------------------------------------------
+# Single-writer lock — one loader per raw table, enforced in the database
+# ---------------------------------------------------------------------------
+# Every raw table is TRUNCATEd (or dropped) before it is refilled, so two loaders
+# on one table destroy each other: the second empties what the first is filling,
+# neither finishes, and anything sampling in between (a verify, an e2e gate) gets
+# a verdict about a moving platform. That is what happened on 2026-09-21: a
+# manual pipeline run and a second loader's rebuild worked raw_pos.transactions
+# in the same minutes, and a gate run read the empty window as "raw empty-ish
+# (0)" (t_657cebc3).
+#
+# `max_active_runs=1` on this DAG only keeps two DagRuns of *this DAG on this
+# scheduler* apart. It cannot see a hand-run loader, a second Airflow aimed at
+# the same EDW, an `airflow tasks test` run, or the documented raw-layer
+# recovery (`drop schema raw_* cascade`). So the invariant lives where every
+# writer has to pass: PostgreSQL.
+#
+# Each ingest task takes a session-level advisory lock on its own table and holds
+# it for the whole task (acquire → ensure table → truncate → page-load → release
+# when the connection closes). Same table: the second loader waits, then fails
+# loudly with the holder named. Different tables: no interaction at all, so pool
+# concurrency still buys throughput.
+INGEST_LOCK_NAMESPACE = 0x646C6974  # 'dlit' — advisory-lock class for this loader
+INGEST_LOCK_WAIT_S = 900  # seconds a task waits for a competing loader before failing
+INGEST_LOCK_POLL_S = 5  # seconds between pg_try_advisory_lock attempts
+
+# ---------------------------------------------------------------------------
 # Table registry
 # Each entry: (task_id, api_path, raw_schema, raw_table, pk_col,
 #              strategy, watermark_col, api_start_param, api_end_param)
@@ -501,6 +527,94 @@ def _coerce(val: Any) -> Any:
     return val
 
 
+def _ingest_lock_key(raw_schema: str, raw_table: str) -> str:
+    """Lock key for one raw table (`classid` is the module constant)."""
+    return f"{raw_schema}.{raw_table}"
+
+
+def _holder_of_table_lock(conn, key: str) -> str:
+    """Best-effort "who holds this lock" for a failure message. Never raises.
+
+    Runs on a fresh connection so a diagnostic can never abort the caller's
+    transaction (a failed statement would leave its session unusable).
+
+    Matches on the two lock keys only. The third column (`objsubid`) is not part
+    of the key here: this cluster reports `objsubid = 2` even for the
+    `pg_advisory_lock(int4, int4)` form, so filtering on the documented `1` finds
+    nothing while the lock is held — which is exactly how this diagnostic first
+    read "not in pg_locks" for a lock it was holding (t_657cebc3, test 3f).
+    """
+    try:
+        probe = _edw_conn()
+        try:
+            with probe.cursor() as cur:
+                cur.execute(
+                    """
+                    select coalesce(nullif(a.application_name, ''), '?')
+                           || ' pid ' || l.pid
+                    from pg_locks l
+                    join pg_stat_activity a on a.pid = l.pid
+                    where l.locktype = 'advisory'
+                      and l.classid = %s::oid
+                      and l.objid = hashtext(%s)::oid
+                      and l.granted
+                    """,
+                    (INGEST_LOCK_NAMESPACE, key),
+                )
+                rows = [r[0] for r in cur.fetchall()]
+        finally:
+            probe.close()
+    except Exception as exc:  # noqa: BLE001 — diagnostics must not mask the real error
+        return f"holder unknown ({exc.__class__.__name__})"
+    if not rows:
+        return "holder not in pg_locks (lock taken by a session that has since gone)"
+    return "held by " + ", ".join(rows)
+
+
+def _acquire_table_lock(conn, raw_schema: str, raw_table: str, task_id: str) -> None:
+    """Take the single-writer lock for one raw table, or fail loudly.
+
+    Session-scoped on purpose: this task commits once per page, and a
+    transaction-scoped lock would be released at the first commit — exactly when
+    the table is half-loaded and most vulnerable. The lock dies with the
+    connection, so a killed task or worker cannot leave the table locked.
+
+    Waiting is bounded (`INGEST_LOCK_WAIT_S`): a loader that can never win must
+    die saying which table and who holds it, not hang until the task's
+    execution_timeout takes the whole run down with it.
+
+    Raises RuntimeError when the wait expires.
+    """
+    key = _ingest_lock_key(raw_schema, raw_table)
+    deadline = time.monotonic() + INGEST_LOCK_WAIT_S
+    waited = False
+    while True:
+        with conn.cursor() as cur:
+            cur.execute(
+                "select pg_try_advisory_lock(%s, hashtext(%s))",
+                (INGEST_LOCK_NAMESPACE, key),
+            )
+            acquired = cur.fetchone()[0]
+        if acquired:
+            if waited:
+                log.info("[%s] acquired ingest lock for %s (had to wait)", task_id, key)
+            return
+        if not waited:
+            waited = True
+            log.warning(
+                "[%s] another loader holds %s — waiting up to %ss (%s)",
+                task_id, key, INGEST_LOCK_WAIT_S, _holder_of_table_lock(conn, key),
+            )
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"refusing to load {key}: another ingest has held its writer lock for "
+                f"more than {INGEST_LOCK_WAIT_S}s — {_holder_of_table_lock(conn, key)}. "
+                "Two loaders on one raw table destroy each other; serialise the runs "
+                "instead (AGENTS.md: 'one writer on the raw layer')."
+            )
+        time.sleep(INGEST_LOCK_POLL_S)
+
+
 def _ensure_schema(conn, schema: str) -> None:
     """Create the schema if absent, serialised against concurrent creators.
 
@@ -611,6 +725,11 @@ def ingest_table(
 
     conn = _edw_conn()
     try:
+        # Single-writer lock first, and for the whole task: the DROP/TRUNCATE
+        # below is exactly what two loaders of one table cannot both do. Taken
+        # before _ensure_schema so the lock order is always table → schema.
+        _acquire_table_lock(conn, raw_schema, raw_table, task_id)
+
         # Ensure schema exists before any table operation. Goes through
         # _ensure_schema so concurrent tasks for the same schema (raw_pos has
         # nine) cannot both pass the existence check and collide on
@@ -911,6 +1030,10 @@ with DAG(
     start_date=datetime(2026, 1, 1),
     schedule=None,
     catchup=False,
+    # LOAD-BEARING — do not remove (t_657cebc3). The ingest truncates before it
+    # reloads, so two runs of this DAG destroy each other. This line guards one
+    # scheduler; the per-table advisory lock in ingest_table guards the data
+    # (a second Airflow, a hand-run loader, the raw-layer recovery recipe).
     max_active_runs=1,
     max_active_tasks=4,
     params={"start_dt": None, "end_dt": None},
