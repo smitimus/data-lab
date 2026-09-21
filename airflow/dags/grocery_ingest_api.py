@@ -674,18 +674,33 @@ def ingest_table(
 # Post-ingest invariant — raw vs source row counts
 # ---------------------------------------------------------------------------
 
-def _source_counts(relations: list) -> dict:
-    """count(*) per source relation, read from the Verisim source DB."""
+def _source_counts(relations: list) -> tuple:
+    """count(*) per source relation, read from the Verisim source DB.
+
+    Returns (counts, errors): a relation that cannot be counted maps to None in
+    counts and carries its reason in errors. A source image older than this
+    DAG's table registry — or a wrong mapping — must surface as a named contract
+    violation, not as a psycopg2 traceback in the middle of the invariant.
+    """
     conn = psycopg2.connect(**VERISIM_DB)
+    counts, errors = {}, {}
     try:
-        counts = {}
-        with conn.cursor() as cur:
-            for rel in relations:
-                cur.execute(f"SELECT COUNT(*) FROM {rel}")
-                counts[rel] = cur.fetchone()[0]
-        return counts
+        for rel in relations:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(f"SELECT COUNT(*) FROM {rel}")
+                    counts[rel] = cur.fetchone()[0]
+            except psycopg2.Error as exc:
+                # The failed statement aborts the transaction; clear it or every
+                # following COUNT dies with InFailedSqlTransaction.
+                conn.rollback()
+                reason = str(exc).strip().splitlines()[0]
+                counts[rel] = None
+                errors[rel] = reason
+                log.warning("[verify] source relation %s is unreadable: %s", rel, reason)
     finally:
         conn.close()
+    return counts, errors
 
 
 def _assert_api_is_this_source() -> None:
@@ -701,7 +716,13 @@ def _assert_api_is_this_source() -> None:
     resp.raise_for_status()
     payload = resp.json()
     api_n = len(payload if isinstance(payload, list) else payload.get("data", []))
-    db_n = _source_counts(["hr.locations"])["hr.locations"]
+    db_n, db_err = _source_counts(["hr.locations"])
+    if db_err:
+        raise RuntimeError(
+            f"source DB at {VERISIM_DB['host']}:{VERISIM_DB['port']} does not expose "
+            f"hr.locations: {db_err['hr.locations']}"
+        )
+    db_n = db_n["hr.locations"]
     if api_n != db_n:
         raise RuntimeError(
             f"source address mismatch: {VERISIM_API_URL}/grocery/hr/locations reports "
@@ -728,7 +749,7 @@ def _reconcile(rows: list, src: dict) -> tuple:
     """
     excess, missing = [], []
     for task_id, raw_schema, raw_table, relation, raw_n in rows:
-        if relation not in src:
+        if src.get(relation) is None:
             missing.append(relation)
             continue
         if raw_n is None or raw_n <= src[relation]:
@@ -793,7 +814,7 @@ def verify_raw_vs_source(**context) -> None:
                     raw_n = cur.fetchone()[0]
                 rows.append((task_id, raw_schema, raw_table, relation, raw_n))
 
-        src = _source_counts([r[3] for r in rows])
+        src, src_errors = _source_counts([r[3] for r in rows])
     finally:
         edw.close()
 
@@ -814,9 +835,15 @@ def verify_raw_vs_source(**context) -> None:
     excess, missing = _reconcile(rows, src)
 
     if missing:
+        detail = "; ".join(
+            f"{rel} ({src_errors.get(rel, 'not returned by the source')})"
+            for rel in sorted(set(missing))
+        )
         raise RuntimeError(
-            "reconciliation contract broken: source relation(s) not readable: "
-            + ", ".join(sorted(set(missing)))
+            f"reconciliation contract broken — {len(set(missing))} of {len(rows)} source "
+            f"relation(s) unreadable at {VERISIM_DB['host']}:{VERISIM_DB['port']}: {detail}. "
+            f"The source's schema is behind this DAG's table registry "
+            f"(SOURCE_RELATIONS), or a mapping is wrong."
         )
 
     if excess:

@@ -17,9 +17,11 @@ Tests:
      3am must say which table and by how much.
   3. The 2026-09-21 regression (t_05b48b69), numerically: 1,136,360 raw rows
      against a 98,112-row source must be flagged, and the 11.6x ratio reported.
-  4. _assert_api_is_this_source fails when the API and the source DB disagree.
+  4. _assert_api_is_this_source fails when the API and the source DB disagree,
+     and _source_counts reports an unreadable relation instead of raising.
   5. End-to-end against the live source: a raw table matching hr.locations
-     passes verify_raw_vs_source; one extra row makes it raise.
+     passes verify_raw_vs_source, one extra row makes it raise, and a mapping
+     pointing at a relation the source does not have fails as a contract break.
 """
 from __future__ import annotations
 
@@ -72,7 +74,7 @@ def main():
     # ------------------------------------------------------------------
     # 1. decision table
     # ------------------------------------------------------------------
-    src = {"pos.transactions": 100, "hr.locations": 5}
+    src = {"pos.transactions": 100, "hr.locations": 5, "pos.products": 90, "pos.coupons": 42}
     excess, missing = gia._reconcile(
         [
             row("pos_transactions", "transactions", "pos.transactions", 300),  # excess
@@ -81,7 +83,7 @@ def main():
             row("pos_coupons", "coupons", "pos.coupons", None),                # absent
             row("inv_products", "inv_products", "inv.products", 7),            # unreadable
         ],
-        {**src, "pos.products": 90},
+        src,
     )
     check("1a excess detected",
           [e[0] for e in excess] == ["pos_transactions"], str(excess))
@@ -120,7 +122,7 @@ def main():
     # ------------------------------------------------------------------
     real_source_counts = gia._source_counts
     try:
-        gia._source_counts = lambda rels: {r: 999 for r in rels}
+        gia._source_counts = lambda rels: ({r: 999 for r in rels}, {})
         raised = None
         try:
             gia._assert_api_is_this_source()
@@ -136,11 +138,23 @@ def main():
     finally:
         gia._source_counts = real_source_counts
 
+    counts, errors = gia._source_counts(["hr.locations", "pos.no_such_table"])
+    check("4c unreadable relation reported, not raised",
+          counts["hr.locations"] is not None
+          and counts["pos.no_such_table"] is None
+          and "pos.no_such_table" in errors,
+          str(errors))
+    check("4d connection still usable after a failed count",
+          counts["hr.locations"] == gia._source_counts(["hr.locations"])[0]["hr.locations"],
+          str(counts))
+
     # ------------------------------------------------------------------
     # 5. end-to-end against the live source
     # ------------------------------------------------------------------
-    source_n = gia._source_counts(["hr.locations"])["hr.locations"]
-    check("5a live source reachable", source_n > 0, f"hr.locations={source_n}")
+    source_counts, source_errors = gia._source_counts(["hr.locations"])
+    source_n = source_counts["hr.locations"]
+    check("5a live source reachable", not source_errors and source_n > 0,
+          f"hr.locations={source_n} errors={source_errors}")
 
     gia.TABLE_CONFIGS = [
         ("hr_locations", "/grocery/hr/locations", SCHEMA, "locations", "location_id",
@@ -175,6 +189,20 @@ def main():
           raised5 or "no raise")
 
     psql(f'DELETE FROM "{SCHEMA}"."locations" WHERE location_id = \'loc-extra\'')
+
+    # a mapping pointing at a relation the source does not have is a contract
+    # break, and must read as one instead of bubbling a psycopg2 error
+    gia.SOURCE_RELATIONS = {"hr_locations": "pos.no_such_table"}
+    raised6 = None
+    try:
+        gia.verify_raw_vs_source()
+    except RuntimeError as e:
+        raised6 = str(e)
+    check("5d relation missing from the source is a named contract break",
+          raised6 is not None and "pos.no_such_table" in raised6
+          and "contract broken" in raised6,
+          raised6 or "no raise")
+
     psql(f'DROP SCHEMA IF EXISTS "{SCHEMA}" CASCADE')
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
