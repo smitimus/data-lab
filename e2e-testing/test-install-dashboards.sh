@@ -38,6 +38,11 @@ mkdir -p "$WORK/tree/superset/dashboards" "$WORK/empty/superset/dashboards"
 ZIP="$WORK/tree/superset/dashboards/verisim_grocery_dashboards.zip"
 export STUB_ZIP="$ZIP"
 export STUB_IMPORT_LOG="$WORK/import-calls.jsonl"
+# The stub's Superset state: which dashboards show a stale/duplicated link set.
+# Reset before a case that must start from a broken instance; left alone to prove
+# that a second --dashboards-only is a no-op.
+STATE="$WORK/link-state"
+export STUB_LINK_STATE="$STATE"
 export PATH="$H/bin-dashboards:$PATH"
 
 [ -f "$SRC" ] || { echo "install.sh not found at $SRC"; exit 1; }
@@ -115,11 +120,23 @@ python3 "$WORK/mkbundle.py" "$ZIP"
 [ -f "$ZIP" ] && ok "fixture bundle exists" || bad "fixture bundle missing"
 chmod +x "$H/bin-dashboards/docker" "$H/bin-dashboards/curl"
 
+# verify_superset() also runs superset/verify_dataset_metadata.sh, a live-EDW
+# check this off-host fixture cannot satisfy. Stub it so the gate's dataset
+# branch is exercised by the script's presence and exit code — without it the
+# case reports the missing-script warning, which is not what is under test here.
+mkdir -p "$WORK/tree/superset"
+printf '#!/usr/bin/env bash\necho "  (stub) dataset column metadata check"\nexit 0\n' \
+  > "$WORK/tree/superset/verify_dataset_metadata.sh"
+chmod +x "$WORK/tree/superset/verify_dataset_metadata.sh"
+
 run_case() { # name expected_rc install_dir [extra VAR=VAL ...]
   local name="$1" want="$2" dir="$3"
   shift 3
   local scenario="$name"
-  case "$name" in *-lenient) scenario="${name%-lenient}" ;; esac
+  case "$name" in
+    *-lenient)   scenario="${name%-lenient}" ;;
+    clean-again) scenario="clean" ;;        # same instance, second run
+  esac
   local out rc
   out="$(env STUB_SCENARIO="$scenario" STUB_ZIP="$ZIP" STUB_IMPORT_LOG="$STUB_IMPORT_LOG" \
         DASH_WAIT=0 INSTALL_DIR="$dir" "$@" bash "$SRC" --dashboards-only 2>&1)"
@@ -133,6 +150,7 @@ run_case() { # name expected_rc install_dir [extra VAR=VAL ...]
 
 echo
 echo "== marts present, import complete: exit 0, every object accounted for =="
+rm -f "$STATE"
 run_case clean 0 "$WORK/tree"
 contains clean "$CASE_OUT" "marts ready:"
 contains clean "$CASE_OUT" "imported verisim_grocery_dashboards.zip (HTTP 200, overwrite=true)"
@@ -143,6 +161,28 @@ contains clean "$CASE_OUT" "every chart has a query_context"
 contains clean "$CASE_OUT" "dashboards: 14 (>= 11)"
 contains clean "$CASE_OUT" "per dashboard:"
 contains clean "$CASE_OUT" "dashboards-only complete."
+
+echo
+echo "== the import leaves the link sets stale and the gate reconciles them =="
+contains clean "$CASE_OUT" 'dashboard 20 "Verisim Overview 1": 8 tile link(s) for 8 layout slot(s) (was 16)'
+contains clean "$CASE_OUT" 'dashboard 21 "Verisim Overview 2": 6 tile link(s) for 6 layout slot(s)'
+contains clean "$CASE_OUT" 'dashboard 22 "Verisim Overview 3": 4 tile link(s) for 4 layout slot(s) (was 3)'
+contains clean "$CASE_OUT" "reconciled: 8 orphan link(s) unlinked, 1 missing link(s) linked"
+
+echo
+echo "== ...and a second run is a no-op (the links already match the layouts) =="
+run_case clean-again 0 "$WORK/tree"
+contains clean-again "$CASE_OUT" "reconciled: 0 orphan link(s) unlinked, 0 missing link(s) linked"
+contains clean-again "$CASE_OUT" 'dashboard 20 "Verisim Overview 1": 8 tile link(s) for 8 layout slot(s)'
+absent clean-again "$CASE_OUT" "(was 16)"
+
+echo
+echo "== a layout slot with no chart behind it fails the run (a tile that cannot render) =="
+rm -f "$STATE"
+run_case dangling 1 "$WORK/tree"
+contains dangling "$CASE_OUT" "layout slot(s) name a chart that does not exist"
+contains dangling "$CASE_OUT" "those tiles cannot render"
+contains dangling "$CASE_OUT" "Superset dashboards incomplete"
 
 echo
 echo "== marts present, the bundle's own charts landed without query_context: exit 1, named =="
@@ -160,11 +200,13 @@ contains partial "$CASE_OUT" "MISSING:"
 
 echo
 echo "== import rejected (HTTP 422): exit 1, Superset's per-object error printed =="
+rm -f "$STATE"   # a broken instance is on hand, so "no reconcile line" means the gate
 run_case import422 1 "$WORK/tree"
 contains import422 "$CASE_OUT" "HTTP 422"
 contains import422 "$CASE_OUT" "was not passed"
 contains import422 "$CASE_OUT" "nothing was imported: the request is atomic"
 absent import422 "$CASE_OUT" "imported verisim_grocery_dashboards.zip"
+absent import422 "$CASE_OUT" "reconciled:"   # nothing landed, so no layout was reconciled
 
 echo
 echo "== login refused: exit 1, nothing claimed as imported =="

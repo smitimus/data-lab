@@ -39,6 +39,19 @@ BI and dashboarding platform. Pre-loaded with dashboards built on the verisim gr
     updates, never deletes), so `install.sh`'s `retire_dashboards()` deletes them
     by uuid on every import — that is how an instance that imported an older
     bundle converges on the current one.
+- **...and the links are a contract too** (`install.sh`'s
+  `reconcile_dashboard_links()`, right after the import). A dashboard stores its
+  charts twice: `position_json` (the tiles) and `dashboard_slices` (the links the
+  app hydrates from). The importer only *inserts* links — it never removes the
+  ones an earlier import or a `superset-setup` seed run left behind — and a chart
+  that is linked but unplaced in the layout is still DRAWN, as an extra tile. So
+  after the import `install.sh` makes each bundled dashboard's links equal the
+  chart ids its `position_json` names: it unlinks the orphans and re-links a
+  layout slot that lost its link (which `superset/setup.py`'s grocery seed does
+  on every run, by replacing dash 3's links with its own chart generation). No
+  `slices` row is created or deleted; the reconcile is idempotent, so a second
+  `--dashboards-only` reports `0 orphan link(s) unlinked, 0 missing link(s)
+  linked`. Asserted offline by `bash e2e-testing/test-install-dashboards.sh`.
 - **Dataset column metadata is a snapshot — the seeds refresh it.** A dataset's column list (`table_columns`) is read once, at registration. The marts are CTAS-built on every dbt run, so a mart gaining or renaming a column leaves the dataset stale, and a chart that touches a new column then fails in the *browser* while every API and DB gate stays green (the real case: `mart_hourly_sales_pattern` gaining `as_of_date`, which the seeds point `main_dttm_col` at). Every seed therefore refreshes the datasets it binds charts to, through `_superset_dataset_metadata.py`:
   - `setup.py`, `create_missing_dashboards.py`, `create_grocery_ops_dashboard.py` refresh after resolving datasets and before setting `main_dttm_col` / building charts;
   - `create_data_quality_dashboard.py` calls the same helper,

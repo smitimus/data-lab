@@ -503,6 +503,138 @@ retire_dashboards() { # LIST
   return $bad
 }
 
+# ------------------------------------------------------------
+# reconcile_dashboard_links LIST — after the import, make each bundled dashboard's
+# LINKS (dashboard_slices) equal the chart ids its position_json names.
+#
+# WHY the import alone is not enough
+# ----------------------------------
+# A Superset dashboard stores its charts twice: position_json (the tiles, each
+# CHART node naming a slice id) and dashboard_slices (the chart -> dashboard
+# links the app hydrates from). Superset's importer only ADDS to the second one
+# — superset/commands/dashboard/importers/v1/__init__.py inserts an entry for
+# every chart the imported layout names and never removes what an earlier
+# import, seed or `superset-setup` run left behind. A chart that is linked but
+# not placed in the layout is still DRAWN: the frontend appends it. So an
+# instance that has seen two generations of the same chart renders both:
+#
+#   dash 3 "Grocery Overview"  16 tiles for the 8 charts its layout names
+#   dash 1 "Grocery Operations" 90 tiles for the 10 its layout names
+#
+# (measured 2026-09-21 on test: `comps` in the DOM gate == the linked-slice
+# count, 16 and 90 — every API and DB gate answered 200/0 through it.)
+#
+# and the mirror image: superset/setup.py's grocery seed *replaces* dash 3's
+# links with its own chart generation, so the layout's ids end up unlinked and
+# those 8 tiles render "There is no chart definition associated with this
+# component". Both directions are the same invariant:
+#
+#        dashboard_slices  ==  the slice ids position_json names
+#
+# WHAT IT DOES
+# ------------
+# For the dashboards THIS import just shipped (their uuids come from the bundle):
+# unlink the links the layout does not name, and re-link anything the layout
+# names that is not linked. A chart the layout names is therefore never
+# unlinked, a dashboard whose layout names no chart is left untouched, and no
+# `slices` row is ever created or deleted — only the M2M relation is rewritten.
+# A layout slot whose slice row does not exist anywhere (a dangling tile) is
+# reported and fails the run: that tile cannot render.
+#
+# The relation has no REST setter (DashboardPutSchema carries no `charts`
+# field), and Superset's own importer writes the table directly, so this does
+# too — through the same psql path as the rest of the gate. Idempotent: a
+# second run reports "0 unlinked / 0 linked".
+# ------------------------------------------------------------
+reconcile_dashboard_links() { # LIST (uuid<TAB>title lines)
+  local list="${1:-}" uuids out pre post
+  local unlinked=0 linked=0 dangling=0 bad=0
+  [[ -n "$list" ]] || return 0
+  # Only uuid-shaped lines: a bundle file whose uuid could not be read must not
+  # turn into a SQL fragment.
+  uuids="$(printf '%s\n' "$list" | cut -f1 | tr 'A-Z' 'a-z' \
+           | grep -E '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' \
+           | sed "s/^/'/; s/\$/'/" | paste -sd, -)"
+  [[ -n "$uuids" ]] || return 0
+
+  # `named` = the distinct chart ids the layout names, i.e. the contract. Every
+  # query below is scoped by it, and the delete only touches dashboards that name
+  # at least one chart, so an empty or odd layout can never blank a dashboard.
+  local named="select distinct d.id as dashboard_id, (e.v->'meta'->>'chartId')::int as slice_id
+                 from dashboards d, jsonb_each(d.position_json::jsonb) as e(k, v)
+                where d.id in (select id from targets)
+                  and e.v->>'type' = 'CHART'
+                  and e.v->'meta'->>'chartId' ~ '^[0-9]+\$'"
+  local targets="select id from dashboards where lower(uuid::text) in ($uuids)"
+  local state="select d.id || '|' || d.dashboard_title || '|'
+                       || (select count(*) from named n where n.dashboard_id = d.id) || '|'
+                       || (select count(*) from dashboard_slices ds where ds.dashboard_id = d.id)
+                  from dashboards d where d.id in (select id from targets) order by d.id"
+
+  pre="$(psql_q "$SUP_META_DB" "with targets as ($targets), named as ($named) $state")"
+
+  # what the layout names but Superset has no slice row for (cannot render)
+  dangling="$(psql_q "$SUP_META_DB" "
+with targets as ($targets),
+     named as ($named)
+select count(*) from named n where not exists (select 1 from slices s where s.id = n.slice_id)")"
+
+  out="$(psql_q "$SUP_META_DB" "
+with targets as ($targets),
+     named as ($named),
+     dropped as (
+       delete from dashboard_slices ds
+        where ds.dashboard_id in (select dashboard_id from named)
+          and ds.slice_id not in (select slice_id from named)
+        returning 1),
+     added as (
+       insert into dashboard_slices (dashboard_id, slice_id)
+       select n.dashboard_id, n.slice_id from named n
+        where exists (select 1 from slices s where s.id = n.slice_id)
+          and not exists (select 1 from dashboard_slices ds
+                           where ds.dashboard_id = n.dashboard_id
+                             and ds.slice_id = n.slice_id)
+        returning 1)
+select (select count(*) from dropped) || '|' || (select count(*) from added)")"
+
+  if [[ -z "$out" ]]; then
+    warn "could not reconcile dashboard links — no answer from psql"
+    return 1
+  fi
+  IFS='|' read -r unlinked linked <<<"$out"
+  if ! [[ "$unlinked" =~ ^[0-9]+$ && "$linked" =~ ^[0-9]+$ ]]; then
+    warn "could not read the reconcile result (${out}) — links NOT verified"
+    return 1
+  fi
+
+  # The post-state, read back: the log shows the invariant, not just the intent.
+  post="$(psql_q "$SUP_META_DB" "with targets as ($targets), named as ($named) $state")"
+
+  local did dtitle slots links was
+  while IFS='|' read -r did dtitle slots links; do
+    [[ -n "${did:-}" ]] || continue
+    was="$(printf '%s\n' "$pre" | awk -F'|' -v id="$did" '$1 == id {print $4}')"
+    if [[ "$slots" == "$links" ]]; then
+      printf '        dashboard %s "%s": %s tile link(s) for %s layout slot(s)' \
+             "$did" "$dtitle" "$links" "$slots"
+      [[ "$was" != "$links" ]] && printf ' (was %s)' "$was"
+      printf '\n'
+    else
+      warn "  dashboard ${did} \"${dtitle}\": ${links} link(s) against ${slots} layout slot(s) — the page cannot match the layout"
+      bad=1
+    fi
+  done <<<"$post"
+
+  log "  reconciled: $unlinked orphan link(s) unlinked, $linked missing link(s) linked"
+  if [[ "${dangling:-0}" -gt 0 ]]; then
+    warn "$dangling layout slot(s) name a chart that does not exist — those tiles cannot render"
+    warn "  re-run once Superset has them: bash ${INSTALL_DIR}/install.sh --dashboards-only"
+    bad=1
+  fi
+  return $bad
+}
+
+# ------------------------------------------------------------
 verify_superset() { # 0 = the metaschema passes the gate's own dashboard assertions
   local n_dash n_charts n_null_ds n_null_qc per dead bad=0
   n_dash="$(psql_q "$SUP_META_DB" 'select count(*) from dashboards')"
@@ -568,7 +700,7 @@ verify_superset() { # 0 = the metaschema passes the gate's own dashboard asserti
 # 1 = the import ran and left Superset incomplete.
 # ------------------------------------------------------------
 superset_dashboards() {
-  local zip rc=0
+  local zip rc=0 imported=0 dash_pairs=""
   [[ -n "$DASH_DIR" ]] || DASH_DIR="${INSTALL_DIR}/superset/dashboards"
   [[ -n "$RETIRED_LIST" ]] || RETIRED_LIST="${DASH_DIR}/retired_dashboards.txt"
   if ! compgen -G "$DASH_DIR/*.zip" >/dev/null 2>&1; then
@@ -595,14 +727,21 @@ superset_dashboards() {
     warn "    bash ${INSTALL_DIR}/install.sh --dashboards-only"
     return 0
   fi
-  import_dashboards || rc=1
+  import_dashboards && imported=1 || rc=1
   for zip in "$DASH_DIR"/*.zip; do
     [[ -f "$zip" ]] || continue
     check_zip_landed "$zip" || rc=1
+    dash_pairs+="$(zipquery "$zip" uuids:dashboards)"$'\n'
   done
   # The import is additive, so a dashboard the bundle no longer ships has to be
   # retired explicitly — see retire_dashboards() and retired_dashboards.txt.
   retire_dashboards "$RETIRED_LIST" || rc=1
+  # ...and so are its chart LINKS: the importer never removes a dashboard_slices
+  # row, and a linked-but-unplaced chart still renders as a tile. Only worth
+  # doing when this run's import actually landed the layouts being reconciled.
+  if [[ "$imported" == "1" ]]; then
+    reconcile_dashboard_links "$dash_pairs" || rc=1
+  fi
   verify_superset || rc=1
   return $rc
 }
