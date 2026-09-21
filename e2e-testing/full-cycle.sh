@@ -483,8 +483,18 @@ phase_verify() {
     code=$(curl -s -o /dev/null -w "%{http_code}" "$url")
     case "$code" in 2*|3*|404) pass "$name ($code)" ;; *) fail "$name ($code)" ;; esac
   done
-  echo "  NOTE: browser DOM verification of all 11 dashboards is the FINAL"
-  echo "        gate and is performed by the agent (see skill e2e-testing)."
+  # The final gate is scripted now (t_48a6bfb2): e2e-testing/dom-scan.js renders
+  # every dashboard in headless Chromium and reads the DOM the user sees, because
+  # an API 200 is not proof that a chart renders (39 broken tiles once passed every
+  # API and DB gate). It runs from a WORKSTATION with node >= 22 + Chromium — this
+  # slot has neither — so the command is printed here rather than run, and exit 2/3
+  # must never be read as a pass.
+  echo "  NOTE: browser DOM verification of every dashboard is the FINAL gate;"
+  echo "        it is scripted (e2e-testing/dom-scan.js) and runs from a"
+  echo "        workstation that has node >= 22 + Chromium:"
+  echo "            bash e2e-testing/dom-scan.sh $IP"
+  echo "        exit 0 clean | 1 error tiles | 2 wrong page | 3 harness failure;"
+  echo "        2 and 3 certify NOTHING. See e2e-testing/README.md, skill e2e-testing."
 }
 
 # --- main -----------------------------------------------------------------

@@ -42,6 +42,81 @@ bash e2e-test.sh                # data-correctness checks against a running stac
 
 Exit 0 = all tests pass, 1 = any test fails.
 
+## The DOM gate — `dom-scan.js` (the final gate)
+
+`full-cycle.sh` ends with the note that browser DOM verification of every
+dashboard is the FINAL gate and is performed by the agent. That job is now a
+script in this directory instead of an ad-hoc console snippet per worker.
+
+**Why it exists:** an API 200 is not proof that a chart renders. Seeded charts
+answer 200 while the browser shows `Columns missing in dataset` / `There is no
+chart definition associated with this component…`; the parent gate found 39
+broken tiles that every API and DB check reported green. The gate renders each
+dashboard in a real headless Chromium over CDP and reads the DOM the user sees
+(`.dashboard-component` text) — **not** a screenshot: ECharts canvases render
+blank headless, while the error text is right there in the component.
+
+It runs on the workstation, not on the slot (neither dev nor test has node or
+Chromium); it drives the slot's Superset over HTTP.
+
+```bash
+bash e2e-testing/dom-scan.sh 192.168.1.7                 # every published dashboard
+bash e2e-testing/dom-scan.sh 192.168.1.7 data-quality-ops
+bash e2e-testing/dom-scan.sh 192.168.1.7 data-quality-ops,store_hr_labor,4
+node e2e-testing/dom-scan.js 192.168.1.7 --json /tmp/dom.json   # + machine-readable report
+```
+
+**Address dashboards by slug.** Ids drift between instances and reseeds
+(`data-quality-ops` is dash 12 on test, dash 6 on dev), so the slug is the only
+stable handle for a gate. With no dashboard argument the harness discovers every
+published dashboard through the API and scans each by slug; a numeric id is
+accepted and resolved through the API first. A dashboard whose slug is NULL
+(dash 3 "Grocery Overview" on test) falls back to its id.
+
+Exit codes:
+
+| Code | Meaning |
+|------|---------|
+| 0 | every requested dashboard rendered with no error tile |
+| 1 | error tiles found, or a dashboard that carries charts rendered none |
+| 2 | **wrong page / unresolved target** — the false-pass guard |
+| 3 | harness failure (host unreachable, no Chromium, CDP error, bad usage) |
+
+Exit 2 or 3 is **not** a pass: nothing was certified. False-pass guards, each one
+a failure mode seen on this stack:
+
+- an absent/expired session lands on `/login/`, which has no `.dashboard-component`
+  at all and therefore scans "clean" → failed loudly as exit 2;
+- the SPA can settle on a *different* dashboard than the requested one, which also
+  reports a clean count → the rendered `location.pathname` **and** `document.title`
+  must both match the API-resolved target, or the scan retries and then exits 2;
+- a dashboard the API says carries charts but whose page renders 0 components is
+  the silent-skip symptom (9 charts skipped, exit 0) → reported as exit 1, not as
+  a clean empty page;
+- the error regex is the entire detection surface — a keyword missing from it is a
+  false negative, not a pass. Current set: `Unexpected error`,
+  `Columns missing in datas[oe]t`, `Columns missing in datasource`,
+  `Datetime column not provided`, `Something went wrong`, `rolling window`,
+  `chart definition`, `deleted`, `could it have been`, `Error:`. Add new frontend
+  error strings here first (`test-dom-scan-guard.sh` asserts them, and asserts the
+  regex does not fire on clean tile text).
+
+The gate scans **every** published dashboard and never skips one: a dashboard the
+product no longer stands behind has to be retired by `install.sh` (see
+`superset/dashboards/retired_dashboards.txt`), not hidden from the gate — a quiet
+skip is exactly the false pass this script exists to prevent.
+
+Requirements: node >= 22 (global `WebSocket`) and a Chromium binary on the box
+that runs it. Env knobs: `SUPERSET_PORT` (8088), `SUPERSET_USER`/`SUPERSET_PASSWORD`
+(admin/admin, the seed chain's documented default — the session cookie is injected
+with `Network.setCookie`, no credential is ever typed into a page),
+`CHROMIUM_BIN`, `CDP_PORT` (auto: a free port is chosen, so parallel scans cannot
+collide), `DOM_SCAN_OUT`, `DOM_SCAN_HOST`, `LOG_DIR`.
+
+bash test-dom-scan-guard.sh 192.168.1.7   # proves the false-pass guard: an
+                                          # unresolvable target and a wrong
+                                          # dashboard id both exit 2
+
 ### `full-cycle.sh` exit codes
 
 | Code | Meaning |
