@@ -245,6 +245,33 @@ development loop (dev, CT106 / 192.168.1.6).
   `grocery_complete_pipeline` run from `dag_run`; a platform that is empty behind
   a *successful* load still FAILs — that is a data problem.)
 
+## The dbt view swap — `test-staging-view-swap.sh` (t_b48af51f)
+
+Phase 4/5 can fail on a defect that is entirely inside one dbt run, so it is worth
+being able to reproduce without a cycle:
+
+```bash
+bash e2e-testing/test-staging-view-swap.sh
+```
+
+dbt-postgres rebuilds a view as `rename to x__dbt_backup` → `create view x` →
+`drop view x__dbt_backup cascade`. A view that reads `x` follows the rename onto
+the backup, so the CASCADE deletes it: rebuilding `stg_pos_products` after
+`stg_pos_transaction_items` — which is what `grocery_dbt`'s old per-model parallel
+staging tasks could do at any time, ~50/50 per cycle — leaves the dependent
+MISSING with nothing left to rebuild it. `transform` then fails with
+`relation "staging.stg_pos_transaction_items" does not exist`, on retries too (the
+`grocery_dbt` retries=1 cannot recover a task that no longer has a builder).
+
+The suite reproduces exactly that against a **scratch schema** in the local EDW
+(`PROBE_SCHEMA`, unique per run, dropped at the end; the deployed `staging` schema
+is never written to): separate invocations rebuild the dependency and the
+dependent is gone, then one `dbt run --select staging` and a second one on the
+swap path with every staging relation still resolving and dbt's own
+`run_results.json` showing the dependency completed first. 20 assertions; run it
+on either slot (`--project-src` points it at a candidate tree, `--keep` leaves the
+schema behind). It needs a loaded raw layer.
+
 ## Test Phases
 
 1. Pre-flight Checks — services healthy, APIs responsive

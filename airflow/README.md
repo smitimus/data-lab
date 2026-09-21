@@ -515,3 +515,64 @@ put `"full"` back on that entry, or drop just its raw table and run with the par
 above (an emptied table alone is not enough: the incremental fallback is the last
 365 days).
 
+## One invocation per dbt layer: a view swap cascades (t_b48af51f)
+
+dbt-postgres rebuilds a **view** in three statements:
+
+```sql
+alter view staging.stg_pos_products rename to stg_pos_products__dbt_backup;
+create view staging.stg_pos_products as …;
+drop view staging.stg_pos_products__dbt_backup cascade;   -- dependents die here
+```
+
+A view that reads `stg_pos_products` is not re-pointed by the rename — PostgreSQL
+binds the dependency by OID, so the dependent **follows the rename onto the
+backup** — and the trailing `CASCADE` then deletes it. `staging.
+stg_pos_transaction_items` is a view over `stg_pos_products`
+(`dbt/grocery/models/staging/stg_pos_transaction_items.sql`), so any run in which
+`stg_pos_products` is rebuilt *after* its dependent, with nothing rebuilding the
+dependent afterwards, leaves the dependent MISSING: its 14 tests and the two
+intermediate models that read it fail on `relation "staging.
+stg_pos_transaction_items" does not exist`, and the DAG's `retries=1` cannot
+recover because no task re-creates the view (CT107, 2026-09-21, `transform`
+failed on two consecutive cycles).
+
+`grocery_dbt` used to build staging as **one Airflow task per model**, all in
+parallel inside a single dag_run — an ordering no Airflow edge expressed and dbt
+never got to enforce, so which of the two finished second was a coin flip per
+cycle. It now runs the layer as **one** `dbt run --select staging`
+(`airflow/dags/grocery_dbt.py`, `staging.run_staging`), which hands the ordering
+back to dbt: the swap for a dependency always completes before its dependent is
+rebuilt in the same run. The cost is per-model Airflow visibility/retries in that
+layer; marts and intermediate tables are unaffected (a table's dependents do not
+ride along on its swap, and nothing in this project reads `mart*` from a view).
+
+Two guards:
+
+* `dags/tests/test_dbt_staging_order.py` reads the staging SQL and the DAG (no
+  database) and fails when a staging model `ref`s another and the build order is
+  not established — either by the single layer invocation or, if the layer is ever
+  split again, by an Airflow path from the dependency's task to the dependent's.
+  It also fails when a *new* intra-staging `ref` appears, so the next author has to
+  come and declare it rather than discovering the hazard in a failed cycle:
+
+  ```bash
+  docker exec airflow-worker python /opt/airflow/dags/tests/test_dbt_staging_order.py
+  ```
+
+* `e2e-testing/test-staging-view-swap.sh` runs the real project against a scratch
+  schema and asserts the whole thing end to end: the defect (rebuild the
+  dependency in a separate invocation and the dependent IS gone), then one layer
+  invocation and a second one on the swap path with every staging relation still
+  resolving and dbt's own `run_results.json` showing the dependency completed
+  first. It drops its schema and never writes to the deployed `staging`:
+
+  ```bash
+  bash e2e-testing/test-staging-view-swap.sh                    # deployed project
+  bash e2e-testing/test-staging-view-swap.sh --project-src /path/to/candidate/dbt/grocery
+  ```
+
+  Measured on the dev slot (CT106) 2026-09-21: PASS, 20 assertions; the layer runs
+  32 view models in ~1.8 s, and step 1 reproduces the loss with dbt's own
+  `Applying DROP to: …stg_pos_products__dbt_backup` in the log.
+
