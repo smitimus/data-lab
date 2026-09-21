@@ -501,27 +501,39 @@ def _coerce(val: Any) -> Any:
     return val
 
 
+def _ensure_schema(conn, schema: str) -> None:
+    """Create the schema if absent, serialised against concurrent creators.
+
+    `CREATE SCHEMA IF NOT EXISTS` is NOT race-safe in PostgreSQL: the existence
+    check runs before the namespace is locked, so two tasks that create the same
+    schema at the same instant can both pass it and one then dies on
+    pg_namespace_nspname_index. Every ingest task does this before it touches a
+    table, and a schema like `raw_pos` has nine tasks under it, so at pool
+    concurrency > 1 the race is the norm rather than an edge case. Two fresh
+    loads on 2026-09-21 (t_7c88f2f9) each lost two tasks to it:
+
+        duplicate key value violates unique constraint "pg_namespace_nspname_index"
+        DETAIL:  Key (nspname)=(raw_inv) already exists.
+
+    (inv_shrinkage_events + fulfillment_orders, then hr_locations +
+    pricing_weekly_ads — all four green on their retry, i.e. a coin flip inside a
+    run whose whole purpose is to be reproducible.)
+
+    A transaction-scoped advisory lock per schema name makes the loser of the
+    race wait for the winner and then find the schema already there. Both call
+    sites go through here so the class stays fixed; callers commit.
+    """
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (schema,))
+        cur.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
+
+
 def _ensure_table(conn, schema: str, table: str, pk_col: str, sample_row: dict) -> None:
     """Create schema and table from a sample API row if they don't exist."""
     cols = [c for c in sample_row.keys() if not c.startswith("_sdc")]
     col_defs = ", ".join(f'"{c}" TEXT' for c in cols)
+    _ensure_schema(conn, schema)
     with conn.cursor() as cur:
-        # `CREATE SCHEMA IF NOT EXISTS` is NOT race-safe in PostgreSQL: the
-        # IF NOT EXISTS check runs before the namespace is locked, so two tasks
-        # creating the same schema at the same instant can both pass it and one
-        # then dies on pg_namespace_nspname_index. It is not hypothetical — with
-        # four ingest tasks in flight, one 2026-09-21 run (t7c88f2f9, the raw
-        # layer reloaded from scratch) failed two tasks on
-        #
-        #     duplicate key value violates unique constraint "pg_namespace_nspname_index"
-        #     DETAIL:  Key (nspname)=(raw_inv) already exists.
-        #
-        # (inv_shrinkage_events and fulfillment_orders, both green on the retry —
-        # a coin flip in a run that is supposed to be deterministic). Schemas are
-        # per-schema serialised by a transaction-scoped advisory lock, so the
-        # loser of the race simply finds the schema already there.
-        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (schema,))
-        cur.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
         cur.execute(f"""
             CREATE TABLE IF NOT EXISTS "{schema}"."{table}" (
                 {col_defs},
@@ -599,9 +611,11 @@ def ingest_table(
 
     conn = _edw_conn()
     try:
-        # Ensure schema exists before any table operation
-        with conn.cursor() as cur:
-            cur.execute(f'CREATE SCHEMA IF NOT EXISTS "{raw_schema}"')
+        # Ensure schema exists before any table operation. Goes through
+        # _ensure_schema so concurrent tasks for the same schema (raw_pos has
+        # nine) cannot both pass the existence check and collide on
+        # pg_namespace_nspname_index — see the note there.
+        _ensure_schema(conn, raw_schema)
         conn.commit()
 
         raw_cols = _raw_columns(conn, raw_schema, raw_table)
