@@ -61,7 +61,7 @@ def install_api(routes):
 
     def fake_get(url, params=None, timeout=None):
         state["calls"].append((url, dict(params or {})))
-        path = url.replace(gia.API_BASE, "")
+        path = url.replace(gia.VERISIM_API_URL, "")
         seq = routes.get(path)
         key = (path, len([c for c in state["calls"] if c[0].endswith(path)]) - 1)
         handler = seq[key[1]] if key[1] < len(seq) else seq[-1]
