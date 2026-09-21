@@ -506,6 +506,21 @@ def _ensure_table(conn, schema: str, table: str, pk_col: str, sample_row: dict) 
     cols = [c for c in sample_row.keys() if not c.startswith("_sdc")]
     col_defs = ", ".join(f'"{c}" TEXT' for c in cols)
     with conn.cursor() as cur:
+        # `CREATE SCHEMA IF NOT EXISTS` is NOT race-safe in PostgreSQL: the
+        # IF NOT EXISTS check runs before the namespace is locked, so two tasks
+        # creating the same schema at the same instant can both pass it and one
+        # then dies on pg_namespace_nspname_index. It is not hypothetical — with
+        # four ingest tasks in flight, one 2026-09-21 run (t7c88f2f9, the raw
+        # layer reloaded from scratch) failed two tasks on
+        #
+        #     duplicate key value violates unique constraint "pg_namespace_nspname_index"
+        #     DETAIL:  Key (nspname)=(raw_inv) already exists.
+        #
+        # (inv_shrinkage_events and fulfillment_orders, both green on the retry —
+        # a coin flip in a run that is supposed to be deterministic). Schemas are
+        # per-schema serialised by a transaction-scoped advisory lock, so the
+        # loser of the race simply finds the schema already there.
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (schema,))
         cur.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
         cur.execute(f"""
             CREATE TABLE IF NOT EXISTS "{schema}"."{table}" (
