@@ -61,6 +61,15 @@ bash test-bind-dashboard-layout.sh # offline tests for superset/dashboards/bind_
                                 # Needs PyYAML — this one runs on the workstation with
                                 # the tool, not on the slot
 
+bash test-seed-chart-identity.sh # offline tests for the chart-identity rule in
+                                # superset/create_missing_dashboards.py: the seed adopts an
+                                # existing chart by NAME + DATASET, never by name alone —
+                                # a same-named chart on another mart is refused with a
+                                # warning, and the lookup pages past the 100-row page
+                                # Superset actually serves. Drives the real module against
+                                # a fake chart API; a red control runs the same driver
+                                # against the pre-fix name-only lookup (t_0f87aab9)
+
 bash e2e-test.sh                # data-correctness checks against a running stack
 
 Exit 0 = all tests pass, 1 = any test fails.

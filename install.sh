@@ -662,12 +662,17 @@ select (select count(*) from dropped) || '|' || (select count(*) from added)")"
 #   * no dashboard's position_json names it (no tile renders it);
 #   * no dashboard links it (dashboard_slices) — the precedent is
 #     superset/create_data_quality_dashboard.py's _prune_duplicate_chart():
-#     unlink first, and delete only a chart no other dashboard uses (Grocery
-#     Operations' "Labor Cost % of Revenue" is exactly that case: dashboard 3
-#     links it, so it is kept);
+#     unlink first, and delete only a chart no other dashboard uses (a chart
+#     another dashboard still links is kept);
 #   * a chart a dashboard THIS IMPORT SHIPPED names carries the same slice_name
 #     AND the same datasource_id — i.e. it is a superseded generation of a chart
 #     the import placed, never an unrelated chart.
+# These three hold for the WHOLE displaced generation only when the seed's own
+# dashboards stop adopting a Grocery Operations chart by name alone: dashboard 3
+# used to link the seed's "Labor Cost % of Revenue" chart on
+# mart_store_weekly_summary, which spared it here as "linked elsewhere"
+# (create_missing_dashboards.py now scopes its chart lookup to the dataset its
+# definition resolved — t_0f87aab9).
 # Scoped to the imported dashboards' uuids, so another dashboard's charts are
 # never candidates, and idempotent: a second run finds nothing and reports 0.
 # A chart whose DELETE the API refuses (422, still referenced) fails the run —

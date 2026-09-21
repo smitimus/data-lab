@@ -105,15 +105,18 @@ BI and dashboarding platform. Pre-loaded with dashboards built on the verisim gr
   is then deleted, under three conditions, all of them required: no dashboard's
   `position_json` names it, no dashboard links it in `dashboard_slices` (the
   precedent is `create_data_quality_dashboard.py`'s `_prune_duplicate_chart()`:
-  unlink first, and delete only a chart no other dashboard uses — which is why
-  dashboard 3's `Labor Cost % of Revenue` is kept, it is linked there), and a
-  chart a dashboard THIS IMPORT SHIPPED places carries the same `slice_name` AND
-  the same `datasource_id`. Scoped to the imported dashboards' uuids, so another
-  dashboard's charts are never candidates; idempotent, and the DELETE goes
-  through the API so Superset's own relationship handling runs. A chart another
-  dashboard still uses is left alone (it renders nowhere on the imported one
-  anyway: the layout does not name it). Asserted offline by
-  `bash e2e-testing/test-install-dashboards.sh`.
+  unlink first, and delete only a chart no other dashboard uses — a chart a
+  dashboard still links is kept), and a chart a dashboard THIS IMPORT SHIPPED
+  places carries the same `slice_name` AND the same `datasource_id`. Scoped to the
+  imported dashboards' uuids, so another dashboard's charts are never candidates;
+  idempotent, and the DELETE goes through the API so Superset's own relationship
+  handling runs. A chart another dashboard still uses is left alone (it renders
+  nowhere on the imported one anyway: the layout does not name it). Asserted
+  offline by `bash e2e-testing/test-install-dashboards.sh`. The last condition is
+  what makes the prune see the WHOLE displaced generation: while
+  `create_missing_dashboards.py` adopted a chart by name alone, its dashboard 3
+  linked one of the seed's rows (t_0f87aab9), so that row was spared as "linked
+  elsewhere" — a chart identity rule, not a prune rule.
 - **The seeds own their dashboards, and assert the same link invariant.** A seed
   addresses its own dashboard by SLUG (`grocery-operations`, `grocery-overview`,
   `data-quality-ops`, ...), never by title, and links exactly the charts its
@@ -125,6 +128,39 @@ BI and dashboarding platform. Pre-loaded with dashboards built on the verisim gr
   same-titled dashboard it cannot prove is its own completely alone).
   `GROCERY_OVERVIEW_LAYOUT` lists every chart the seed creates, because a chart
   that is linked but unplaced is still drawn as an extra tile.
+- **A chart's identity is NAME + DATASET — adopting one by name alone renders the
+  wrong mart.** `create_missing_dashboards.py` builds each dashboard from
+  `{dataset, name, viz, params}` definitions and REUSES an existing chart instead of
+  appending a duplicate on a re-run, so the lookup has to be scoped to the dataset
+  the definition resolved. The same title is shipped on different marts by different
+  scripts: `Labor Cost % of Revenue` exists on `mart_store_weekly_summary` (the
+  Grocery Operations seed AND the bundle), on `mart_employee_cost` (the HR section)
+  and on `mart_labor_cost_by_department` (the workforce section), and a name-only
+  lookup handed dashboard 3 the store-weekly row — plausible numbers, right title,
+  wrong mart, grouped by `location_name` instead of `department`. No gate can see
+  that: the chart answers 200, its `query_context` is valid, and the DOM renders a
+  chart. `_find_chart_id()` therefore requires `ds_id`, reports a same-named chart
+  on another dataset and builds the chart the definition asks for
+  (`create_grocery_ops_dashboard.py`'s `_find_chart_ids()` applies the same rule),
+  and walks the listing page by page — Superset serves at most 100 rows per request
+  whatever `page_size` asks (verified: Flask-AppBuilder's `_sanitize_page_args()`
+  clamps to `FAB_API_MAX_PAGE_SIZE`, 100 by default and not overridden here), so a
+  single "complete-looking" page never sees a chart past the 100th. Asserted offline
+  by `bash e2e-testing/test-seed-chart-identity.sh`.
+  **Reuse also RE-ASSERTS the definition.** The payload is built before the existence
+  check and the reuse path `PUT`s it over the chart's oldest row (minus `dashboards`,
+  which would unlink it), so a chart seeded before `_superset_query_context` existed
+  — or imported with `query_context: null`, which renders "Chart has no query context
+  saved. Please save the chart again." — heals on the next seed instead of being
+  returned untouched (t_fc196131; its `create_missing_dashboards.py` half did not
+  survive the CT106 refresh and is re-landed here as t_8d37df71's disposition). A
+  refused PUT (e.g. 422) is reported and the row is still reused, so a dashboard
+  never silently loses the tile.
+  Note the consequence on a chart the seed used to adopt across datasets: it is now
+  built on its own mart, so an instance seeded before the fix carries two tiles of
+  that title on one dashboard and heals on the next seed + `install.sh
+  --dashboards-only` (the reconcile unlinks the orphan, the prune deletes it when a
+  placed chart shares its name and dataset).
 - **Dataset column metadata is a snapshot — the seeds refresh it.** A dataset's column list (`table_columns`) is read once, at registration. The marts are CTAS-built on every dbt run, so a mart gaining or renaming a column leaves the dataset stale, and a chart that touches a new column then fails in the *browser* while every API and DB gate stays green (the real case: `mart_hourly_sales_pattern` gaining `as_of_date`, which the seeds point `main_dttm_col` at). Every seed therefore refreshes the datasets it binds charts to, through `_superset_dataset_metadata.py`:
   - `setup.py`, `create_missing_dashboards.py`, `create_grocery_ops_dashboard.py` refresh after resolving datasets and before setting `main_dttm_col` / building charts;
   - `create_data_quality_dashboard.py` calls the same helper,
