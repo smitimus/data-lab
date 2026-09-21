@@ -303,16 +303,38 @@ def get_or_create_grocery_datasets(token, db_id):
             r = requests.post(f"{BASE}/api/v1/dataset/", headers=h(token), json=payload)
             if r.status_code in (200, 201):
                 ds_id = r.json()["id"]
-                if dttm_col:
-                    requests.put(
-                        f"{BASE}/api/v1/dataset/{ds_id}",
-                        headers=h(token),
-                        json={"main_dttm_col": dttm_col},
-                    )
                 datasets[table_name] = ds_id
                 print(f"  Created dataset grocery/{schema}.{table_name} (id={ds_id})")
             else:
                 print(f"  WARNING: could not create grocery/{schema}.{table_name}: {r.text}")
+
+    # Re-sync each dataset's column list from the physical table BEFORE anything
+    # (main_dttm_col, a chart, a query_context) points at a column. A dataset's
+    # columns are a snapshot taken at registration and the marts are CTAS-built on
+    # every dbt run, so a dataset can be missing a column that exists today —
+    # mart_hourly_sales_pattern gaining `as_of_date` is the real case. Stale
+    # metadata is invisible to the API (the chart still answers 200) and breaks the
+    # tile in the browser only. Also required for ordering: Superset validates
+    # main_dttm_col against the dataset's columns, so setting it before the refresh
+    # fails on a dataset that has not seen the column yet.
+    from _superset_dataset_metadata import refresh_datasets
+    refresh_datasets(token, BASE, datasets)
+
+    # Set the date columns last, and for existing datasets too — a reseed re-asserts
+    # main_dttm_col, so an instance that lost it is healed rather than left to render
+    # "Datetime column not provided".
+    for table_name, schema, dttm_col in GROCERY_MART_TABLES:
+        ds_id = datasets.get(table_name)
+        if not dttm_col or not ds_id:
+            continue
+        r = requests.put(
+            f"{BASE}/api/v1/dataset/{ds_id}",
+            headers=h(token),
+            json={"main_dttm_col": dttm_col},
+        )
+        if r.status_code != 200:
+            print(f"  WARNING: could not set main_dttm_col='{dttm_col}' on "
+                  f"grocery/{schema}.{table_name} (id={ds_id}): {r.text[:120]}")
     return datasets
 
 

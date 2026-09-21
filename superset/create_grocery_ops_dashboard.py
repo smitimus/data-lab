@@ -614,6 +614,19 @@ def main():
     ds_ids = find_dataset_ids(token, args.superset_url, grocery_db_id, needed_tables)
     print(f"  Found datasets: {list(ds_ids.keys())}")
 
+    # Step 0: re-sync each dataset's column list from the physical table before
+    # anything points at a column. A dataset's columns are a snapshot taken at
+    # registration and the marts are CTAS-built on every dbt run, so a dataset can
+    # be missing a column that exists today. This is the exact case for
+    # mart_hourly_sales_pattern below: it gains the snapshot column `as_of_date`,
+    # and Step 1 then sets main_dttm_col to it. With stale metadata that step points
+    # the dataset at a column it does not have, and the chart 400s in the browser
+    # while the chart API keeps answering 200.
+    print("\nStep 0: Refreshing dataset column metadata...")
+    from _superset_dataset_metadata import refresh_datasets
+    refresh_datasets(token, args.superset_url, ds_ids)
+    print()
+
     # Step 1: Set main_dttm_col on datasets that have date columns
     print("\nStep 1: Configure dataset date columns...")
     for table, col in [

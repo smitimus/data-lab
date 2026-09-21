@@ -538,6 +538,28 @@ verify_superset() { # 0 = the metaschema passes the gate's own dashboard asserti
     warn "  first 8: ${dead:-?}"
     bad=1
   fi
+
+  # A dataset's column list is a snapshot taken at registration, and the marts are
+  # CTAS-built on every dbt run — so a mart that gained or renamed a column leaves
+  # its dataset stale, and charts on it 400 in the BROWSER while datasource_id,
+  # query_context and every API call above still look perfect.
+  local md_out md_rc md_script="${INSTALL_DIR}/superset/verify_dataset_metadata.sh"
+  if [[ -f "$md_script" ]]; then
+    if md_out="$(bash "$md_script" 2>&1)"; then md_rc=0; else md_rc=$?; fi
+    printf '%s\n' "$md_out" | sed 's/^/        /'
+    if [[ "$md_rc" -eq 0 ]]; then
+      log "dataset column metadata matches the EDW"
+    else
+      warn "dataset column metadata is STALE (gate exit $md_rc) — those tiles render"
+      warn "  'Unexpected error' in the browser while their API answers 200. Heal with:"
+      warn "    docker compose -f superset/compose.yaml up -d --force-recreate superset-setup"
+      bad=1
+    fi
+  else
+    warn "superset/verify_dataset_metadata.sh is missing — the stale-dataset check"
+    warn "  did NOT run; re-run from a complete checkout of ${INSTALL_DIR}"
+    bad=1
+  fi
   return $bad
 }
 

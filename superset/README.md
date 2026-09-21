@@ -39,6 +39,15 @@ BI and dashboarding platform. Pre-loaded with dashboards built on the verisim gr
     updates, never deletes), so `install.sh`'s `retire_dashboards()` deletes them
     by uuid on every import — that is how an instance that imported an older
     bundle converges on the current one.
+- **Dataset column metadata is a snapshot — the seeds refresh it.** A dataset's column list (`table_columns`) is read once, at registration. The marts are CTAS-built on every dbt run, so a mart gaining or renaming a column leaves the dataset stale, and a chart that touches a new column then fails in the *browser* while every API and DB gate stays green (the real case: `mart_hourly_sales_pattern` gaining `as_of_date`, which the seeds point `main_dttm_col` at). Every seed therefore refreshes the datasets it binds charts to, through `_superset_dataset_metadata.py`:
+  - `setup.py`, `create_missing_dashboards.py`, `create_grocery_ops_dashboard.py` refresh after resolving datasets and before setting `main_dttm_col` / building charts;
+  - `create_data_quality_dashboard.py` calls the same helper,
+  - so there is one implementation: `refresh_dataset()` / `refresh_datasets()`.
+  The seed scripts import that module, so a slot whose `_conf/superset` is updated by hand must get it too (`init.sh` copies it on a reseed). A whole-instance sweep, without re-running a seed:
+  ```bash
+  docker exec superset python3 /app/superset_home/_superset_dataset_metadata.py --refresh-all
+  ```
+- **The stale-metadata gate:** `bash superset/verify_dataset_metadata.sh` compares every `mart` dataset's columns against the EDW and exits non-zero when they disagree (0 clean, 1 stale, 2 unreadable). It runs from `verify_seed.sh`, from `full-cycle.sh --verify` (phase 8) and from `install.sh`'s `verify_superset`, and it needs only the postgres container. Its logic is asserted offline by `bash e2e-testing/test-dataset-metadata-gate.sh`.
 - **Adding a database connection:** Settings → Database Connections → + Database → PostgreSQL
   - Host: `postgres`, Port: `5432`, Database: `edw`, User: `postgres`, Password: `postgres`
 - **First login:** admin / admin → prompted to change password (optional, skip for lab use)

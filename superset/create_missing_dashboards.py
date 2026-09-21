@@ -406,18 +406,28 @@ def main():
         if ds_id:
             ds[table] = ds_id
 
-    # Also fetch existing IDs for tables we'll build charts on
-    list_resp = requests.get(
-        urljoin(args.superset_url, "/api/v1/dataset/"),
-        headers=headers(token),
-        params={"page": 0, "page_size": 100},
-        timeout=10,
-    )
-    for d in list_resp.json().get("result", []):
-        tbl = d.get("table_name", "")
-        if tbl in new_tables and tbl not in ds:
-            ds[tbl] = d["id"]
+    # Also pick up the ids of tables we'll build charts on that were already
+    # registered (registration answers 422 for those and resolves them by name, so
+    # this is the belt-and-braces path). The listing goes through the shared helper
+    # because this endpoint IGNORES a plain `page`/`page_size` param — it only
+    # honours the RISON `q` form, and a listing that silently returns one short page
+    # is how a seed ends up binding charts to whatever it happened to see.
+    from _superset_dataset_metadata import list_mart_datasets, refresh_datasets
+    registered = list_mart_datasets(token, args.superset_url, grocery_db_id)
+    for tbl in new_tables:
+        if tbl not in ds and tbl in registered:
+            ds[tbl] = registered[tbl]
     print()
+
+    # ── Step 1b: Refresh dataset column metadata ─────────────────────────────
+    # A dataset's column list is a snapshot taken at registration; the marts are
+    # CTAS-built on every dbt run, so a mart gaining or renaming a column leaves the
+    # dataset stale. Stale metadata is invisible to the chart API (200 with data) and
+    # breaks the tile in the browser only, so it has to be healed before Step 2 sets
+    # main_dttm_col and Step 3 binds the charts.
+    print("--- Step 1b: Refresh Dataset Column Metadata ---")
+    ok, failed = refresh_datasets(token, args.superset_url, ds)
+    print(f"  ✓ {ok} dataset(s) refreshed, {failed} failed\n")
 
     # ── Step 2: Set date columns ─────────────────────────────────────────────
     print("--- Step 2: Configure Date Columns ---")

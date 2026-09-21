@@ -444,6 +444,20 @@ phase_verify() {
   [ "$n_null_ds" -eq 0 ] && pass "datasource_id all set" || fail "$n_null_ds charts missing datasource_id"
   [ "$n_null_qc" -eq 0 ] && pass "query_context all set" || fail "$n_null_qc charts missing query_context"
 
+  # 8a-ii: every mart dataset must carry the schema the EDW has NOW. A dataset's
+  # column list is a snapshot taken at registration and the marts are CTAS-built on
+  # every dbt run, so a mart that gained or renamed a column leaves its dataset
+  # stale — the chart then 400s in the browser while the data API, the two checks
+  # above and this gate's own exit code all stay green. Only the DOM scan saw it
+  # before, and it only sees the tiles a human happens to load.
+  local md_out md_rc
+  md_out="$(bash "$DATALAB/superset/verify_dataset_metadata.sh" 2>&1)"; md_rc=$?
+  printf '%s\n' "$md_out" >> "$LOG_DIR/verify_seed.out"
+  printf '%s\n' "  --- dataset metadata vs the EDW ---"
+  printf '%s\n' "$md_out" | grep -E "^(EDW mart tables|  ✗|      |  note:|STALE|OK:|SKIP:)" | sed 's/^/  /'
+  [ "$md_rc" -eq 0 ] && pass "dataset metadata matches the EDW" \
+    || fail "dataset metadata stale (gate exit $md_rc)"
+
   # 8b: data actually flowed through (raw loaded, mart layer populated).
   # The numbers come from measure_edw, taken before the guard decided the
   # platform was at rest — raw_* is loaded by ingest COPY/INSERT, which IS

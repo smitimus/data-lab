@@ -38,6 +38,10 @@ bash test-mart-probe.sh         # the mart row probe against a real EDW: adds on
 bash test-install-dashboards.sh # offline tests for install.sh's bundled-dashboard import
                                 # (stub docker/curl, synthetic bundle, no state touched)
 
+bash test-dataset-metadata-gate.sh # offline tests for superset/verify_dataset_metadata.sh —
+                                # the stale-dataset gate (fixture lists through the gate's
+                                # EDW_LIST/SUP_LIST/SUP_DS_LIST hooks; no state touched)
+
 bash e2e-test.sh                # data-correctness checks against a running stack
 
 Exit 0 = all tests pass, 1 = any test fails.

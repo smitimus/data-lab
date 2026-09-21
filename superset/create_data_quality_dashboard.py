@@ -37,6 +37,7 @@ except ImportError:
     os.system(f"{sys.executable} -m pip install requests -q")
     import requests
 
+
 SUPERSET_URL = "http://superset:8088"
 USERNAME = "admin"
 PASSWORD = "admin"
@@ -490,6 +491,10 @@ def set_main_dttm(token, base_url, ds_id, col):
 def refresh_dataset(token, base_url, ds_id, table_name=None):
     """Re-sync a dataset's column metadata from the physical table.
 
+    Thin wrapper over the shared helper (`_superset_dataset_metadata`), which is
+    what setup.py, create_missing_dashboards.py and create_grocery_ops_dashboard.py
+    call too — one implementation of the endpoint call, one place to fix it.
+
     A dataset row is created once; a mart that later gains a column keeps the old
     column list until it is refreshed. That is not cosmetic: the seeds set
     main_dttm_col to a column that only exists after the dbt rebuild (the
@@ -497,18 +502,8 @@ def refresh_dataset(token, base_url, ds_id, table_name=None):
     every chart on that dataset 400s with an unresolvable column — visible only
     in the browser, never in an API 200.
     """
-    label = f" ({MART_SCHEMA}.{table_name})" if table_name else ""
-    resp = requests.put(urljoin(base_url, f"/api/v1/dataset/{ds_id}/refresh"),
-        headers=headers(token), timeout=60)
-    if resp.status_code == 200:
-        # The refresh response does not carry the column list — read it back so
-        # the log shows what the dataset exposes now.
-        cols = _dataset_columns(token, base_url, ds_id)
-        print(f"  ✓ Refreshed dataset {ds_id}{label} — {len(cols)} columns")
-        return True
-    print(f"  ⚠ Could not refresh dataset {ds_id}{label}: "
-          f"{resp.status_code} {resp.text[:120]}")
-    return False
+    from _superset_dataset_metadata import refresh_dataset as _refresh
+    return _refresh(token, base_url, ds_id, table_name, MART_SCHEMA)
 
 
 def create_chart(token, base_url, ds_id, slice_name, viz_type, params_extra,
