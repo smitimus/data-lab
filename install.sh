@@ -395,11 +395,13 @@ else:
 # for, but so does the dashboard import re-run, which would be a no-op).
 # ------------------------------------------------------------
 bundle_charts_zip() { # ZIP OUT
+  # stdlib only: the guest is a bare Debian host (no PyYAML), which is also why
+  # zipquery above parses the bundle with re, not yaml. Only one line of
+  # metadata.yaml changes, so it is rewritten in place.
   python3 - "$1" "$2" <<'PY' || return 1
+import re
 import sys
 import zipfile
-
-import yaml
 
 src, dst = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(src) as zin:
@@ -408,9 +410,11 @@ with zipfile.ZipFile(src) as zin:
 with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
     for info, data in keep:
         if info.filename.endswith("metadata.yaml"):
-            meta = yaml.safe_load(data.decode()) or {}
-            meta["type"] = "Slice"      # what ImportChartsCommand validates against
-            data = yaml.safe_dump(meta, sort_keys=False).encode()
+            # what ImportChartsCommand validates against, in place of Dashboard
+            data, n = re.subn(r"(?m)^type:\s*\S+", "type: Slice", data.decode())
+            if n != 1:
+                raise SystemExit("metadata.yaml has no single `type:` line (found %d)" % n)
+            data = data.encode()
         zout.writestr(info.filename, data)
 PY
 }

@@ -115,6 +115,44 @@ python3 "$WORK/mkbundle.py" "$ZIP"
 [ -f "$ZIP" ] && ok "fixture bundle exists" || bad "fixture bundle missing"
 chmod +x "$H/bin-dashboards/docker" "$H/bin-dashboards/curl"
 
+echo
+echo "== the chart copy is derived with the stdlib only (a guest has no PyYAML) =="
+# Pull the shipped snippet out of install.sh and run it under `python3 -S`, which
+# disables site-packages — that is the bare Debian guest the deploy runs on, where
+# `import yaml` fails. The chart refresh silently did nothing there until the
+# derivation was rewritten against re/zipfile (found on dev 106, 2026-09-21).
+sed -n "/^bundle_charts_zip()/,/^}/p" "$SRC" \
+  | sed -n "/<<'PY'/,/^PY\$/p" | sed '1d;$d' > "$WORK/derive.py"
+if [ -s "$WORK/derive.py" ]; then
+  ok "extracted bundle_charts_zip() body ($(wc -l < "$WORK/derive.py") lines)"
+else
+  bad "could not extract bundle_charts_zip() from install.sh"
+fi
+rm -f "$WORK/charts-noyaml.zip"
+if python3 -S - "$ZIP" "$WORK/charts-noyaml.zip" < "$WORK/derive.py" >/dev/null 2>"$WORK/derive.err"; then
+  ok "the derivation runs under python3 -S (no site-packages)"
+else
+  bad "the derivation needs a module a guest does not have: $(tr '\n' ' ' < "$WORK/derive.err" | head -c 200)"
+fi
+DERIVED="$(python3 - "$WORK/charts-noyaml.zip" <<'PY' 2>/dev/null || true
+import re
+import sys
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as z:
+    names = z.namelist()
+    meta = [n for n in names if n.endswith("metadata.yaml")][0]
+    print("type=%s dashboards=%d charts=%d datasets=%d"
+          % (re.search(r"(?m)^type:\s*(\S+)", z.read(meta).decode()).group(1),
+             sum(1 for n in names if "/dashboards/" in n),
+             sum(1 for n in names if "/charts/" in n),
+             sum(1 for n in names if "/datasets/" in n)))
+PY
+)"
+contains "the derived chart copy" "$DERIVED" "type=Slice"
+contains "the derived chart copy" "$DERIVED" "dashboards=0"
+contains "the derived chart copy" "$DERIVED" "charts=18"
+
 run_case() { # name expected_rc install_dir [extra VAR=VAL ...]
   local name="$1" want="$2" dir="$3"
   shift 3
