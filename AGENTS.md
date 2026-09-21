@@ -245,6 +245,7 @@ docker ps --format "table {{.Names}}\t{{.Status}}" | grep -v Exited
 | dbt test fails | Schema mismatch? | Re-run ingest first, then dbt |
 | Pipeline run is stuck on `wait_for_verisim_readiness` | Is verisim still bootstrapping/backfilling? | `curl -s http://localhost:8010/grocery/status` (want `mode: realtime`) and `curl -s http://localhost:8010/grocery/stats/backfill-progress` (want `in_progress: false`) — the run resumes by itself once the source is ready |
 | superset-init taking forever | Normal on first run | Wait 20-40 min; check `/tmp/superset-import.log` |
+| Guest at `.x` behaves erratically — connection resets, timeouts, an apparent "sshd wedge" | **A duplicate vmid/MAC on another Proxmox host.** On 2026-09-21 vmid 107 existed on pve2 `.40` *and* on Betty `.10` at once, one MAC, one IP; sessions to `.7` flip-flopped between the two and one died mid-push | Look for the second copy **before rebooting anything**: `scripts/preflight-vmid.sh <vmid> --strict` in the `infra` repo (read-only, asks every host in `hosts.conf`). Rebooting the wrong copy is what made the original diagnosis worse — see `infra/slots.md` and kanban `t_9e2a355d` / `t_b1f18e60` |
 
 ## Pipeline Gotchas
 
