@@ -27,6 +27,9 @@ and pass-invalidation rules.
 
 bash test-full-cycle-guard.sh  # offline tests for the at-rest guard (no state touched)
 
+bash test-install-dashboards.sh # offline tests for install.sh's bundled-dashboard import
+                                # (stub docker/curl, synthetic bundle, no state touched)
+
 bash e2e-test.sh                # data-correctness checks against a running stack
 
 Exit 0 = all tests pass, 1 = any test fails.
