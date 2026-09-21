@@ -451,6 +451,13 @@ TABLE_CONFIGS = [
     # params; the recipe and its measured cost are in airflow/README.md →
     # "Forcing a full reload" (measured 2026-09-21: 265 requests / 36.9 s for this
     # table, and the whole ingest 1691 requests / 117.7 s).
+    #
+    # Its window END is not its own task start since t_5a16129f: it is
+    # `online_order_events`'s read instant (SNAPSHOT_BOUND_ROUTES), so the whole
+    # online cluster — the events, these lines, and the order they belong to — is
+    # judged at one instant. The clock and the watermark are unchanged: `created_at`
+    # is still what this route loads and watermarks on, and a line inserted after
+    # the instant is read by the next run.
     ("online_order_items", "/grocery/online/order-items",
      "raw_online", "order_items", "item_id",
      "incremental", "created_at", "created_after", "created_before"),
@@ -791,6 +798,46 @@ AS_OF_ROUTES = {
         "bounded_by": "online_order_events",
     },
 }
+
+# A route whose window has to end at ANOTHER route's read instant without
+# referencing it. An as-of pair is one cluster judged at one instant (see above);
+# every route in that cluster ends its window there, whatever clock it watermarks
+# on.
+#
+# Only `online_order_items` needs this, and the reason is the FK it carries INTO
+# the cluster. The cluster's instant is `online_order_events`'s window end (the
+# state route's own instant, `AS_OF_ROUTES`). `online_orders` ends there, so an
+# item route ending at its own task start — a few seconds later — can hand over a
+# row the orders window cannot see: an order INSERTed after the instant, in the
+# same transaction as the item that references it. The item is loaded, its order is
+# not, and no later run re-reads it — an insert clock does not look back. That is
+# the orphan class t_7e427ee6 closed by ordering the reads, arriving through the
+# one edge whose bound is a specific instant rather than the latest child's read.
+# (It held on the dev slot by accident of task creation order — items is declared
+# before events, so it started first. Accident is what t_7e427ee6's comment calls
+# out as not good enough.)
+#
+# Ending at the instant instead is safe in the other direction: this route
+# watermarks on `created_at`, immutable and monotone, so an item inserted between
+# the instant and its own read is DELAYED to the next run — its insert clock is
+# above the next watermark — rather than lost. Same property that lets every other
+# insert-clock route end at a cut.
+#
+# Wired like a `cut_from` edge (contract in the route's own config, edge in the
+# DAG body, read order asserted): `dags/tests/test_load_order.py` 6a–6d.
+SNAPSHOT_BOUND_ROUTES = {
+    # route that ends at an instant  ->  the route whose read instant it is
+    "online_order_items": "online_order_events",
+}
+
+_unknown_instant_routes = sorted(
+    (set(SNAPSHOT_BOUND_ROUTES) | set(SNAPSHOT_BOUND_ROUTES.values())) - _routes
+)
+if _unknown_instant_routes:
+    raise ValueError(
+        "SNAPSHOT_BOUND_ROUTES names task(s) that TABLE_CONFIGS does not "
+        "declare: " + ", ".join(_unknown_instant_routes)
+    )
 
 
 # Schema prefix → TaskGroup label
@@ -1514,6 +1561,7 @@ def ingest_table(
     # bound has to be the instant the child's window ended at, not a sibling's
     # later start. See AS_OF_ROUTES.
     as_of = AS_OF_ROUTES.get(task_id)
+    instant = SNAPSHOT_BOUND_ROUTES.get(task_id)
     if as_of and as_of["bounded_by"] not in cut_from:
         # A wiring error, not a data condition: the route would be read as a
         # state snapshot with no snapshot boundary — the residual AS_OF_ROUTES
@@ -1524,6 +1572,17 @@ def ingest_table(
             f"(cut_from={list(cut_from) or 'none'}), so its window end would fall "
             "back to this task's own start. Refusing to load: fix the "
             "AS_OF_ROUTES/REFERENCING_ROUTES wiring in the DAG body."
+        )
+    if instant and instant not in cut_from:
+        # Same class of wiring error: this route has to end at another route's
+        # read instant (the FK cluster is judged there), and its own task start
+        # is a later instant the routes it must agree with cannot see.
+        raise RuntimeError(
+            f"[{task_id}] is declared snapshot-bound to {instant} but "
+            f"{instant} is not one of its cut providers "
+            f"(cut_from={list(cut_from) or 'none'}), so its window end would fall "
+            "back to this task's own start. Refusing to load: fix the "
+            "SNAPSHOT_BOUND_ROUTES wiring in the DAG body."
         )
     read_cut = None
     if cut_from:
@@ -1573,6 +1632,22 @@ def ingest_table(
             log.info("[%s] as-of bound: %s takes the window end of %s (%s) — its own "
                      "task start is deliberately NOT used", task_id,
                      as_of["state_clock"], provider, read_cut)
+        elif instant:
+            # The same refusal, for the FK side of the cluster: this route ends
+            # where the state route's instant is, so an insert-clock row it loads
+            # cannot reference a parent the state-bounded window does not carry.
+            if instant not in cuts:
+                raise RuntimeError(
+                    f"[{task_id}] is declared snapshot-bound to {instant} but "
+                    f"{instant} returned no read cut, so its window end would fall "
+                    f"back to this task's own start and it could load a row whose "
+                    f"parent {instant} did not read. Refusing to load: fix the "
+                    "SNAPSHOT_BOUND_ROUTES wiring in the DAG body."
+                )
+            read_cut = cuts[instant][1]
+            log.info("[%s] snapshot bound: %s ends at %s's read instant (%s) — its "
+                     "own task start is deliberately NOT used", task_id,
+                     watermark_col, instant, read_cut)
         elif cuts:
             read_cut = max(cuts.values())[1]
         else:
@@ -1641,16 +1716,18 @@ def ingest_table(
             if params_conf.get("start_dt") and params_conf.get("end_dt"):
                 start = params_conf["start_dt"]
                 end = params_conf["end_dt"]
-                if as_of:
-                    # Even a param-driven reload keeps an as-of route's END at the
-                    # instant its child read to. Capping the end cannot narrow the
-                    # reload: the child is windowed (test_load_order.py 5e), so a
-                    # param run gives it the same `end_dt` and its cut is that
-                    # value. It is what keeps a wide-window run from loading a
-                    # state newer than the events snapshot it was read against.
+                if as_of or instant:
+                    # Even a param-driven reload keeps an as-of or snapshot-bound
+                    # route's END at the instant the route it shares the cluster
+                    # with read to. Capping the end cannot narrow the reload: that
+                    # route is windowed (test_load_order.py 5d/6c) and a param run
+                    # gives it the same `end_dt`, so its cut is that value. It is
+                    # what keeps a wide-window run from loading a state newer than
+                    # the events snapshot it was read against — or an item whose
+                    # order that snapshot does not carry.
                     end = read_cut
                 log.info("[%s] param window: %s → %s%s", task_id, start, end,
-                         " (end held at the as-of instant)" if as_of else "")
+                         " (end held at the cluster instant)" if (as_of or instant) else "")
             elif table_exists and watermark_col in raw_cols:
                 start = _get_watermark(conn, raw_schema, raw_table, watermark_col)
                 end = read_cut or now_iso
@@ -2122,6 +2199,12 @@ with DAG(
     cut_from: dict = {}
     for child_route, parent_route in REFERENCING_ROUTES:
         cut_from.setdefault(parent_route, set()).add(child_route)
+    # A snapshot-bound route ends at another route's instant on an edge that is
+    # not a foreign key (SNAPSHOT_BOUND_ROUTES): same mechanism, so the route it
+    # depends on is read first and the bound is one run's instant rather than a
+    # sibling's own start.
+    for route, instant_route in SNAPSHOT_BOUND_ROUTES.items():
+        cut_from.setdefault(route, set()).add(instant_route)
 
     ingest_tasks = []
     for schema, table_list in grouped.items():
@@ -2159,6 +2242,10 @@ with DAG(
     assert len(by_task_id) == len(ingest_tasks), "route names collide after TaskGroup prefixes"
     for child_route, parent_route in REFERENCING_ROUTES:
         by_task_id[child_route] >> by_task_id[parent_route]
+    # ... and the snapshot-bound route is read after the route whose instant it
+    # ends at (SNAPSHOT_BOUND_ROUTES), which is what makes its cut available.
+    for route, instant_route in SNAPSHOT_BOUND_ROUTES.items():
+        by_task_id[instant_route] >> by_task_id[route]
 
     # Runs whatever the ingest tasks did (all_done): the invariant exists to
     # fail loudly, so it must not be skipped because a sibling already failed.

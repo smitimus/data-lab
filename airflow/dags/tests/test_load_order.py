@@ -244,11 +244,16 @@ def main():
           not cut_wiring, str(cut_wiring)[:400])
     check("4b every cut provider is upstream of the route that uses it",
           not cut_orphans, str(cut_orphans)[:400])
-    check("4c a route nothing references carries no cut (own task start, as before)",
+    check("4c a route nothing references and that is not snapshot-bound carries no cut "
+          "(own task start, as before)",
           all(not (op.op_kwargs or {}).get("cut_from")
-              for r, op in op_by_route.items() if r not in cut_from),
+              for r, op in op_by_route.items()
+              if r not in cut_from
+              and r not in (getattr(gia, "SNAPSHOT_BOUND_ROUTES", {}) or {})),
           str(sorted(r for r, op in op_by_route.items()
-                     if r not in cut_from and (op.op_kwargs or {}).get("cut_from")))[:300])
+                     if r not in cut_from
+                     and r not in (getattr(gia, "SNAPSHOT_BOUND_ROUTES", {}) or {})
+                     and (op.op_kwargs or {}).get("cut_from")))[:300])
 
     # ------------------------------------------------------------------
     # 5. the as-of pair (t_5a16129f) — a referenced route whose rows MUTATE
@@ -317,6 +322,47 @@ def main():
               c is not None and p_end is not None
               and c[8] == f"{clock.rsplit('_', 1)[0]}_before" and c[8] != p_end,
               f"{route}.end={c[8] if c else None} {provider}.end={p_end}")
+
+    # ------------------------------------------------------------------
+    # 6. the cluster's single instant (t_5a16129f) — a route that must end its
+    #    window at another route's read instant without referencing it, so the
+    #    whole cluster is judged at one point in time (state AND foreign key)
+    # ------------------------------------------------------------------
+    snapshot = dict(getattr(gia, "SNAPSHOT_BOUND_ROUTES", {}) or {})
+
+    check("6a every snapshot-bound route names a declared instant route",
+          bool(snapshot) and all(k in cfg and v in cfg and k != v
+                                 for k, v in snapshot.items()),
+          str(snapshot))
+
+    as_of_providers = {d.get("bounded_by") for d in as_of.values()}
+    for route, instant_route in sorted(snapshot.items()):
+        # The bound has to reach the task as a cut provider AND the provider has
+        # to be read first — a name without the edge would fall back to the
+        # route's own task start, which is the instant this declaration exists to
+        # stop using.
+        op = op_by_route.get(route)
+        got = list((op.op_kwargs or {}).get("cut_from") or []) if op else []
+        check(f"6b {route} takes the cut of {instant_route} it is bound to",
+              instant_route in got, f"cut_from={got}")
+
+        # The provider must be WINDOWED: an incremental route's cut is its window
+        # end, one instant another route's window can end at. A `full` route
+        # returns its last read instead, which is a different instant every run.
+        i_shape = (cfg[instant_route][5], cfg[instant_route][6],
+                   cfg[instant_route][7], cfg[instant_route][8])
+        check(f"6c {instant_route} is windowed, so {route} ends at an instant",
+              i_shape[0] == "incremental" and i_shape[2] and i_shape[3]
+              and i_shape[3].endswith("_before"),
+              f"{instant_route} config={i_shape}")
+
+        # ... and it is the SAME instant the state route of the cluster is
+        # bounded by, which is what makes this one cluster rather than two: the
+        # state read and the foreign key are then judged at one point in time.
+        check(f"6d {instant_route} is the instant the as-of route is bounded by "
+              f"(one instant for the cluster)",
+              instant_route in as_of_providers,
+              f"as-of providers={sorted(p for p in as_of_providers if p)}")
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:

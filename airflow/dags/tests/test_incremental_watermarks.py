@@ -233,8 +233,13 @@ def as_of_kwargs(mod, task_id, cut_instant, sibling_instant=None):
     Empty for the ordinary routes (they take their own task start as the window
     end). For an as-of route: every child it declares as a cut provider, with the
     named `bounded_by` returning `cut_instant` — and any sibling child returning
-    `sibling_instant`, which the route must NOT take (see section 5b).
+    `sibling_instant`, which the route must NOT take (see section 5b). For a
+    snapshot-bound route: the one route whose instant it ends at (section 6).
     """
+    snap = dict(getattr(mod, "SNAPSHOT_BOUND_ROUTES", {}) or {})
+    if task_id in snap:
+        provider = snap[task_id]
+        return {"cut_from": [provider], "cuts": {provider: cut_instant}}
     decl = dict(getattr(mod, "AS_OF_ROUTES", {}) or {})
     if task_id not in decl:
         return {}
@@ -406,7 +411,8 @@ def main():
     stand_in = next(t for t, c in configs.items()
                     if c[5] == "incremental"
                     and c[6] not in ("created_at", "updated_at", *BACKDATING)
-                    and t not in (getattr(gia, "AS_OF_ROUTES", {}) or {}))
+                    and t not in (getattr(gia, "AS_OF_ROUTES", {}) or {})
+                    and t not in (getattr(gia, "SNAPSHOT_BOUND_ROUTES", {}) or {}))
     saved_lookback = gia.INCREMENTAL_LOOKBACK_DAYS
     gia.INCREMENTAL_LOOKBACK_DAYS = {stand_in: 7}
     got = drive(gia, stand_in, wm)
@@ -616,6 +622,52 @@ def main():
         check(f"5f {route} holds its end at the as-of instant even on a param-driven "
               f"reload",
               got.get(end_param) == provider_cut, f"{end_param}={got.get(end_param)}")
+
+    # ------------------------------------------------------------------
+    # 6. snapshot-bound behaviour (t_5a16129f) — the insert-clock route of the
+    #    same cluster ends at the state route's instant too, so an item it loads
+    #    cannot reference an order the state-bounded window does not carry
+    # ------------------------------------------------------------------
+    snap = dict(getattr(gia, "SNAPSHOT_BOUND_ROUTES", {}) or {})
+    check("6a the snapshot-bound set is declared", bool(snap), str(snap))
+
+    for route, instant_route in sorted(snap.items()):
+        cfg = configs.get(route)
+        end_param = cfg[8] if cfg else None
+        instant_cut = cut_wm
+        cap = {}
+        got = drive(gia, route, wm,
+                    **as_of_kwargs(gia, route, instant_cut), capture=cap)
+        # Not its own task start: the bound IS the instant, so the row it loads
+        # and the row the state route loaded were read at one point in time.
+        check(f"6b {route}'s window ends at {instant_route}'s read instant, not its "
+              f"own task start",
+              got.get(end_param) == instant_cut,
+              f"{end_param}={got.get(end_param)} instant={instant_cut}")
+        # ... while its own clock is untouched: it still loads and watermarks on
+        # the column its config names (a row after the instant is delayed, not
+        # lost — its insert clock is above the next watermark).
+        check(f"6c {route} still windows on its own clock ({cfg[6] if cfg else None}) "
+              f"from its own watermark",
+              cfg is not None and got.get(cfg[7]) == wm,
+              f"{cfg[7] if cfg else None}={got.get(cfg[7] if cfg else None)}")
+        check(f"6d {route}'s returned cut is that same instant — the cluster's one "
+              f"instant",
+              cap.get("cut") == instant_cut, f"cut={cap.get('cut')}")
+        # No cut from the instant route: the bound would fall back to this
+        # task's own start, which is what puts an order outside the window its
+        # item is in. It has to refuse, not load.
+        cap = {}
+        drive(gia, route, wm, cut_from=[], capture=cap, expect_error=True)
+        check(f"6e {route} refuses to load with no {instant_route} cut (no silent "
+              f"fallback to its own task start)",
+              bool(cap.get("error")), f"error={cap.get('error')}")
+        got = drive(gia, route, wm,
+                    params={"start_dt": "2000-01-01T00:00:00",
+                            "end_dt": "2100-01-01T00:00:00"},
+                    **as_of_kwargs(gia, route, instant_cut))
+        check(f"6f {route} holds its end at the instant even on a param-driven reload",
+              got.get(end_param) == instant_cut, f"{end_param}={got.get(end_param)}")
 
     if conn is not None:
         conn.close()
