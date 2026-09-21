@@ -86,6 +86,7 @@ PAGE_SIZE = 1000
 API_MAX_LIMIT = 1000  # Verisim API cap (returns 422 if exceeded)
 SMALL_TABLE_THRESHOLD = API_MAX_LIMIT  # full-refresh tables under this limit fetch in one request (avoids offset-pagination race)
 MAX_PAGES = 10_000  # safety cap: fail if pagination exceeds this (infinite loop guard for volatile endpoints)
+DISTINCT_TRACK_MAX = 1_000_000  # primary keys held in memory to verify a load landed everything the source advertised
 INCREMENTAL_FALLBACK_DAYS = 365  # lookback when raw table is empty
 FETCH_RETRIES = 4  # attempts per page request before failing the task (no partial-load-on-error)
 FETCH_RETRY_BACKOFF = 2.0  # seconds; exponential per attempt, capped at 30s
@@ -450,6 +451,102 @@ def _assert_complete(path: str, consumed: int, snapshot_total, seen: int) -> Non
         )
 
 
+def _parse_window(val: str):
+    """Parse an API window bound: date-only ('2026-09-21') or ISO ('...T00:00-04:00')."""
+    if len(val) == 10 and val[4] == "-" and val[7] == "-":
+        return datetime.strptime(val, "%Y-%m-%d"), True
+    return datetime.fromisoformat(val), False
+
+
+def _fmt_window(dt: datetime, date_only: bool) -> str:
+    return dt.strftime("%Y-%m-%d") if date_only else dt.isoformat()
+
+
+def _probe_window(path: str, params: dict) -> int | None:
+    """How many rows the API says this filter holds — one cheap request (limit=1).
+
+    Returns None when the endpoint does not report a `total` (nothing to verify
+    against, and no way to size a split).
+    """
+    url = f"{VERISIM_API_URL}{path}"
+    resp = _request_page(url, {**params, "limit": 1, "offset": 0}, 60, path)
+    resp.raise_for_status()
+    data = resp.json()
+    total = data.get("total") if isinstance(data, dict) else None
+    return total if isinstance(total, int) else None
+
+
+def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
+               single_limit: int = API_MAX_LIMIT):
+    """Yield every row matching `params` without ever paging inside a window.
+
+    Why this exists (t_7c88f2f9): the source views page with
+    `ORDER BY <non-unique column> LIMIT %s OFFSET %s` — e.g. `ORDER BY e.event_dt
+    DESC` for timeclock/order events. Over a non-unique sort key Postgres may
+    order tied rows differently per query, so the same row can land in two pages
+    (and another row in neither). Measured on the dev source with the ingest's own
+    window and limit=1000: `/grocery/online/order-events` reported total=59161 and
+    returned 59161 rows in 60 pages, but only 58890 of them were distinct — 271
+    rows arrived twice and 271 distinct rows were never returned by any page. The
+    PK upsert absorbed the duplicates and the row count still matched `total`, so
+    the raw table silently ended up 271 rows short (delivered -14, picked_up -6,
+    confirmed -107, ... — exactly the 271), which surfaced downstream as 19 orders
+    with no terminal event and one unpaired clock-in.
+
+    Fetching a window in a single request (offset=0) has no boundary to cross, so
+    it cannot lose a row. Where a window is larger than one response can carry,
+    split it into `ceil(total / limit)` sub-windows and recurse; each leaf is
+    fetched whole. Termination: every split strictly shrinks the window, and a
+    window that cannot shrink further (0-width, or day granularity for a
+    `*_date` parameter) falls back to the offset pager with a warning.
+    """
+    start_raw, end_raw = params[start_key], params[end_key]
+    start_dt, date_only = _parse_window(start_raw)
+    end_dt, _ = _parse_window(end_raw)
+    url = f"{VERISIM_API_URL}{path}"
+
+    stack = [(start_dt, end_dt, 0)]
+    depth_cap = 60
+    while stack:
+        lo, hi, depth = stack.pop()
+        sub = {**params, start_key: _fmt_window(lo, date_only),
+               end_key: _fmt_window(hi, date_only)}
+        total = _probe_window(path, sub)
+        if total == 0:
+            continue
+
+        if total is None or total <= single_limit:
+            # One request, offset=0: complete by construction.
+            resp = _request_page(url, {**sub, "limit": single_limit, "offset": 0},
+                                 120, path)
+            resp.raise_for_status()
+            data = resp.json()
+            page = data if isinstance(data, list) else data.get("data", [])
+            if page:
+                log.info("%s: window %s..%s → %d rows (single request)",
+                         path, sub[start_key], sub[end_key], len(page))
+                yield page
+            continue
+
+        if lo >= hi or depth >= depth_cap or (hi - lo).total_seconds() < 1:
+            log.warning(
+                "%s: window %s..%s holds %d rows (> %d) and cannot be split "
+                "further — falling back to offset paging, which the source's "
+                "ORDER BY does not make stable", path, sub[start_key],
+                sub[end_key], total, single_limit,
+            )
+            yield from _fetch_pages(path, sub)
+            continue
+
+        pieces = max(2, -(-total // single_limit))  # ceil
+        pieces = min(pieces, 4096)
+        span = (hi - lo) / pieces
+        edges = [lo + span * i for i in range(pieces + 1)]
+        edges[0], edges[-1] = lo, hi
+        for a, b in reversed(list(zip(edges, edges[1:]))):
+            stack.append((a, b, depth + 1))
+
+
 def _fetch_pages(path: str, params: dict, max_page_fetch: int | None = None):
     """Generator: yield one page of rows at a time, never accumulating all rows in memory.
 
@@ -787,14 +884,32 @@ def ingest_table(
                 api_end_param:   _fmt(end,   api_end_param),
             }
 
-        # Determine fetch mode: small full-refresh tables use a single request
-        # to avoid offset-pagination race (generator adding rows mid-ingestion).
-        max_fetch = SMALL_TABLE_THRESHOLD if strategy == "full" else None
+        # Fetch mode. Where the endpoint accepts a window, fetch window-at-a-time
+        # (_fetch_all): paging *inside* a window is not safe against the source
+        # views' non-unique ORDER BY, and the loss is invisible because the API's
+        # own row count still matches. Endpoints with no window parameter can only
+        # be paged; the reconciliation below is what catches a shortfall there.
+        window_keys = (api_start_param, api_end_param) if (
+            api_start_param and api_end_param) else None
+        expected = _probe_window(api_path, fetch_params)
+        if expected is not None:
+            log.info("[%s] source reports %d rows for the requested window",
+                     task_id, expected)
+        page_iter = (
+            _fetch_all(api_path, fetch_params, *window_keys) if window_keys
+            else _fetch_pages(api_path, fetch_params,
+                              max_page_fetch=SMALL_TABLE_THRESHOLD
+                              if strategy == "full" else None)
+        )
 
-        # Stream page-by-page into Postgres — never hold the full dataset in memory
+        # Stream page-by-page into Postgres — never hold the full dataset in memory.
+        # The PK set is kept only to verify the load landed what the source
+        # advertised (distinct keys, so repeated rows from an unstable page order
+        # cannot inflate the count); above the cap we skip the check and say so.
         written = 0
         page_num = 0
-        for page in _fetch_pages(api_path, fetch_params, max_page_fetch=max_fetch):
+        seen_pks: set | None = set()
+        for page in page_iter:
             if not table_exists:
                 _ensure_table(conn, raw_schema, raw_table, pk_col, page[0])
                 raw_cols = _raw_columns(conn, raw_schema, raw_table)
@@ -807,10 +922,39 @@ def ingest_table(
                 raw_cols = _detect_schema_drift(
                     conn, raw_schema, raw_table, api_cols, raw_cols, task_id
                 )
+            if seen_pks is not None:
+                seen_pks.update(str(r.get(pk_col)) for r in page)
+                if len(seen_pks) > DISTINCT_TRACK_MAX:
+                    log.warning(
+                        "[%s] more than %d distinct keys — stopping the landed-row "
+                        "reconciliation for this table", task_id, DISTINCT_TRACK_MAX)
+                    seen_pks = None
             n = _upsert_rows(conn, raw_schema, raw_table, page, pk_col, raw_cols, now_iso)
             written += n
             page_num += 1
             log.info("[%s] page %d: inserted %d rows (total so far: %d)", task_id, page_num, n, written)
+
+        # Reconciliation: every row the source advertised for this window has to be
+        # in the table. Measured against distinct keys rather than fetched rows,
+        # because an unstable page order returns duplicates in place of the rows it
+        # skipped — that is exactly how 271 rows of online.order_events went missing
+        # on 2026-09-21 while every count still agreed. Re-probing afterwards keeps a
+        # mid-run source rewrite (the generator does replace windows) from looking
+        # like loss: the bar is the lower of the two probes.
+        if expected is not None and seen_pks is not None:
+            expected_after = _probe_window(api_path, fetch_params)
+            bar = expected if expected_after is None else min(expected, expected_after)
+            landed = len(seen_pks)
+            if landed < bar:
+                raise RuntimeError(
+                    f"[{task_id}] {api_path}: source advertised {bar} rows for the "
+                    f"requested window (probes {expected}/{expected_after}) but only "
+                    f"{landed} distinct rows could be loaded — {bar - landed} row(s) "
+                    f"are unreachable through the API's paging. Refusing to report a "
+                    f"partial load as success (see _fetch_all)."
+                )
+            log.info("[%s] reconciliation ok — %d distinct rows landed vs %d advertised",
+                     task_id, landed, bar)
 
         log.info("[%s] done — %d total rows written to %s.%s", task_id, written, raw_schema, raw_table)
 
