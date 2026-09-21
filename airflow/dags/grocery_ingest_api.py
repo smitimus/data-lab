@@ -414,7 +414,7 @@ TABLE_CONFIGS = [
     # And it is the child's clock for the same row: the generator stamps a status
     # change and the event that explains it in ONE transaction, so
     # `updated_at == MAX(online.order_events.created_at)` for every order —
-    # measured on the dev slot 2026-09-21: 38090 of 38090 orders, 0 differing.
+    # measured on the dev slot 2026-09-21: 39243 of 39243 orders, 0 differing.
     # verisim `80b3e0f` pins that source-side; without it this switch would be
     # unsound, because a transition that did not bump `updated_at` would be
     # invisible to every subsequent run. That equality is what makes the window
@@ -773,7 +773,7 @@ if _unknown_routes:
 # what it says, equal to the CHILD's clock for that row: the generator writes a
 # status change and the event that explains it in one transaction, so
 # `updated_at == MAX(online.order_events.created_at)` per order (measured on the
-# dev slot 2026-09-21: 38090 of 38090 orders, 0 differing). verisim `80b3e0f`
+# dev slot 2026-09-21: 39243 of 39243 orders, 0 differing). verisim `80b3e0f`
 # (card t_51bbc12e) pins that source-side — a transition that stopped bumping
 # `updated_at` would make this window silently incomplete.
 #
