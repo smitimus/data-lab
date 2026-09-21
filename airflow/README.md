@@ -73,3 +73,37 @@ and **fails the run when the EDW holds more rows than the source**.
 `e2e-testing/full-cycle.sh --verify` re-checks the load-bearing tables from the host
 (raw must not exceed source) as part of the acceptance gate.
 
+### Recovering from an excess (what to do when the invariant fires)
+
+The invariant *detects*; it cannot repair. An excess means the raw layer was filled
+from the wrong source (see "Source Addressing"), and unlike a shortfall it cannot be
+fixed by loading more rows — the correct data and the foreign data are in the same
+tables, and the incremental tables only fetch rows newer than their watermark, so the
+foreign history would sit there forever.
+
+The raw layer is derived data: drop it and let the ingest rebuild it from the source.
+
+```bash
+# 1. read the state first — this is what you are about to throw away
+docker exec postgres psql -U postgres -d grocery -c \
+  "select schemaname, sum(n_live_tup) from pg_stat_user_tables group by 1 order by 1"
+
+# 2. drop every raw schema (they are recreated lazily by _ensure_table)
+docker exec postgres psql -U postgres -d grocery -tAc \
+  "select format('drop schema %I cascade;', nspname) from pg_namespace where nspname like 'raw\\_%'" \
+  | docker exec -i postgres psql -U postgres -d grocery
+
+# 3. one fresh run rebuilds raw → staging → marts from scratch
+docker exec airflow-apiserver airflow dags unpause grocery_complete_pipeline
+```
+
+On 2026-09-21 this was the last step between the dev slot and a green run: the raw
+layer held 1,136,360 foreign `transactions` (local source: 98,477) and 1,695,504
+foreign `transaction_items` (local: 571,932), plus 49x `transport.loads` — the
+invariant fired on 17 of 27 readable relations and the pipeline could not pass until
+the layer was dropped (t_7c88f2f9).
+
+The staging and `mart*` schemas are rebuilt by `grocery_dbt` too; if an excess was
+ever *aggregated* into a mart, drop those schemas as well rather than trusting an
+incremental re-run of the transform.
+
