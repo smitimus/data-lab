@@ -161,7 +161,8 @@ incremental re-run of the transform.
 `TABLE_CONFIGS` gives every table one of two strategies. `full` TRUNCATEs the raw
 table and re-reads everything the source holds; `incremental` fetches the window
 `[MAX(watermark_col) in raw, now]` — widened by a per-table lookback where the
-watermark column is a *backdating* column (see the next section) — and upserts it.
+watermark column is a *backdating* column (`INCREMENTAL_LOOKBACK_DAYS`, empty today;
+see the next section) — and upserts it.
 
 The trade-off, stated because it is not free: **a full reload heals any past gap on
 every run, an incremental load does not — a delta that was missed stays missed**
@@ -170,36 +171,69 @@ watermark column is monotone in insert order and immutable afterwards, and each
 switch is justified against the source's own write pattern in a comment on its
 `TABLE_CONFIGS` entry (read the generator, don't assume).
 
-### Backdating watermarks need a lookback (t_4788529f)
+### The return routes watermark on the insert clock (t_b474c79e, source t_5d2e2ab0)
 
 `pos.returns.return_dt` is **not** an insert timestamp: the source generator stamps
 `return_dt = txn_dt + random(2..21) days`, clamped to the tick, for transactions
 aged 2-14 days. A nightly batch is INSERTed at tick time with most of its rows dated
-in the past, so a plain `[MAX(return_dt), now]` window loses everything a later batch
+in the past, so a `[MAX(return_dt), now]` window loses everything a later batch
 backdates below the watermark — permanently and silently (the run reconciliation
 only knows the *requested window's* advertised total, and `verify_raw_vs_source`
 only fails on excess).
 
-Tables in that shape are listed in `INCREMENTAL_LOOKBACK_DAYS` and fetch
-`[MAX(watermark) - N days, now]` instead. `pos_returns` and `pos_return_items` both
-window on `returns.return_dt` (the return-items route joins the header for the same
-column) and both carry `N = 21` — the generator's own maximum backdate. The
-arithmetic, the measured cost (~750 rows per day of `return_dt` density, so ~16k
-rows / ~16 requests a run, flat, against the 9185-row / 14-request full load that
-grows with the table) and the one case a bounded window cannot cover — a source
-reseed/backfill burst that backdates further than N — are in the constant's comment.
-A `created_at` window on the two source routes is the real fix; it is filed as the
-Verisim-side card `t_5d2e2ab0` and does not exist yet, so the lookback is what
-reaches the backdated rows today.
+That is closed at the source as of verisim `373cbe3`: both return routes take
+`created_after` / `created_before`, filtering `pos.returns.created_at` — the insert
+clock, `DEFAULT NOW()`, written by the same statement as the row — and
+`/grocery/pos/return-items` returns that column with every line, so a line can carry
+a watermark of its own. Both `TABLE_CONFIGS` entries watermark on `created_at` with
+those bounds, which makes the delta the batch itself instead of a window wide enough
+to be safe. Measured on the dev source's newest batch (80 returns / 109 lines
+inserted 2026-09-21T07:08:27Z, `return_dt` reaching back to 2026-08-24): the old
+`[MAX(return_dt), now]` window reached **53/80 returns and 74/109 lines**, the
+`created_at` window **80/80 and 109/109**, with `total` matching SQL exactly.
 
-`dags/tests/test_incremental_lookback.py` pins both halves: that the two tables are
-still `incremental` with a lookback covering the generator's single-pass reach
-(candidates aged 2-14 days, smallest offset 2 ⇒ 12 days), and that `ingest_table`
-actually requests the shifted window while leaving every other table — and any
-explicit DAG-param window — alone:
+Two things to know before copying this shape onto another table:
+
+- **`created_at` is the watermark, not the window.** `start_dt`/`end_dt` still bound
+  `return_dt` on both routes, unchanged. A *params-driven* run (the full-reload
+  recipe below) reads the hardcoded `params_conf["start_dt"]/["end_dt"]` keys and
+  applies those values to `created_after`/`created_before` now — harmless for
+  `2000-01-01 → 2100-01-01`, which covers every row that exists, but no longer a
+  `return_dt` window. A narrow historical `return_dt` window is a `full`-strategy
+  load, not a params run of these two entries.
+- **Adopting a new watermark column takes two runs.** The column reaches the raw
+  table only with the load that carries it (`_detect_schema_drift` auto-ALTERs a new
+  payload column in as TEXT), so the *first* load has no watermark to read:
+  `ingest_table` falls back to the last `INCREMENTAL_FALLBACK_DAYS` (365) days and
+  logs a WARNING naming the column. That is complete only if the table's whole
+  history sits inside the horizon — true for the returns tables (every row of both
+  is an insert of the current day), and verified key-for-key against the source
+  rather than by row count, because neither the run's reconciliation nor
+  `verify_raw_vs_source` can see a row that never entered the window. A table whose
+  history is older than the horizon owes the param-driven full reload below.
+
+The bounded reach-back that `pos_returns` and `pos_return_items` used between
+t_4788529f and this change (21 days of `return_dt` — the generator's own maximum
+offset) is still implemented and tested, with **no table registered**: it is the
+shape a backdating watermark needs. `pos.transactions.transaction_dt` and
+`online.orders.placed_dt` are backdated against `created_at` the same way after any
+backfill (measured by the verisim side on a fresh local seed: 89320 of 92741
+transactions and 10699 of 11062 orders sat more than a day below the table's own
+last insert; steady-state realtime watermarks are correct, a gap-fill lands below
+them), and neither route exposes an insert-clock window yet. Register a table there
+rather than inventing a second mechanism if one of them starts losing rows.
+
+`dags/tests/test_incremental_watermarks.py` pins all of it: both tables on the
+insert clock with the right bound names, no configured lookback while the mechanism
+still shifts a window when one is registered, the transition fallback (with its
+WARNING), the param window landing on the `created_at` bounds, and — against the
+running source — that both routes really declare `created_after`/`created_before`
+(FastAPI ignores an unknown query parameter *silently*, so a config naming a bound
+the route does not implement reads as a windowed fetch while returning the whole
+table — the failure mode `online_order_items` spent a run on):
 
 ```bash
-docker exec airflow-worker python /opt/airflow/dags/tests/test_incremental_lookback.py
+docker exec airflow-worker python /opt/airflow/dags/tests/test_incremental_watermarks.py
 ```
 
 Two guards stay meaningful on a partial raw table, and neither of them makes the

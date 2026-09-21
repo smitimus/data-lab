@@ -98,53 +98,58 @@ FETCH_RETRIES = 4  # attempts per page request before failing the task (no parti
 FETCH_RETRY_BACKOFF = 2.0  # seconds; exponential per attempt, capped at 30s
 
 # ---------------------------------------------------------------------------
-# Lookback for watermarks that are BACKDATING columns (t_4788529f)
+# Lookback for watermarks that are BACKDATING columns — currently none
 # ---------------------------------------------------------------------------
 # An incremental load's start bound is `MAX(watermark_col)` of the raw table.
 # That is only sound when the source stamps the column with the *insert* time
-# and never moves a row backwards. `pos.returns` does not: in
-# `verisim-grocery:/app/generator/models/returns.py`,
+# and never moves a row backwards. A column that DOES move backwards is a
+# *backdating* watermark: the watermark a run holds is then its newest row,
+# while the batch that inserted it carries most of its rows in the past, so
+# every row a later batch backdates below the watermark is below the window of
+# every subsequent run — forever, and nothing notices, because the run
+# reconciliation only knows the *requested window's* advertised total (a row
+# never inside the window was never advertised) and verify_raw_vs_source is
+# one-sided. The fix for that shape is a bounded reach-back, listed per table
+# in INCREMENTAL_LOOKBACK_DAYS below.
+#
+# The pair this mechanism was built for is off it as of t_b474c79e, and the
+# history is worth keeping because it is what justifies the registry entries:
+# `pos.returns.return_dt` is backdated by
+# `verisim-grocery:/app/generator/models/returns.py` —
 #
 #     return_dt = txn_dt + timedelta(days=random.randint(AGE_MIN_DAYS=2, 21))
 #     if return_dt > sim_dt: return_dt = sim_dt
 #
-# where `txn_dt` is a transaction aged 2-14 days. A batch is therefore INSERTed
-# at tick time while most of its rows carry a `return_dt` in the past, and the
-# watermark it leaves behind is its *newest* row (the clamped one). Every row a
-# later batch backdates below that watermark is below the window of every
-# subsequent run, forever — and nothing notices, because the run reconciliation
-# only knows the requested window's advertised total (a row never inside the
-# window was never advertised) and verify_raw_vs_source is one-sided.
+# with `txn_dt` a transaction aged 2-14 days — so t_4788529f reached 21 days
+# back of the watermark (the generator's own maximum offset) to reach the
+# backdated half of a nightly batch. That was a stopgap: bounded, but it
+# re-reads N days of `return_dt` density (~750 rows/day on the dev source,
+# ~16k rows / ~16 requests a night) to catch a delta of a few hundred rows.
 #
-# Measured on dev 2026-09-21: the realtime returns pass only fires inside the
-# simulated midnight hour (80 returns per 30 s tick — `main.py` Phase 6 is
-# gated on `sim_dt.hour == 0`), so the 2026-09-21 00:06-00:59 batch is 9185 rows
-# spanning 28 days of `return_dt`; 4055 of them are more than a day older than
-# the batch that inserted them. That is ~750 rows per day of `return_dt`
-# density, which is what the lookback costs: 21 days ≈ 16k rows ≈ 16 requests,
-# flat, against a full reload that grows with the table (9185 rows / 14 requests
-# today) and which the card explicitly rejected widening to.
+# Both return routes now expose the *insert* clock instead — `created_after` /
+# `created_before` filtering `pos.returns.created_at` (`DEFAULT NOW()`, written
+# by the same statement as the row), shipped as verisim `373cbe3` (t_5d2e2ab0)
+# — so both tables watermark on `created_at` and the delta is the batch itself.
+# The measured case for the switch, on the dev source's newest batch (80
+# returns / 109 lines inserted 2026-09-21T07:08:27Z, `return_dt` spanning back
+# to 2026-08-24): the old `[MAX(return_dt), now]` window reached 53/80 returns
+# and 74/109 lines; the created_at window reached 80/80 and 109/109, with
+# `total` matching SQL exactly (probe by verisim-dev, t_5d2e2ab0).
 #
-# N = 21 is the generator's own ceiling: a *single* pass can only reach
-# 14 - 2 = 12 days back (candidates are 2-14 days old, the offset added is >= 2),
-# so 21 = the largest offset in the expression above leaves 9 days of margin for
-# a stalled or replayed generator.
-#
-# Known bound of the shape: a source *reseed/backfill* burst that backdates
-# further than N in one wall-clock stretch can still land rows below the window
-# — no bounded window can cover an unbounded backdate. That case is healed by
-# the param-driven full reload (airflow/README.md → "Forcing a full reload"),
-# and closed properly by a `created_at` window on the source routes, filed as
-# t_5d2e2ab0. This is the data-lab half of that finding.
-RETURN_BACKDATE_MAX_DAYS = 21  # AGE_MAX in returns.py's return_dt expression
-
-INCREMENTAL_LOOKBACK_DAYS: dict[str, int] = {
-    # Both routes window on `returns.return_dt` only (api/main.py:
-    # `r.return_dt >= %s`; return-items joins the header for the same column),
-    # so both have the backdating watermark and both need the same reach-back.
-    "pos_returns": RETURN_BACKDATE_MAX_DAYS,
-    "pos_return_items": RETURN_BACKDATE_MAX_DAYS,
-}
+# What the entries empty at that switch, and why the mechanism stays: the shape
+# recurs, and this is the only tested implementation of it.
+# `pos.transactions.transaction_dt` and `online.orders.placed_dt` are backdated
+# against `created_at` the same way after any backfill (measured by verisim-dev
+# on a fresh local seed: 89320 of 92741 transactions and 10699 of 11062 orders
+# more than a day below the table's own last insert; steady-state realtime
+# watermarks are correct, a gap-fill lands below them). Both are still on their
+# date columns, and neither route exposes a created_at window yet — an entry
+# here is the bounded fix if one of them starts landing below its watermark
+# before the source offers one. A bounded window is a heal, not a guarantee: a
+# reseed/backfill burst that backdates further than N in one wall-clock stretch
+# lands below it, and is what the param-driven full reload is for
+# (airflow/README.md → "Forcing a full reload").
+INCREMENTAL_LOOKBACK_DAYS: dict[str, int] = {}
 
 # ---------------------------------------------------------------------------
 # Single-writer lock — one loader per raw table, enforced in the database
@@ -248,28 +253,47 @@ TABLE_CONFIGS = [
      "raw_pos", "transaction_items", "item_id",
      "incremental", "transaction_dt", "start_dt", "end_dt"),
 
-    # Incremental on return_dt *with a lookback* since t_4788529f. `return_dt` is
-    # a backdating column — the generator stamps `txn_dt + random(2..21) days`,
-    # clamped to the tick — so a plain `[MAX(return_dt), now]` window misses most
-    # of every nightly batch: of the 9185 returns the source inserted on
-    # 2026-09-21, 4055 carry a return_dt more than a day older than that batch,
-    # and a row below the watermark is below every later run's window too. The
-    # window now starts RETURN_BACKDATE_MAX_DAYS (21) days before the watermark;
-    # INCREMENTAL_LOOKBACK_DAYS carries the arithmetic, the measured cost and the
-    # one case a bounded window cannot cover.
+    # Incremental on the INSERT clock since t_b474c79e (source side: verisim
+    # `373cbe3`, card t_5d2e2ab0). `created_after`/`created_before` filter
+    # `pos.returns.created_at` — `DEFAULT NOW()`, written by the same statement
+    # as the row — so the watermark is monotone in insert order and immutable
+    # afterwards, and the window's delta is the batch itself. That is the
+    # property `return_dt` does not have: the route still offers it as
+    # `start_dt`/`end_dt`, and it is still backdated by the generator
+    # (`return_dt = txn_dt + randint(2, 21)`, clamped), which is why the
+    # watermark moved off it — a `[MAX(return_dt), now]` window reached 53 of
+    # the 80 returns in the source's 2026-09-21T07:08:27Z batch, and the 21-day
+    # lookback t_4788529f put under it re-read ~16k rows a night to reach them.
+    # Read INCREMENTAL_LOOKBACK_DAYS' comment before reaching for that shape
+    # again: it is empty now, and this is why.
+    #
+    # Known caveat, read off the code and pinned by the suite rather than
+    # discovered in production: the DAG-param branch reads the hardcoded
+    # `params_conf["start_dt"]/["end_dt"]` keys, so a *params-driven*
+    # run of this table applies those two values to `created_after`/
+    # `created_before` — i.e. it bounds the insert clock, not `return_dt`.
+    # Harmless for the documented full reload (`2000-01-01 → 2100-01-01` covers
+    # every row that exists, and `_fetch_all` bisects the window), but it is not
+    # a caller-supplied created_at window and it no longer means what it meant
+    # for the `return_dt` tables. A narrow historical `return_dt` window is a
+    # `full`-strategy load, not a params run of this entry. Verisim offered a
+    # params-style created_at window on request (t_5d2e2ab0); until then this is
+    # the shape.
     ("pos_returns", "/grocery/pos/returns",
      "raw_pos", "returns", "return_id",
-     "incremental", "return_dt", "start_dt", "end_dt"),
+     "incremental", "created_at", "created_after", "created_before"),
 
-    # `incremental` since t_4788529f, on the same window and the same lookback.
-    # t_34d4d575 left this a full load *because of* the returns watermark defect:
-    # its only window is the joined `returns.return_dt`, so switching it before
-    # the fix would have replicated the loss for all 13490 rows. With the
-    # lookback in place the same delta is reachable, and the route's own count
-    # (`total`, joined to the header) still backs the run reconciliation.
+    # Same switch, same window (t_b474c79e). The route returns `r.created_at`
+    # with every line — added in verisim `373cbe3` for exactly this reason: a
+    # return line has no timestamp of its own, and the only time it used to
+    # inherit was the header's backdated `return_dt`. The column reaches the raw
+    # table with the first load of this route (the payload column auto-ALTER in
+    # `_detect_schema_drift` adds it as TEXT), and `_get_watermark` can only read
+    # it from the run *after* that one — see the missing-watermark branch in
+    # `ingest_table`, which is the transition this entry took.
     ("pos_return_items", "/grocery/pos/return-items",
      "raw_pos", "return_items", "return_item_id",
-     "incremental", "return_dt", "start_dt", "end_dt"),
+     "incremental", "created_at", "created_after", "created_before"),
 
     # ── Online (e-commerce orders, t_24fae529) ──────────────────────────────
     ("online_orders", "/grocery/online/orders",
@@ -1186,7 +1210,7 @@ def ingest_table(
                 start = params_conf["start_dt"]
                 end = params_conf["end_dt"]
                 log.info("[%s] param window: %s → %s", task_id, start, end)
-            elif table_exists:
+            elif table_exists and watermark_col in raw_cols:
                 start = _get_watermark(conn, raw_schema, raw_table, watermark_col)
                 end = now_iso
                 lookback_days = INCREMENTAL_LOOKBACK_DAYS.get(task_id)
@@ -1196,7 +1220,9 @@ def ingest_table(
                     # window has to reach back past it (see the constant's
                     # comment). Re-upserting the trailing window is deliberate —
                     # the PK upsert makes it idempotent, and it is what heals a
-                    # partial load left by an earlier run.
+                    # partial load left by an earlier run. No entry is configured
+                    # today; the branch is the retained implementation of the
+                    # shape (see the constant).
                     wm_dt, date_only = _parse_window(start)
                     start = _fmt_window(wm_dt - timedelta(days=lookback_days),
                                         date_only)
@@ -1205,6 +1231,40 @@ def ingest_table(
                              task_id, watermark_col, lookback_days, start, end)
                 else:
                     log.info("[%s] watermark window: %s → %s", task_id, start, end)
+            elif table_exists:
+                # Populated table, no usable watermark: it does not hold the
+                # column this config watermarks on. That is a transition, not a
+                # steady state — it happens on the first run after a table
+                # adopts a new watermark column, which reaches the raw table
+                # only with the load that carries it (here, `created_at` on
+                # return_items, added by `_detect_schema_drift` as TEXT during
+                # the fetch). There is no delta to compute, so the load takes
+                # the same bounded fallback a brand-new table takes, and the
+                # column is in place for the next run.
+                #
+                # Bounded is the word that matters: a row older than the fallback
+                # horizon is outside this window and every later one, so this
+                # branch is only complete when the table's whole history sits
+                # inside the horizon (true for the returns tables — every row of
+                # both is an insert of the current day). Otherwise the adoption
+                # owes a param-driven full reload (airflow/README.md →
+                # "Forcing a full reload") or a one-off `full` run: nothing here
+                # would notice the shortfall, because the run reconciliation only
+                # knows the *requested window's* advertised total and
+                # verify_raw_vs_source fails on excess only. Verify an adoption
+                # against the source key-for-key rather than by row count.
+                fb = datetime.now(timezone.utc) - timedelta(days=INCREMENTAL_FALLBACK_DAYS)
+                start = fb.isoformat()
+                end = now_iso
+                log.warning(
+                    "[%s] %s.%s has rows but no %s column to watermark on — "
+                    "falling back to the last %d days (%s → %s). Only a "
+                    "transition (the adoption of a new watermark column) reaches "
+                    "this branch; check that the table's history is inside the "
+                    "horizon, and full-reload it if not",
+                    task_id, raw_schema, raw_table, watermark_col,
+                    INCREMENTAL_FALLBACK_DAYS, start, end,
+                )
             else:
                 fb = datetime.now(timezone.utc) - timedelta(days=INCREMENTAL_FALLBACK_DAYS)
                 start = fb.isoformat()
