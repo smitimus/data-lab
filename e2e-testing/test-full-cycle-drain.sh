@@ -44,7 +44,7 @@ echo "script: $SCRIPT"
   sed -n '/^# >>> phase-6 slot drain/,/^# <<< phase-6 slot drain/p' "$SCRIPT"
 } > "$WORK/fns.sh"
 
-for want in inflight_dag_runs drain_slot run_rows; do
+for want in inflight_dag_runs drain_slot run_rows competing_dag_runs; do
   if ! grep -q "^$want() {" "$WORK/fns.sh"; then
     check "$want() is present in $SCRIPT" 1
     echo
@@ -76,11 +76,20 @@ mkdir -p "$WORK/stub"
 cat > "$WORK/stub/docker" <<'EOS'
 #!/usr/bin/env bash
 # Answers inflight_dag_runs from a scripted sequence (resp.1, resp.2, …; the
-# last answer is sticky) and run_rows from rows.txt. A response file whose only
-# content is __PSQL_ERROR__ fails the read the way a down metadata db does.
+# last answer is sticky), competing_dag_runs from compete.txt (and records the
+# SQL it was asked, so the test can assert the shipped filter), and run_rows
+# from rows.txt. A response file whose only content is __PSQL_ERROR__ fails the
+# read the way a down metadata db does.
 state="${FC_STUB_STATE:?FC_STUB_STATE unset}"
 case "$*" in
-  *"end="*) cat "$state/rows.txt" 2>/dev/null; exit 0 ;;
+  *"end="*)    cat "$state/rows.txt" 2>/dev/null; exit 0 ;;
+  *run_type*)
+    printf '%s\n' "$*" >> "$state/compete.log"
+    if [ "$(cat "$state/compete.txt" 2>/dev/null)" = "__PSQL_ERROR__" ]; then
+      echo "psql: error: could not connect to server: Connection refused" >&2
+      exit 2
+    fi
+    cat "$state/compete.txt" 2>/dev/null; exit 0 ;;
   *dag_run*) ;;
   *) echo "stub docker: unexpected call: $*" >&2; exit 3 ;;
 esac
@@ -197,7 +206,45 @@ OWN="$(inflight_dag_runs manual_fullcycle_1790025357)"
 check "exclude: the cycle's own run is not reported as competing" "$(printf '%s' "$OWN" | grep -q "manual_fullcycle_1790025357" && echo 1 || echo 0)"
 check "exclude: the other run is still reported" "$(printf '%s' "$OWN" | grep -qF "grocery_dbt $DBT_RUN running" && echo 0 || echo 1)"
 
-# 7. structural: phase 6 must drain BEFORE it triggers, and the wait must watch for
+# 7. the mid-cycle watcher's reader. A cycle's own ingest/dbt children are NOT
+#    competing runs — the first live run of this drain reported its own
+#    grocery_dbt child as one (22:41:14, t_67bb60ef), which would print a WARN on
+#    every healthy cycle. The filter has to be in the query the metadata db
+#    answers (run_type), so the SQL itself is asserted here.
+D=$(scenario compete)
+printf '%s\n' "grocery_complete_pipeline scheduled__2026-09-21T18:00:00+00:00 running (scheduled)" > "$D/compete.txt"
+: > "$D/resp.1"; : > "$D/rows.txt"
+export FC_STUB_STATE="$D"
+OUT="$(competing_dag_runs manual_fullcycle_1790029737)"; RC=$?
+check "competing runs: an answer is accepted (rc 0)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+printf '%s' "$OUT" | grep -qF "scheduled__2026-09-21T18:00:00+00:00 running (scheduled)" \
+  && check "competing runs: a scheduler-created run is reported" 0 || check "competing runs: a scheduler-created run is reported" 1
+printf '%s' "$OUT" | grep -qF "operator_triggered" \
+  && check "competing runs: an operator-triggered child is not reported" 1 || check "competing runs: an operator-triggered child is not reported" 0
+Q=$(cat "$D/compete.log" 2>/dev/null)
+printf '%s' "$Q" | grep -qF "run_type is distinct from 'operator_triggered'" \
+  && check "competing runs: the SQL filters on run_type (not after the fact)" 0 || check "competing runs: the SQL filters on run_type (not after the fact)" 1
+printf '%s' "$Q" | grep -qF "and run_id <> 'manual_fullcycle_1790029737'" \
+  && check "competing runs: the SQL excludes the cycle's own run" 0 || check "competing runs: the SQL excludes the cycle's own run" 1
+printf '%s' "$Q" | grep -qF "'grocery_complete_pipeline','grocery_dbt','grocery_ingest_api'" \
+  && check "competing runs: the SQL is scoped to the tracked DAGs" 0 || check "competing runs: the SQL is scoped to the tracked DAGs" 1
+
+# a slot where nothing competes reads as empty (no invented warning)
+D=$(scenario compete-none); : > "$D/compete.txt"; : > "$D/resp.1"; : > "$D/rows.txt"
+export FC_STUB_STATE="$D"
+OUT="$(competing_dag_runs manual_fullcycle_1790029737)"; RC=$?
+check "competing runs: nothing competing → rc 0 and empty" \
+  "$([ "$RC" = 0 ] && [ -z "$OUT" ] && echo 0 || echo 1)"
+
+# …and an unreadable metadata db is not silently \"nothing competing\"
+D=$(scenario compete-nodb)
+printf '%s\n' "__PSQL_ERROR__" > "$D/compete.txt"; : > "$D/resp.1"; : > "$D/rows.txt"
+export FC_STUB_STATE="$D"
+OUT="$(competing_dag_runs manual_fullcycle_1790029737)"; RC=$?
+check "competing runs: unreadable metadata db → rc 2 (unknown, not clean)" \
+  "$([ "$RC" = 2 ] && echo 0 || echo 1)"
+
+# 8. structural: phase 6 must drain BEFORE it triggers, and the wait must watch for
 #    a competing run instead of only polling its own.
 AWK_PHASE=$(awk '
   /^phase_pipeline\(\) \{/ {inp=1}
@@ -210,6 +257,8 @@ check "phase_pipeline drains before it triggers the cycle's run" "$(awk '
   inp && /curl -s -X POST/ {t=NR; print (d && d < t) ? "yes" : "no"; exit}
 ' "$SCRIPT" | grep -qx yes && echo 0 || echo 1)"
 check "wait_dag_run reports a competing run (RACE)" "$(sed -n '/^wait_dag_run() {/,/^}/p' "$SCRIPT" | grep -q 'RACE: ' && echo 0 || echo 1)"
+check "wait_dag_run asks competing_dag_runs, not every in-flight run" \
+  "$(sed -n '/^wait_dag_run() {/,/^}/p' "$SCRIPT" | grep -q 'competing_dag_runs "\$run"' && echo 0 || echo 1)"
 check "phase_pipeline reports the competing runs it saw" "$(grep -qF '$COMPETING_RUNS' "$SCRIPT" && echo 0 || echo 1)"
 
 echo

@@ -206,11 +206,19 @@ So phase 6 waits for the slot to come to rest **before** triggering its own run:
   the catch-up run takes ~7 min) the phase fails with the runs it was still
   waiting on. An unreadable metadata db is not an empty slot either — the drain
   refuses (same contract as the at-rest guard).
-- **While the cycle's run is in flight**, `wait_dag_run` keeps watching: any other
-  tracked run is printed as `RACE: <dag_id> <run_id> <state> is in flight while
-  …` and summarised as a `WARN` at the end of phase 6 (a boundary crossing is a
-  scheduler event, not a data-lab defect, so it warns rather than failing — but
-  the run_ids are in the log, so a later dbt failure is not left unexplained).
+- **While the cycle's run is in flight**, `wait_dag_run` keeps watching for a run
+  the cycle did *not* start — a scheduler-created run (a schedule boundary
+  crossing, or a catch-up run that reappeared despite the drain) or a hand
+  trigger, printed as `RACE: <dag_id> <run_id> <state> (<run_type>) is in flight
+  while …`, and summarised as a `WARN` at the end of phase 6. A boundary crossing
+  is a scheduler event, not a data-lab defect, so it warns rather than failing —
+  but the run_ids are in the log, so a later dbt failure is not left unexplained.
+  The cycle's **own** children (the `grocery_ingest_api` / `grocery_dbt` runs its
+  pipeline run starts) are excluded by `dag_run.run_type`: a run a pipeline task
+  started is `operator_triggered`, a timetable or REST-triggered one is not. That
+  filter is load-bearing — the first live run of this drain matched on `dag_run`
+  rows alone and reported its own `grocery_dbt` child as a competing run
+  (`22:41:14`), i.e. a `WARN` on every healthy cycle.
 - Knobs: `DRAIN_POLL_S` (15), `DRAIN_SETTLE_S` (90 — must exceed unpause →
   catch-up-created latency), `DRAIN_MAX_MIN` (20).
 

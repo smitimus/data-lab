@@ -93,18 +93,20 @@ wait_dag_run() {  # wait_dag_run <dag_id> <run_id> <max_minutes>
       "http://localhost:8080/api/v2/dags/$dag/dagRuns/$run" |
       python3 -c 'import sys,json; print(json.load(sys.stdin).get("state","unknown"))' 2>/dev/null)
     echo "  [$dag/$run] state=$state (${elapsed}s)"
-    # Anything else in flight while this run is queued/running is phase 6 racing
-    # itself again (t_67bb60ef). Name it by run_id here, so a later
-    # "relation staging.stg_pos_transaction_items does not exist" is not left as
-    # the only evidence of a concurrent dbt run.
-    other=$(inflight_dag_runs "$run"); rc=$?
+    # Anything a SCHEDULER or hand trigger started while this run is queued/running
+    # is phase 6 racing itself again (t_67bb60ef): name it by run_id here, so a
+    # later "relation staging.stg_pos_transaction_items does not exist" is not left
+    # as the only evidence of a concurrent dbt run. The cycle's OWN children (the
+    # ingest/dbt runs its pipeline run starts) are excluded by run_type — see
+    # competing_dag_runs.
+    other=$(competing_dag_runs "$run"); rc=$?
     if [ "$rc" -eq 0 ] && [ -n "$other" ]; then
       while read -r line; do
         [ -z "$line" ] && continue
         case "$COMPETING_RUNS" in
           *"$line"$'\n'*) ;;
           *) COMPETING_RUNS="$COMPETING_RUNS$line"$'\n'
-             echo "  RACE: $line is in flight while $dag/$run is $state — two pipeline/dbt runs on one EDW" ;;
+             echo "  RACE: $line is in flight while $dag/$run is $state — a run this cycle did not start, sharing the EDW" ;;
         esac
       done <<<"$other"
     fi
@@ -343,6 +345,29 @@ drain_slot() {  # rc 0 = no tracked run in flight (settled); 1 = gave up/unreada
     fi
     sleep "$DRAIN_POLL_S"
   done
+}
+
+competing_dag_runs() {  # [exclude_run_id] -> "<dag_id> <run_id> <state> (<run_type>)"
+  # The runs a cycle must still worry about once it is under way: ones the
+  # SCHEDULER (or a hand trigger) started — never the ingest/dbt runs the cycle's
+  # own pipeline run starts. Airflow 3 records which is which in dag_run.run_type:
+  # a run a pipeline task started is `operator_triggered`, while a timetable run
+  # and a REST-triggered one are not (measured on 3.1.3, 2026-09-21 — the
+  # scheduler's catch-up run is `scheduled`, the cycle's own children are
+  # `operator_triggered`). This filter is not cosmetic: the first live run of this
+  # drain (22:41:14, t_67bb60ef) matched on dag_run rows alone and duly reported
+  # the cycle's OWN grocery_dbt child as a competing run — a WARN on every healthy
+  # cycle, which is how a warning stops being read.
+  local exclude="${1:-}" excl="" dags rows
+  [ -n "$exclude" ] && excl=" and run_id <> '$(printf '%s' "$exclude" | sed "s/'/''/g")'"
+  dags=$(printf "'%s'," $TRACKED_DAGS | sed 's/,$//')  # word-split on purpose
+  rows=$(docker exec postgres psql -U postgres -d airflow -tAc \
+      "select dag_id || ' ' || run_id || ' ' || state || ' (' || run_type || ')'
+         from dag_run
+        where state in ('running','queued')
+          and run_type is distinct from 'operator_triggered'
+          and dag_id in ($dags)$excl" 2>/dev/null) || return 2
+  printf '%s\n' "$rows" | grep -E '.' || true
 }
 # <<< phase-6 slot drain <<<
 
