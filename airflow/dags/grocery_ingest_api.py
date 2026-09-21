@@ -85,7 +85,7 @@ EDW_CONN = {
 PAGE_SIZE = 1000  # legacy default page size; the effective page is probed per route (_effective_limit)
 PREFERRED_LIMIT = 10_000  # largest page this API accepts on most routes (422 above it, measured)
 API_MAX_LIMIT = 1000  # every route accepts this page size — last resort for the probe
-PAGE_OVERLAP_FRACTION = 2  # consecutive pages overlap by 1/N of the page size — must exceed the biggest tie cluster (see _fetch_pages)
+PAGE_OVERLAP_FRACTION = 20  # consecutive pages overlap by 1/N of the page size — a boundary trip-wire, not the completeness guarantee (see _fetch_pages)
 SMALL_TABLE_THRESHOLD = API_MAX_LIMIT  # kept for compatibility: page size below which one request suffices
 MAX_PAGES = 10_000  # safety cap: fail if pagination exceeds this (infinite loop guard for volatile endpoints)
 DISTINCT_TRACK_MAX = 1_000_000  # primary keys held in memory to verify a load landed everything the source advertised
@@ -196,11 +196,14 @@ TABLE_CONFIGS = [
      "raw_online", "orders", "order_id",
      "incremental", "placed_dt", "start_dt", "end_dt"),
 
-    # The source route for order items takes no date filter (only order_id,
-    # limit, offset), so it cannot be loaded incrementally — an "incremental"
-    # config here used to declare start_dt/end_dt that FastAPI silently ignored,
-    # which made every run fetch the whole 210k-row table through the bisection
-    # path. A full reload is what the source actually offers (t_7c88f2f9).
+    # The source route for order items took no date filter before verisim
+    # t_d7892e10, so this was configured as the full reload the source actually
+    # offered (t_7c88f2f9). That card's route gained optional start_dt/end_dt on
+    # placed_dt, so an incremental config is now possible — but turning a 210k-row
+    # whole-table load into a watermark-driven one changes what the raw table
+    # means and belongs in its own card, not in t_4f3f46fd. Until then this pages:
+    # a `full` route ignores a window it did not declare (t_4f3f46fd measured the
+    # bisection at 1153 HTTP requests for this route against ~85 for the pager).
     ("online_order_items", "/grocery/online/order-items",
      "raw_online", "order_items", "item_id",
      "full", None, None, None),
@@ -483,10 +486,16 @@ def _effective_limit(path: str, params: dict | None = None) -> int:
 
     The DAG used to hard-code a 1000-row cap (a comment claimed the API returned
     422 above it). It does not: most routes accept 10000 and a few accept 5000
-    (`/grocery/pos/loyalty-members`), while 20000 is refused. Since every page
-    boundary is a chance for the source's unstable ORDER BY to lose a row
-    (t_7c88f2f9), a 10x larger page means 10x fewer boundaries — and for tables
-    that fit in one page it removes paging entirely.
+    (`/grocery/pos/loyalty-members`), while 20000 is refused. Fewer, larger pages
+    mean fewer requests, and they also mean fewer of the overlap repeats that
+    `_fetch_pages` deliberately buys; for a table that fits in one page they remove
+    paging entirely.
+
+    t_7c88f2f9 also justified this as "10x fewer chances for the source's unstable
+    ORDER BY to lose a row". That half of the reason is gone — the source's ORDER
+    BY is a total order as of verisim t_d7892e10 and paging is complete by
+    construction (see _fetch_pages) — but the request saving stands on its own, so
+    the probe stays.
 
     The probe carries the caller's filter parameters: routes whose window is a
     required parameter (`/grocery/pos/transactions` takes `start_dt: Query(...)`)
@@ -562,12 +571,26 @@ def _discover_window(path: str) -> tuple[str, str] | None:
     Read from the API's own OpenAPI document and cached per path. Several routes
     take start/end filters the ingest config does not use — `/grocery/hr/schedules`
     takes `start_date`/`end_date` and `/grocery/online/order-events` takes
-    `start_dt`/`end_dt`. Fetching those tables whole means offset paging, and the
-    source's `ORDER BY <non-unique column> LIMIT/OFFSET` loses rows across page
-    boundaries: measured on the dev source, hr_schedules lost 5 of 2094 rows and
-    order-events lost 271 of 59161, with the API still advertising `total` (the
-    duplicates absorb the count). Using the route's window makes the load complete
-    by construction (t_7c88f2f9).
+    `start_dt`/`end_dt`.
+
+    Status after t_4f3f46fd. t_7c88f2f9 introduced this to keep *whole-table* loads
+    complete: the source's views then paged with `ORDER BY <non-unique column>
+    LIMIT/OFFSET`, so fetching a window in one request was the only way to load
+    those routes without loss (hr_schedules lost 5 of 2094 rows, order-events 271
+    of 59161). The source fixed that ordering (verisim t_d7892e10, which also gave
+    this route family its PK tiebreakers), so the premise was re-measured on the
+    fixed build from inside this DAG: plain consecutive offsets at limit=1000 with
+    **no** overlap returned exactly `total` distinct primary keys on the first
+    pass — 23 walks, five routes, zero shortfalls, identical second passes. A
+    whole-table route therefore pages now and this function is not consulted for
+    it; and if one is ever promoted here again by accident, `ingest_table` logs
+    the decision instead of taking it silently. The cost of the old behaviour is
+    what settled it: on `/grocery/online/order-items` the bisection spent 1153
+    HTTP requests over 210114 rows against ~85 for the pager.
+
+    It remains reachable for an `incremental` route that does not declare its own
+    window — there the window is the load's semantics (the watermark delta), not a
+    way around a page boundary.
 
     Returns None when the route has no such pair (or the spec cannot be read) —
     callers then page and rely on the load reconciliation.
@@ -622,6 +645,21 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
     fetched whole. Termination: every split strictly shrinks the window, and a
     window that cannot shrink further (0-width, or day granularity for a
     `*_date` parameter) falls back to the offset pager with a warning.
+
+    Status after t_4f3f46fd. The source's ORDER BY is now a total order (verisim
+    t_d7892e10), so this is no longer the only way to load a windowed route
+    completely — plain offset paging reaches `total` distinct rows on the first
+    pass (see _fetch_pages). The function is kept unchanged: it is still the right
+    shape for a *filtered* window, which is what every route whose config declares
+    a window uses (one request when the window fits, no page boundaries at all),
+    and its last-resort fallback is no longer a risk. What changed is who reaches
+    it: a whole-table route that merely *accepts* a window no longer bisects one
+    (`ingest_table` gates _discover_window to non-`full` strategies). That gating
+    is where the cost was — `ceil(total/limit)` pieces are spread over the whole
+    configured span (2000-01-01..2100-01-01) and the one piece holding the data is
+    then recursed down to day granularity — 1155 HTTP requests to load 210114
+    order items, against 45 for the pager at the adjacent change to
+    PAGE_OVERLAP_FRACTION. The two were measured together and land together.
     """
     if not single_limit:
         single_limit = _effective_limit(path, params)
@@ -656,8 +694,10 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
         if lo >= hi or depth >= depth_cap or (hi - lo).total_seconds() < 1:
             log.warning(
                 "%s: window %s..%s holds %d rows (> %d) and cannot be split "
-                "further — falling back to offset paging, which the source's "
-                "ORDER BY does not make stable", path, sub[start_key],
+                "further — falling back to offset paging (complete by "
+                "construction since the source's ORDER BY became a total order, "
+                "verisim t_d7892e10; the load reconciliation still fails the task "
+                "if a row turns out to be unreachable)", path, sub[start_key],
                 sub[end_key], total, single_limit,
             )
             yield from _fetch_pages(path, sub)
@@ -676,20 +716,9 @@ def _fetch_pages(path: str, params: dict, max_page_fetch: int | None = None):
     """Generator: yield one page of rows at a time, never accumulating all rows in memory.
 
     Consecutive pages deliberately **overlap** by 1/PAGE_OVERLAP_FRACTION of the
-    page size. The source views order by a non-unique column, so a row sitting in
-    a tie cluster that straddles a page boundary can be pushed into the previous
-    page and another row pulled in its place: both requests then return a full
-    page, `total` still matches, and a row is silently never returned by any page
-    (measured: 332 of 5986 loyalty members, 273 of 7140 price-history rows, 5 of
-    2094 hr_schedules rows). Overlapping pages put every boundary row inside two
-    requests, and the primary-key upsert makes the repetition harmless.
-
-    The overlap must exceed the largest group of rows sharing the sort key, or a
-    row can still slip through both requests — measured clusters: 100
-    (return-items), 307 (order-events), 495 (price-history), 1907 (order-items),
-    4674 (transaction-items), 5656 (loyalty members, i.e. wider than that route's
-    5000-row page cap: completeness there is not guaranteed by paging at all and
-    is only *detected* by the load reconciliation).
+    page size, so a row sitting on a page boundary is requested twice (the
+    primary-key upsert makes the repetition harmless). See "why the overlap is
+    still here" below — it is a guard, not the completeness mechanism.
 
     Pagination stops when one of these conditions is met (checked in order):
     1. Empty page → source has no more data (return)
@@ -704,6 +733,51 @@ def _fetch_pages(path: str, params: dict, max_page_fetch: int | None = None):
     RuntimeError once retries are exhausted. If the API advertised a `total` and
     pagination ends with fewer rows than that snapshot, RuntimeError is raised —
     silently-dropped rows are a partial load posing as success.
+
+    Why the overlap is still here, and why it is 1/20 and not 1/2 (t_4f3f46fd).
+
+    The overlap was introduced at 1/2 by t_7c88f2f9, when the source views paged
+    with `ORDER BY <non-unique column> LIMIT/OFFSET`: a tie cluster straddling a
+    page boundary could be pushed into the previous page, so a row was never
+    returned by any page while `total` still matched (measured then: 332 of 5986
+    loyalty members, 273 of 7140 price-history rows, 5 of 2094 hr_schedules rows).
+    It was never what made those loads complete — `pos_loyalty_members` holds 5647
+    of its 5989 rows on one `points_balance` and its route caps pages at 5000, so
+    no overlap could cover that cluster, and the load reconciliation was always
+    the thing that caught the loss.
+
+    The source fixed the ORDER BY on 2026-09-21 (verisim t_d7892e10: every
+    paginated route's ORDER BY now ends on the table's primary key). The tie
+    clusters themselves are unchanged — re-measured from inside this DAG, the
+    widest are still 5647 (loyalty-members), 1907 (order-items), 495
+    (price-history), 307 (order-events), 100 (return-items), 59 (schedules) — so
+    the failure mode is still reachable if that ordering regresses. Against the
+    fixed build, 23 consecutive-offset walks at limit=1000 with **no** overlap
+    returned exactly `total` distinct primary keys on the first pass, on all six
+    routes that used to lose rows, with identical primary-key sets on every repeat
+    (order-events 59161, loyalty-members 5989, price-history 7420, return-items
+    13490, schedules 2094, order-items 210114).
+
+    Paging is therefore complete by construction and the reconciliation is the
+    guarantee; this overlap is only a boundary trip-wire. It is kept small because
+    a half-page overlap is a real cost once whole-table routes page (see
+    ingest_table): measured back to back on the dev source, generator frozen,
+    identical key sets in every arm —
+
+        online/order-items   210114 rows  bisection: 1155 req  88.6 MB  17.2 s
+                                        overlap 1/2:  84 req 117.2 MB  23.7 s
+                                        overlap 1/20: 45 req  62.1 MB  12.8 s
+        online/order-events   59161 rows  bisection:   87 req  11.9 MB   2.9 s
+                                        overlap 1/2:  23 req  22.7 MB   3.3 s
+                                        overlap 1/20: 13 req  12.4 MB   1.9 s
+        pos/price-history      7445 rows  bisection:  105 req   2.7 MB   1.0 s
+                                        overlap 1/2:  14 req   2.7 MB   0.5 s
+                                        overlap 1/20:  8 req   1.5 MB   0.3 s
+
+    Half a page doubled the bytes of every paged table (417614 rows fetched for
+    210114 distinct on order-items) and, with the bisection gone, made whole-table
+    loads slower than the bisection they replaced. 1/20 keeps the boundary row
+    duplicated between two requests without paying for rows that are not distinct.
     """
     url = f"{VERISIM_API_URL}{path}"
     page_limit = max_page_fetch or _effective_limit(path, params)
@@ -1036,6 +1110,26 @@ def ingest_table(
         # accept one the config does not use. What is left can only be paged:
         # those pages overlap by design (_fetch_pages) and the reconciliation
         # below still fails the task if a row cannot be reached at all.
+        #
+        # That second sentence is history as of t_4f3f46fd. Discovery existed to
+        # keep *whole-table* loads complete while the source's paging was lossy;
+        # the source fixed its ORDER BY (verisim t_d7892e10), and the premise was
+        # re-measured on the fixed build from inside this DAG: 23 consecutive-
+        # offset walks at limit=1000 with no overlap returned exactly `total`
+        # distinct primary keys on every pass, on all six routes that used to lose
+        # rows. So a `full` route now pages and no longer bisects a window it did
+        # not declare. A route whose *config* declares a window keeps the windowed
+        # load: there the window is the load's own semantics (a watermark delta),
+        # not a way around a page boundary.
+        #
+        # This gating and PAGE_OVERLAP_FRACTION were decided together and have to
+        # land together: handing whole tables to the pager while it still paid a
+        # half-page overlap was *worse* than the bisection it replaced (measured,
+        # generator frozen, same 210114 distinct keys every arm — order-items
+        # bisection 1155 req/88.6 MB/17.2 s, paging@1/2 84 req/117.2 MB/23.7 s,
+        # paging@1/20 45 req/62.1 MB/12.8 s; order-events 87/11.9 MB/2.9 s vs
+        # 13/12.4 MB/1.9 s). Only the pair beats both predecessors on requests,
+        # bytes and time.
         window_keys = (api_start_param, api_end_param) if (
             api_start_param and api_end_param) else None
         if window_keys:
@@ -1054,7 +1148,7 @@ def ingest_table(
                     task_id, api_start_param, api_end_param, api_path,
                     ", ".join(sorted(route_params)) or "none")
                 window_keys = None
-        if window_keys is None:
+        if window_keys is None and strategy != "full":
             window_keys = _discover_window(api_path)
             if window_keys:
                 start_key, end_key = window_keys
@@ -1069,6 +1163,16 @@ def ingest_table(
                 log.info("[%s] route accepts %s/%s — fetching %s → %s instead of paging",
                          task_id, start_key, end_key,
                          fetch_params[start_key], fetch_params[end_key])
+        if window_keys is None and strategy == "full":
+            declared_window = _discover_window(api_path)
+            if declared_window:
+                log.info(
+                    "[%s] %s accepts %s/%s but this is a whole-table load — paging "
+                    "instead of bisecting a window (t_4f3f46fd: the source's ORDER "
+                    "BY is a total order since verisim t_d7892e10, so paging is "
+                    "complete by construction and costs 45 requests where the "
+                    "bisection cost 1155)",
+                    task_id, api_path, declared_window[0], declared_window[1])
         limit = _effective_limit(api_path, fetch_params)
         expected = _probe_window(api_path, fetch_params)
         if expected is not None:
