@@ -30,6 +30,14 @@ bash test-full-cycle-guard.sh  # offline tests for the at-rest guard, the raw-la
                                 # the guard + the EDW measurements; the control case
                                 # measures the live instance)
 
+bash test-full-cycle-drain.sh    # offline tests for phase 6's slot drain: the drain of
+                                # a scheduler-created catch-up run, the confirmation
+                                # window that stops it racing the run it drains, the
+                                # never-at-rest timeout and the unreadable-metadata-db
+                                # refusal (stub docker for the `dag_run` read; the
+                                # drain functions are extracted from the script, so
+                                # this measures the shipped bytes; no state touched)
+
 bash test-mart-probe.sh         # the mart row probe against a real EDW: adds one empty
                                 # mart relation and asserts the probe NAMES it instead of
                                 # dying (t_0675c2ca). Needs the stack up; creates and drops
@@ -159,6 +167,54 @@ Marts legitimately do not exist until `transform` completes, so `--verify`
 refuses rather than reporting the pipeline's own progress as a data failure
 ("only 0 populated marts", "N charts missing query_context"). Wait for the runs
 to finish (or for the rebuild to succeed) and re-run `--verify`.
+
+## Phase 6 drains the scheduler's catch-up run (t_67bb60ef)
+
+Unpausing `grocery_complete_pipeline` on a freshly reseeded metadata db makes the
+scheduler create its **catch-up run** for the most recent `0 */6 * * *` slot (the
+slot is already in the past), and the DAG is `max_active_runs=1` — so the cycle's
+own run queues behind it. That wait is not harmless: the catch-up run does the
+same ingest+dbt work, and `grocery_dbt` carries `retries=1 / retry_delay=2m`, so
+one of its failed dbt tasks **comes back** while the cycle's own run is in its
+transform. Two `grocery_dbt` runs in flight drop/recreate staging relations under
+each other: on 2026-09-21 20:58:13 UTC a cycle's `transform` died on
+`relation "staging.stg_pos_transaction_items" does not exist`, 32 s after that
+same cycle's staging task had created it — a verdict about the scheduler, not
+about the code under test.
+
+So phase 6 waits for the slot to come to rest **before** triggering its own run:
+
+```
+  DRAIN: no tracked run in flight (0s) — confirming a clear slot for 90s
+  DRAIN: waiting on grocery_complete_pipeline scheduled__2026-09-21T18:00:00+00:00 running (95s)
+  DRAIN: waiting on grocery_dbt manual__2026-09-21T21:22:29.507838+00:00 running (110s)
+  DRAIN: slot clear after 425s — drained run_id(s): scheduled__2026-09-21T18:00:00+00:00 manual__2026-09-21T21:22:29.507838+00:00
+  DRAIN: how the drained run(s) ended:
+         grocery_complete_pipeline scheduled__2026-09-21T18:00:00+00:00 failed end=…
+         grocery_dbt manual__2026-09-21T21:22:29.507838+00:00 failed end=…
+```
+
+- **Observable by design.** Every run it waited on is printed with the state it
+  was seen in, and the summary names the `run_id`s and the state each of them
+  *ended* in — a drained slot and a clean slot read differently (`… nothing was
+  in flight (clean slot, no run drained)`), and a drained run is shown to have
+  settled (`success`/`failed`), not to have vanished.
+- **The clear verdict has to survive `DRAIN_SETTLE_S` (default 90s).** The
+  scheduler creates the catch-up run seconds after the unpause, so a single empty
+  reading would race exactly the run the drain exists to avoid.
+- **Never at rest = FAIL**, not a queued cycle: after `DRAIN_MAX_MIN` (default 20,
+  the catch-up run takes ~7 min) the phase fails with the runs it was still
+  waiting on. An unreadable metadata db is not an empty slot either — the drain
+  refuses (same contract as the at-rest guard).
+- **While the cycle's run is in flight**, `wait_dag_run` keeps watching: any other
+  tracked run is printed as `RACE: <dag_id> <run_id> <state> is in flight while
+  …` and summarised as a `WARN` at the end of phase 6 (a boundary crossing is a
+  scheduler event, not a data-lab defect, so it warns rather than failing — but
+  the run_ids are in the log, so a later dbt failure is not left unexplained).
+- Knobs: `DRAIN_POLL_S` (15), `DRAIN_SETTLE_S` (90 — must exceed unpause →
+  catch-up-created latency), `DRAIN_MAX_MIN` (20).
+
+`bash test-full-cycle-drain.sh` covers all of the above offline.
 
 ## Which slot to run this on
 
