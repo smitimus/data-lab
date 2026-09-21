@@ -28,6 +28,7 @@ import sys
 import os
 import random
 import string
+import time
 from urllib.parse import urljoin
 
 try:
@@ -63,6 +64,28 @@ def get_token(url, username, password):
 
 def headers(token):
     return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+
+def api(method, url, retries=5, **kwargs):
+    """HTTP call with backoff on the API's rate limit.
+
+    Superset answers bursts with `429 Too Many Requests: 50 per 1 second`. The
+    prune pass issues two calls per duplicate chart, so a legacy instance with
+    dozens of duplicates trips it and half the cleanup silently does not happen
+    (found on dev: 3 of 45 duplicates survived). Retry instead of racing.
+    """
+    delay = 1.0
+    resp = None
+    for _ in range(max(retries, 1)):
+        resp = requests.request(method, url, **kwargs)
+        if resp.status_code != 429:
+            return resp
+        try:
+            wait = float(resp.headers.get("Retry-After", delay))
+        except (TypeError, ValueError):
+            wait = delay
+        time.sleep(min(max(wait, 0.5), 10.0))
+    return resp
 
 
 def make_metric(col, agg="SUM", label=None):
@@ -362,6 +385,37 @@ def _find_dashboard_id(token, base_url, slug):
     return None
 
 
+def _verify_bindings(token, base_url, dash_id, canonical_by_name):
+    """Post-condition check: the dashboard is bound to exactly the canonical charts.
+
+    Two failure modes the API never reports: a chart that was not linked renders
+    "no chart definition associated with this component", and a leftover
+    duplicate renders its own (stale) binding. Both are relationships, so the
+    seed reads back the relationship it just wrote.
+    """
+    problems = []
+    by_name = _charts_by_name(token, base_url)
+    for name, cid in sorted(canonical_by_name.items()):
+        linked = _linked_dashboard_ids(token, base_url, cid)
+        if dash_id not in linked:
+            problems.append(f"chart '{name}' (id={cid}) is not linked to dashboard {dash_id}")
+        for extra in by_name.get(name, []):
+            if extra == cid:
+                continue
+            if dash_id in _linked_dashboard_ids(token, base_url, extra):
+                problems.append(f"duplicate chart '{name}' (id={extra}) is still linked to dashboard {dash_id}")
+    return problems
+
+
+def _linked_dashboard_ids(token, base_url, cid):
+    r = api("GET", urljoin(base_url, f"/api/v1/chart/{cid}"),
+            headers=headers(token), timeout=20)
+    if r.status_code != 200:
+        return []
+    return [d["id"] for d in r.json().get("result", {}).get("dashboards", [])
+            if isinstance(d, dict) and d.get("id")]
+
+
 def _prune_duplicate_chart(token, base_url, cid, dash_id):
     """Remove a duplicate chart, but only when it belongs to this dashboard alone.
 
@@ -370,19 +424,19 @@ def _prune_duplicate_chart(token, base_url, cid, dash_id):
     cannot render on this dashboard once the layout stops referencing it).
     """
     try:
-        r = requests.get(urljoin(base_url, f"/api/v1/chart/{cid}"),
-                         headers=headers(token), timeout=20)
+        r = api("GET", urljoin(base_url, f"/api/v1/chart/{cid}"),
+                headers=headers(token), timeout=20)
         dash_ids = []
         if r.status_code == 200:
             dash_ids = [d["id"] for d in r.json().get("result", {}).get("dashboards", [])
                         if isinstance(d, dict) and d.get("id") != dash_id]
-        requests.put(urljoin(base_url, f"/api/v1/chart/{cid}"),
-                     headers=headers(token), json={"dashboards": dash_ids}, timeout=20)
+        api("PUT", urljoin(base_url, f"/api/v1/chart/{cid}"),
+            headers=headers(token), json={"dashboards": dash_ids}, timeout=20)
         if dash_ids:
             print(f"  ~ Duplicate chart id={cid} kept (also on dashboards {dash_ids}); unlinked from {dash_id}")
             return False
-        resp = requests.delete(urljoin(base_url, f"/api/v1/chart/{cid}"),
-                               headers=headers(token), timeout=20)
+        resp = api("DELETE", urljoin(base_url, f"/api/v1/chart/{cid}"),
+                   headers=headers(token), timeout=20)
         if resp.status_code in (200, 204):
             print(f"  ✓ Pruned duplicate chart id={cid}")
             return True
@@ -761,6 +815,22 @@ def main():
     else:
         print("  ✗ No charts created")
         sys.exit(1)
+
+    # Step 4b: the post-condition. A chart that never got linked renders
+    # "no chart definition", a leftover duplicate renders its stale binding —
+    # neither is visible to an API status code, so assert the state directly.
+    print("\n--- Step 4b: Verify Dashboard Bindings ---")
+    dash_id = _find_dashboard_id(token, args.superset_url, DASH_SLUG)
+    if not dash_id:
+        print(f"  ✗ Dashboard '{DASH_SLUG}' not found after the seed")
+        sys.exit(1)
+    problems = _verify_bindings(token, args.superset_url, dash_id,
+                                {c["slice_name"]: c["id"] for c in charlist})
+    if problems:
+        for p in problems:
+            print(f"  ✗ {p}")
+        sys.exit(1)
+    print(f"  ✓ dashboard {dash_id}: {len(charlist)} charts linked, no duplicate bound")
 
     # Step 5: report the binding this run produced, so the log is auditable
     # without opening the UI.
