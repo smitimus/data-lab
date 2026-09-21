@@ -130,14 +130,35 @@ def build_chart_payload(ds_id, slice_name, viz_type, params_extra, token=None, b
         except Exception:
             pass
     
-    # Fix: pie and big_number charts expect singular "metric", not "metrics"
+    # pie and big_number charts expect singular "metric", not "metrics".
+    #
+    # This is not just cosmetic. The Echarts pie plugin builds its query as
+    #     orderby: [[metric, false]]        (only when sort_by_metric is set)
+    # so a chart whose params carry the plural "metrics" (and therefore no
+    # `metric` at all) sends `orderby: [[null, false]]`, which the
+    # /api/v1/chart/data validator rejects with
+    #     Request is incorrect:
+    #     {'queries': {0: {'orderby': {0: {0: ['Field may not be null.']}}}}}
+    # and the tile renders "Unexpected error" forever — even though the chart's
+    # stored query_context is perfectly valid. Charts seeded before this
+    # normalisation landed are still on live instances and still render, so the
+    # payload built here must be able to *repair* them (see create_chart).
+    #
+    # Normalise unconditionally: exactly one non-null "metric", plural key dropped.
     if viz_type in ("pie", "big_number_total", "big_number"):
-        if "metrics" in base_params and "metric" not in base_params:
-            val = base_params.pop("metrics")
-            if isinstance(val, list) and len(val) > 0:
-                base_params["metric"] = val[0]
-            elif isinstance(val, dict):
-                base_params["metric"] = val
+        plural = base_params.pop("metrics", None)
+        if base_params.get("metric") is None:
+            if isinstance(plural, list) and len(plural) > 0:
+                base_params["metric"] = plural[0]
+            elif isinstance(plural, dict):
+                base_params["metric"] = plural
+        if base_params.get("metric") is None:
+            # A definition error in CHARTS, not a data condition: seeding this
+            # would produce a tile that can never render.
+            raise ValueError(
+                f"{slice_name}: {viz_type} chart has no metric — give it "
+                "params['metrics'] (or params['metric']) so it can render"
+            )
     
     return {
         "slice_name": slice_name,
@@ -344,6 +365,65 @@ CHARTS = [
     },
 ]
 
+def _find_chart_ids(token, base_url, slice_name, ds_id=None):
+    """Existing chart ids carrying this slice name on this dataset, oldest first.
+
+    Superset chart ids are instance-local (they drift on every seed/reseed), so
+    every lookup in this file is by NAME — never by a hardcoded id. Results are
+    oldest-first on purpose: the chart a *first* seed run created is the one most
+    likely to predate a later params fix, and reusing it is what lets an already
+    seeded instance heal in place instead of accumulating another duplicate.
+
+    Charts that carry the same name but live on a DIFFERENT dataset are reported
+    and skipped: re-asserting our params onto them is the "chart built against
+    the wrong mart" failure mode, not a repair.
+    """
+    ids = []
+    foreign = []
+    try:
+        page = 0
+        # The API caps an effective page at 100 rows whatever we ask for, so ask
+        # for exactly that and keep paging while the page comes back full. (A
+        # requested page_size of 500 returns 100 rows, which looks like "the last
+        # page" — that silently hid the OLDEST 'Stock Aging Breakdown' (id 9) and
+        # repaired a recent duplicate instead; the broken tile stayed broken.)
+        page_size = 100
+        while True:
+            r = requests.get(
+                urljoin(base_url, "/api/v1/chart/"),
+                headers=headers(token),
+                # Filter server-side by name: instances accumulate several hundred
+                # charts, and a plain page walk can miss the row we need to repair.
+                params={"q": json.dumps({
+                    "filters": [{"col": "slice_name", "opr": "eq", "value": slice_name}],
+                    "page": page,
+                    "page_size": page_size,
+                })},
+                timeout=20,
+            )
+            if r.status_code != 200:
+                print(f"  ⚠ Chart lookup for '{slice_name}' failed: "
+                      f"{r.status_code} {r.text[:200]}")
+                return sorted(ids)
+            batch = r.json().get("result", [])
+            for c in batch:
+                if ds_id is not None and c.get("datasource_id") != ds_id:
+                    foreign.append((c["id"], c.get("datasource_id")))
+                    continue
+                ids.append(c["id"])
+            if len(batch) < page_size or page >= 20:
+                break
+            page += 1
+    except Exception as e:  # network/JSON problems must not kill the seed
+        print(f"  ⚠ Chart lookup for '{slice_name}' raised: {e}")
+        return sorted(ids)
+    if foreign:
+        print(f"  ℹ '{slice_name}' also exists on other datasets "
+              f"{sorted(set(d for _, d in foreign))} — left untouched, "
+              f"this chart is seeded on ds {ds_id}")
+    return sorted(ids)
+
+
 def create_chart(token, base_url, chart_def, ds_ids):
     ds_id = ds_ids.get(chart_def["ds_key"])
     if not ds_id:
@@ -358,6 +438,32 @@ def create_chart(token, base_url, chart_def, ds_ids):
         token,
         base_url,
     )
+
+    # Idempotent AND self-healing: if a chart with this name already exists on the
+    # resolved dataset, PUT the canonical payload over the OLDEST one instead of
+    # POSTing yet another row. Two defects are closed by that:
+    #   * legacy charts built by an earlier version of this seed (e.g. a pie whose
+    #     params only carry "metrics", which makes the frontend send
+    #     orderby:[[null,false]] and render "Unexpected error") are repaired in
+    #     place, so an instance that was seeded before the fix heals without a wipe;
+    #   * re-running the seed stops appending a duplicate chart set per run — that
+    #     accumulation is how dashboard 1 grew to 80 charts (and 80 rendered tiles)
+    #     from 10 definitions.
+    existing = _find_chart_ids(token, base_url, chart_def["slice_name"], ds_id)
+    if existing:
+        cid = existing[0]
+        # Never send `dashboards` on a PUT: the payload carries [] for create, and
+        # PUTting that would silently UNLINK the chart from its dashboard (the
+        # "no chart definition associated with this component" failure).
+        update_payload = {k: v for k, v in payload.items() if k != "dashboards"}
+        resp = requests.put(urljoin(base_url, f"/api/v1/chart/{cid}"),
+            headers=headers(token), json=update_payload, timeout=30)
+        if resp.status_code == 200:
+            print(f"  ~ Chart '{chart_def['slice_name']}' reused + repaired (ID={cid})")
+            return {"id": cid, "slice_name": chart_def["slice_name"]}
+        print(f"  ✗ Repair failed '{chart_def['slice_name']}' (ID={cid}): "
+              f"{resp.status_code} {resp.text[:300]}")
+        return None
 
     resp = requests.post(urljoin(base_url, "/api/v1/chart/"),
         headers=headers(token), json=payload, timeout=30)
