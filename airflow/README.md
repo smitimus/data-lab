@@ -156,3 +156,49 @@ The staging and `mart*` schemas are rebuilt by `grocery_dbt` too; if an excess w
 ever *aggregated* into a mart, drop those schemas as well rather than trusting an
 incremental re-run of the transform.
 
+## Incremental loads, and forcing a full reload
+
+`TABLE_CONFIGS` gives every table one of two strategies. `full` TRUNCATEs the raw
+table and re-reads everything the source holds; `incremental` fetches the window
+`[MAX(watermark_col) in raw, now]` and upserts it.
+
+The trade-off, stated because it is not free: **a full reload heals any past gap on
+every run, an incremental load does not — a delta that was missed stays missed**
+until someone forces the whole history back in. That is affordable only where the
+watermark column is monotone in insert order and immutable afterwards, and each
+switch is justified against the source's own write pattern in a comment on its
+`TABLE_CONFIGS` entry (read the generator, don't assume: `return_dt` looks usable
+and is not — the source backdates it by up to 21 days, which is why `pos_returns`
+loses roughly half of every nightly batch and `pos_return_items` stayed `full`).
+
+Two guards stay meaningful on a partial raw table, and neither of them makes the
+paragraph above untrue:
+
+- the run's own reconciliation fails a task whose *requested window* advertised
+  more rows than landed (it cannot see a row that never entered the window);
+- `verify_raw_vs_source` is one-sided on purpose — it fails on excess, so a source
+  reseeded under a populated raw table is still loud, while a partial raw passes by
+  construction. Nothing asserts that `raw_online.order_items` is a full mirror:
+  `stg_online_order_items` and its `relationships_*` test only check uniqueness,
+  not-null and FK direction (`assert_e2e_row_count_propagation` does not list it).
+
+Force the whole history back into every incremental table in one run — upsert, no
+TRUNCATE, so it heals missing rows without dropping rows the source no longer has:
+
+```bash
+docker exec airflow-apiserver airflow dags trigger grocery_ingest_api \
+  --conf '{"start_dt": "2000-01-01T00:00:00", "end_dt": "2100-01-01T00:00:00"}'
+```
+
+The DAG params replace the watermark window for **every** incremental table in that
+run (measured 2026-09-21: all 11 showed `param window: 2000-01-01T00:00:00 →
+2100-01-01T00:00:00`), so budget for it. A 100-year window is bisected into pieces
+rather than paged, and the source is asked for the whole table: the run took
+**117.7 s and 1691 HTTP requests** end to end (order-items alone 265 requests /
+36.9 s for 210114 rows, against 1 request / 0.4 s for its delta — and 45 for a paged
+full load). It is a recovery, not a routine. To rebuild a single table as a
+truncating full load instead — the only way to drop rows the source no longer has —
+put `"full"` back on that entry, or drop just its raw table and run with the params
+above (an emptied table alone is not enough: the incremental fallback is the last
+365 days).
+

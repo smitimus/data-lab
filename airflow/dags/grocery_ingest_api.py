@@ -155,9 +155,25 @@ TABLE_CONFIGS = [
      "raw_pos", "products",   "product_id",
      "full", None, None, None),
 
+    # Incremental on changed_at since t_34d4d575. price_history is an append-only
+    # price-change log — models/pos.py INSERTs a row on every price change with
+    # changed_at defaulting to NOW(), and nothing updates or deletes it — so the
+    # watermark is monotone in insert order and immutable afterwards, which is
+    # what an incremental load needs. Measured on dev 2026-09-21: 7455 rows /
+    # 8 page requests / 1.2 s in the 06:28 run became 65 rows in 1 request /
+    # 0.2 s in the 06:44 run (7 requests counting the probes).
+    # It also removes a gap a truncate-and-reload leaves behind: this table grows
+    # continuously (~50 rows in the 16 minutes between the 06:28 and 06:44 runs),
+    # and the 06:28 full reload had already lost the ones generated while it ran —
+    # raw held 7455 of the source's 7500, and re-reading the next run's snapshot
+    # cannot recover them either. The `>=` window does: after the 06:44 run the
+    # raw table held every key the source had at the watermark, 0 missing, 0 stale.
+    # Trade-off (see the online_order_items entry): a missed delta is not healed
+    # by the next run. Force the history back in with the DAG params — the
+    # recipe is in airflow/README.md ("Forcing a full reload").
     ("pos_price_history", "/grocery/pos/price-history",
      "raw_pos", "price_history", "price_history_id",
-     "full", None, None, None),
+     "incremental", "changed_at", "start_dt", "end_dt"),
 
     ("pos_coupons",     "/grocery/pos/coupons",
      "raw_pos", "coupons",    "coupon_id",
@@ -187,6 +203,26 @@ TABLE_CONFIGS = [
      "raw_pos", "returns", "return_id",
      "incremental", "return_dt", "start_dt", "end_dt"),
 
+    # Deliberately still `full` after t_34d4d575 measured it (the card asked for a
+    # decision per table, not for three flips).
+    #
+    # This route's only window is `returns.return_dt`, and the source backdates it:
+    # models/returns.py stamps `return_dt = transaction_dt + random(2..21) days`,
+    # clamped to the tick time, so one nightly batch carries rows whose return_dt
+    # is up to ~4 weeks in the past. Of the 9185 returns the source seeded on
+    # 2026-09-21, 4055 are more than a day older than the batch that inserted them
+    # and 5929 of this table's 13490 rows ride one of those. A watermark load
+    # fetches `[MAX(return_dt), now]`, so those rows arrive *below* the watermark
+    # already held and no run ever sees them — the loss is permanent and silent
+    # (the run reconciliation only knows the requested window's advertised total;
+    # verify_raw_vs_source is one-sided). pos_returns has exactly this defect
+    # today: raw_pos.returns is complete only because the empty-table fallback
+    # rebuilt it after the seed batch existed.
+    #
+    # So this stays a full load until the returns watermark is fixed — t_4788529f
+    # (data-lab side, with the Verisim window request linked as t_5d2e2ab0). The
+    # win that was on offer here was the small one anyway: 13490 rows / ~14
+    # requests / 2.3 s per run.
     ("pos_return_items", "/grocery/pos/return-items",
      "raw_pos", "return_items", "return_item_id",
      "full", None, None, None),
@@ -196,17 +232,37 @@ TABLE_CONFIGS = [
      "raw_online", "orders", "order_id",
      "incremental", "placed_dt", "start_dt", "end_dt"),
 
-    # The source route for order items took no date filter before verisim
-    # t_d7892e10, so this was configured as the full reload the source actually
-    # offered (t_7c88f2f9). That card's route gained optional start_dt/end_dt on
-    # placed_dt, so an incremental config is now possible — but turning a 210k-row
-    # whole-table load into a watermark-driven one changes what the raw table
-    # means and belongs in its own card, not in t_4f3f46fd. Until then this pages:
-    # a `full` route ignores a window it did not declare (t_4f3f46fd measured the
-    # bisection at 1153 HTTP requests for this route against ~85 for the pager).
+    # Incremental on placed_dt since t_34d4d575. The route gained optional
+    # start_dt/end_dt on placed_dt in verisim ee9c73a (t_d7892e10); before that a
+    # whole-table reload was the only load the source offered (t_7c88f2f9), which
+    # is why this — 210114 rows, and the largest raw table in the EDW — was
+    # configured `full`.
+    #
+    # What makes the watermark safe is the source's own write pattern, read from
+    # the generator (models/online.py): orders and their items are INSERTed in one
+    # transaction with placed_dt = the tick time, and no code path updates or
+    # deletes an order item (the lifecycle only moves the *header*'s status, it
+    # never touches placed_dt). So placed_dt is monotone in insert order and
+    # immutable afterwards, and the watermark delta is exactly the new rows.
+    # Measured on dev 2026-09-21: 210114 rows / 45 page requests / 31.2 s in the
+    # 06:28 run became 75 rows in 1 request / 0.4 s in the 06:44 run (6 requests
+    # counting the page-size and window-total probes). The 75 are the tie cluster
+    # on the current MAX(placed_dt) — the window is inclusive, so re-reading them
+    # is deliberate and cheap.
+    #
+    # Trade-off, stated because it is not free: each full reload healed any past
+    # gap on every run; this load does not, and a missed delta stays missed. Two
+    # things keep that honest — the run reconciliation still fails the task when
+    # the requested window advertises more rows than landed, and
+    # verify_raw_vs_source still fails when the raw table holds rows the source
+    # does not (a reseeded source under a populated raw table is the case a
+    # watermark load cannot see). To put the whole history back in, pass the DAG
+    # params; the recipe and its measured cost are in airflow/README.md →
+    # "Forcing a full reload" (measured 2026-09-21: 265 requests / 36.9 s for this
+    # table, and the whole ingest 1691 requests / 117.7 s).
     ("online_order_items", "/grocery/online/order-items",
      "raw_online", "order_items", "item_id",
-     "full", None, None, None),
+     "incremental", "placed_dt", "start_dt", "end_dt"),
 
     ("online_order_events", "/grocery/online/order-events",
      "raw_online", "order_events", "event_id",
