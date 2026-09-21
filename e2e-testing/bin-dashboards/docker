@@ -3,8 +3,9 @@
 
 Answers the two call shapes the step makes, from a synthetic bundle so the
 fixtures are the same shape as the real
-`superset/dashboards/verisim_grocery_dashboards.zip` (3 dashboards, 18 charts,
-8 mart datasets, 1 database):
+`superset/dashboards/verisim_grocery_dashboards.zip` (dashboards/, charts/,
+datasets/<db>/, databases/, one `uuid:` per object — the real bundle's counts
+are not asserted here):
 
   docker inspect -f '{{.State.Running}}' postgres
   docker exec postgres psql -U postgres -d <db> -tAc "<sql>"

@@ -18,11 +18,11 @@
 #      query_context) — and let the verdict decide the exit status of
 #      `--dashboards-only`.
 #
-# The bundle is synthetic but built with the real bundle's shape and counts
-# (3 dashboards, 18 charts, 8 mart datasets, 1 database) and the same
-# directory/field layout the Superset importer and the report both need:
-# databases/, datasets/<db>/, charts/, dashboards/, metadata.yaml, `uuid:`,
-# `table_name:`, `schema:`, `slice_name:`, `dashboard_title:`.
+# The bundle is synthetic but built with the real bundle's shape (dashboards/,
+# charts/, datasets/<db>/, databases/, metadata.yaml, `uuid:`, `table_name:`,
+# `schema:`, `slice_name:`, `dashboard_title:` — the real counts are not asserted
+# here), and in the directory/field layout the Superset importer and the report
+# both need.
 #
 #   bash e2e-testing/test-install-dashboards.sh
 #   INSTALL_SH=/path/to/install.sh bash e2e-testing/test-install-dashboards.sh

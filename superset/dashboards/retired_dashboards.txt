@@ -1,0 +1,28 @@
+# Dashboards an OLDER bundle shipped and the current one does not.
+#
+# Why a list is needed at all: the bundled import is additive. install.sh imports
+# with `overwrite=true`, which re-creates/updates everything the bundle carries
+# and deletes nothing — so an instance that imported an older bundle keeps its
+# dashboards forever. These uuids are the ones an older bundle carried and the
+# current one cannot stand behind.
+#
+# install.sh's retire_dashboards() deletes each of them from Superset after the
+# import (by uuid, via the API), and bind_dashboard_layout.py drops them from the
+# bundle so a fresh install never creates them.
+#
+# Format: <uuid><whitespace><title>   (`#` starts a comment, blank lines ignored)
+
+# Gas Station Overview — shipped by the 2026-04-19 export (f8abb98).
+# Its charts (Total Revenue, Loyalty Attach Rate, Daily Revenue Trend,
+# POS vs Fuel Revenue, Revenue by Location, Fuel Sales by Grade, Top Product
+# Categories), its Gas_Station database and its mart_fuel_summary dataset were
+# NOT re-exported by e786a5e (2026-06-29, "Grocery Operations dashboard"), which
+# replaced the bundle with a grocery-only export and left the dashboard in. The
+# gas-station industry was archived in 04072e3 ("archive gas station industry —
+# grocery only"): there is no fuel mart in the EDW and no fuel column in any
+# mart, so the 7 tiles cannot be bound to anything that exists. Result: 7 tiles
+# rendering "There is no chart definition associated with this component".
+# The product's own gates expect 11 dashboards (e2e-testing/full-cycle.sh 8c,
+# superset/verify_seed.sh), which is exactly the scripted seed's set — this
+# dashboard was the 12th, and only ever came from the bundle.
+414fb7e9-325f-49f2-a67f-ab1781fc92c1	Gas Station Overview

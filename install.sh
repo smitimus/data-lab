@@ -242,6 +242,7 @@ SUP_URL="${SUP_URL:-http://localhost:8088}"
 SUP_META_DB="${SUP_META_DB:-superset}"   # Superset's own meta DB, in the postgres container
 EDW_DB="${EDW_DB:-grocery}"              # the DB holding the mart schema
 DASH_DIR="${DASH_DIR:-}"                 # defaulted against INSTALL_DIR in superset_dashboards()
+RETIRED_LIST="${RETIRED_LIST:-}"         # idem (superset/dashboards/retired_dashboards.txt)
 MART_MIN="${MART_MIN:-42}"               # the gate's bar: 42 mart relations (full-cycle.sh 8b)
 DASH_MIN="${DASH_MIN:-11}"               # the gate's bar: 11+ dashboards
 DASH_WAIT="${DASH_WAIT:-120}"            # seconds to wait for the first transform
@@ -377,15 +378,24 @@ else:
 }
 
 # ------------------------------------------------------------
+# superset_token — an admin JWT from Superset's own login endpoint, or "" on any
+# failure. Shared by the import and the retire step so both authenticate the
+# same way and the credentials live in one place.
+# ------------------------------------------------------------
+superset_token() {
+  curl -s --max-time 15 -X POST "$SUP_URL/api/v1/security/login" \
+      -H 'Content-Type: application/json' \
+      -d '{"username":"admin","password":"admin","provider":"db"}' \
+      | python3 -c 'import json,sys;print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null || true
+}
+
+# ------------------------------------------------------------
 # import_dashboards — 0 = every zip imported; 1 = at least one did not (detail
 # printed). Captures the HTTP status AND the response body of every import.
 # ------------------------------------------------------------
 import_dashboards() {
   local tok zip pw_json code body rc=0
-  tok="$(curl -s --max-time 15 -X POST "$SUP_URL/api/v1/security/login" \
-      -H 'Content-Type: application/json' \
-      -d '{"username":"admin","password":"admin","provider":"db"}' \
-      | python3 -c 'import json,sys;print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null || true)"
+  tok="$(superset_token)"
   if [[ -z "$tok" ]]; then
     warn "could not authenticate to Superset (admin/admin) — dashboards NOT imported"
     warn "  re-run once Superset is healthy: bash ${INSTALL_DIR}/install.sh --dashboards-only"
@@ -448,6 +458,51 @@ check_zip_landed() { # ZIP — per-object: did every bundled object make it into
   return $bad
 }
 
+# ------------------------------------------------------------
+# retire_dashboards LIST — delete the dashboards an OLDER bundle shipped and the
+# current one does not (superset/dashboards/retired_dashboards.txt, which carries
+# the why for each). The import is additive: `overwrite=true` re-creates and
+# updates everything a bundle carries and deletes nothing, so an instance that
+# imported an older bundle would keep such a dashboard — with tiles bound to
+# charts that no longer exist — forever. Idempotent: a uuid that is not present
+# is a no-op, and the DELETE goes through the API so Superset's own relationship
+# handling runs. 0 = retired (or already absent); 1 = at least one delete failed.
+# ------------------------------------------------------------
+retire_dashboards() { # LIST
+  local list="${1:-}" uuid title id tok code body killed=0 bad=0
+  [[ -n "$list" && -f "$list" ]] || return 0
+  tok="$(superset_token)"
+  if [[ -z "$tok" ]]; then
+    warn "could not authenticate to Superset (admin/admin) — retired dashboards NOT removed"
+    return 1
+  fi
+  body="$(mktemp)"
+  while read -r uuid title || [[ -n "$uuid" ]]; do
+    uuid="$(printf '%s' "$uuid" | tr -d '[:space:]')"
+    [[ -n "$uuid" ]] || continue
+    [[ "$uuid" == \#* ]] && continue
+    [[ "$uuid" == "uuid" ]] && continue
+    id="$(psql_q "$SUP_META_DB" "select id from dashboards where uuid = '$uuid'")"
+    if [[ -z "$id" ]]; then
+      continue
+    fi
+    code="$(curl -s --max-time 30 -o "$body" -w '%{http_code}' \
+        -X DELETE "$SUP_URL/api/v1/dashboard/$id" \
+        -H "Authorization: Bearer $tok" 2>/dev/null || echo 000)"
+    if [[ "$code" == "200" || "$code" == "404" ]]; then
+      log "  retired dashboard '$title' (id=$id, uuid=$uuid) — not in the bundle any more"
+      killed=$((killed + 1))
+    else
+      warn "retire '$title' (id=$id) -> HTTP $code"
+      report_import_body "$body"
+      bad=1
+    fi
+  done < "$list"
+  rm -f "$body"
+  [[ "$killed" -gt 0 ]] && log "  $killed retired dashboard(s) removed"
+  return $bad
+}
+
 verify_superset() { # 0 = the metaschema passes the gate's own dashboard assertions
   local n_dash n_charts n_null_ds n_null_qc per dead bad=0
   n_dash="$(psql_q "$SUP_META_DB" 'select count(*) from dashboards')"
@@ -493,6 +548,7 @@ verify_superset() { # 0 = the metaschema passes the gate's own dashboard asserti
 superset_dashboards() {
   local zip rc=0
   [[ -n "$DASH_DIR" ]] || DASH_DIR="${INSTALL_DIR}/superset/dashboards"
+  [[ -n "$RETIRED_LIST" ]] || RETIRED_LIST="${DASH_DIR}/retired_dashboards.txt"
   if ! compgen -G "$DASH_DIR/*.zip" >/dev/null 2>&1; then
     log "no bundled dashboards — nothing to import"
     return 0
@@ -522,6 +578,9 @@ superset_dashboards() {
     [[ -f "$zip" ]] || continue
     check_zip_landed "$zip" || rc=1
   done
+  # The import is additive, so a dashboard the bundle no longer ships has to be
+  # retired explicitly — see retire_dashboards() and retired_dashboards.txt.
+  retire_dashboards "$RETIRED_LIST" || rc=1
   verify_superset || rc=1
   return $rc
 }
