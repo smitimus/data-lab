@@ -115,7 +115,8 @@ MART_RELS_MIN=42      # fewer populated mart relations than this = marts not bui
 RAW_ROWS=0
 MART_TOTAL=0
 MART_POP=0
-MART_EMPTY="(none)"
+MART_EMPTY=""              # names of the mart relations that hold no rows; "" = none
+MART_PROBE_ANSWERED=false  # false = the mart probe returned NOTHING (not "0 marts")
 EDW_MEASURED=false
 
 raw_rows() {
@@ -129,36 +130,72 @@ raw_rows() {
 }
 
 marts_populated() {
-  # "<mart relations>|<populated>|<names of the empty ones>"
+  # "<mart relations>|<populated>|<names of the empty ones>"; "" when postgres
+  # does not answer (the caller must not read that as "0 marts" — see
+  # measure_edw / mart_gate).
+  #
+  # The probe asks whether query_to_xml's document is EMPTY, never what xpath()
+  # makes of it. A populated relation answers `<row xmlns:xsi="…"><n>1</n></row>`,
+  # an EMPTY relation answers the empty string — and xpath() against that empty
+  # string RAISES ("could not parse XML document / DETAIL: Document is empty"),
+  # which the `2>/dev/null` below then hides. One empty `mart.*` relation
+  # therefore aborted the whole measurement: the gate lost the count AND the
+  # list of empty relations, printed "0 of 0 populated marts (empty: unknown)",
+  # and read a stray empty relation as "the mart schema does not exist" — the
+  # same misdiagnosis the row probe (19a6990) was introduced to end. Measured on
+  # dev (pve2 106, PostgreSQL 18.6), 2026-09-21:
+  #   42|42|(none)                    healthy instance
+  #   43|42|zz_probe_empty_tmp        with one transiently empty relation
+  # (Same form as infra's scripts/app-layer.sh mart_probe — keep them in step.)
   docker exec postgres psql -U postgres -d grocery -tAc "
 with mart_rels as (
   select c.relname,
-         (xpath('/row/n/text()',
-                query_to_xml(format('select 1 as n from mart.%I limit 1', c.relname),
-                             false, true, '')))[1]::text as probe
+         coalesce(query_to_xml(format('select 1 as n from mart.%I limit 1', c.relname),
+                               false, true, '')::text, '') as doc
     from pg_class c
     join pg_namespace n on n.oid = c.relnamespace
    where n.nspname = 'mart'
      and c.relkind = 'r'
 )
 select count(*)::text
-       || '|' || (count(*) filter (where probe = '1'))::text
-       || '|' || coalesce(string_agg(relname, ' ' order by relname) filter (where probe is null), '(none)')
-  from mart_rels;" 2>/dev/null | tr -d '\r'
+       || '|' || (count(*) filter (where doc <> ''))::text
+       || '|' || coalesce(string_agg(relname, ' ' order by relname) filter (where doc = ''), '(none)')
+  from mart_rels;" 2>/dev/null | tr -d '\r' | head -1 || true
 }
 
 measure_edw() {
-  # Fills RAW_ROWS / MART_TOTAL / MART_POP / MART_EMPTY once per run.
+  # Fills RAW_ROWS / MART_TOTAL / MART_POP / MART_EMPTY / MART_PROBE_ANSWERED
+  # once per run.
   [ "$EDW_MEASURED" = true ] && return 0
   local marts
   RAW_ROWS=$(raw_rows)
   RAW_ROWS="${RAW_ROWS:-0}"
   marts=$(marts_populated)
+  # An empty answer is not a count: it is the probe failing to read the schema
+  # (postgres down, mart schema unreadable). Keep the two apart so the gate can
+  # say which state it saw instead of reporting a measurement it never took.
+  MART_PROBE_ANSWERED=true; [ -n "$marts" ] || MART_PROBE_ANSWERED=false
   IFS='|' read -r MART_TOTAL MART_POP MART_EMPTY <<<"$marts"
-  MART_TOTAL="${MART_TOTAL:-0}"
-  MART_POP="${MART_POP:-0}"
-  MART_EMPTY="${MART_EMPTY:-unknown}"
+  case "${MART_TOTAL:-}" in ''|*[!0-9]*) MART_TOTAL=0 ;; esac
+  case "${MART_POP:-}"   in ''|*[!0-9]*) MART_POP=0 ;; esac
+  [ "${MART_EMPTY:-}" = "(none)" ] && MART_EMPTY=""   # "" = no empty relation
   EDW_MEASURED=true
+}
+
+mart_gate() {
+  # 8b's mart half: did the mart layer actually get rows? The four states are
+  # reported apart on purpose — "some relation is empty" and "nothing was
+  # measured" must not read the same, and a partially built mart set is the
+  # interesting one, so its empty relations are NAMED rather than counted.
+  if [ "$MART_PROBE_ANSWERED" != true ]; then
+    fail "the mart probe returned nothing: the mart relations could not be read (postgres or the schema is unreadable) — no count was taken, so this does not say the marts are empty"
+  elif [ "$MART_TOTAL" -eq 0 ]; then
+    fail "no mart relations exist at all (the mart schema holds no tables) — that is a missing mart layer, not a partially built one"
+  elif [ "$MART_POP" -ge "$MART_RELS_MIN" ]; then
+    pass "$MART_RELS_MIN marts populated ($MART_POP/$MART_TOTAL mart relations hold rows${MART_EMPTY:+; empty: $MART_EMPTY})"
+  else
+    fail "only $MART_POP of $MART_TOTAL populated marts (empty: ${MART_EMPTY:-(none)})"
+  fi
 }
 
 # --- at-rest guard ---------------------------------------------------------
@@ -414,11 +451,7 @@ phase_verify() {
   # A layer that is empty here has already been cleared by the guard above
   # (last load succeeded), so these are data findings, not a rebuild window.
   [ "$RAW_ROWS" -gt "$RAW_ROWS_MIN" ] && pass "raw populated ($RAW_ROWS rows)" || fail "raw empty-ish ($RAW_ROWS)"
-  if [ "$MART_POP" -ge "$MART_RELS_MIN" ]; then
-    pass "$MART_RELS_MIN marts populated ($MART_POP/$MART_TOTAL mart relations hold rows)"
-  else
-    fail "only $MART_POP of $MART_TOTAL populated marts (empty: $MART_EMPTY)"
-  fi
+  mart_gate
 
   # 8b-ii: the EDW must not hold MORE rows than the source it was loaded from.
   # A row-count floor is not a data-correctness check: on 2026-09-21 the ingest

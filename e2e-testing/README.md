@@ -25,8 +25,15 @@ fresh-wipe test including this script's data checks. Run it only when
 explicitly requested; see the Hermes skill `e2e-testing` for the run protocol
 and pass-invalidation rules.
 
-bash test-full-cycle-guard.sh  # offline tests for the at-rest guard and the
-                                # raw-layer recovery window (no state touched)
+bash test-full-cycle-guard.sh  # offline tests for the at-rest guard, the raw-layer
+                                # recovery window and the mart verdict (stub docker for
+                                # the guard + the EDW measurements; the control case
+                                # measures the live instance)
+
+bash test-mart-probe.sh         # the mart row probe against a real EDW: adds one empty
+                                # mart relation and asserts the probe NAMES it instead of
+                                # dying (t_0675c2ca). Needs the stack up; creates and drops
+                                # mart.zz_probe_empty_tmp
 
 bash test-install-dashboards.sh # offline tests for install.sh's bundled-dashboard import
                                 # (stub docker/curl, synthetic bundle, no state touched)
