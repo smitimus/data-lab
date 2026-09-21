@@ -42,7 +42,15 @@ What it proves, and why each part is load-bearing:
      is bounded by the read instant of the route that shares that clock
      (`online_order_events`), not by its own task start and not by the latest of
      its children's cuts. The declaration, the `TABLE_CONFIGS` entry, the read
-     order and the DAG wiring have to agree — that is what 5a–5e assert.
+     order and the DAG wiring have to agree — that is what 5a–5f assert.
+  6. The cluster's single instant (t_5a16129f). An as-of pair is one cluster, and
+     every route in it ends its window at the same instant: `online_order_items`
+     is `SNAPSHOT_BOUND_ROUTES`-bound to `online_order_events` too, because the
+     order it references is inserted by the same transaction as the item. Left at
+     its own task start it would load a row the state-bounded orders window does
+     not carry — the orphan class t_7e427ee6 closed, on the insert-clock side.
+     6a–6d assert the declaration, the cut, the provider being windowed and the
+     one instant being shared with the as-of route.
 """
 from __future__ import annotations
 

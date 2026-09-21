@@ -261,13 +261,27 @@ so there are two clocks and the insert clock can carry only one of them:
   it look like a flake. The window grows with the read, so the residual does too:
   worst on a fresh seed (a 30-day window), invisible on a narrow delta.
 
-**The fix.** Both routes are windowed now and both windows end at the *same
-instant*:
+**The fix.** All three routes of the cluster are windowed now and all three windows
+end at the *same instant* — the instant `online_order_events` read to:
 
 | route | window | end bound |
 |-------|--------|-----------|
-| `online_order_events` | `[MAX(created_at) in raw, its own task start]` | the `cut` it hands to `online_orders` |
-| `online_orders` | `[MAX(updated_at) in raw, the events route's window end]` | **as-of**: not its own task start, and not the latest of its children's cuts |
+| `online_order_events` | `[MAX(created_at) in raw, its own task start]` | the `cut` it hands to the other two |
+| `online_order_items` | `[MAX(created_at) in raw, that same instant]` | **snapshot-bound** (`SNAPSHOT_BOUND_ROUTES`): not its own task start |
+| `online_orders` | `[MAX(updated_at) in raw, that same instant]` | **as-of** (`AS_OF_ROUTES`): not its own task start, and not the latest of its children's cuts |
+
+The items row is not decoration. Bounding only the orders route closed the
+completion residual but left the other edge of the same cluster accidental: the
+items route ended at its own task start, seconds *later*, and an order inserted in
+that gap — the same transaction inserts the item that references it — is inside the
+items window and outside the orders window. The item loads, its order does not, and
+no later run re-reads it (an insert clock does not look back). It held on the dev
+slot by accident of task creation order, which is the "by accident of scheduling"
+t_7e427ee6's own comment rejects. Declaring it makes the read order
+`events → items → orders` and the instant shared by construction. Delaying an item
+past the instant is safe where delaying a state change is not: `created_at` is
+immutable and monotone, so the item is read by the next run — its insert clock is
+above the next watermark.
 
 `online_order_events` is incremental since t_5a16129f (it used to be the full
 reload above): the source route gained `created_after`/`created_before` on
@@ -299,25 +313,29 @@ run's pair ended at — `manual_t_5a16129f_r2`, 22:32:04Z):
 
 and the same run's windows, from the task logs:
 
-| run | `online_order_events` | `online_orders` |
-|---|---|---|
-| first run after the change (raw has no `created_at`/`updated_at` yet → the transition fallback, WARNING, column ALTERed in) | 188249 rows, window `now-365d → 22:30:40.726142Z` | 38740 rows, window `now-365d → 22:30:40.726142Z` (its end = the events route's instant) |
-| next run (steady state) | **828 rows**, `18:30:10-04:00 → 22:32:04.405018Z` | **545 rows**, `18:30:10-04:00 → 22:32:04.405018Z` |
+| run | `online_order_events` | `online_order_items` | `online_orders` |
+|---|---|---|---|
+| first run after the change (raw has no `created_at`/`updated_at` yet → the transition fallback, WARNING, column ALTERed in) | 188249 rows, window `now-365d → 22:30:40.726142Z` | — (that run predates the items bound) | 38740 rows, window `now-365d → 22:30:40.726142Z` (its end = the events route's instant) |
+| next run (steady state) | **828 rows**, `18:30:10-04:00 → 22:32:04.405018Z` | — | **545 rows**, `18:30:10-04:00 → 22:32:04.405018Z` |
+| with the items bound in place (`_r3`) | 10114 rows, `18:31:41-04:00 → 22:55:55.217477Z` | 44682 rows, `18:31:41-04:00 → 22:55:55.217477Z` | 4457 rows, `18:31:41-04:00 → 22:55:55.217477Z` |
+| the run after that (`_r4`) | 361 rows, `18:55:51-04:00 → 22:56:40.620225Z` | 1723 rows, `18:55:51-04:00 → 22:56:40.620225Z` | 258 rows, `18:55:51-04:00 → 22:56:40.620225Z` |
 
-Both runs reconciled exactly (distinct keys landed == the source's advertised
-total), and afterwards `raw_online.orders` had 0 completed orders without a final
-event in `raw_online.order_events` (staging agrees).
+Every run reconciled exactly (distinct keys landed == the source's advertised
+total), all three windows of a run end at the same instant to the microsecond, and
+afterwards `raw_online` had 0 completed orders without a final event, 0 items whose
+order is missing and 0 events whose order is missing (staging agrees — that is the
+`dbt` layer's FK and reconcile tests, by hand).
 
 Two guards worth knowing about:
 
-* an as-of route **refuses to load** when its named provider returned no read cut,
-  instead of falling back to its own task start. The fallback is what the residual
-  was; a run that cannot bound the state it reads is a failed run, not a degraded
-  one.
-* `dags/tests/test_load_order.py` 5a–5f and
-  `dags/tests/test_incremental_watermarks.py` 1g/5a–5f fail if the declaration, the
-  `TABLE_CONFIGS` entry, the read order and the DAG wiring drift apart — including a
-  provider that stops being windowed, which would silently end the pair at two
+* an as-of route — and a snapshot-bound one — **refuses to load** when the route
+  whose instant it ends at returned no read cut, instead of falling back to its own
+  task start. The fallback is what the residual was, and what the orphan-item hole
+  was; a run that cannot bound the rows it loads is a failed run, not a degraded one.
+* `dags/tests/test_load_order.py` 5a–5f/6a–6d and
+  `dags/tests/test_incremental_watermarks.py` 6a–6f fail if the declaration,
+  `TABLE_CONFIGS`, the read order and the DAG wiring drift apart — including a
+  provider that stops being windowed, which would silently end the cluster at two
   different instants again.
 
 To check the residual by hand at any instant B (source, read-only):
@@ -334,6 +352,17 @@ select o.order_id from online.orders o
 -- 0 rows: every completed order in the window has its terminal event inside it.
 -- Swap `updated_at` for `created_at` above and the same query returns rows —
 -- that is the residual, and it is what this pair used to load.
+```
+
+The other edge of the cluster, checked the same way — an item loaded against an
+order the same instant's window did not carry:
+
+```sql
+-- raw items whose order is absent, after any run
+select count(*) from raw_online.order_items i
+ where not exists (select 1 from raw_online.orders o where o.order_id = i.order_id);
+-- 0: the order the item references is inside the orders window, because the item
+-- is inside the events window that both the orders window and this one end at.
 ```
 
 ## Incremental loads, and forcing a full reload

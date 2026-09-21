@@ -74,6 +74,13 @@ What it proves, and why each part is load-bearing:
      (5b/5d), with a state-clock start (5c), and it refuses to load at all when
      that cut is missing rather than silently widening to its own task start
      (5e). A param-driven reload holds the same bound (5f).
+
+  6. Snapshot-bound behaviour (t_5a16129f). The insert-clock route of the same
+     cluster ends at that same instant (`SNAPSHOT_BOUND_ROUTES`) instead of at its
+     own task start, so the rows it loads cannot reference a parent the
+     state-bounded window does not carry (6b), while it keeps its own clock and
+     watermark (6c) and hands the same instant on (6d). No instant, no load (6e);
+     a param-driven reload holds it (6f).
 """
 from __future__ import annotations
 
