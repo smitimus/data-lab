@@ -18,6 +18,17 @@ The referenced route's window then ends where its referencing routes' reads ende
 (`cut_from`), not at its own task start: both sides of a foreign key are judged
 at one instant, so the tick that would otherwise fall between them cannot.
 
+One pair needs a third thing on top of the read order and the cut, because its
+rows MUTATE after they are inserted: an online order's `status` moves long after
+its `created_at`, so a window anchored on the insert clock can neither see a
+state change on a row the watermark passed (the row is never re-read) nor be
+bounded by the child's read instant safely (an order excluded for having moved
+after it would sit below the next insert-clock watermark, i.e. lost, not
+delayed). Such a route is declared in `AS_OF_ROUTES`, anchored on the clock that
+moves with the mutation, and bounded by the instant its referencing route read
+to — `[MAX(<state clock>), the child's cut]`, both ends from one instant, so the
+state the parent holds matches the snapshot boundary the child was read at.
+
 The source (Verisim HTTP API + source DB) is addressed by Docker service name on
 the shared network — see the `datalab_shared` network in
 verisim-grocery/compose.yaml. It is deliberately not derived from the host's
@@ -350,10 +361,12 @@ TABLE_CONFIGS = [
      "incremental", "created_at", "created_after", "created_before"),
 
     # ── Online (e-commerce orders, t_24fae529) ──────────────────────────────
-    # Incremental on the INSERT clock since t_886f7d67 (source side: verisim
-    # `4ec85ec`, card t_6d2ebc52), the same switch as the POS pair above.
-    # `placed_dt` — the watermark from t_34d4d575 — is the tick time in steady
-    # state, and that is exactly what made it look safe. It is not: the source's
+    # History first, because it is what justifies each step, then the entry.
+    # It was incremental on the INSERT clock from t_886f7d67 (source side:
+    # verisim `4ec85ec`, card t_6d2ebc52) — the same switch as the POS pair
+    # above, taken off `placed_dt`, the watermark from t_34d4d575. `placed_dt` is
+    # the tick time in steady state, and that is exactly what made it look safe.
+    # It is not: the source's
     # backfill path replays a day hour by hour (`main.py` →
     # `online.generate_online_orders(conn, cfg, sim_dt, ...)` with `sim_dt` at
     # the hour boundary, and the INSERT writes `placed_dt = sim_dt`), so a
@@ -363,14 +376,59 @@ TABLE_CONFIGS = [
     # excess only.
     # `created_at` is `DEFAULT NOW()`, written by the same statement as the row:
     # monotone in insert order and immutable, so the delta is the batch itself.
-    # Measured before the switch on the dev slot: this table had NO such gap
+    # Measured before that switch on the dev slot: this table had NO such gap
     # (11080 orders / 210114 lines, key-for-key identical to the source), so
     # nothing was healed here and this is the pair that took the transition
     # branch (no `created_at` column in raw yet → bounded fallback + WARNING,
-    # then watermark) rather than being healed first.
+    # then watermark) rather than being healed first. The insert clock was the
+    # right fix for the backdating defect; it is simply not the right clock for a
+    # row whose STATE moves, which is the next switch.
+    # Watermark moved from the insert clock to the STATE clock in t_5a16129f:
+    # `updated_after`/`updated_before` on `updated_at`, which verisim `e9bd295`
+    # (card t_51bbc12e) added to the payload and the window. Two defects, one
+    # cause — the insert clock cannot express "as of":
+    #
+    #   * it cannot see a state change. `created_at` is fixed at insert, so once
+    #     a newer order has moved the watermark past an older row, that row is
+    #     never re-read: an order loaded as 'placed' keeps that status in raw
+    #     forever. Nothing asserted on it (the reconcile test looks for completed
+    #     orders, not stale ones), and the events route being a FULL reload hid
+    #     it — the state was as fresh as the last full read of the pair.
+    #   * it cannot be bounded safely. The completion residual (t_7e427ee6 →
+    #     t_5a16129f) is an order that completes *while this route is being
+    #     read*: it satisfies `created_before=<cut>` (it was created long before)
+    #     and lands as 'completed' while its terminal event, inserted after the
+    #     cut, is not read until the next run — 5 rows on the test slot's
+    #     2026-09-21T21:22:29Z fresh seed, healed by the next events read, which
+    #     is what made it look like a flake. Excluding it needs the cut on the
+    #     end bound; doing that on the insert clock loses the row instead of
+    #     delaying it (its `created_at` is below the next watermark).
+    #
+    # `updated_at` is what a watermark needs: `DEFAULT NOW()`, written by the
+    # same statement that writes the row, and bumped by every lifecycle step —
+    # so it is monotone in state-change order and immutable between changes.
+    # That it moves with the STATE and not only with inserts is what makes the
+    # delta complete: an old row whose status just changed is picked up, which
+    # is the answer to the first bullet above.
+    #
+    # And it is the child's clock for the same row: the generator stamps a status
+    # change and the event that explains it in ONE transaction, so
+    # `updated_at == MAX(online.order_events.created_at)` for every order —
+    # measured on the dev slot 2026-09-21: 38090 of 38090 orders, 0 differing.
+    # verisim `80b3e0f` pins that source-side; without it this switch would be
+    # unsound, because a transition that did not bump `updated_at` would be
+    # invisible to every subsequent run. That equality is what makes the window
+    # `[MAX(updated_at) in raw, the events route's read cut]` (AS_OF_ROUTES)
+    # safe: no order is loaded ahead of the event that explains it, and none is
+    # left behind.
+    #
+    # The route still accepts `created_after`/`created_before` (`created_at`);
+    # this config deliberately does not use them. `updated_*` is the load's
+    # window, and a DAG-param run applies `start_dt` to `updated_after` and the
+    # child's cut to `updated_before` (see the as-of branch in `ingest_table`).
     ("online_orders", "/grocery/online/orders",
      "raw_online", "orders", "order_id",
-     "incremental", "created_at", "created_after", "created_before"),
+     "incremental", "updated_at", "updated_after", "updated_before"),
 
     # Incremental since t_34d4d575, on the insert clock since t_886f7d67 (the
     # same switch as its header — the line has no timestamp of its own, so the
@@ -397,9 +455,41 @@ TABLE_CONFIGS = [
      "raw_online", "order_items", "item_id",
      "incremental", "created_at", "created_after", "created_before"),
 
+    # Incremental on the INSERT clock since t_5a16129f (source side: verisim
+    # `e9bd295`, card t_51bbc12e), where it used to be a FULL reload.
+    #
+    # There was no clock to watermark on before that, and the reason is worth
+    # keeping: `online.order_events.created_at` has existed since the online
+    # channel landed (`0cfd0ed`) and the generator writes it (`DEFAULT NOW()`,
+    # same statement as the row) — what was missing was the ROUTE: `/grocery/
+    # online/order-events` declared no window on it and returned no such column,
+    # so a configured window was silently ignored and a full reload was the only
+    # load the source offered (measured 2026-09-21: 184165 rows on the dev slot,
+    # 60797 on the test slot's fresh seed).
+    #
+    # That cost more than bytes. A `full` route ignores the read cut (it reads
+    # the whole table, so its cut is its last read rather than an instant both
+    # windows can end at), so the read order t_7e427ee6 put in place was only
+    # half wired for this pair: the events route read past the instant the orders
+    # window closed at, and an order completing inside that gap landed as
+    # 'completed' with its event still unread. Windowed, this route's cut IS the
+    # instant the orders route is bounded by (AS_OF_ROUTES), so the two routes
+    # are judged at one point in time instead of at two.
+    #
+    # `created_at` is `DEFAULT NOW()`, written by the same statement as the row:
+    # monotone in insert order and immutable, the property a watermark needs.
+    # No `created_at` column is in the raw table yet (this route has never
+    # returned one), so the FIRST run with this config takes the
+    # missing-watermark transition branch in `ingest_table` — a bounded fallback
+    # window with a WARNING naming the column, which is also the load that
+    # delivers the column via the payload ALTER in `_detect_schema_drift`. The
+    # watermark is used from the run after that one. On a fresh seed the table is
+    # empty, so the other fallback branch fires instead and the column arrives
+    # with the first payload; either way the history is inside the 365-day
+    # horizon (the source seeds ~30 days).
     ("online_order_events", "/grocery/online/order-events",
      "raw_online", "order_events", "event_id",
-     "full", None, None, None),
+     "incremental", "created_at", "created_after", "created_before"),
 
     # ── Timeclock ────────────────────────────────────────────────────────────
     ("timeclock_events", "/grocery/timeclock/events",
@@ -637,6 +727,70 @@ if _unknown_routes:
         "REFERENCING_ROUTES names task(s) that TABLE_CONFIGS does not declare: "
         + ", ".join(_unknown_routes)
     )
+
+
+# ---------------------------------------------------------------------------
+# As-of routes — a referenced route whose rows MUTATE after they are inserted
+# ---------------------------------------------------------------------------
+# The read cut above is enough when a row's state is fixed at insert: an event
+# read by instant B has a parent whose insert clock is inside the parent's
+# `[MAX(created_at), B]` window, so whichever run loads the parent, both sides of
+# the foreign key agree.
+#
+# It is not enough for `online_orders`. The generator mutates that row's status
+# long after the insert (placed → confirmed → picking → picked_up/delivered), so
+# there is a state to be "as of" that an insert clock cannot express, and the
+# pair fails in both directions on a live source:
+#
+#   * `assert_online_orders_reconcile` — an order that completes *while the
+#     orders route is being read* is 'completed' in the row and its terminal
+#     event is not in the events read (that read finished at B, the order moved
+#     after B). 5 rows on the test slot's 2026-09-21T21:22:29Z fresh seed; the
+#     next events read healed it, which is what made it look like a flake. This
+#     is the residual t_7e427ee6 filed and t_5a16129f closes.
+#   * the mirror image: a `created_at` watermark moves past an old row and that
+#     row is never re-read, so a status change on it stays wrong in raw forever.
+#
+# So a route like that is declared here, with the clock that moves when the row's
+# state does, and is read as `[MAX(<state clock> in raw), the instant its
+# referencing route read to]`:
+#
+#   * the LOWER bound is the state clock, so a status change is a delta like any
+#     other and no row is ever left behind (the second bullet above);
+#   * the UPPER bound is the cut of the route named in `bounded_by` — that
+#     route's own window end, i.e. one instant captured before either route read
+#     — so the parent holds no state newer than the child's snapshot (the first
+#     bullet).
+#
+# The provider is named rather than "the latest of my children's cuts": the pair
+# is only judged at one instant if the bound IS the child's window end. Taking
+# the max over the children (what a plain `cut_from` route does) would let a
+# sibling child that started a second later push the bound past the window the
+# events were actually read in — reintroducing exactly the residual, in miniature.
+#
+# The state clock has to be what a watermark needs — written in the same statement
+# as the row, monotone, immutable between changes — and, for the bound to mean
+# what it says, equal to the CHILD's clock for that row: the generator writes a
+# status change and the event that explains it in one transaction, so
+# `updated_at == MAX(online.order_events.created_at)` per order (measured on the
+# dev slot 2026-09-21: 38090 of 38090 orders, 0 differing). verisim `80b3e0f`
+# (card t_51bbc12e) pins that source-side — a transition that stopped bumping
+# `updated_at` would make this window silently incomplete.
+#
+# `dags/tests/test_load_order.py` (section 5) and
+# `dags/tests/test_incremental_watermarks.py` (section 5) fail when this
+# declaration, its `TABLE_CONFIGS` entry, `REFERENCING_ROUTES` and the DAG wiring
+# drift apart.
+AS_OF_ROUTES = {
+    # route whose rows mutate  ->  the clock that moves with the mutation, the
+    # window bounds it must be configured with, and the route whose read instant
+    # bounds it (which must be read FIRST — see REFERENCING_ROUTES)
+    "online_orders": {
+        "state_clock": "updated_at",
+        "bounds": ("updated_after", "updated_before"),
+        "bounded_by": "online_order_events",
+    },
+}
 
 
 # Schema prefix → TaskGroup label
@@ -1353,6 +1507,24 @@ def ingest_table(
     # route nothing references keeps its own task start (the previous behaviour),
     # and a `full` route ignores the cut: it reads the whole table, so it already
     # covers any cut its children can report.
+    #
+    # An AS_OF_ROUTES route is stricter: it does not take the LATEST of its
+    # children's cuts but the cut of the one that shares its clock
+    # (`bounded_by`), because its window is anchored on a STATE clock and the
+    # bound has to be the instant the child's window ended at, not a sibling's
+    # later start. See AS_OF_ROUTES.
+    as_of = AS_OF_ROUTES.get(task_id)
+    if as_of and as_of["bounded_by"] not in cut_from:
+        # A wiring error, not a data condition: the route would be read as a
+        # state snapshot with no snapshot boundary — the residual AS_OF_ROUTES
+        # exists to close — and every later run would inherit whatever it loaded.
+        raise RuntimeError(
+            f"[{task_id}] is declared as-of ({as_of['state_clock']}) but "
+            f"{as_of['bounded_by']} is not one of its cut providers "
+            f"(cut_from={list(cut_from) or 'none'}), so its window end would fall "
+            "back to this task's own start. Refusing to load: fix the "
+            "AS_OF_ROUTES/REFERENCING_ROUTES wiring in the DAG body."
+        )
     read_cut = None
     if cut_from:
         # `cut_from` names routes the way TABLE_CONFIGS and REFERENCING_ROUTES do,
@@ -1365,12 +1537,12 @@ def ingest_table(
         if unknown:
             log.warning("[%s] cut_from names task(s) this DAG does not have: %s",
                         task_id, ", ".join(unknown))
-        providers = [by_route[name] for name in cut_from if name in by_route]
-        pulled = context["ti"].xcom_pull(task_ids=providers) if providers else None
+        named = [(name, by_route[name]) for name in cut_from if name in by_route]
+        pulled = context["ti"].xcom_pull(task_ids=[t for _, t in named]) if named else None
         if not isinstance(pulled, list):
-            pulled = [pulled]
-        cuts = []
-        for value in pulled:
+            pulled = [pulled] if named else []
+        cuts = {}
+        for (name, _task_id), value in zip(named, pulled):
             raw_cut = value.get("cut") if isinstance(value, dict) else None
             if not raw_cut:
                 continue
@@ -1380,10 +1552,29 @@ def ingest_table(
                 log.warning("[%s] unparseable read cut %r from a referencing task",
                             task_id, raw_cut)
                 continue
-            cuts.append((parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc),
-                         raw_cut))
-        if cuts:
-            read_cut = max(cuts)[1]
+            cuts[name] = (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc),
+                          raw_cut)
+        if as_of:
+            # An as-of route's bound is not a choice between its children: it is
+            # the window end of the one that shares its clock. Without it the load
+            # would be a state read with no snapshot boundary — the residual
+            # AS_OF_ROUTES exists to close — so it refuses rather than falling
+            # back to its own task start.
+            provider = as_of["bounded_by"]
+            if provider not in cuts:
+                raise RuntimeError(
+                    f"[{task_id}] is declared as-of ({as_of['state_clock']}) but "
+                    f"{provider} returned no read cut, so its window end would fall "
+                    f"back to this task's own start and the state it loads need not "
+                    f"match {provider}'s snapshot. Refusing to load: fix the "
+                    "AS_OF_ROUTES/REFERENCING_ROUTES wiring in the DAG body."
+                )
+            read_cut = cuts[provider][1]
+            log.info("[%s] as-of bound: %s takes the window end of %s (%s) — its own "
+                     "task start is deliberately NOT used", task_id,
+                     as_of["state_clock"], provider, read_cut)
+        elif cuts:
+            read_cut = max(cuts.values())[1]
         else:
             log.warning(
                 "[%s] none of %s returned a read cut — this window ends at this "
@@ -1450,7 +1641,16 @@ def ingest_table(
             if params_conf.get("start_dt") and params_conf.get("end_dt"):
                 start = params_conf["start_dt"]
                 end = params_conf["end_dt"]
-                log.info("[%s] param window: %s → %s", task_id, start, end)
+                if as_of:
+                    # Even a param-driven reload keeps an as-of route's END at the
+                    # instant its child read to. Capping the end cannot narrow the
+                    # reload: the child is windowed (test_load_order.py 5e), so a
+                    # param run gives it the same `end_dt` and its cut is that
+                    # value. It is what keeps a wide-window run from loading a
+                    # state newer than the events snapshot it was read against.
+                    end = read_cut
+                log.info("[%s] param window: %s → %s%s", task_id, start, end,
+                         " (end held at the as-of instant)" if as_of else "")
             elif table_exists and watermark_col in raw_cols:
                 start = _get_watermark(conn, raw_schema, raw_table, watermark_col)
                 end = read_cut or now_iso

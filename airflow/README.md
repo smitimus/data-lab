@@ -197,14 +197,24 @@ incremental load (rows newer than that are filtered out even though they were
 physically read), its last read for a whole-table one — and a referenced route
 takes the **latest** of its referencing routes' reads as the end of its own window
 (`cut_from` in `ingest_table`, wired from the same edge list). Latest, not
-earliest: the earliest child's end leaves the events route — a whole-table load,
-so the last to finish reading — reading past the orders window, measured as 29
-orphan events on the dev slot. With the latest, `online_orders` reads
-`[MAX(created_at), the events route's read end]`, which is exactly the child's
-coverage: every event's parent is inside it, and an order's state is read no later
-than the events route read. A route nothing references keeps its own task start,
-unchanged, and a `full` route ignores the cut — it reads the whole table, so it
-already covers any cut its children can report.
+earliest: the earliest child's end leaves the events route — now a windowed load
+but a `full` one until t_5a16129f, so the last to finish reading — reading past
+the orders window, measured as 29 orphan events on the dev slot. With the latest,
+a referenced route covers everything that referenced it, so every event's parent
+is inside the parent's window and an order's state is read no later than the
+events route read. A route nothing references keeps its own task start, unchanged,
+and a `full` route ignores the cut — it reads the whole table, so it already
+covers any cut its children can report.
+
+Two exceptions, both needed by the same route:
+
+* `online_orders` is an **as-of** route (`AS_OF_ROUTES`), because its rows mutate
+  after insert — see the next section. It takes the cut of the one route that
+  shares its clock when the row changes (`online_order_events`), not the latest of
+  its children's cuts.
+* `online_order_events` is **incremental** since t_5a16129f (it used to be the
+  full reload in the table below), which is what makes the pair's shared instant
+  an instant rather than "the last moment the events route happened to read".
 
 Measured on the dev slot, 2026-09-21 (30 s generator ticks), before the order
 existed:
@@ -226,6 +236,104 @@ To check the whole FK set by hand (staging vs staging, no source needed):
 ```sql
 select count(*) as orphan_events from staging.stg_online_order_events e
  where not exists (select 1 from staging.stg_online_orders o where o.order_id = e.order_id);
+```
+
+### The as-of bound: a route whose rows mutate (t_5a16129f)
+
+One pair needs a third thing on top of the read order and the cut, because its rows
+**mutate after they are inserted**. An online order's `status` moves long after its
+`created_at` (placed → confirmed → picking → ready → completed, each with an event),
+so there are two clocks and the insert clock can carry only one of them:
+
+* it cannot see a state change. A window anchored on `created_at` never re-reads a
+  row the watermark has passed, so an order loaded as `placed` keeps that status in
+  raw forever. Nothing asserted on it — the reconcile test looks for completed
+  orders, not stale ones — and the events route being a FULL reload hid it, because
+  the pair was as fresh as the last full read of it.
+* it cannot be bounded safely. **This is the completion residual t_7e427ee6 filed
+  and this card closes.** With the window ending at the events route's read instant
+  but anchored on `created_at`, an order that completes *while the orders route is
+  being read* is still inside the window (it was created long before it completed)
+  and lands as `status='completed'` while its terminal event, inserted after that
+  instant, is not read until the next run. `assert_online_orders_reconcile` catches
+  exactly that. On the test slot's 2026-09-21T21:22:29Z fresh seed it failed with 5
+  rows while the FK test passed; the next events read healed it, which is what made
+  it look like a flake. The window grows with the read, so the residual does too:
+  worst on a fresh seed (a 30-day window), invisible on a narrow delta.
+
+**The fix.** Both routes are windowed now and both windows end at the *same
+instant*:
+
+| route | window | end bound |
+|-------|--------|-----------|
+| `online_order_events` | `[MAX(created_at) in raw, its own task start]` | the `cut` it hands to `online_orders` |
+| `online_orders` | `[MAX(updated_at) in raw, the events route's window end]` | **as-of**: not its own task start, and not the latest of its children's cuts |
+
+`online_order_events` is incremental since t_5a16129f (it used to be the full
+reload above): the source route gained `created_after`/`created_before` on
+`online.order_events.created_at` and returns the column (verisim `e9bd295`, card
+t_51bbc12e). That is what makes the pair's shared instant an instant — a `full`
+route ignores the cut and reports its last read instead.
+
+`online_orders` is declared in `AS_OF_ROUTES`: it is read as of the instant
+`online_order_events` read to, on an end bound named for the clock that moves when
+the row does (`updated_before`). The clock is the child's own for the same row —
+the generator writes a status change and the event that explains it in **one
+transaction**, so `updated_at == MAX(order_events.created_at)` per order (0
+differing of 39243 on the dev slot 2026-09-21; verisim `80b3e0f` guards it
+source-side). That equality is what makes the bound safe: no order is loaded ahead
+of the event that explains it.
+
+The lower bound has to move with the upper one. Excluding a row for having moved
+after the bound while water-marking on `created_at` would make it *lost*, not
+delayed: its `created_at` is below the next insert-clock watermark, so no later run
+would reach it. On the state clock it is delayed by exactly one run.
+
+**Measured on the dev slot, 2026-09-21** (source read-only probe, at the instant a
+run's pair ended at — `manual_t_5a16129f_r2`, 22:32:04Z):
+
+| reader | order-loads as `completed` whose terminal event is stamped after the instant |
+|---|---|
+| created-clock window (before) | **77** at that instant; **260475** summed over 155 sampled read ends (30-day window) |
+| state-bounded window (after) | **0** at that instant; **0** over the same 155 |
+
+and the same run's windows, from the task logs:
+
+| run | `online_order_events` | `online_orders` |
+|---|---|---|
+| first run after the change (raw has no `created_at`/`updated_at` yet → the transition fallback, WARNING, column ALTERed in) | 188249 rows, window `now-365d → 22:30:40.726142Z` | 38740 rows, window `now-365d → 22:30:40.726142Z` (its end = the events route's instant) |
+| next run (steady state) | **828 rows**, `18:30:10-04:00 → 22:32:04.405018Z` | **545 rows**, `18:30:10-04:00 → 22:32:04.405018Z` |
+
+Both runs reconciled exactly (distinct keys landed == the source's advertised
+total), and afterwards `raw_online.orders` had 0 completed orders without a final
+event in `raw_online.order_events` (staging agrees).
+
+Two guards worth knowing about:
+
+* an as-of route **refuses to load** when its named provider returned no read cut,
+  instead of falling back to its own task start. The fallback is what the residual
+  was; a run that cannot bound the state it reads is a failed run, not a degraded
+  one.
+* `dags/tests/test_load_order.py` 5a–5f and
+  `dags/tests/test_incremental_watermarks.py` 1g/5a–5f fail if the declaration, the
+  `TABLE_CONFIGS` entry, the read order and the DAG wiring drift apart — including a
+  provider that stops being windowed, which would silently end the pair at two
+  different instants again.
+
+To check the residual by hand at any instant B (source, read-only):
+
+```sql
+-- orders that completed AFTER B, as the reader bounded at B sees them
+select o.order_id from online.orders o
+ where o.updated_at <= '2026-09-21T22:32:04.405018+00:00'::timestamptz
+   and o.status = 'completed'
+   and (select max(e.created_at) from online.order_events e
+         where e.order_id = o.order_id
+           and e.event_type in ('picked_up', 'delivered'))
+       > '2026-09-21T22:32:04.405018+00:00'::timestamptz;
+-- 0 rows: every completed order in the window has its terminal event inside it.
+-- Swap `updated_at` for `created_at` above and the same query returns rows —
+-- that is the residual, and it is what this pair used to load.
 ```
 
 ## Incremental loads, and forcing a full reload
@@ -259,7 +367,7 @@ and `verify_raw_vs_source` fails on excess only.
 | `pos_transactions`, `pos_transaction_items` | `transaction_dt` | the backfill replays a day hour by hour (`main.py` calls `pos.generate_pos_transactions(..., sim_dt=hour boundary)`), so a whole hour's batch is the hour it belongs to, not the moment it was written |
 | `online_orders`, `online_order_items` | `placed_dt` | same replay: `online.generate_online_orders(..., sim_dt)` writes `placed_dt = sim_dt` |
 
-All six now take `created_after` / `created_before` on the source and watermark on
+All six took `created_after` / `created_before` on the source and watermark on
 `created_at` — the insert clock, `DEFAULT NOW()`, written by the same statement as
 the row, so it is monotone in insert order and immutable. The two item routes have
 no timestamp of their own and join the header's clock (`pos.transactions.created_at`,
@@ -267,6 +375,13 @@ no timestamp of their own and join the header's clock (`pos.transactions.created
 own either, which is why the routes gained it in the payload rather than in the
 table. `start_dt`/`end_dt` still filter the date columns on every one of these
 routes, unchanged in meaning.
+
+**One of the six has since moved again, for a different reason:** `online_orders`
+is on the *state* clock (`updated_at`) since t_5a16129f, because its `status` moves
+long after the row is written and a pair whose two sides are judged at one instant
+cannot be bounded on the insert clock. That is a different defect from the
+backdating one above; see "The as-of bound" earlier in this file. `online_order_items`
+stays on the insert clock — a line has no state to be as-of.
 
 Measured cases, both on the dev slot:
 

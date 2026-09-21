@@ -23,11 +23,12 @@ What it proves, and why each part is load-bearing:
      which is what a chain such as
      `pos_return_items → pos_transaction_items → pos_transactions` relies on.
   3. The incident. `online_order_events` and `online_order_items` are read
-     before `online_orders`. That pair is the reason this test exists: the
-     events route is a FULL reload with no window, so it pages past its own task
-     start, while the orders route's window ends at *its* task start — reading
-     events afterwards landed 10 events at 20:04:13.717 with no parent order on
-     the test slot's fresh seed (t_7e427ee6), 8 on the dev slot.
+     before `online_orders`. That pair is the reason this test exists: reading
+     the events route after the orders route left 10 events at 20:04:13.717 with
+     no parent order on the test slot's fresh seed (t_7e427ee6), 8 on the dev
+     slot. `online_order_events` is incremental since t_5a16129f (it used to be a
+     FULL reload with no window), which is what makes its read cut an instant
+     both windows can end at rather than its own last read — see 5d/5e.
   4. The read cut. Every referenced route takes the read end of its referencing
      routes as the end of its own window (`cut_from`), and every provider it
      names is upstream of it. This is the other half of the ordering: reading the
@@ -35,6 +36,13 @@ What it proves, and why each part is load-bearing:
      parent's own task start would load a completed order whose final event the
      child had not read yet — the same defect mirrored, against
      `assert_online_orders_reconcile`. Both sides are judged at one instant now.
+  5. The as-of pair (t_5a16129f). `online_orders`' rows MUTATE after insert, so an
+     insert clock cannot bound the state it loads: it is declared in
+     `AS_OF_ROUTES` with the clock that moves with the mutation (`updated_at`) and
+     is bounded by the read instant of the route that shares that clock
+     (`online_order_events`), not by its own task start and not by the latest of
+     its children's cuts. The declaration, the `TABLE_CONFIGS` entry, the read
+     order and the DAG wiring have to agree — that is what 5a–5e assert.
 """
 from __future__ import annotations
 
@@ -241,6 +249,74 @@ def main():
               for r, op in op_by_route.items() if r not in cut_from),
           str(sorted(r for r, op in op_by_route.items()
                      if r not in cut_from and (op.op_kwargs or {}).get("cut_from")))[:300])
+
+    # ------------------------------------------------------------------
+    # 5. the as-of pair (t_5a16129f) — a referenced route whose rows MUTATE
+    #    after insert is bounded by the read instant of the route that shares
+    #    its clock, not by its own task start
+    # ------------------------------------------------------------------
+    cfg = {c[0]: c for c in gia.TABLE_CONFIGS}
+    as_of = dict(getattr(gia, "AS_OF_ROUTES", {}) or {})
+
+    well_formed = all(
+        c.get("state_clock") and c.get("bounds") and c.get("bounded_by")
+        for c in as_of.values()
+    )
+    check("5a every as-of route declares a clock, its bounds and its bounder",
+          bool(as_of) and well_formed, str(as_of))
+
+    for route, decl in sorted(as_of.items()):
+        c = cfg.get(route)
+        clock = decl.get("state_clock")
+        bounds = tuple(decl.get("bounds") or ())
+        provider = decl.get("bounded_by")
+
+        # The route is anchored on the clock that MOVES with the mutation, and
+        # windowed by it — an insert clock here would either miss the state change
+        # or (bounded by the child's instant) lose the row instead of delaying it.
+        c_shape = (c[5], c[6], c[7], c[8]) if c else None
+        check(f"5b {route} is configured on its declared state clock and bounds",
+              c_shape == ("incremental", clock, *bounds),
+              f"config={c_shape} declared={('incremental', clock, *bounds)}")
+
+        # ... and the instant it is bounded by comes from a route it already
+        # declares as a child, read first (REFERENCING_ROUTES × the DAG edges).
+        check(f"5c {route}'s bound comes from {provider}, declared as its child",
+              (provider, route) in declared_set,
+              f"declared pairs including {route}: "
+              f"{sorted(p for p in declared if route in p)}")
+
+        # The provider must be WINDOWED. An incremental route's cut is its window
+        # end — one instant both windows can end at. A `full` provider returns its
+        # last read instead (and ignores the cut itself), so the pair would end at
+        # two different instants: the half-wired state t_5a16129f closed.
+        p_shape = (cfg[provider][5], cfg[provider][6], cfg[provider][7],
+                   cfg[provider][8]) if provider in cfg else None
+        check(f"5d {provider} is windowed, so its cut is an instant and not a read",
+              p_shape is not None and p_shape[0] == "incremental"
+              and p_shape[2] and p_shape[3] and p_shape[3].endswith("_before"),
+              f"{provider} config={p_shape}")
+
+        # The cut is taken from that provider *specifically*: a plain cut_from
+        # route uses the latest of its children's cuts, which here would let a
+        # sibling child that started a second later push the bound past the window
+        # the events were read in.
+        op = op_by_route.get(route)
+        got_cut_from = list((op.op_kwargs or {}).get("cut_from") or []) if op else []
+        check(f"5e {route} takes its cut from {provider} specifically",
+              provider in got_cut_from,
+              f"cut_from={got_cut_from}")
+
+        # The bound is the state clock's own `*_before` bound — the shape the
+        # provider's window ends on too — and NOT the insert clock's, so both
+        # sides of the pair end on the same kind of instant. Named, not compared:
+        # the value is runtime (test_incremental_watermarks 5b drives it).
+        p_end = cfg[provider][8] if provider in cfg else None
+        check(f"5f {route}'s end bound is its state clock's own end bound, "
+              f"not an insert-clock one",
+              c is not None and p_end is not None
+              and c[8] == f"{clock.rsplit('_', 1)[0]}_before" and c[8] != p_end,
+              f"{route}.end={c[8] if c else None} {provider}.end={p_end}")
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:
