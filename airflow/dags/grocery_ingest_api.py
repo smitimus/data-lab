@@ -714,6 +714,46 @@ def _assert_api_is_this_source() -> None:
     )
 
 
+def _reconcile(rows: list, src: dict) -> tuple:
+    """Pure decision half of the invariant: classify reconciled rows.
+
+    rows: [(task_id, raw_schema, raw_table, relation, raw_count_or_None)]
+    src:  {source relation: source row count}
+
+    Returns (excess, missing) where excess is
+    [(task_id, raw relation, source relation, raw_count, source_count)] for every
+    raw table holding MORE rows than its source, and missing lists source
+    relations that could not be read (a broken mapping, not a data problem).
+    Kept separate from the querying so the rule itself is unit-testable.
+    """
+    excess, missing = [], []
+    for task_id, raw_schema, raw_table, relation, raw_n in rows:
+        if relation not in src:
+            missing.append(relation)
+            continue
+        if raw_n is None or raw_n <= src[relation]:
+            continue
+        excess.append(
+            (task_id, f"{raw_schema}.{raw_table}", relation, raw_n, src[relation])
+        )
+    return excess, missing
+
+
+def _excess_message(excess: list, rows_checked: int) -> str:
+    detail = "; ".join(
+        f"{raw_rel} has {raw_n} rows but {rel} holds only {src_n} ({raw_n / src_n:.1f}x)"
+        if src_n else
+        f"{raw_rel} has {raw_n} rows but {rel} is empty"
+        for _, raw_rel, rel, raw_n, src_n in excess
+    )
+    return (
+        f"raw tables hold rows that are not in the source ({len(excess)} of "
+        f"{rows_checked} table(s)): {detail} — source API {VERISIM_API_URL}, source DB "
+        f"{VERISIM_DB['host']}:{VERISIM_DB['port']}. The ingest is reading a "
+        f"different instance than this stack owns, or appending instead of upserting."
+    )
+
+
 def verify_raw_vs_source(**context) -> None:
     """Fail the ingest when a raw table holds MORE rows than its source relation.
 
@@ -741,40 +781,37 @@ def verify_raw_vs_source(**context) -> None:
     try:
         with edw.cursor() as cur:
             for cfg in TABLE_CONFIGS:
-                task_id, _, raw_schema, raw_table = cfg[0], cfg[1], cfg[2], cfg[3]
+                task_id, raw_schema, raw_table = cfg[0], cfg[2], cfg[3]
                 relation = SOURCE_RELATIONS[task_id]
                 cur.execute("""
                     SELECT COUNT(*) FROM information_schema.columns
                     WHERE table_schema = %s AND table_name = %s
                 """, [raw_schema, raw_table])
-                if cur.fetchone()[0] == 0:
-                    rows.append((task_id, raw_schema, raw_table, relation, None, None))
-                    continue
-                cur.execute(f'SELECT COUNT(*) FROM "{raw_schema}"."{raw_table}"')
-                rows.append((task_id, raw_schema, raw_table, relation, cur.fetchone()[0], None))
+                raw_n = None
+                if cur.fetchone()[0]:
+                    cur.execute(f'SELECT COUNT(*) FROM "{raw_schema}"."{raw_table}"')
+                    raw_n = cur.fetchone()[0]
+                rows.append((task_id, raw_schema, raw_table, relation, raw_n))
 
-            src = _source_counts([r[3] for r in rows])
+        src = _source_counts([r[3] for r in rows])
     finally:
         edw.close()
 
-    excess, missing = [], []
     log.info("[verify] raw vs source row counts (excess is the failure condition)")
-    log.info("[verify]   %-32s %-34s %10s %10s %9s", "task", "source relation", "raw", "source", "delta")
-    for task_id, raw_schema, raw_table, relation, raw_n, _ in rows:
+    log.info("[verify]   %-32s %-34s %10s %10s %9s",
+             "task", "source relation", "raw", "source", "delta")
+    for task_id, _, _, relation, raw_n in rows:
         source_n = src.get(relation)
-        if source_n is None:
-            missing.append(relation)
+        if source_n is None or raw_n is None:
+            log.info("[verify]   %-32s %-34s %10s %10s %9s", task_id, relation,
+                     "ABSENT" if raw_n is None else raw_n,
+                     "?" if source_n is None else source_n, "-")
             continue
-        if raw_n is None:
-            log.info("[verify]   %-32s %-34s %10s %10d %9s",
-                     task_id, relation, "ABSENT", source_n, "-")
-            continue
-        delta = raw_n - source_n
         note = "  <- subset endpoint" if task_id in SOURCE_PARTIAL else ""
         log.info("[verify]   %-32s %-34s %10d %10d %+9d%s",
-                 task_id, relation, raw_n, source_n, delta, note)
-        if delta > 0:
-            excess.append((task_id, f"{raw_schema}.{raw_table}", relation, raw_n, source_n))
+                 task_id, relation, raw_n, source_n, raw_n - source_n, note)
+
+    excess, missing = _reconcile(rows, src)
 
     if missing:
         raise RuntimeError(
@@ -783,20 +820,10 @@ def verify_raw_vs_source(**context) -> None:
         )
 
     if excess:
-        detail = "; ".join(
-            f"{raw_rel} has {raw_n} rows but {rel} holds only {src_n} "
-            f"({raw_n / src_n:.1f}x)" if src_n else
-            f"{raw_rel} has {raw_n} rows but {rel} is empty"
-            for _, raw_rel, rel, raw_n, src_n in excess
-        )
-        raise RuntimeError(
-            f"raw tables hold rows that are not in the source ({len(excess)} table(s)): "
-            f"{detail} — source API {VERISIM_API_URL}, source DB "
-            f"{VERISIM_DB['host']}:{VERISIM_DB['port']}. The ingest is reading a "
-            f"different instance than this stack owns, or appending instead of upserting."
-        )
+        raise RuntimeError(_excess_message(excess, len(rows)))
 
-    log.info("[verify] ok — no raw table exceeds its source relation (%d tables checked)", len(rows))
+    log.info("[verify] ok — no raw table exceeds its source relation (%d tables checked)",
+             len(rows))
 
 
 # ---------------------------------------------------------------------------
