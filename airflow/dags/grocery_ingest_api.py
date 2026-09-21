@@ -9,6 +9,12 @@ Strategy per table:
   - Incremental: query MAX(watermark_col) from raw table, fetch records created
     after that timestamp. Falls back to 365 days ago on an empty table.
 
+Read order: a route that references another relation is read BEFORE the route
+that serves it (REFERENCING_ROUTES, wired as task dependencies below). Every
+read is a snapshot of a live source, so a child route read after its parent can
+pick up a generator tick the parent's window had already closed over — events
+whose orders never landed, and a failing staging FK test on a healthy ingest.
+
 The source (Verisim HTTP API + source DB) is addressed by Docker service name on
 the shared network — see the `datalab_shared` network in
 verisim-grocery/compose.yaml. It is deliberately not derived from the host's
@@ -521,6 +527,106 @@ if _unmapped:
     raise ValueError(
         "SOURCE_RELATIONS is missing entries for configured table(s): "
         + ", ".join(_unmapped)
+    )
+
+
+# ---------------------------------------------------------------------------
+# Read order — a route that references another relation is read BEFORE it
+# ---------------------------------------------------------------------------
+# Every route is read independently and each read is a point-in-time snapshot of
+# a live source, so a row can only carry a foreign key whose parent was already
+# committed when that route was read. Read the child AFTER the parent and it can
+# pick up a generator tick the parent's window had already closed over: the
+# events land, their orders never do, and dbt's `relationships` test fails the
+# pipeline on a perfectly healthy ingest.
+#
+# Measured on the dev slot, 2026-09-21 (the dev instance ticks every 30 s):
+#   online_orders        14:00:05.98 → 14:00:10.27   incremental, window ends at
+#                                                    its own task start (now_iso)
+#   online_order_events  14:00:09.72 → 14:00:28.90   FULL reload — no window, so
+#                                                    it pages past its own start
+# The events route began 3.7 s after the orders route and reloaded 145k rows for
+# 19 s, so it read ticks at 14:00:13 and 14:00:27 that the orders window (closed
+# at 14:00:05.98) could not see. Result: 8 staged events with no staged order and
+# `relationships_stg_online_order_events_order_id__order_id__ref_stg_online_orders_`
+# red on a fresh seed — nightly failure, and mild because marts still build
+# (t_7e427ee6; on the test slot the same shape was 10 events at 20:04:13.717).
+#
+# Reading the child FIRST closes it: the parent's read then ends after everything
+# the child could have seen, so every parent the child loaded is inside the
+# parent's window — its upper bound is that later read, and its lower bound is
+# either `MAX(watermark)` in raw (above which every unseen row necessarily sits:
+# an unloaded parent's insert clock is newer than every loaded one, or the
+# incremental invariant that made the watermark sound was already broken) or, for
+# a `full` reload, a fresh mirror of the source. The reverse skew — a parent with
+# no child yet — is the benign direction; the next run delivers the child.
+#
+# The list is exactly the cross-route `relationships` tests in
+# airflow/dbt/grocery/models/staging/staging.yml, master data included — the
+# generator also hires employees, adds loyalty members and re-seeds coupons
+# mid-run, so a master read early is stale in the same way. `dags/tests/
+# test_load_order.py` fails when this list drifts from that suite, which is
+# deliberate: the FK test is only assertable because this read order makes it
+# true. Add a dbt FK test, declare its read order here.
+REFERENCING_ROUTES = [
+    # child route (read first)          parent route (read after)
+    # ── POS ─────────────────────────────────────────────────────────────────
+    ("pos_transaction_items",           "pos_transactions"),
+    ("pos_loyalty_point_transactions",  "pos_transactions"),
+    ("pos_returns",                     "pos_transactions"),
+    ("pos_return_items",                "pos_returns"),
+    ("pos_return_items",                "pos_transaction_items"),
+    ("pos_products",                    "pos_departments"),
+    ("pos_loyalty_point_transactions",  "pos_loyalty_members"),
+    # ── Online ──────────────────────────────────────────────────────────────
+    ("online_order_items",              "online_orders"),
+    ("online_order_events",             "online_orders"),
+    # ── Ordering → fulfillment → transport ──────────────────────────────────
+    ("ordering_store_order_items",      "ordering_store_orders"),
+    ("fulfillment_orders",              "ordering_store_orders"),
+    ("fulfillment_items",               "fulfillment_orders"),
+    ("transport_load_items",            "transport_loads"),
+    ("transport_load_items",            "fulfillment_orders"),
+    ("transport_load_items",            "ordering_store_orders"),
+    ("transport_loads",                 "transport_trucks"),
+    # ── Inventory / pricing ─────────────────────────────────────────────────
+    ("inv_receipt_items",               "inv_receipts"),
+    ("inv_products",                    "pos_products"),
+    ("inv_stock_levels",                "pos_products"),
+    ("inv_receipt_items",               "pos_products"),
+    ("inv_shrinkage_events",            "pos_products"),
+    ("pricing_ad_items",                "pricing_weekly_ads"),
+    ("pricing_ad_items",                "pos_products"),
+    # ── Product / item rows reference the products they were sold as ────────
+    ("pos_transaction_items",           "pos_products"),
+    ("online_order_items",              "pos_products"),
+    ("ordering_store_order_items",      "pos_products"),
+    ("fulfillment_items",               "pos_products"),
+    # ── Master data those routes reference ──────────────────────────────────
+    ("hr_employees",                    "hr_locations"),
+    ("hr_schedules",                    "hr_employees"),
+    ("hr_schedules",                    "hr_locations"),
+    ("timeclock_events",                "hr_employees"),
+    ("timeclock_events",                "hr_locations"),
+    ("pos_transactions",                "hr_employees"),
+    ("pos_transactions",                "hr_locations"),
+    ("pos_returns",                     "hr_locations"),
+    ("online_orders",                   "hr_locations"),
+    ("ordering_store_orders",           "hr_locations"),
+    ("fulfillment_orders",              "hr_locations"),
+    ("transport_loads",                 "hr_employees"),
+    ("transport_loads",                 "hr_locations"),
+    ("inv_stock_levels",                "hr_locations"),
+    ("inv_receipts",                    "hr_locations"),
+    ("inv_shrinkage_events",            "hr_locations"),
+]
+
+_routes = {c[0] for c in TABLE_CONFIGS}
+_unknown_routes = sorted({t for pair in REFERENCING_ROUTES for t in pair} - _routes)
+if _unknown_routes:
+    raise ValueError(
+        "REFERENCING_ROUTES names task(s) that TABLE_CONFIGS does not declare: "
+        + ", ".join(_unknown_routes)
     )
 
 
@@ -1736,6 +1842,20 @@ with DAG(
                     },
                     execution_timeout=timedelta(minutes=60),
                 ))
+
+    # Read order (see REFERENCING_ROUTES): a referencing route finishes reading
+    # before the route it references starts, so the referenced route's window
+    # covers every parent row its children could have picked up. Airflow
+    # dependencies are transitive here, so a chain like
+    # `pos_return_items → pos_transaction_items → pos_transactions` is ordered
+    # by declaring the two adjacent edges only.
+    # TaskGroup namespacing prefixes the task_id (`ingest_pos.pos_transactions`),
+    # so key the lookup on the last component — the route name — and assert the
+    # mapping is 1:1 so a name collision cannot silently drop an edge.
+    by_task_id = {t.task_id.rsplit(".", 1)[-1]: t for t in ingest_tasks}
+    assert len(by_task_id) == len(ingest_tasks), "route names collide after TaskGroup prefixes"
+    for child_route, parent_route in REFERENCING_ROUTES:
+        by_task_id[child_route] >> by_task_id[parent_route]
 
     # Runs whatever the ingest tasks did (all_done): the invariant exists to
     # fail loudly, so it must not be skipped because a sibling already failed.

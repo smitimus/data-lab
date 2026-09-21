@@ -156,6 +156,54 @@ The staging and `mart*` schemas are rebuilt by `grocery_dbt` too; if an excess w
 ever *aggregated* into a mart, drop those schemas as well rather than trusting an
 incremental re-run of the transform.
 
+## Read order: a referencing route is read before the route it references
+
+`grocery_ingest_api` runs one task per route, four at a time, so **the order the
+routes are read in is a property of the raw layer**, not an implementation
+detail. Every read is a point-in-time snapshot of a live source, and a row can
+only carry a foreign key whose parent was already committed when that route was
+read. Read a child route *after* its parent and it can pick up a generator tick
+the parent's window had already closed over: the events land, the orders never
+do, and the staging `relationships` test fails the pipeline on a healthy ingest.
+
+`REFERENCING_ROUTES` in `dags/grocery_ingest_api.py` declares that order as task
+dependencies — the child finishes reading, then the route it references starts.
+The list is exactly the cross-route `relationships` tests in
+`dbt/grocery/models/staging/staging.yml` (master data included), and
+`dags/tests/test_load_order.py` fails when the two drift apart, so a new FK test
+cannot pass without its read order being declared. Airflow dependencies are
+transitive: `pos_return_items → pos_transaction_items → pos_transactions` needs
+only the two adjacent edges.
+
+Reading the child first is what makes the FK hold, and it holds in one direction
+only: the parent's window then ends *after* everything the child could have
+seen, and its start is either `MAX(watermark)` in raw — above which every row it
+has not loaded necessarily sits — or, for a `full` reload, a fresh mirror of the
+source. The opposite skew (a parent whose child has not arrived yet) is the
+benign direction: the next run delivers the child, and nothing asserts on it.
+
+Measured on the dev slot, 2026-09-21 (30 s generator ticks), before the order
+existed:
+
+| route | read window | note |
+|-------|-------------|------|
+| `online_orders` | 14:00:05.98 → 14:00:10.27 | incremental; window ends at its own task start |
+| `online_order_events` | 14:00:09.72 → 14:00:28.90 | **full** reload; no window, pages past its own start |
+
+The events route started 3.7 s after the orders route and reloaded 145k rows over
+19 s, so it read the 14:00:13 and 14:00:27 ticks that the orders window — closed
+at 14:00:05.98 — could no longer see. 8 staged events with no staged order (10 at
+20:04:13.717 on the test slot's fresh seed, which is how t_7e427ee6 was filed).
+A tick landing between two reads is not rare: the interval is 30 s and a full
+reload of that route takes ~19 s.
+
+To check the whole FK set by hand (staging vs staging, no source needed):
+
+```sql
+select count(*) as orphan_events from staging.stg_online_order_events e
+ where not exists (select 1 from staging.stg_online_orders o where o.order_id = e.order_id);
+```
+
 ## Incremental loads, and forcing a full reload
 
 `TABLE_CONFIGS` gives every table one of two strategies. `full` TRUNCATEs the raw

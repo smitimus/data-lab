@@ -288,6 +288,14 @@ models:
       - name: quantity
         tests: [not_null]
 
+  # Error-severity on purpose. `grocery_ingest_api` reads
+  # `/grocery/online/order-events` *before* `/grocery/online/orders`
+  # (REFERENCING_ROUTES in the ingest DAG), so by the time this model is built
+  # every event's parent order is already in raw — the orders route's window ends
+  # after the events route finished reading. A missing parent here is a real
+  # defect; do not add a tolerance without removing that read order first.
+  # t_7e427ee6: reading them the other way round failed a fresh seed with 10
+  # events at 20:04:13.717 whose orders the window had already closed over.
   - name: stg_online_order_events
     columns:
       - name: event_id
