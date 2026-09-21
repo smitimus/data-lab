@@ -182,6 +182,30 @@ has not loaded necessarily sits — or, for a `full` reload, a fresh mirror of t
 source. The opposite skew (a parent whose child has not arrived yet) is the
 benign direction: the next run delivers the child, and nothing asserts on it.
 
+### The read *cut*: the parent's window ends where its children's reads ended
+
+Ending "after everything the child could have seen" is not enough on its own. It
+leaves the parent's window bounded by its own task start, so the foreign key holds
+by an accident of scheduling — the parent happened to start later — and nothing in
+the DAG says it has to. It also reads *past* what its children saw, which is the
+wrong side for the reverse invariant on the same pair:
+`assert_online_orders_reconcile` asserts that a completed order has its final
+lifecycle event.
+
+So each route returns the instant its own read ended — its window end for an
+incremental load (rows newer than that are filtered out even though they were
+physically read), its last read for a whole-table one — and a referenced route
+takes the **latest** of its referencing routes' reads as the end of its own window
+(`cut_from` in `ingest_table`, wired from the same edge list). Latest, not
+earliest: the earliest child's end leaves the events route — a whole-table load,
+so the last to finish reading — reading past the orders window, measured as 29
+orphan events on the dev slot. With the latest, `online_orders` reads
+`[MAX(created_at), the events route's read end]`, which is exactly the child's
+coverage: every event's parent is inside it, and an order's state is read no later
+than the events route read. A route nothing references keeps its own task start,
+unchanged, and a `full` route ignores the cut — it reads the whole table, so it
+already covers any cut its children can report.
+
 Measured on the dev slot, 2026-09-21 (30 s generator ticks), before the order
 existed:
 

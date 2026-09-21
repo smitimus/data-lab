@@ -28,6 +28,13 @@ What it proves, and why each part is load-bearing:
      start, while the orders route's window ends at *its* task start — reading
      events afterwards landed 10 events at 20:04:13.717 with no parent order on
      the test slot's fresh seed (t_7e427ee6), 8 on the dev slot.
+  4. The read cut. Every referenced route takes the read end of its referencing
+     routes as the end of its own window (`cut_from`), and every provider it
+     names is upstream of it. This is the other half of the ordering: reading the
+     child first fixes the missing parent, but a window that then runs to the
+     parent's own task start would load a completed order whose final event the
+     child had not read yet — the same defect mirrored, against
+     `assert_online_orders_reconcile`. Both sides are judged at one instant now.
 """
 from __future__ import annotations
 
@@ -196,6 +203,44 @@ def main():
         path = reachable(downstream, child, goal="online_orders")
         check(f"3 {child} is read before online_orders",
               path is not None, str(path) if path else "no path")
+
+    # ------------------------------------------------------------------
+    # 4. the read cut — a referenced route takes its children's read end as the
+    #    end of its window, so both sides of a foreign key are judged at one
+    #    instant instead of across the scheduler's gap between the two tasks
+    # ------------------------------------------------------------------
+    op_by_route = {}
+    for task in gia.dag.tasks:
+        key = task.task_id.rsplit(".", 1)[-1]
+        if key in route_ids:
+            op_by_route[key] = task
+    cut_from = {}
+    for child, parent in declared:
+        cut_from.setdefault(parent, set()).add(child)
+    cut_wiring, cut_orphans = [], []
+    for parent, children in sorted(cut_from.items()):
+        op = op_by_route.get(parent)
+        if op is None:
+            continue
+        got = list((op.op_kwargs or {}).get("cut_from") or [])
+        if got != sorted(children):
+            cut_wiring.append(f"{parent}: {got} != {sorted(children)}")
+        # The cut is only there to be used if the providers have already run —
+        # which is the same edge the read order asserts, so re-assert it here:
+        # a plumbing that names a task that is not upstream would silently fall
+        # back to the parent's own task start.
+        for child in got:
+            if reachable(downstream, child, goal=parent) is None:
+                cut_orphans.append(f"{parent} <- {child}")
+    check("4a every referenced route takes exactly its children's read cut",
+          not cut_wiring, str(cut_wiring)[:400])
+    check("4b every cut provider is upstream of the route that uses it",
+          not cut_orphans, str(cut_orphans)[:400])
+    check("4c a route nothing references carries no cut (own task start, as before)",
+          all(not (op.op_kwargs or {}).get("cut_from")
+              for r, op in op_by_route.items() if r not in cut_from),
+          str(sorted(r for r, op in op_by_route.items()
+                     if r not in cut_from and (op.op_kwargs or {}).get("cut_from")))[:300])
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:

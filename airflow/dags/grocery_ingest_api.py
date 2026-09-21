@@ -14,6 +14,9 @@ that serves it (REFERENCING_ROUTES, wired as task dependencies below). Every
 read is a snapshot of a live source, so a child route read after its parent can
 pick up a generator tick the parent's window had already closed over — events
 whose orders never landed, and a failing staging FK test on a healthy ingest.
+The referenced route's window then ends where its referencing routes' reads ended
+(`cut_from`), not at its own task start: both sides of a foreign key are judged
+at one instant, so the tick that would otherwise fall between them cannot.
 
 The source (Verisim HTTP API + source DB) is addressed by Docker service name on
 the shared network — see the `datalab_shared` network in
@@ -560,6 +563,12 @@ if _unmapped:
 # incremental invariant that made the watermark sound was already broken) or, for
 # a `full` reload, a fresh mirror of the source. The reverse skew — a parent with
 # no child yet — is the benign direction; the next run delivers the child.
+#
+# The upper bound is not the parent's own task start though: that is a scheduling
+# gap *later* than the child's read, and it makes the foreign key hold by
+# accident of scheduling rather than by construction. A parent's window ends
+# where its children's reads ended (`cut_from` in `ingest_table`) — the latest of
+# them, so it still reads past everything that references it.
 #
 # The list is exactly the cross-route `relationships` tests in
 # airflow/dbt/grocery/models/staging/staging.yml, master data included — the
@@ -1318,10 +1327,71 @@ def ingest_table(
     watermark_col,
     api_start_param,
     api_end_param,
+    cut_from=(),
     **context,
-) -> None:
+) -> dict:
     params_conf = context.get("params") or {}
     now_iso = datetime.now(timezone.utc).isoformat()
+
+    # The run's read cut. A referencing route reads before the route it
+    # references (REFERENCING_ROUTES in the DAG body), so the referenced route's
+    # window has to END where its referencing routes' reads ended — not at its own
+    # task start, which is a scheduling gap later than them. Both invariants the
+    # online pair is judged on need the two routes to share one instant:
+    #   * an event that was read must find its parent order loaded → the parent's
+    #     coverage has to REACH the child's read end;
+    #   * a completed order that was loaded must find its final event loaded →
+    #     the parent's coverage must NOT PASS the child's read end.
+    # Read in that order and the gap between them is the whole defect; read in
+    # this one and it is the last thing that is left of it. `cut_from` names the
+    # tasks that reference this route; each returns the instant its own read
+    # ended, and this route's window ends at the LATEST of them — a referenced
+    # route reads at least as far as everything that references it, which is what
+    # the foreign keys need (an event's parent is loaded because the parent read
+    # past the events read; the earliest child's end would leave the events route
+    # reading past the orders window, measured: 29 orphans on the dev slot). A
+    # route nothing references keeps its own task start (the previous behaviour),
+    # and a `full` route ignores the cut: it reads the whole table, so it already
+    # covers any cut its children can report.
+    read_cut = None
+    if cut_from:
+        # `cut_from` names routes the way TABLE_CONFIGS and REFERENCING_ROUTES do,
+        # but XCom is keyed on the rendered task_id — TaskGroup namespacing
+        # prefixes it (`ingest_online.online_order_events`). Resolve against the
+        # DAG's own tasks so a rename cannot silently degrade to the fallback.
+        by_route = {t.task_id.rsplit(".", 1)[-1]: t.task_id
+                    for t in context["dag"].tasks}
+        unknown = sorted(set(cut_from) - set(by_route))
+        if unknown:
+            log.warning("[%s] cut_from names task(s) this DAG does not have: %s",
+                        task_id, ", ".join(unknown))
+        providers = [by_route[name] for name in cut_from if name in by_route]
+        pulled = context["ti"].xcom_pull(task_ids=providers) if providers else None
+        if not isinstance(pulled, list):
+            pulled = [pulled]
+        cuts = []
+        for value in pulled:
+            raw_cut = value.get("cut") if isinstance(value, dict) else None
+            if not raw_cut:
+                continue
+            try:
+                parsed = datetime.fromisoformat(raw_cut)
+            except (TypeError, ValueError):
+                log.warning("[%s] unparseable read cut %r from a referencing task",
+                            task_id, raw_cut)
+                continue
+            cuts.append((parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc),
+                         raw_cut))
+        if cuts:
+            read_cut = max(cuts)[1]
+        else:
+            log.warning(
+                "[%s] none of %s returned a read cut — this window ends at this "
+                "task's own start instead, so a generator tick landing between "
+                "their reads and this one can be loaded as a parent whose child "
+                "row its referencing route did not read",
+                task_id, ", ".join(cut_from),
+            )
 
     conn = _edw_conn()
     try:
@@ -1351,6 +1421,11 @@ def ingest_table(
             raw_cols = []
             table_exists = False
 
+        # `end` is an incremental load's coverage end (its window end); a
+        # whole-table load has none. Initialised here so the cut returned at the
+        # end of the task is total whatever the config says.
+        end = None
+
         if strategy == "full":
             if table_exists:
                 with conn.cursor() as cur:
@@ -1378,7 +1453,7 @@ def ingest_table(
                 log.info("[%s] param window: %s → %s", task_id, start, end)
             elif table_exists and watermark_col in raw_cols:
                 start = _get_watermark(conn, raw_schema, raw_table, watermark_col)
-                end = now_iso
+                end = read_cut or now_iso
                 lookback_days = INCREMENTAL_LOOKBACK_DAYS.get(task_id)
                 if lookback_days:
                     # The watermark is a backdating column: the rows that were
@@ -1396,7 +1471,8 @@ def ingest_table(
                              "reaching %d days back of it: window %s → %s",
                              task_id, watermark_col, lookback_days, start, end)
                 else:
-                    log.info("[%s] watermark window: %s → %s", task_id, start, end)
+                    log.info("[%s] watermark window: %s → %s%s", task_id, start, end,
+                             f" [read cut from {', '.join(cut_from)}]" if read_cut else "")
             elif table_exists:
                 # Populated table, no usable watermark: it does not hold the
                 # column this config watermarks on. That is a transition, not a
@@ -1428,7 +1504,7 @@ def ingest_table(
                 # by row count.
                 fb = datetime.now(timezone.utc) - timedelta(days=INCREMENTAL_FALLBACK_DAYS)
                 start = fb.isoformat()
-                end = now_iso
+                end = read_cut or now_iso
                 log.warning(
                     "[%s] %s.%s has rows but no %s column to watermark on — "
                     "falling back to the last %d days (%s → %s). Only a "
@@ -1441,7 +1517,7 @@ def ingest_table(
             else:
                 fb = datetime.now(timezone.utc) - timedelta(days=INCREMENTAL_FALLBACK_DAYS)
                 start = fb.isoformat()
-                end = now_iso
+                end = read_cut or now_iso
                 log.info("[%s] no table yet — fallback window: %s → %s", task_id, start, end)
 
             # Some endpoints expect date-only (YYYY-MM-DD) not full ISO timestamps
@@ -1564,6 +1640,12 @@ def ingest_table(
             page_num += 1
             log.info("[%s] page %d: inserted %d rows (total so far: %d)", task_id, page_num, n, written)
 
+        # Every row-bearing read is behind us — the reconciliation probes below
+        # count rows, they do not load them — so this is the instant up to which
+        # this load provably saw the source. That is the cut this route hands to
+        # the routes it references (see `cut_from`).
+        read_end = datetime.now(timezone.utc)
+
         # Reconciliation: every row the source advertised for this window has to be
         # in the table. Measured against distinct keys rather than fetched rows,
         # because an unstable page order returns duplicates in place of the rows it
@@ -1594,6 +1676,18 @@ def ingest_table(
                          task_id, landed, bar)
 
         log.info("[%s] done — %d total rows written to %s.%s", task_id, written, raw_schema, raw_table)
+
+        # The cut this route offers the routes it references. An incremental
+        # load's coverage ends at its window end (`end`): rows newer than that
+        # are filtered out of the load even though they were physically read. A
+        # whole-table load has no window, so its coverage ends where its reads
+        # did — and everything it read, it read before `read_end`.
+        return {
+            "task_id": task_id,
+            "rows": written,
+            "cut": (end or read_end.isoformat()) if strategy == "incremental"
+                   else read_end.isoformat(),
+        }
 
     finally:
         conn.close()
@@ -1821,6 +1915,14 @@ with DAG(
     tags=["grocery", "api", "ingest", "granular"],
 ) as dag:
 
+    # The run's read cut: each route that something references takes the earliest
+    # read end of its referencing routes as the end of its own window (see
+    # `cut_from` in ingest_table), so the two sides of a foreign key are judged at
+    # one instant rather than across a scheduling gap.
+    cut_from: dict = {}
+    for child_route, parent_route in REFERENCING_ROUTES:
+        cut_from.setdefault(parent_route, set()).add(child_route)
+
     ingest_tasks = []
     for schema, table_list in grouped.items():
         with TaskGroup(group_id=f"ingest_{schema}"):
@@ -1839,6 +1941,7 @@ with DAG(
                         "watermark_col": watermark_col,
                         "api_start_param": api_start_param,
                         "api_end_param": api_end_param,
+                        "cut_from": sorted(cut_from.get(tid, ())),
                     },
                     execution_timeout=timedelta(minutes=60),
                 ))
