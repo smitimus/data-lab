@@ -1,31 +1,29 @@
-{{ config(enabled=false) }}
-
--- Coupons applied to transaction items must have been valid at the time of the
--- transaction. Catches coupons used before valid_from or after valid_until.
--- Returns rows on failure (dbt fails if any rows returned).
+-- Coupons applied to a transaction item must have been inside their validity
+-- window on the CALENDAR DAY of the transaction. Catches coupons used before
+-- valid_from or after valid_until. Returns rows on failure (dbt fails if any
+-- row is returned).
 --
--- DISABLED (t_77692c68). Until t_7c8a145 this file was `select 1 where false`,
--- i.e. a no-op: it could not fail, and because it lives in tests/ (no path
--- selector reaches it) it was in no DAG selection either, so it never even ran.
--- It now carries the real assertion but stays disabled because it cannot pass
--- yet. Re-enable (t_f0bdffaf) only when BOTH hold:
---   1. stg_pos_transaction_items.coupon_id is populated — it is currently
---      hardcoded to `null::text` in models/staging/stg_pos_transaction_items.sql
---      even though raw_pos.transaction_items.coupon_id has 34,997 non-null,
---      FK-valid values. With the column null the assertion below passes
---      vacuously, which is worse than being disabled.
+-- ENABLED (t_f0bdffaf). Both preconditions of t_77692c68 are met:
+--   1. stg_pos_transaction_items.coupon_id carries the source ids (it was
+--      hardcoded `null::text` before, which made the join below match nothing
+--      and the assertion pass vacuously — worse than being disabled).
 --   2. raw_pos.coupons.valid_from/valid_until describe the window the coupon was
---      actually usable in. Today all 8 coupon rows carry valid_from = the load
---      day (2026-09-21) while the transactions referencing them go back to
---      2026-08-22, leaving 24,015 of 34,997 coupon-attributed items out of
---      window. Enabling now would red dbt_test_staging on a source defect, not a
---      model defect. Raised upstream as t_01b4fe4f (verisim).
+--      actually usable in (t_01b4fe4f: the generator seeded valid_from = the
+--      load day while back-filling 30 days of transactions; every window now
+--      covers its own recorded usage). Before the fix, 24,015 of 34,997
+--      coupon-attributed items sat outside their coupon's window.
 --
 -- Comparison is by calendar day (`::date`). The pre-t_7c8a145 version compared
 -- transaction_dt (timestamptz) to valid_until (date), which promotes the date to
 -- midnight and flags every purchase made on the last valid day. Measured on the
--- current data the two forms agree (24,015 rows either way) because the
--- violations are whole-month offsets, but the day form is the intended rule.
+-- pre-fix data the two forms agreed (24,015 rows either way) because the
+-- violations were whole-month offsets, but the day form is the intended rule.
+--
+-- Known coverage edge: raw_pos.coupons is loaded from an `active_only` route
+-- (SOURCE_PARTIAL in grocery_ingest_api), so an item whose coupon has since
+-- been deactivated drops out of this join instead of being checked. The
+-- relationships test on stg_pos_transaction_items.coupon_id is the soft guard
+-- for that side of the pair.
 
 select
     ti.item_id,

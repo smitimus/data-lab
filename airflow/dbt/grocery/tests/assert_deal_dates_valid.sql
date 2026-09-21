@@ -1,29 +1,26 @@
-{{ config(enabled=false) }}
-
--- Combo deals applied to transaction items must have been active at transaction
--- time. Catches deals used before valid_from or after valid_until.
--- Returns rows on failure (dbt fails if any rows returned).
+-- Combo deals applied to a transaction item must have been inside their
+-- validity window on the CALENDAR DAY of the transaction. Catches deals used
+-- before valid_from or after valid_until. Returns rows on failure (dbt fails if
+-- any row is returned).
 --
--- DISABLED (t_77692c68). Until t_7c8a145 this file was `select 1 where false`,
--- i.e. a no-op: it could not fail, and because it lives in tests/ (no path
--- selector reaches it) it was in no DAG selection either, so it never even ran.
--- It now carries the real assertion but stays disabled because it cannot pass
--- yet. Re-enable (t_f0bdffaf) only when BOTH hold:
---   1. stg_pos_transaction_items.deal_id is populated — it is currently
---      hardcoded to `null::text` in models/staging/stg_pos_transaction_items.sql
---      even though raw_pos.transaction_items.deal_id has 10,870 non-null,
---      FK-valid values. With the column null the assertion below passes
---      vacuously, which is worse than being disabled.
+-- ENABLED (t_f0bdffaf). Both preconditions of t_77692c68 are met:
+--   1. stg_pos_transaction_items.deal_id carries the source ids (it was
+--      hardcoded `null::text` before, which made the join below match nothing
+--      and the assertion pass vacuously — worse than being disabled).
 --   2. raw_pos.combo_deals.valid_from/valid_until describe the window the deal
---      was actually usable in. Today all 4 deal rows carry valid_from
---      2026-09-19..2026-09-21 while the transactions referencing them go back to
---      2026-08-22, leaving 7,079 of 10,870 deal-attributed items out of window.
---      Enabling now would red dbt_test_staging on a source defect, not a model
---      defect. Raised upstream as t_01b4fe4f (verisim).
+--      was actually usable in (t_01b4fe4f). Before the fix, 7,079 of 10,870
+--      deal-attributed items sat outside their deal's window.
+--      valid_until on the deals is a forward horizon (today + 7) and is
+--      expected to be: all recorded usage is at or before today.
 --
 -- Comparison is by calendar day (`::date`): the pre-t_7c8a145 version compared
 -- transaction_dt (timestamptz) to valid_until (date), which promotes the date to
 -- midnight and flags every purchase made on the last valid day.
+--
+-- Known coverage edge: as with coupons, raw_pos.combo_deals is loaded from an
+-- `active_only` route (SOURCE_PARTIAL), so a deal that has since been
+-- deactivated drops out of this join instead of being checked. The
+-- relationships test on stg_pos_transaction_items.deal_id is the soft guard.
 
 select
     ti.item_id,
