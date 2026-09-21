@@ -144,6 +144,16 @@ run_case "empty-raw-last-load-succeeded" empty-load-ok not3 "raw empty-ish (0)" 
 run_case "empty-raw-no-load-ever" empty-no-load 3 \
   "no load has succeeded yet — cannot verify" "FAIL"
 
+# 6b. a refusal has to be actionable: it prints the repair (the recovery
+#     procedure's step 3), not just the symptom
+REC_LOG=$(ls -t "$LOGS"/empty-raw-last-load-failed/full-cycle-*.log 2>/dev/null | head -1)
+if [ -n "$REC_LOG" ]; then
+  grep_log "$REC_LOG" "airflow dags trigger grocery_complete_pipeline"
+  check "recovery refusal prints the re-run command" $?
+else
+  check "recovery case log present" 1
+fi
+
 echo
 if [ "$FAILS" = 0 ]; then echo "GUARD TESTS: PASS (8 cases, $CHECKS assertions)"; exit 0
 else echo "GUARD TESTS: FAIL ($FAILS of $CHECKS assertions)"; exit 1; fi
