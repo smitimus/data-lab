@@ -67,10 +67,12 @@ Operational notes
 * All values are env-overridable so a fresh host can be tuned without a code change:
   ``VERISIM_READINESS_TIMEOUT_MIN``, ``VERISIM_READINESS_POKE_S``,
   ``VERISIM_PROBE_TIMEOUT_S``, ``VERISIM_READINESS_LOOKBACK_DAYS``,
-  ``VERISIM_API_BASE``, ``VERISIM_INDUSTRY``.
+  ``VERISIM_API_URL`` (source address; defaults to the ``verisim-grocery`` Docker
+  service on the shared network, never the host ``IP``), ``VERISIM_INDUSTRY``.
 
-CLI (used by the e2e harness; runs inside the airflow container):
-    docker exec airflow-apiserver python /opt/airflow/dags/verisim_readiness.py --wait
+CLI (used by the e2e harness; must run inside an airflow container that shares the
+source's network — `airflow-worker`, not the api server, which does not join it):
+    docker exec airflow-worker python /opt/airflow/dags/verisim_readiness.py --wait
 Exit code 0 = ready, 1 = not ready / timed out.
 """
 from __future__ import annotations
@@ -89,9 +91,19 @@ log = logging.getLogger(__name__)
 
 INDUSTRY = os.getenv("VERISIM_INDUSTRY", "grocery")
 
-# Same convention as grocery_ingest_api.py: the airflow containers get the host IP
-# through the `IP` env var (airflow/.env), so both DAGs reach the API identically.
-API_BASE = os.getenv("VERISIM_API_BASE") or f"http://{os.getenv('IP', '127.0.0.1')}:8010"
+# Source address — the Verisim instance that belongs to THIS stack.
+#
+# Resolved by Docker service name over the shared network, deliberately NOT from the
+# host's `IP` env var, and matching `grocery_ingest_api.API_BASE` (same convention,
+# same default). `IP` is baked into the container environment when the container is
+# created; when it goes stale the probe does not fail, it asks a *different*
+# instance for its readiness (t_05b48b69, 2026-09-21: a fresh dev instance still
+# carried IP=192.168.1.7 from the host being replaced and ingested that host's
+# dataset). A gate that reports READY for another instance's source is worse than no
+# gate, so this module never falls back to an IP.
+#
+# `VERISIM_API_URL` overrides it (used by the e2e harness and the tests).
+API_BASE = os.getenv("VERISIM_API_URL") or "http://verisim-grocery:8000"
 
 REQUEST_TIMEOUT_S = float(os.getenv("VERISIM_PROBE_TIMEOUT_S", "10"))
 POKE_INTERVAL_S = int(os.getenv("VERISIM_READINESS_POKE_S", "60"))
