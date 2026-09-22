@@ -682,6 +682,20 @@ REFERENCING_ROUTES = [
     ("pos_returns",                     "pos_transactions"),
     ("pos_return_items",                "pos_returns"),
     ("pos_return_items",                "pos_transaction_items"),
+    # The promotions a line was discounted by (coupon_id / deal_id, surfaced on
+    # stg_pos_transaction_items by t_f0bdffaf). Child first, as everywhere else:
+    # the items route reads, then each promo route reloads its table, so every
+    # coupon/deal those lines reference is in raw before the lines are staged.
+    # Both promo routes are `full` mirrors of an `active_only` API route
+    # (SOURCE_PARTIAL), which is why the dbt side of these two edges is
+    # `severity: warn`: a promo deactivated after it was used legitimately drops
+    # out of the source snapshot while the items that reference it stay — a real
+    # gap in the source, not a defect in the model. Declaring the edges is what
+    # leaves that warn measuring the source's gap and nothing else; undeclared,
+    # whether the parent is in raw at all is scheduling luck (t_27132746, on the
+    # FK tests 1c9a833 added).
+    ("pos_transaction_items",           "pos_coupons"),
+    ("pos_transaction_items",           "pos_combo_deals"),
     ("pos_products",                    "pos_departments"),
     ("pos_loyalty_point_transactions",  "pos_loyalty_members"),
     # ── Online ──────────────────────────────────────────────────────────────
