@@ -97,8 +97,8 @@ eq('wrong page (clean count) -> 2', m.verdict({ landed_on_expected: false, errs:
 eq('wrong page with tiles -> 2', m.verdict({ landed_on_expected: false, errs: 7, empty: false }), 2);
 
 // --- parseArgs: the documented invocation forms ---------------------------
-const a = m.parseArgs(['192.168.1.7', 'data-quality-ops,store_hr_labor', '4', '--json', '/tmp/r.json']);
-eq('host parsed', a.host, '192.168.1.7');
+const a = m.parseArgs(['192.168.3.7', 'data-quality-ops,store_hr_labor', '4', '--json', '/tmp/r.json']);
+eq('host parsed', a.host, '192.168.3.7');
 eq('comma and space targets both parsed', a.targets, ['data-quality-ops', 'store_hr_labor', '4']);
 eq('--json parsed', a.json, '/tmp/r.json');
 const b = m.parseArgs([]);

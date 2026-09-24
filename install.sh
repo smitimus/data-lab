@@ -151,6 +151,7 @@ generate_encryption_key() {
 #
 # Placeholder tokens used in templates:
 #   YOUR_SERVER_IP          → detected LAN IP of this machine
+#   YOUR_HOSTNAME           → short hostname of this machine (for HOMEPAGE_ALLOWED_HOSTNAMES)
 #   YOUR_TIMEZONE           → system timezone (e.g. America/New_York)
 #   YOUR_INSTALL_DIR        → path where the repo was cloned
 #   YOUR_CONF_DIR           → path where runtime config/data is stored
@@ -163,10 +164,12 @@ fill_env() {
   local example="$1" target="$2"
   local ip="$3" tz="$4" install_dir="$5" docker_gid="$6"
   local fernet_key="$7" shared_secret="$8" enc_key="$9" conf_dir="${10}"
+  local host_short; host_short="$(hostname -s 2>/dev/null)" || host_short="localhost"
 
   sed \
     -e "s|YOUR_SERVER_IP|${ip}|g" \
     -e "s|YOUR_TIMEZONE|${tz}|g" \
+    -e "s|YOUR_HOSTNAME|${host_short}|g" \
     -e "s|YOUR_INSTALL_DIR|${install_dir}|g" \
     -e "s|YOUR_CONF_DIR|${conf_dir}|g" \
     -e "s|DETECT_ME_DOCKER_GID|${docker_gid}|g" \
@@ -1017,6 +1020,7 @@ main() {
     -e "s|YOUR_INSTALL_DIR|${INSTALL_DIR}|g" \
     -e "s|YOUR_CONF_DIR|${CONF_DIR}|g" \
     -e "s|YOUR_TIMEZONE|${TZ_VAL}|g" \
+    -e "s|YOUR_HOSTNAME|$(hostname -s 2>/dev/null || echo localhost)|g" \
     global.env
 
   # --- Sync global env vars ------------------------------------------------

@@ -48,9 +48,9 @@
  *
  * Usage:
  *   node e2e-testing/dom-scan.js <host> [dash[,<dash>...] ...] [--json <path>]
- *   node e2e-testing/dom-scan.js 192.168.1.7                      # all dashboards
- *   node e2e-testing/dom-scan.js 192.168.1.7 data-quality-ops,12   # by slug and id
- *   node e2e-testing/dom-scan.js 192.168.1.7 --json /tmp/dom.json  # all + report
+ *   node e2e-testing/dom-scan.js 192.168.3.7                      # all dashboards
+ *   node e2e-testing/dom-scan.js 192.168.3.7 data-quality-ops,12   # by slug and id
+ *   node e2e-testing/dom-scan.js 192.168.3.7 --json /tmp/dom.json  # all + report
  *
  * Env:  SUPERSET_PORT (8088)  SUPERSET_USER/SUPERSET_PASSWORD (admin/admin)
  *       CHROMIUM_BIN (/usr/sbin/chromium, /usr/bin/chromium, chromium)
