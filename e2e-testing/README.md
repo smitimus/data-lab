@@ -92,10 +92,10 @@ It runs on the workstation, not on the slot (neither dev nor test has node or
 Chromium); it drives the slot's Superset over HTTP.
 
 ```bash
-bash e2e-testing/dom-scan.sh 192.168.3.7                 # every published dashboard
-bash e2e-testing/dom-scan.sh 192.168.3.7 data-quality-ops
-bash e2e-testing/dom-scan.sh 192.168.3.7 data-quality-ops,store_hr_labor,4
-node e2e-testing/dom-scan.js 192.168.3.7 --json /tmp/dom.json   # + machine-readable report
+bash e2e-testing/dom-scan.sh <test-slot>                 # every published dashboard
+bash e2e-testing/dom-scan.sh <test-slot> data-quality-ops
+bash e2e-testing/dom-scan.sh <test-slot> data-quality-ops,store_hr_labor,4
+node e2e-testing/dom-scan.js <test-slot> --json /tmp/dom.json   # + machine-readable report
 ```
 
 **Address dashboards by slug.** Ids drift between instances and reseeds
@@ -145,7 +145,7 @@ with `Network.setCookie`, no credential is ever typed into a page),
 `CHROMIUM_BIN`, `CDP_PORT` (auto: a free port is chosen, so parallel scans cannot
 collide), `DOM_SCAN_OUT`, `DOM_SCAN_HOST`, `LOG_DIR`.
 
-bash test-dom-scan-guard.sh 192.168.3.7   # proves the false-pass guard: an
+bash test-dom-scan-guard.sh <test-slot>   # proves the false-pass guard: an
                                           # unresolvable target and a wrong
                                           # dashboard id both exit 2
 
@@ -236,8 +236,8 @@ So phase 6 waits for the slot to come to rest **before** triggering its own run:
 ## Which slot to run this on
 
 `full-cycle.sh --verify` produces a verdict, so it belongs on the **test** slot
-(CT107, 192.168.3.7): a verification loop must not share a host with the
-development loop (dev, CT106 / 192.168.3.6).
+(CT107, <test-slot>): a verification loop must not share a host with the
+development loop (dev, CT106 / <dev-slot>).
 
 - On the test slot it judges a revision that is already committed — confirm the
   checkout is at the revision you mean (`git -C /opt/data-lab log -1`), or the

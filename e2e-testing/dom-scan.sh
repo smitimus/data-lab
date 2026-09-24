@@ -7,13 +7,13 @@
 # Chromium binary is missing (an absent browser used to mean "0 error tiles"), and
 # it logs the run so a pass can be re-read afterwards.
 #
-# It runs on the WORKSTATION, not on the slot: neither dev (192.168.3.6) nor test
-# (192.168.3.7) ships node or Chromium. The harness drives the slot's Superset
+# It runs on the WORKSTATION, not on the slot: neither dev (<dev-slot>) nor test
+# (<test-slot>) ships node or Chromium. The harness drives the slot's Superset
 # over HTTP + headless Chromium locally.
 #
 # usage: bash e2e-testing/dom-scan.sh [host] [dash[,<dash>...] ...] [--json <path>]
-#        bash e2e-testing/dom-scan.sh 192.168.3.7                 # every dashboard
-#        bash e2e-testing/dom-scan.sh 192.168.3.7 data-quality-ops
+#        bash e2e-testing/dom-scan.sh <test-slot>                 # every dashboard
+#        bash e2e-testing/dom-scan.sh <test-slot> data-quality-ops
 #
 # host defaults to $DOM_SCAN_HOST, then .env's IP, then 127.0.0.1.
 # Env: SUPERSET_PORT, SUPERSET_USER/SUPERSET_PASSWORD, CHROMIUM_BIN, CDP_PORT,
