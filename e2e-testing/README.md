@@ -83,11 +83,103 @@ bash test-secret-defaults.sh    # offline tests for global.env's shipped secret 
                                 # Superset also uses to decrypt its stored connection
                                 # passwords (t_19e41e00). A red control reproduces the
                                 # b18088e shape (a concrete value survives the generator)
-                                # so the check is not vacuous (t_35b04ad9)
+                                # so the check is not vacuous (t_35b04ad9).
+                                # Slot-aware: run in place on a live slot it asserts the
+                                # COMMITTED global.env and says so — see "The
+                                # shipped-defaults guard on a slot" below.
+
+bash test-secret-defaults-slot-aware.sh # offline tests for that slot-awareness (t_5807e8f9):
+                                # builds a slot-shaped tree (git index at the committed
+                                # content, working global.env site-local) and asserts the
+                                # in-place run PASSes 42 and names the substitution,
+                                # writes nothing into the tree; that forcing the working
+                                # tree still fails loudly; that a committed concrete
+                                # value is still caught; that no live value is ever
+                                # printed; and that the clean-checkout / git-archive
+                                # invocations and the exit-2 usage errors hold
 
 bash e2e-test.sh                # data-correctness checks against a running stack
 
 Exit 0 = all tests pass, 1 = any test fails.
+
+## The shipped-defaults guard on a slot (t_5807e8f9)
+
+`global.env` is the one file in the tree that is legitimately host-local: a live
+slot's working tree carries that host's rotated live secrets plus its own `IP` /
+`HOMEPAGE_ALLOWED_HOSTNAMES`, while the committed file carries the shipped
+defaults. The deploy-owned refresh names it `SITE_LOCAL`
+(`infra/scripts/refresh-slot-tree.sh`) and preserves it byte-for-byte for exactly
+that reason.
+
+`test-secret-defaults.sh` guards the **committed** tree: part 1 asserts the five
+shipped defaults, and parts 4 and 6 drive `generate-secrets.sh` and `install.sh`'s
+patch against an offline copy of it. Asserting the working tree on a slot is
+therefore a failure by construction — part 1 fails on the five site-local values
+(5 assertions), part 4 follows because the generator correctly sees non-sentinel
+values and generates nothing (4), and part 6 likewise (12): `FAIL (21 of 42)`,
+measured on dev/106 and test/107 at 518523e. That verdict reads as "the refresh
+broke the slot" and invites "repairing" the one file that must never be touched.
+
+So the suite is slot-aware. When the working-tree `global.env` differs from the
+committed one it prints one explicit note and asserts the committed copy (the git
+index — what a commit right now would ship), which is what it guards:
+
+```
+$ bash /opt/data-lab/e2e-testing/test-secret-defaults.sh
+=== global.env shipped secret defaults
+tree: /opt/data-lab
+global.env: the COMMITTED copy (git index) — the working tree differs; see the note below
+
+note: /opt/data-lab/global.env differs from the committed one. On a live slot that is the
+      site-local copy: it carries the host's rotated live secrets (and the host's
+      IP / HOMEPAGE_ALLOWED_HOSTNAMES) and must not be touched — a refresh
+      preserves it byte-for-byte. …
+        working tree  sha256 a9803041d1f2a592…
+        committed     sha256 fd0c54405c366fe9…
+      This is expected on a slot. To assert the working tree instead:
+        SECRET_DEFAULTS_SOURCE=worktree bash …/test-secret-defaults.sh
+…
+SECRET-DEFAULT TESTS: PASS (42 assertions)
+```
+
+The note is expected on a slot, and the file must **not** be edited to silence it.
+In a clean checkout the two copies are the same bytes, so the run is unchanged:
+42 assertions, no note. `bash e2e-testing/test-secret-defaults-slot-aware.sh`
+asserts all of the above offline (41 assertions) — including that the in-place run
+writes nothing into the tree it asserts, and that no live value is ever printed.
+Knobs:
+
+| knob | effect |
+|------|--------|
+| *(default)* | assert the committed `global.env` whenever it differs from the working tree; one note names the substitution |
+| `SECRET_DEFAULTS_SOURCE=worktree` | assert the working tree as-is — a dev checking an uncommitted edit. On a slot this is the old `FAIL (21 of 42)` |
+| `SECRET_DEFAULTS_SOURCE=committed` | assert the committed copy unconditionally (exit 2 outside a git work tree) |
+| `--root <tree>` | assert a tree other than the one the script lives in, so a slot can be guarded from outside its own `/opt/data-lab`, writing nothing into it |
+
+The `git archive HEAD | tar -x` form still works: outside a git work tree there is
+nothing to compare against, the working tree is asserted, and in an archive that
+*is* the committed file.
+
+Nothing in the suite writes to the tree it asserts (every part runs on copies in a
+temp dir), and a mismatch in any of the five secret values is reported as
+`len=<n> sha256=<16 hex>`, never as the value — on a slot those bytes are the
+host's live keys, and the in-place run this suite used to force echoed a live
+`SUPERSET_SECRET_KEY` into the log and from there into the card that quoted it.
+Exit codes: `0` all assertions hold, `1` at least one does not, `2` bad
+usage/environment (unknown argument or `SECRET_DEFAULTS_SOURCE`, `--root` that is
+not a directory, `committed` with no committed `global.env` to read).
+
+**What a refresh card's acceptance should say.** The constraint belongs in the
+card, so the next refresh does not re-derive it (there is no card template — the
+acceptance text is written per card):
+
+> `bash /opt/data-lab/e2e-testing/test-secret-defaults.sh` reports
+> `PASS (42 assertions)` on both slots. On a slot it also prints the one
+> "working-tree `global.env` differs from the committed one" note — expected,
+> because the slot's `global.env` is site-local (preserved byte-for-byte by the
+> refresh). Do **not** edit the slot's `global.env` to make the note go away: it
+> carries the host's live rotated secrets and the running stack's
+> `SUPERSET_SECRET_KEY`.
 
 ## The DOM gate — `dom-scan.js` (the final gate)
 

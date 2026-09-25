@@ -38,18 +38,73 @@
 #   part 5: a red control — a concrete value in global.env is NOT replaced, so
 #           part 4 is not vacuous. That is the b18088e shape, reproduced.
 #
-# Nothing here touches a slot: the whole test runs on a copy in a temp dir.
+# Nothing here WRITES to the tree it asserts: the whole test runs on copies in a
+# temp dir, so it is safe to run in place on a live slot.
 #
-# usage: bash test-secret-defaults.sh
-# exit 0 = all assertions hold, 1 = at least one does not.
+# WHICH global.env IS ASSERTED (t_5807e8f9)
+#
+# global.env is the one file that is legitimately host-local: on a live slot the
+# working tree carries that host's rotated live secrets (and its own IP /
+# HOMEPAGE_ALLOWED_HOSTNAMES), while the committed file carries the shipped
+# defaults. A slot's /opt/data-lab is a deployment target — the deploy-owned
+# refresh names global.env SITE_LOCAL and preserves it byte-for-byte — so an
+# in-place run that asserted the working tree would fail by construction: part 1
+# fails on the site-local values and the failure cascades through the offline
+# copies in parts 4 and 6 (5 + 4 + 12 = 21 of 42 assertions), which reads as "the
+# refresh broke the slot" and invites "repairing" the one file that must never be
+# touched.
+#
+#   auto (default)  the committed global.env (the git index — what a commit right
+#                   now would ship) whenever the working-tree copy differs from
+#                   it, with one explicit note naming the substitution. In a clean
+#                   checkout the two are the same bytes and nothing changes.
+#   worktree        the working tree, as-is — a dev asserting an uncommitted edit.
+#   committed       the committed copy, unconditionally (exit 2 outside a git tree).
+#
+# usage: bash test-secret-defaults.sh [--root <tree>]
+# env:   SECRET_DEFAULTS_SOURCE=auto|worktree|committed   (default auto)
+#        --root asserts a tree other than the one this script lives in, so a slot
+#        can be guarded from outside its own /opt/data-lab with no write into it.
+# exit 0 = all assertions hold, 1 = at least one does not, 2 = bad usage/env.
+#
+# VALUES ARE NEVER PRINTED (t_5807e8f9)
+#
+# Every assertion that compares one of the five secrets reports a mismatch as
+# `len=<n> sha256=<16 hex>` instead of the value (check_eq_secret). On a slot
+# those bytes are the host's live keys: the in-place run this suite used to force
+# echoed a live SUPERSET_SECRET_KEY into the log — and from there into the card
+# that quoted it. Comparisons that are not secret values (counts, key names, the
+# synthetic red control) still print what they saw.
 set -uo pipefail
 
+die() { echo "test-secret-defaults: $*" >&2; exit 2; }
+
+TREE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root)    [ -n "${2:-}" ] || die "--root needs a directory"
+               TREE="$2"; shift 2 ;;
+    --root=*)  TREE="${1#*=}"; shift ;;
+    -h|--help) printf 'usage: bash %s [--root <tree>]\nenv:   SECRET_DEFAULTS_SOURCE=auto|worktree|committed (default auto)\n' "$0"
+               exit 0 ;;
+    *)         die "unknown argument '$1'" ;;
+  esac
+done
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(cd "$HERE/.." && pwd)"
+if [ -n "$TREE" ]; then
+  [ -d "$TREE" ] || die "--root '$TREE' is not a directory"
+  ROOT="$(cd "$TREE" && pwd)"
+else
+  ROOT="$(cd "$HERE/.." && pwd)"
+fi
 GLOBAL="$ROOT/global.env"
 GEN="$ROOT/generate-secrets.sh"
+[ -f "$GLOBAL" ] || die "no global.env under $ROOT"
+[ -f "$GEN" ]    || die "no generate-secrets.sh under $ROOT"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/committed"
 
 FAILS=0
 CHECKS=0
@@ -60,6 +115,20 @@ check() {   # check <label> <condition-result>
 check_eq() { # check_eq <label> <got> <want>
   CHECKS=$((CHECKS + 1))
   if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  BAD  $1 (got '$2', want '$3')"; FAILS=$((FAILS + 1)); fi
+}
+redact() {   # redact <value> — how a secret value is reported: length + digest
+  printf 'len=%s sha256=%s' \
+    "$(printf '%s' "$1" | wc -c | tr -d ' ')" \
+    "$(printf '%s' "$1" | sha256sum | cut -c1-16)"
+}
+check_eq_secret() { # check_eq_secret <label> <got> <want> — same, but never prints the value
+  CHECKS=$((CHECKS + 1))
+  if [ "$2" = "$3" ]; then
+    echo "  ok   $1"
+  else
+    echo "  BAD  $1 (got $(redact "$2"), want $(redact "$3"))"
+    FAILS=$((FAILS + 1))
+  fi
 }
 
 SENTINEL=GENERATE_ME_SECRET
@@ -76,19 +145,84 @@ b64len() {      # b64len <value> — decoded byte count, empty on bad base64
 b64txt() {      # b64txt <value> — decoded text
   printf '%s' "$1" | tr '_-' '/+' | base64 -d 2>/dev/null
 }
+sha_of() {      # sha_of <file> — sha256, empty if unreadable
+  sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+}
+
+# --- which global.env is asserted (t_5807e8f9) ------------------------------
+# The rule is in the header. This resolves it and reports it, so the run says
+# which bytes it asserted instead of leaving the substitution silent.
+SRC_MODE="${SECRET_DEFAULTS_SOURCE:-auto}"
+case "$SRC_MODE" in
+  auto|worktree|committed) ;;
+  *) die "unknown SECRET_DEFAULTS_SOURCE '$SRC_MODE' (auto|worktree|committed)" ;;
+esac
+
+COMMITTED_REF=""
+committed_globalenv() {   # committed_globalenv <dest>; sets COMMITTED_REF; 1 if unavailable
+  git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
+  # the index first — that is what a commit right now would ship; HEAD covers an
+  # unborn branch or a path that is committed but not staged
+  if git -C "$ROOT" show ':./global.env' > "$1" 2>/dev/null && [ -s "$1" ]; then
+    COMMITTED_REF="git index"; return 0
+  fi
+  if git -C "$ROOT" show 'HEAD:./global.env' > "$1" 2>/dev/null && [ -s "$1" ]; then
+    COMMITTED_REF="HEAD"; return 0
+  fi
+  rm -f "$1"
+  return 1
+}
+
+WT_SHA=""
+CO_SHA=""
+GLOBAL_SOURCE="the working tree ($GLOBAL)"
+GLOBAL_NOTE=0
+COMMITTED_OK=0
+committed_globalenv "$WORK/committed/global.env" && COMMITTED_OK=1
+
+if [ "$SRC_MODE" = worktree ]; then
+  GLOBAL_SOURCE="the working tree ($GLOBAL) — forced by SECRET_DEFAULTS_SOURCE=worktree"
+elif [ "$COMMITTED_OK" = 1 ]; then
+  WT_SHA="$(sha_of "$GLOBAL")"
+  CO_SHA="$(sha_of "$WORK/committed/global.env")"
+  if [ "$SRC_MODE" = committed ]; then
+    GLOBAL="$WORK/committed/global.env"
+    GLOBAL_SOURCE="the committed copy ($COMMITTED_REF) — forced by SECRET_DEFAULTS_SOURCE=committed"
+  elif [ "$WT_SHA" != "$CO_SHA" ]; then
+    GLOBAL="$WORK/committed/global.env"
+    GLOBAL_SOURCE="the COMMITTED copy ($COMMITTED_REF) — the working tree differs; see the note below"
+    GLOBAL_NOTE=1
+  fi
+elif [ "$SRC_MODE" = committed ]; then
+  die "SECRET_DEFAULTS_SOURCE=committed, but $ROOT is not a git work tree holding global.env"
+fi
 
 echo "=== global.env shipped secret defaults"
 echo "tree: $ROOT"
+echo "global.env: $GLOBAL_SOURCE"
+if [ "$GLOBAL_NOTE" = 1 ]; then
+  echo
+  echo "note: $ROOT/global.env differs from the committed one. On a live slot that is the"
+  echo "      site-local copy: it carries the host's rotated live secrets (and the host's"
+  echo "      IP / HOMEPAGE_ALLOWED_HOSTNAMES) and must not be touched — a refresh"
+  echo "      preserves it byte-for-byte. The shipped-default assertions below read the"
+  echo "      committed copy, which is what a commit right now would ship: the tree, not"
+  echo "      the host, is what this suite guards."
+  echo "        working tree  sha256 $WT_SHA"
+  echo "        committed     sha256 $CO_SHA"
+  echo "      This is expected on a slot. To assert the working tree instead:"
+  echo "        SECRET_DEFAULTS_SOURCE=worktree bash $0"
+fi
 echo
 
 # --- part 1: the five values are the documented defaults --------------------
 echo "part 1 — global.env carries recognisable defaults"
 for k in $KEYS_STRING; do
-  check_eq "global.env $k is the $SENTINEL sentinel" "$(env_value "$GLOBAL" "$k")" "$SENTINEL"
+  check_eq_secret "global.env $k is the $SENTINEL sentinel" "$(env_value "$GLOBAL" "$k")" "$SENTINEL"
 done
-check_eq "AIRFLOW_FERNET_KEY decodes to ${DUMMY_PREFIX}001" \
+check_eq_secret "AIRFLOW_FERNET_KEY decodes to ${DUMMY_PREFIX}001" \
   "$(b64txt "$(env_value "$GLOBAL" AIRFLOW_FERNET_KEY)")" "${DUMMY_PREFIX}001"
-check_eq "ENCRYPTION_KEY decodes to ${DUMMY_PREFIX}002" \
+check_eq_secret "ENCRYPTION_KEY decodes to ${DUMMY_PREFIX}002" \
   "$(b64txt "$(env_value "$GLOBAL" ENCRYPTION_KEY)")" "${DUMMY_PREFIX}002"
 echo
 
@@ -144,12 +278,12 @@ check "no sentinel left in any service .env" \
   "$(grep -rq "^AIRFLOW_SECRET_KEY=$SENTINEL$\|^AIRFLOW_JWT_SECRET=$SENTINEL$\|^SUPERSET_SECRET_KEY=$SENTINEL$" \
       --include='.env' "$WORK" && echo 1 || echo 0)"
 SHARED="$(env_value "$WORK/global.env" AIRFLOW_SECRET_KEY)"
-check_eq "AIRFLOW_JWT_SECRET shares the generated secret" "$(env_value "$WORK/global.env" AIRFLOW_JWT_SECRET)" "$SHARED"
-check_eq "SUPERSET_SECRET_KEY shares the generated secret" "$(env_value "$WORK/global.env" SUPERSET_SECRET_KEY)" "$SHARED"
-check_eq "the shared secret reached airflow/.env" "$(env_value "$WORK/airflow/.env" AIRFLOW_SECRET_KEY)" "$SHARED"
-check_eq "the shared secret reached dockhand/.env" "$(env_value "$WORK/dockhand/.env" SUPERSET_SECRET_KEY)" "$SHARED"
-check_eq "AIRFLOW_FERNET_KEY was left alone" "$(env_value "$WORK/global.env" AIRFLOW_FERNET_KEY)" "$FERNET_BEFORE"
-check_eq "ENCRYPTION_KEY was left alone" "$(env_value "$WORK/global.env" ENCRYPTION_KEY)" "$ENC_BEFORE"
+check_eq_secret "AIRFLOW_JWT_SECRET shares the generated secret" "$(env_value "$WORK/global.env" AIRFLOW_JWT_SECRET)" "$SHARED"
+check_eq_secret "SUPERSET_SECRET_KEY shares the generated secret" "$(env_value "$WORK/global.env" SUPERSET_SECRET_KEY)" "$SHARED"
+check_eq_secret "the shared secret reached airflow/.env" "$(env_value "$WORK/airflow/.env" AIRFLOW_SECRET_KEY)" "$SHARED"
+check_eq_secret "the shared secret reached dockhand/.env" "$(env_value "$WORK/dockhand/.env" SUPERSET_SECRET_KEY)" "$SHARED"
+check_eq_secret "AIRFLOW_FERNET_KEY was left alone" "$(env_value "$WORK/global.env" AIRFLOW_FERNET_KEY)" "$FERNET_BEFORE"
+check_eq_secret "ENCRYPTION_KEY was left alone" "$(env_value "$WORK/global.env" ENCRYPTION_KEY)" "$ENC_BEFORE"
 SUM_BEFORE="$(sed -n 's/^\(AIRFLOW_[A-Z_]*\|SUPERSET_SECRET_KEY\|ENCRYPTION_KEY\)=.*/&/p' "$WORK/global.env" | md5sum)"
 ( cd "$WORK" && bash generate-secrets.sh ) > /dev/null 2>&1
 SUM_AFTER="$(sed -n 's/^\(AIRFLOW_[A-Z_]*\|SUPERSET_SECRET_KEY\|ENCRYPTION_KEY\)=.*/&/p' "$WORK/global.env" | md5sum)"
@@ -213,12 +347,12 @@ cp "$GLOBAL" "$WORK/patchdir/global.env"
 ) > "$WORK/patch.log" 2>&1
 check "the extracted patch functions run" $?
 for k in $KEYS_STRING; do
-  check_eq "install.sh writes $k into global.env" \
+  check_eq_secret "install.sh writes $k into global.env" \
     "$(env_value "$WORK/patchdir/global.env" "$k")" "$P_SHARED"
 done
-check_eq "install.sh writes AIRFLOW_FERNET_KEY into global.env" \
+check_eq_secret "install.sh writes AIRFLOW_FERNET_KEY into global.env" \
   "$(env_value "$WORK/patchdir/global.env" AIRFLOW_FERNET_KEY)" "$P_FERNET"
-check_eq "install.sh writes ENCRYPTION_KEY into global.env" \
+check_eq_secret "install.sh writes ENCRYPTION_KEY into global.env" \
   "$(env_value "$WORK/patchdir/global.env" ENCRYPTION_KEY)" "$P_ENC"
 check "no sentinel left after the patch" \
   "$(grep -q "$SENTINEL" "$WORK/patchdir/global.env" && echo 1 || echo 0)"
@@ -243,12 +377,12 @@ check_eq "the patch changes only the five secrets" \
   patch_global_secret ENCRYPTION_KEY      "U1lOVEhFVElDLWRvY2toYW5kLWtleS0zMi1ieXRlcy05OQ=="
 ) > /dev/null 2>&1
 for k in $KEYS_STRING; do
-  check_eq "a re-run keeps the per-host $k" \
+  check_eq_secret "a re-run keeps the per-host $k" \
     "$(env_value "$WORK/patchdir/global.env" "$k")" "$P_SHARED"
 done
-check_eq "a re-run keeps the per-host AIRFLOW_FERNET_KEY" \
+check_eq_secret "a re-run keeps the per-host AIRFLOW_FERNET_KEY" \
   "$(env_value "$WORK/patchdir/global.env" AIRFLOW_FERNET_KEY)" "$P_FERNET"
-check_eq "a re-run keeps the per-host ENCRYPTION_KEY" \
+check_eq_secret "a re-run keeps the per-host ENCRYPTION_KEY" \
   "$(env_value "$WORK/patchdir/global.env" ENCRYPTION_KEY)" "$P_ENC"
 echo
 
