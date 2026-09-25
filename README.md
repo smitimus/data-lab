@@ -107,6 +107,14 @@ sed -i "s|DETECT_ME_DOCKER_GID|${DGID}|g" airflow/.env
 # recognisable (`base64 -d` prints "data-lab-shipped-default-key-00N"); rotate
 # them deliberately before this instance stores credentials. See the Secrets
 # section of global.env.
+#
+# One of the three it does replace, SUPERSET_SECRET_KEY, decrypts data at rest
+# as well (Superset stores its connection passwords encrypted with it). On a
+# fresh clone that is free — nothing is stored yet. Re-running this script on an
+# instance that has already provisioned its connections is not: it warns, and
+# the stored ciphertext has to be re-encrypted under the new key
+# (`docker exec superset superset re-encrypt-secrets --previous_secret_key
+# <old>`). Same section of global.env.
 bash generate-secrets.sh
 ```
 

@@ -77,10 +77,13 @@ bash test-secret-defaults.sh    # offline tests for global.env's shipped secret 
                                 # .env.example carries a concrete value; and in a temp
                                 # copy of the tree generate-secrets.sh replaces the
                                 # sentinel, leaves nothing sentinel-shaped in any .env,
-                                # and does NOT touch the key-shaped defaults. A red
-                                # control reproduces the b18088e shape (a concrete value
-                                # survives the generator) so the check is not vacuous
-                                # (t_35b04ad9)
+                                # does NOT touch the key-shaped defaults, and warns about
+                                # every rotation that destroys stored state — including
+                                # SUPERSET_SECRET_KEY, which it does replace and which
+                                # Superset also uses to decrypt its stored connection
+                                # passwords (t_19e41e00). A red control reproduces the
+                                # b18088e shape (a concrete value survives the generator)
+                                # so the check is not vacuous (t_35b04ad9)
 
 bash e2e-test.sh                # data-correctness checks against a running stack
 

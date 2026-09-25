@@ -30,9 +30,11 @@
 #           to start, which is exactly why those two cannot be a sentinel;
 #   part 4: offline, in a copy of the tree, generate-secrets.sh recognises the
 #           sentinel, replaces it with one per-host shared secret, leaves
-#           nothing sentinel-shaped in any service .env, and does NOT touch the
-#           two key-shaped defaults (rotating those destroys stored
-#           connections / Dockhand credentials — it warns instead);
+#           nothing sentinel-shaped in any service .env, and warns about every
+#           rotation that destroys stored state — the two key-shaped defaults it
+#           leaves alone (stored Airflow connections / Dockhand credentials),
+#           and SUPERSET_SECRET_KEY, which it does replace but which Superset
+#           also uses to decrypt its stored connection passwords (t_19e41e00);
 #   part 5: a red control — a concrete value in global.env is NOT replaced, so
 #           part 4 is not vacuous. That is the b18088e shape, reproduced.
 #
@@ -132,8 +134,10 @@ for k in $KEYS_STRING; do
   check "the log reports it generated $k" \
     "$(grep -q "Set $k" "$WORK/generate.log" && echo 0 || echo 1)"
 done
-check "the log warns that the key-shaped defaults were left alone" \
-  "$(grep -q 'still holds the shipped default' "$WORK/generate.log" && echo 0 || echo 1)"
+check "the log warns about every rotation that destroys stored state" \
+  "$(grep -q 'still holds the shipped default' "$WORK/generate.log" \
+     && grep -q 're-encrypt-secrets' "$WORK/generate.log" \
+     && echo 0 || echo 1)"
 check "no sentinel left in global.env" \
   "$(grep -q "^AIRFLOW_SECRET_KEY=$SENTINEL$" "$WORK/global.env" && echo 1 || echo 0)"
 check "no sentinel left in any service .env" \

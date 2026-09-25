@@ -39,6 +39,11 @@
 #     destroys something (stored connection passwords, Dockhand's stored
 #     credentials). They are recognised by their plaintext and WARNED about
 #     instead — see is_shipped_default_key().
+#   - SUPERSET_SECRET_KEY is a sentinel and so IS generated, but it destroys
+#     something too: Superset encrypts its stored connection passwords with it,
+#     so on an instance that has already provisioned connections the generated
+#     value leaves that ciphertext unreadable. The generation branch warns with
+#     the re-encrypt command (data-lab t_19e41e00) — the third at-rest key.
 # =============================================================================
 
 set -euo pipefail
@@ -251,6 +256,18 @@ if is_missing "$SUPERSET_EXISTING"; then
     set_env_var "$GLOBAL_ENV" "SUPERSET_SECRET_KEY" "$SHARED_SECRET"
     success "Set SUPERSET_SECRET_KEY"
     GENERATED=$((GENERATED + 1))
+    # This one cannot be a silent rotation: Superset encrypts the connection
+    # passwords it stores with SECRET_KEY, so the value being replaced here is
+    # also the key that ciphertext was written under. A fresh clone has nothing
+    # stored and can ignore the warning; an instance that has already
+    # provisioned connections cannot, and the failure is quiet — login and
+    # /api/v1/dashboard stay 200 while /api/v1/database/ 500s (t_19e41e00).
+    warn "SUPERSET_SECRET_KEY also encrypts Superset's stored connection passwords."
+    warn "  On an instance that has already provisioned them, re-encrypt under the"
+    warn "  new key (keep the old value until this succeeds):"
+    warn "    docker exec superset superset re-encrypt-secrets"
+    warn "      --previous_secret_key \"<the old SUPERSET_SECRET_KEY>\""
+    warn "  A fresh clone has nothing stored yet and can ignore this. See global.env (Secrets)."
 else
     info "SUPERSET_SECRET_KEY already set — skip"
 fi
