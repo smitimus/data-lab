@@ -143,6 +143,54 @@ generate_encryption_key() {
 }
 
 # ------------------------------------------------------------
+# is_shipped_default VALUE
+#
+# Returns 0 (true) if VALUE is still a shipped default from global.env — empty,
+# a GENERATE_ME_*/YOUR_* placeholder, or one of the two key-shaped defaults
+# (AIRFLOW_FERNET_KEY, ENCRYPTION_KEY), which are valid keys that decode to
+# "data-lab-shipped-default-key-00N" and so cannot be a placeholder token.
+#
+# Keep in step with generate-secrets.sh::is_missing() + is_shipped_default_key():
+# both scripts decide "is this value still the tree's, or this host's" and they
+# must answer the same way (t_35b04ad9).
+# ------------------------------------------------------------
+is_shipped_default() {
+  local val="$1" decoded
+  [ -z "$val" ] && return 0
+  case "$val" in GENERATE_ME_*|YOUR_*) return 0 ;; esac
+  decoded="$(printf '%s' "$val" | tr '_-' '/+' | base64 -d 2>/dev/null)" || return 1
+  case "$decoded" in data-lab-shipped-default-key-*) return 0 ;; esac
+  return 1
+}
+
+# ------------------------------------------------------------
+# patch_global_secret KEY VALUE
+#
+# Writes VALUE into global.env for KEY — but only while global.env still holds
+# a shipped default there.  global.env is what global-env-sync.py pushes into
+# every service .env, so a secret left at its shipped default in global.env
+# OVERWRITES the per-host value fill_env just generated: that is how the five
+# published defaults of b18088e came to be live on every host (t_35b04ad9).
+#
+# On a re-run against a live instance global.env already carries that host's
+# real values, and they must survive: this script promises not to overwrite
+# existing .env files, and rotating a live instance's secrets behind its back —
+# or handing Dockhand a new at-rest key, which makes its stored credentials
+# unreadable — would break the same promise.  Anchored on the whole line, so the
+# shipped-default comments above each key survive.
+# ------------------------------------------------------------
+patch_global_secret() {
+  local key="$1" value="$2" current
+  current="$(sed -n "s|^${key}=||p" global.env | head -1 | sed 's/[[:space:]]*#.*$//')"
+  if is_shipped_default "$current"; then
+    sed -i "s|^${key}=.*|${key}=${value}|" global.env
+    log "Set ${key} in global.env (replaced a shipped default)"
+  else
+    log "Kept ${key} in global.env (already per-host)"
+  fi
+}
+
+# ------------------------------------------------------------
 # fill_env EXAMPLE TARGET IP TZ INSTALL_DIR DOCKER_GID
 #           FERNET_KEY SHARED_SECRET ENC_KEY CONF_DIR
 #
@@ -1022,6 +1070,18 @@ main() {
     -e "s|YOUR_TIMEZONE|${TZ_VAL}|g" \
     -e "s|YOUR_HOSTNAME|$(hostname -s 2>/dev/null || echo localhost)|g" \
     global.env
+
+  # The five secrets too — global-env-sync.py pushes every variable global.env
+  # defines into each service .env, so a secret left at its shipped default in
+  # global.env OVERWRITES the per-host value fill_env just generated.  That is
+  # how the published defaults of b18088e came to be live on every host
+  # (t_35b04ad9).  patch_global_secret replaces a shipped default only, so a
+  # re-run against a live instance keeps that host's values.
+  patch_global_secret AIRFLOW_SECRET_KEY  "$SHARED_SECRET"
+  patch_global_secret AIRFLOW_JWT_SECRET  "$SHARED_SECRET"
+  patch_global_secret SUPERSET_SECRET_KEY "$SHARED_SECRET"
+  patch_global_secret AIRFLOW_FERNET_KEY  "$FERNET_KEY"
+  patch_global_secret ENCRYPTION_KEY      "$DOCKHAND_KEY"
 
   # --- Sync global env vars ------------------------------------------------
   # global-env-sync.py reads global.env and pushes every variable it defines

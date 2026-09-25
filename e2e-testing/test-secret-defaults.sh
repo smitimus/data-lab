@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+# Guard tests for global.env's shipped secret defaults (t_35b04ad9).
+#
+# Why this exists: on 2026-09-20 (b18088e) global.env gained five concrete
+# secret values — AIRFLOW_SECRET_KEY / AIRFLOW_JWT_SECRET /
+# SUPERSET_SECRET_KEY (one shared value), AIRFLOW_FERNET_KEY and
+# ENCRYPTION_KEY. They went to the public GitHub mirror, and nothing noticed:
+#
+#   - the mirror's review scanner reads only a batch's *added* lines, and its
+#     `secret=` pattern does not match the `*_SECRET_KEY=` / `*_JWT_SECRET=` /
+#     `*_FERNET_KEY=` shape, so a batch that does not touch these lines is
+#     clean by construction;
+#   - generate-secrets.sh::is_missing() saw a non-placeholder value and
+#     skipped them ("AIRFLOW_SECRET_KEY already set — skip"), so every host
+#     seeded from the tree signed sessions with a published key;
+#   - global-env-sync.py then pushed global.env over every service .env, so
+#     the published value beat anything a host generated.
+#
+# The shipped default has to be RECOGNISABLE as one. That is the invariant this
+# file pins down, so the next commit that puts a real-looking value back into
+# global.env fails here instead of shipping:
+#
+#   part 1: the five values are exactly the documented defaults — the three
+#           string keys are the GENERATE_ME_SECRET sentinel, the two
+#           key-shaped ones decode to "data-lab-shipped-default-key-00N";
+#   part 2: no committed .env.example carries a concrete value for any of the
+#           five (the scanner's blind spot, asserted directly);
+#   part 3: the two key-shaped dummies are format-valid — a Fernet key and
+#           Dockhand's key must decode to 32 bytes or their container refuses
+#           to start, which is exactly why those two cannot be a sentinel;
+#   part 4: offline, in a copy of the tree, generate-secrets.sh recognises the
+#           sentinel, replaces it with one per-host shared secret, leaves
+#           nothing sentinel-shaped in any service .env, and does NOT touch the
+#           two key-shaped defaults (rotating those destroys stored
+#           connections / Dockhand credentials — it warns instead);
+#   part 5: a red control — a concrete value in global.env is NOT replaced, so
+#           part 4 is not vacuous. That is the b18088e shape, reproduced.
+#
+# Nothing here touches a slot: the whole test runs on a copy in a temp dir.
+#
+# usage: bash test-secret-defaults.sh
+# exit 0 = all assertions hold, 1 = at least one does not.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+GLOBAL="$ROOT/global.env"
+GEN="$ROOT/generate-secrets.sh"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+FAILS=0
+CHECKS=0
+check() {   # check <label> <condition-result>
+  CHECKS=$((CHECKS + 1))
+  if [ "$2" = 0 ]; then echo "  ok   $1"; else echo "  BAD  $1"; FAILS=$((FAILS + 1)); fi
+}
+check_eq() { # check_eq <label> <got> <want>
+  CHECKS=$((CHECKS + 1))
+  if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  BAD  $1 (got '$2', want '$3')"; FAILS=$((FAILS + 1)); fi
+}
+
+SENTINEL=GENERATE_ME_SECRET
+DUMMY_PREFIX=data-lab-shipped-default-key-
+KEYS_STRING="AIRFLOW_SECRET_KEY AIRFLOW_JWT_SECRET SUPERSET_SECRET_KEY"
+KEYS_SHAPED="AIRFLOW_FERNET_KEY ENCRYPTION_KEY"
+
+env_value() {   # env_value <file> <key>   (strips an inline comment)
+  sed -n "s/^$2=//p" "$1" | head -1 | sed 's/[[:space:]]*#.*$//'
+}
+b64len() {      # b64len <value> — decoded byte count, empty on bad base64
+  printf '%s' "$1" | tr '_-' '/+' | base64 -d 2>/dev/null | wc -c | tr -d ' '
+}
+b64txt() {      # b64txt <value> — decoded text
+  printf '%s' "$1" | tr '_-' '/+' | base64 -d 2>/dev/null
+}
+
+echo "=== global.env shipped secret defaults"
+echo "tree: $ROOT"
+echo
+
+# --- part 1: the five values are the documented defaults --------------------
+echo "part 1 — global.env carries recognisable defaults"
+for k in $KEYS_STRING; do
+  check_eq "global.env $k is the $SENTINEL sentinel" "$(env_value "$GLOBAL" "$k")" "$SENTINEL"
+done
+check_eq "AIRFLOW_FERNET_KEY decodes to ${DUMMY_PREFIX}001" \
+  "$(b64txt "$(env_value "$GLOBAL" AIRFLOW_FERNET_KEY)")" "${DUMMY_PREFIX}001"
+check_eq "ENCRYPTION_KEY decodes to ${DUMMY_PREFIX}002" \
+  "$(b64txt "$(env_value "$GLOBAL" ENCRYPTION_KEY)")" "${DUMMY_PREFIX}002"
+echo
+
+# --- part 2: no committed template carries a concrete value -----------------
+echo "part 2 — no committed .env.example carries a concrete value"
+BAD=""
+while IFS= read -r f; do
+  for k in $KEYS_STRING $KEYS_SHAPED; do
+    v="$(env_value "$f" "$k")"
+    [ -z "$v" ] && continue
+    case "$v" in
+      GENERATE_ME_*|YOUR_*|"") continue ;;
+    esac
+    BAD="$BAD ${f#$ROOT/}:$k"
+  done
+done < <(find "$ROOT" -name '.env.example' -not -path '*/.git/*' | sort)
+check_eq "every template value for the five keys is a placeholder" "$BAD" ""
+echo
+
+# --- part 3: the two key-shaped defaults are format-valid -------------------
+echo "part 3 — the key-shaped defaults are valid keys (their consumers refuse to start otherwise)"
+check_eq "AIRFLOW_FERNET_KEY is 44 chars" \
+  "$(printf '%s' "$(env_value "$GLOBAL" AIRFLOW_FERNET_KEY)" | wc -c | tr -d ' ')" 44
+check_eq "AIRFLOW_FERNET_KEY decodes to 32 bytes" \
+  "$(b64len "$(env_value "$GLOBAL" AIRFLOW_FERNET_KEY)")" 32
+check_eq "ENCRYPTION_KEY decodes to 32 bytes" \
+  "$(b64len "$(env_value "$GLOBAL" ENCRYPTION_KEY)")" 32
+echo
+
+# --- part 4: the generator recognises and replaces the sentinel -------------
+echo "part 4 — generate-secrets.sh replaces the sentinel (offline copy of the tree)"
+mkdir -p "$WORK/airflow" "$WORK/dockhand"
+cp "$GLOBAL" "$GEN" "$ROOT/global-env-sync.py" "$WORK/"
+for svc in airflow dockhand; do
+  cp "$ROOT/$svc/.env.example" "$ROOT/$svc/compose.yaml" "$WORK/$svc/"
+  cp "$WORK/$svc/.env.example" "$WORK/$svc/.env"
+done
+FERNET_BEFORE="$(env_value "$WORK/global.env" AIRFLOW_FERNET_KEY)"
+ENC_BEFORE="$(env_value "$WORK/global.env" ENCRYPTION_KEY)"
+( cd "$WORK" && bash generate-secrets.sh ) > "$WORK/generate.log" 2>&1
+check "generate-secrets.sh exits 0" $?
+for k in $KEYS_STRING; do
+  check "the log reports it generated $k" \
+    "$(grep -q "Set $k" "$WORK/generate.log" && echo 0 || echo 1)"
+done
+check "the log warns that the key-shaped defaults were left alone" \
+  "$(grep -q 'still holds the shipped default' "$WORK/generate.log" && echo 0 || echo 1)"
+check "no sentinel left in global.env" \
+  "$(grep -q "^AIRFLOW_SECRET_KEY=$SENTINEL$" "$WORK/global.env" && echo 1 || echo 0)"
+check "no sentinel left in any service .env" \
+  "$(grep -rq "^AIRFLOW_SECRET_KEY=$SENTINEL$\|^AIRFLOW_JWT_SECRET=$SENTINEL$\|^SUPERSET_SECRET_KEY=$SENTINEL$" \
+      --include='.env' "$WORK" && echo 1 || echo 0)"
+SHARED="$(env_value "$WORK/global.env" AIRFLOW_SECRET_KEY)"
+check_eq "AIRFLOW_JWT_SECRET shares the generated secret" "$(env_value "$WORK/global.env" AIRFLOW_JWT_SECRET)" "$SHARED"
+check_eq "SUPERSET_SECRET_KEY shares the generated secret" "$(env_value "$WORK/global.env" SUPERSET_SECRET_KEY)" "$SHARED"
+check_eq "the shared secret reached airflow/.env" "$(env_value "$WORK/airflow/.env" AIRFLOW_SECRET_KEY)" "$SHARED"
+check_eq "the shared secret reached dockhand/.env" "$(env_value "$WORK/dockhand/.env" SUPERSET_SECRET_KEY)" "$SHARED"
+check_eq "AIRFLOW_FERNET_KEY was left alone" "$(env_value "$WORK/global.env" AIRFLOW_FERNET_KEY)" "$FERNET_BEFORE"
+check_eq "ENCRYPTION_KEY was left alone" "$(env_value "$WORK/global.env" ENCRYPTION_KEY)" "$ENC_BEFORE"
+SUM_BEFORE="$(sed -n 's/^\(AIRFLOW_[A-Z_]*\|SUPERSET_SECRET_KEY\|ENCRYPTION_KEY\)=.*/&/p' "$WORK/global.env" | md5sum)"
+( cd "$WORK" && bash generate-secrets.sh ) > /dev/null 2>&1
+SUM_AFTER="$(sed -n 's/^\(AIRFLOW_[A-Z_]*\|SUPERSET_SECRET_KEY\|ENCRYPTION_KEY\)=.*/&/p' "$WORK/global.env" | md5sum)"
+check_eq "a second run regenerates nothing (idempotent)" "$SUM_AFTER" "$SUM_BEFORE"
+echo
+
+# --- part 5: red control — the b18088e shape is NOT replaced ----------------
+echo "part 5 — red control: a concrete value is not recognised (the b18088e shape)"
+# Deliberately synthetic: the real published value is not repeated here, not
+# even in a test — a credential-shaped string in the tree is the thing this
+# file exists to prevent.
+CONCRETE="AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKKKLLLLMMMMNNNNOOOOPPPP"
+for k in $KEYS_STRING; do
+  sed -i "s|^$k=.*|$k=$CONCRETE|" "$WORK/global.env"
+done
+( cd "$WORK" && bash generate-secrets.sh ) > "$WORK/red.log" 2>&1
+check_eq "the concrete value survives the generator" "$(env_value "$WORK/global.env" AIRFLOW_SECRET_KEY)" "$CONCRETE"
+check "the log says it was skipped, not generated" \
+  "$(grep -q 'AIRFLOW_SECRET_KEY already set — skip' "$WORK/red.log" && echo 0 || echo 1)"
+echo
+
+# --- part 6: install.sh's global.env patch writes the host's values in ------
+# The other half of the fix: install.sh must put the secrets it just generated
+# into global.env BEFORE global-env-sync.py runs, or the sync pushes the
+# shipped defaults from global.env over the per-host values in every .env (the
+# b18088e failure mode). And it must do that ONLY while global.env still holds
+# a shipped default: install.sh promises not to overwrite existing .env files,
+# and rotating a live instance's secrets (or handing Dockhand a new at-rest key)
+# on a re-run breaks the same promise. Both rules live in install.sh's
+# is_shipped_default() / patch_global_secret(), EXTRACTED here, never re-typed,
+# so this measures the shipped bytes.
+echo "part 6 — install.sh patches the generated secrets into global.env"
+{
+  sed -n '/^is_shipped_default() {/,/^}/p' "$ROOT/install.sh"
+  sed -n '/^patch_global_secret() {/,/^}/p' "$ROOT/install.sh"
+} > "$WORK/patch-fns.sh"
+check "install.sh still defines is_shipped_default()" \
+  "$(grep -q '^is_shipped_default() {' "$WORK/patch-fns.sh" && echo 0 || echo 1)"
+check "install.sh still defines patch_global_secret()" \
+  "$(grep -q '^patch_global_secret() {' "$WORK/patch-fns.sh" && echo 0 || echo 1)"
+check "install.sh still calls patch_global_secret for all five keys" \
+  "$(for k in $KEYS_STRING $KEYS_SHAPED; do grep -q "^  patch_global_secret $k " "$ROOT/install.sh" || echo miss; done | grep -q miss && echo 1 || echo 0)"
+
+P_SHARED="SYNTHETIC-shared-secret-0001"
+P_FERNET="U1lOVEhFVElDLWZlcm5ldC1rZXktMzItYnl0ZXMtMDE="
+P_ENC="U1lOVEhFVElDLWRvY2toYW5kLWtleS0zMi1ieXRlcy0y"
+# install.sh's logger, stubbed: the extracted functions log what they did
+log() { :; }
+# the patch writes `global.env` in its cwd, so give it one
+mkdir -p "$WORK/patchdir"
+cp "$GLOBAL" "$WORK/patchdir/global.env"
+(
+  cd "$WORK/patchdir" || exit 1
+  # shellcheck disable=SC1090
+  . "$WORK/patch-fns.sh"
+  patch_global_secret AIRFLOW_SECRET_KEY  "$P_SHARED"
+  patch_global_secret AIRFLOW_JWT_SECRET  "$P_SHARED"
+  patch_global_secret SUPERSET_SECRET_KEY "$P_SHARED"
+  patch_global_secret AIRFLOW_FERNET_KEY  "$P_FERNET"
+  patch_global_secret ENCRYPTION_KEY      "$P_ENC"
+) > "$WORK/patch.log" 2>&1
+check "the extracted patch functions run" $?
+for k in $KEYS_STRING; do
+  check_eq "install.sh writes $k into global.env" \
+    "$(env_value "$WORK/patchdir/global.env" "$k")" "$P_SHARED"
+done
+check_eq "install.sh writes AIRFLOW_FERNET_KEY into global.env" \
+  "$(env_value "$WORK/patchdir/global.env" AIRFLOW_FERNET_KEY)" "$P_FERNET"
+check_eq "install.sh writes ENCRYPTION_KEY into global.env" \
+  "$(env_value "$WORK/patchdir/global.env" ENCRYPTION_KEY)" "$P_ENC"
+check "no sentinel left after the patch" \
+  "$(grep -q "$SENTINEL" "$WORK/patchdir/global.env" && echo 1 || echo 0)"
+check "the shipped-default comments survive the patch" \
+  "$(grep -qc '^# Shipped default' "$WORK/patchdir/global.env" && echo 0 || echo 1)"
+# the patch's footprint must be exactly the five secrets — nothing else may move
+cp "$GLOBAL" "$WORK/before.rest"
+cp "$WORK/patchdir/global.env" "$WORK/after.rest"
+CHANGED="$(diff "$WORK/before.rest" "$WORK/after.rest" \
+  | sed -n 's/^[<>] \([A-Za-z_][A-Za-z_0-9]*\)=.*/\1/p' | sort -u | tr '\n' ' ')"
+check_eq "the patch changes only the five secrets" \
+  "$CHANGED" "AIRFLOW_FERNET_KEY AIRFLOW_JWT_SECRET AIRFLOW_SECRET_KEY ENCRYPTION_KEY SUPERSET_SECRET_KEY "
+# the re-run promise: a value this host already owns must survive untouched
+(
+  cd "$WORK/patchdir" || exit 1
+  # shellcheck disable=SC1090
+  . "$WORK/patch-fns.sh"
+  patch_global_secret AIRFLOW_SECRET_KEY  "ANOTHER-shared-secret-9999"
+  patch_global_secret AIRFLOW_JWT_SECRET  "ANOTHER-shared-secret-9999"
+  patch_global_secret SUPERSET_SECRET_KEY "ANOTHER-shared-secret-9999"
+  patch_global_secret AIRFLOW_FERNET_KEY  "U1lOVEhFVElDLWZlcm5ldC1rZXktMzItYnl0ZXMtOTk="
+  patch_global_secret ENCRYPTION_KEY      "U1lOVEhFVElDLWRvY2toYW5kLWtleS0zMi1ieXRlcy05OQ=="
+) > /dev/null 2>&1
+for k in $KEYS_STRING; do
+  check_eq "a re-run keeps the per-host $k" \
+    "$(env_value "$WORK/patchdir/global.env" "$k")" "$P_SHARED"
+done
+check_eq "a re-run keeps the per-host AIRFLOW_FERNET_KEY" \
+  "$(env_value "$WORK/patchdir/global.env" AIRFLOW_FERNET_KEY)" "$P_FERNET"
+check_eq "a re-run keeps the per-host ENCRYPTION_KEY" \
+  "$(env_value "$WORK/patchdir/global.env" ENCRYPTION_KEY)" "$P_ENC"
+echo
+
+if [ "$FAILS" = 0 ]; then
+  echo "SECRET-DEFAULT TESTS: PASS ($CHECKS assertions)"
+  exit 0
+else
+  echo "SECRET-DEFAULT TESTS: FAIL ($FAILS of $CHECKS assertions)"
+  exit 1
+fi

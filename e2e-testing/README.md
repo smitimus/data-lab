@@ -70,6 +70,18 @@ bash test-seed-chart-identity.sh # offline tests for the chart-identity rule in
                                 # a fake chart API; a red control runs the same driver
                                 # against the pre-fix name-only lookup (t_0f87aab9)
 
+bash test-secret-defaults.sh    # offline tests for global.env's shipped secret defaults:
+                                # the three session/JWT keys are the GENERATE_ME_SECRET
+                                # sentinel and the two key-shaped ones (Fernet, Dockhand)
+                                # decode to data-lab-shipped-default-key-00N; no
+                                # .env.example carries a concrete value; and in a temp
+                                # copy of the tree generate-secrets.sh replaces the
+                                # sentinel, leaves nothing sentinel-shaped in any .env,
+                                # and does NOT touch the key-shaped defaults. A red
+                                # control reproduces the b18088e shape (a concrete value
+                                # survives the generator) so the check is not vacuous
+                                # (t_35b04ad9)
+
 bash e2e-test.sh                # data-correctness checks against a running stack
 
 Exit 0 = all tests pass, 1 = any test fails.
