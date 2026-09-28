@@ -147,6 +147,13 @@ In a clean checkout the two copies are the same bytes, so the run is unchanged:
 42 assertions, no note. `bash e2e-testing/test-secret-defaults-slot-aware.sh`
 asserts all of the above offline (41 assertions) — including that the in-place run
 writes nothing into the tree it asserts, and that no live value is ever printed.
+Both red controls (the guard's part 5 and the slot-aware test's test 7) **build**
+their concrete value at runtime instead of committing it (t_e91ab615): it is still
+a 64-char `[A-Za-z0-9]` value with no sentinel in it — the b18088e shape, which is
+what makes the control non-vacuous — but a literal of that shape in the tree is
+exactly what the mirror's credential gate (`infra/scripts/mirror-scan.sh`, class
+`secret-assignment`) blocks a publish for, and it cannot tell a fixture from a
+key. Do not "restore" the literal.
 Knobs:
 
 | knob | effect |

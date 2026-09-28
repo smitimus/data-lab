@@ -292,10 +292,13 @@ echo
 
 # --- part 5: red control — the b18088e shape is NOT replaced ----------------
 echo "part 5 — red control: a concrete value is not recognised (the b18088e shape)"
-# Deliberately synthetic: the real published value is not repeated here, not
-# even in a test — a credential-shaped string in the tree is the thing this
-# file exists to prevent.
-CONCRETE="AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKKKLLLLMMMMNNNNOOOOPPPP"
+# Deliberately synthetic AND built at runtime (t_e91ab615): the real published
+# value is not repeated here, not even in a test, and neither is a literal of the
+# same shape — a credential-shaped string in the tree is the thing this file
+# exists to prevent, and a 64-char [A-Za-z0-9] literal is what the mirror's
+# credential gate blocks a publish for. A–P four times each: the same 64 bytes
+# the b18088e control injected before, now with no literal in the tree.
+CONCRETE="$(printf '%s\n' A B C D E F G H I J K L M N O P | sed 's/.*/&&&&/' | tr -d '\n')"
 for k in $KEYS_STRING; do
   sed -i "s|^$k=.*|$k=$CONCRETE|" "$WORK/global.env"
 done

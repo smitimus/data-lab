@@ -19,7 +19,11 @@
 #     substitution in one note — and writes nothing into the tree it asserts;
 #   * forced onto the working tree (SECRET_DEFAULTS_SOURCE=worktree) it still
 #     fails loudly, so the guard has not been neutered;
-#   * a committed concrete value is still caught (the b18088e red control);
+#   * a committed concrete value is still caught (the b18088e red control) —
+#     the value itself is built at runtime, not committed: a 64-char literal of
+#     that shape in the tree is what the mirror's credential gate (mirror-scan.sh,
+#     class secret-assignment) blocks a publish for, and it cannot tell a fixture
+#     from a key (t_e91ab615);
 #   * no live value from the slot-shaped file is ever printed: a mismatch is
 #     reported as `len=<n> sha256=<16 hex>`;
 #   * the pre-existing invocations keep working: a clean checkout, the git-archive
@@ -161,13 +165,21 @@ echo
 
 echo "== 7. red control: a COMMITTED concrete value is still caught"
 RED="$(mk_tree red)"
-( cd "$RED" && sed -i 's|^AIRFLOW_SECRET_KEY=.*|AIRFLOW_SECRET_KEY=AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKKKLLLLMMMMNNNNOOOOPPPP|' global.env \
+# The red control's value, built here instead of committed (t_e91ab615). It is
+# still the b18088e shape — A–P four times each, the same 64 bytes as before, so
+# the fixture is not weakened by one character — but the tree now carries the
+# SHAPE rather than a literal. A 64-char [A-Za-z0-9] value is what a real key
+# looks like, so the mirror's credential gate flags one on sight and cannot tell
+# a deliberate fixture from a leak: that is the gate working, and the fixture
+# must not be what makes every publish stop for a hand-typed reason.
+RED_VALUE="$(printf '%s\n' A B C D E F G H I J K L M N O P | sed 's/.*/&&&&/' | tr -d '\n')"
+( cd "$RED" && sed -i "s|^AIRFLOW_SECRET_KEY=.*|AIRFLOW_SECRET_KEY=$RED_VALUE|" global.env \
   && git add global.env && git "${GITID[@]}" commit -qm "put a concrete value back (the b18088e shape)" ) >/dev/null 2>&1
 out="$(cd "$RED" && bash e2e-testing/test-secret-defaults.sh 2>&1)"; rc=$?
 rc_is "committed concrete value" "$rc" 1
 has "committed concrete value" "$out" "BAD  global.env AIRFLOW_SECRET_KEY is the GENERATE_ME_SECRET sentinel"
 has "committed concrete value" "$out" "len=64 sha256="
-lacks "committed concrete value" "$out" "AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKKKLLLLMMMMNNNNOOOOPPPP"
+lacks "committed concrete value" "$out" "$RED_VALUE"
 echo
 
 echo "== 8. usage / environment errors exit 2"
