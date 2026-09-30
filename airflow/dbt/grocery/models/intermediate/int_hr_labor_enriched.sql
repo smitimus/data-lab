@@ -10,6 +10,16 @@
 -- mart_attendance_compliance. Late threshold = clock_in > shift_start + 5 min.
 -- Overtime = net_hours > scheduled_hours * 1.25 (only when both present).
 -- Break compliance = has_complete_pair (from attendance pivot) AND net_break >= 0.5h.
+--
+-- net_hours_worked is net OF BREAKS — total clocked time minus the sum of the day's
+-- complete break_start/break_end pairs — which is the definition the semantic layer
+-- exposes (`sm_attendance_summary.yml` → attendance_summary_net_hours_worked) and the
+-- one mart_attendance_summary already uses. It used to be the raw clock_out - clock_in
+-- here, i.e. the same name carrying gross time in this model and net time in the mart;
+-- that was invisible while realtime days carried no breaks at all, and became a
+-- systematic 0.5h (and a ~6% employee_cost) overstatement the moment verisim
+-- t_ca6642e0 made realtime days carry them (data-lab t_a965bdb0). The two models are
+-- held together by `tests/assert_labor_net_hours_agree.sql`.
 
 {{
     config(
@@ -101,9 +111,17 @@ attendance as (
             then extract(epoch from (p.clock_out_at - p.clock_in_at)) / 3600.0
         end as total_clocked_hours,
         coalesce(b.total_break_hours, 0) as total_break_hours,
+        -- net OF BREAKS (see the header). The guard is deliberately unchanged from
+        -- before the fix: this only takes the day's breaks off the clocked span, it
+        -- does not re-type a row. (An inverted pair — clock_out at or before
+        -- clock_in, the old realtime shape — keeps its ~0 net here rather than
+        -- becoming NULL; mart_attendance_summary answers those rows with its own
+        -- +24h crossover term, and `tests/assert_labor_net_hours_agree.sql` leaves
+        -- them out of the comparison for exactly that reason.)
         case
             when p.clock_in_at is not null and p.clock_out_at is not null
             then extract(epoch from (p.clock_out_at - p.clock_in_at)) / 3600.0
+                 - coalesce(b.total_break_hours, 0)
         end as net_hours_worked,
         (p.ins > 0 and p.outs > 0) as has_complete_pair,
         (p.ins != p.outs) as has_unpaired_events
