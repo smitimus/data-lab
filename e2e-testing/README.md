@@ -149,6 +149,12 @@ bash repair-timeclock-break-pairs.sh --apply --re-read --date 2026-09-21
 * Both halves are idempotent, so re-running is safe. The default day predicate is
   the test's own (`event_date < current_date`): an open punch on the current day is
   legitimate.
+* verisim t_ca6642e0 (the realtime-shape fix, after `ca5bafa`) made that exclusion
+  matter routinely: the realtime path now writes a break's two halves in different
+  ticks, 30 minutes apart, and re-derives the closing half from its plan — so an
+  open break *today* is ordinary. Past days stay complete (the model never rewrites
+  a day it did not write) and the 30-minute spacing this repair assumes is
+  unchanged, so the `break_end` reconstruction above still holds.
 
 Verify with the invariant, not with the row counts:
 

@@ -32,6 +32,15 @@
 # came from. Clock punches are NOT: nothing in the row says when the missing
 # clock_out happened, so an unpaired clock punch is reported and left alone.
 #
+# Two notes from verisim t_ca6642e0 (the realtime-shape fix, after ca5bafa), both
+# consistent with this tool:
+#   * the realtime path now writes a break's two halves in different ticks,
+#     30 minutes apart, and re-derives the closing half from its plan — so an open
+#     break on the CURRENT day is routine, which is why the default day predicate
+#     here is the test's own (`event_date < current_date`);
+#   * past days stay complete (the model never rewrites a day it did not write),
+#     and the 30-minute spacing this repair assumes is unchanged.
+#
 # usage: bash repair-timeclock-break-pairs.sh [--apply] [--re-read] [--date YYYY-MM-DD]
 #   (default)  report only — names every unpaired (employee, day) pair in the
 #              SOURCE and the same pairs in the EDW, and changes nothing
@@ -68,8 +77,8 @@ while [ $# -gt 0 ]; do
     --apply)   APPLY=1 ;;
     --re-read) REREAD=1 ;;
     --date)    shift; DAY="${1:-}" ;;
-    -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
-    *) echo "unknown argument: $1" >&2; sed -n '31,35p' "$0" >&2; exit 2 ;;
+    -h|--help) sed -n '2,/^set -/p' "$0"; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; echo "usage: bash $(basename "$0") [--apply] [--re-read] [--date YYYY-MM-DD]  (see --help)" >&2; exit 2 ;;
   esac
   shift
 done

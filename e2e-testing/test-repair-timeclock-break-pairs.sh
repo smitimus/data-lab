@@ -153,6 +153,9 @@ check_eq "no INSERT was sent" "$(inserts)" "0"
 echo
 
 echo "-- guard rails"
+run unpaired --help
+contains "prints the usage on --help"        "--apply"
+check_eq "--help exits 0" "$(exit_code --help)" "0"
 run unpaired --re-read
 contains "refuses --re-read without --apply" "refusing --re-read without --apply"
 check_eq "--re-read without --apply exits 2" "$(exit_code --re-read)" "2"
