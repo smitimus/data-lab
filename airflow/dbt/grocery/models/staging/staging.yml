@@ -126,8 +126,20 @@ models:
       - name: total
         tests: [not_null]
     data_tests:
+      # Floor = the smallest a fresh seed's 30-day backfill can legitimately be,
+      # minus margin (t_e0a90097). A fresh slot holds `backfill_lookback_days: 30`
+      # days and nothing else until realtime catches up, so this band is a
+      # statement about that backfill, not about a day's sales: at the configured
+      # 800..3000 pos_transactions_per_day the smallest 30-day window the
+      # generator can write is ~36.6k transactions (30 x 800 x the day's shape),
+      # and the band's own lower edge is 800/day. 20,000 sits below every
+      # legitimate seed (measured over every seed date in 2026: 73,102..117,210,
+      # median 86,899) and still fails a stalled or badly partial load (10% of a
+      # seed = ~3.7k). It was 50,000, which is *within* that range — it only ever
+      # looked safe because the realtime writer ran 30x over volume (verisim
+      # t_94bbf1ce) and pushed the count up within minutes of every seed.
       - dbt_expectations.expect_table_row_count_to_be_between:
-          min_value: 50000
+          min_value: 20000
           max_value: 10000000
       - dbt_expectations.expect_column_values_to_be_in_set:
           column_name: payment_method
@@ -200,8 +212,18 @@ models:
               config:
                 severity: warn
     data_tests:
+      # Same derivation as stg_pos_transactions, at ~5.81 lines per transaction
+      # (measured on dev 106: 5,223,199 items / 898,856 transactions): the smallest
+      # legitimate seed writes ~213k lines and the median ~505k, so 100,000 cannot
+      # be tripped by a real seed and still fails a stalled or partial load. It was
+      # 500,000 — *above* the median fresh seed. Once the realtime writer stopped
+      # inflating volume 30x (verisim t_94bbf1ce), a fresh install's first
+      # `dbt test --select staging` failed this test on 43.6% of seed dates
+      # (measured: 159 of the 365 seed dates of 2026, t_e0a90097); before the fix
+      # it failed on 25.9% of them and the 30x realtime volume hid it within
+      # minutes. The floor is about the seed horizon, not about a day's sales.
       - dbt_expectations.expect_table_row_count_to_be_between:
-          min_value: 500000
+          min_value: 100000
           max_value: 50000000
 
   - name: stg_pos_loyalty_members
