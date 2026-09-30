@@ -100,7 +100,69 @@ bash test-secret-defaults-slot-aware.sh # offline tests for that slot-awareness 
 
 bash e2e-test.sh                # data-correctness checks against a running stack
 
+bash repair-timeclock-break-pairs.sh [--apply] [--re-read] [--date YYYY-MM-DD]
+                                # not a test: the recovery for a live slot whose
+                                # timeclock history holds a break_start with no
+                                # break_end (the pre-ca5bafa generator, t_a24cfbc6),
+                                # which the raw layer's event_dt cursor can never
+                                # fetch a repair for. Report-only by default; closes
+                                # the pair in the SOURCE and re-reads the day into
+                                # the EDW. Runs on the slot. See the section below.
+
 Exit 0 = all tests pass, 1 = any test fails.
+
+## Recovering an unpaired timeclock break (t_fa8cad04)
+
+`assert_timeclock_pairs` is a hard (severity=error) invariant: per (employee, day)
+the clock_in/clock_out and break_start/break_end counts must match, for every day
+before today. The generator used to write a break as two events in two different
+hourly ticks, and hour 18 — the last such hour — left every 18:xx break_start
+open: 12 employee-days on test 107's seed day 2026-09-21, `break_start` 24 /
+`break_end` 12, all at 18:00-18:53. The generator's fix (verisim `ca5bafa`) stops
+new ones; it cannot repair the rows already on disk, and **the ingest cannot
+either**:
+
+* the EDW cursor for this table is `event_dt` (business time), so a `break_end`
+  back-dated to the offending day sits below `MAX(event_dt)` — every later
+  incremental run starts past it;
+* the load is an upsert keyed on `event_id`, so re-reading that day from an
+  unrepaired source re-ingests the defect verbatim rather than removing it.
+
+Recovery is therefore two halves, and this script is both:
+
+```bash
+bash repair-timeclock-break-pairs.sh                   # report: source pairs vs EDW pairs, changes nothing
+bash repair-timeclock-break-pairs.sh --apply           # close the open breaks in the SOURCE (idempotent)
+bash repair-timeclock-break-pairs.sh --apply --re-read # ... and re-read the day(s) into the EDW through the DAG
+bash repair-timeclock-break-pairs.sh --apply --re-read --date 2026-09-21
+```
+
+* The missing half is deterministic — a break is one 30-minute pair
+  (`BREAK_LENGTH_MINUTES` in verisim `grocery/generator/models/timeclock.py`) — so
+  the `break_end` is written at `break_start + 30 minutes` and each recovered row
+  carries a note naming the recovery. An unpaired **clock** punch is *not*
+  reconstructible; the script reports it and leaves it alone.
+* `--re-read` uses the DAG's documented params
+  (`{"start_dt": "...T00:00:00-04:00", "end_dt": "...T23:59:59-04:00"}`), built in
+  the source's own timezone, and waits for the run — the window is the whole point,
+  since no scheduled run will ever look at that day again.
+* Both halves are idempotent, so re-running is safe. The default day predicate is
+  the test's own (`event_date < current_date`): an open punch on the current day is
+  legitimate.
+
+Verify with the invariant, not with the row counts:
+
+```bash
+docker exec airflow-worker sh -c 'cd /opt/airflow/dbt/grocery && \
+  dbt test --select assert_timeclock_pairs --profiles-dir /opt/airflow/dbt --no-use-colors'
+```
+
+Measured on test 107, 2026-09-30: 12 rows in the source, 12 re-read into the EDW
+(that day's window: 246 rows, `reconciliation ok — 246 distinct rows landed vs 246
+advertised`), `assert_timeclock_pairs` PASS. Dev 106 needed nothing — its seed day
+stopped before 18:00 local, so it has no breaks at all on 2026-09-21 (and a fresh
+seed before 18:00 local cannot reach the defect either way; that caveat lives on
+t_a24cfbc6).
 
 ## The shipped-defaults guard on a slot (t_5807e8f9)
 
