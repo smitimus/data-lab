@@ -173,7 +173,66 @@ FETCH_RETRY_BACKOFF = 2.0  # seconds; exponential per attempt, capped at 30s
 # reload"). Register one here only for a watermark column whose route still has
 # no insert clock; the entry is config (watermark_col, api_start_param,
 # api_end_param) and has to shift the *configured* bounds.
-INCREMENTAL_LOOKBACK_DAYS: dict[str, int] = {}
+#
+# ---------------------------------------------------------------------------
+# t_64da90fb registered the first entry, on the last route still on a backdating
+# date column with no insert clock: `/grocery/timeclock/events`.
+# ---------------------------------------------------------------------------
+# `timeclock.events.event_dt` is business time — the simulated instant a punch
+# belongs to — and the source writes rows BELOW the newest row on that clock in
+# two ways that are both legitimate:
+#
+#   * realtime: `generate_events()` stamps each tick's rows with
+#     `simulation_dt.replace(minute=random.randint(0, 59))`, so a row written at
+#     00:58 can carry 00:05 — below a watermark another employee's 00:58 row has
+#     already set;
+#   * any late write: a repaired or re-generated employee-day (the backfill's
+#     `generate_day_events` for a past day, or a pair completed after the fact)
+#     is stamped with that day's timestamps, not with the moment it was written.
+#
+# Measured on dev 106 while the loss was LIVE (2026-09-30: source 11008 rows
+# against raw's 11006, 0 raw-only keys): the two invisible rows are one
+# employee-day on 2026-09-27 — clock_in 00:25 / clock_out 01:04, INSERTed at
+# 18:16:35 that evening, i.e. ~17h below a watermark that had already passed
+# 16:13. They are a MATCHED pair, so `assert_timeclock_pairs` was green on both
+# sides and the staging suite was clean: this shape is invisible to every gate
+# the stack had (the run reconciliation only knows the requested window's
+# advertised total, and verify_raw_vs_source fails on excess only).
+#
+# The reach is 365 days = this DAG's own history horizon (INCREMENTAL_FALLBACK_DAYS,
+# and the width the documented full reload uses). The row that can be backdated
+# deepest is the OLDEST day the source can re-write, which is bounded by how much
+# history the source holds — so a small static N would rot as a deployment ages,
+# while 365 covers any source younger than a year. It is cheap here specifically:
+# this table's whole history is ~11k rows, so the window walk takes 2 requests
+# (measured on dev 106: the pre-change run fetched 3 rows in 1 request, the
+# post-change run 11008 rows in 2, 0.9s of the task's ~2s).
+#
+# What the reach still cannot take is guarded, not assumed:
+# `_assert_no_stranded_rows` runs after every load of a registered table and
+# fails it when the source holds a row below the reach that was already written
+# when this run read — the one residue the mechanism cannot heal.
+INCREMENTAL_LOOKBACK_DAYS: dict[str, int] = {
+    "timeclock_events": 365,
+}
+
+# The source relation's INSERT clock for every table registered above, as a
+# column name on its `SOURCE_RELATIONS` entry: what `_assert_no_stranded_rows`
+# reads to tell a row that already existed when this run read the source from
+# one the source wrote since (`created_at` is `DEFAULT NOW()`, written by the
+# same statement as the row). A registration without a clock here cannot be
+# guarded at all, so it is a configuration error and fails at DAG parse time.
+BACKDATING_SOURCE_CLOCKS: dict[str, str] = {
+    "timeclock_events": "created_at",
+}
+
+_missing_clocks = sorted(t for t in INCREMENTAL_LOOKBACK_DAYS
+                         if t not in BACKDATING_SOURCE_CLOCKS)
+if _missing_clocks:
+    raise ValueError(
+        "BACKDATING_SOURCE_CLOCKS is missing the source insert clock for "
+        "lookback-registered table(s): " + ", ".join(_missing_clocks)
+    )
 
 # ---------------------------------------------------------------------------
 # Single-writer lock — one loader per raw table, enforced in the database
@@ -499,6 +558,21 @@ TABLE_CONFIGS = [
      "incremental", "created_at", "created_after", "created_before"),
 
     # ── Timeclock ────────────────────────────────────────────────────────────
+    # Incremental on `event_dt` — the BUSINESS clock (the simulated instant a
+    # punch belongs to), the one watermark left on a route with no insert clock.
+    # The source writes below it two ways (per-tick minute randomisation in
+    # `generate_events`, and every late/backfilled write stamped with its own
+    # past day), so this entry carries the only INCREMENTAL_LOOKBACK_DAYS
+    # registration — read the constant for the mechanism, the live measurement
+    # (dev 106, 2026-09-30: source 11008 / raw 11006, a matched pair nobody's
+    # invariant could see) and the reach — and `_assert_no_stranded_rows` guards
+    # the residue after every load.
+    #
+    # The durable fix is the same switch the other five tables took (t_886f7d67,
+    # t_b474c79e): `timeclock.events.created_at` is `DEFAULT NOW()` in the source
+    # table, but the route neither filters on nor returns it — that is verisim's
+    # half (carded from t_a965bdb0's offer), and it would let this entry drop the
+    # reach again. Until then the reach is what makes a late write land at all.
     ("timeclock_events", "/grocery/timeclock/events",
      "raw_timeclock", "events", "event_id",
      "incremental", "event_dt", "start_dt", "end_dt"),
@@ -1529,6 +1603,141 @@ def _upsert_rows(conn, schema: str, table: str, rows: list,
 
 
 # ---------------------------------------------------------------------------
+# The reach guard — what a backdating watermark cannot take is measured
+# ---------------------------------------------------------------------------
+
+def _source_conn():
+    """A read-only connection to the source's own tables (VERISIM_DB).
+
+    The API is the load path. This is for the question the API cannot answer:
+    whether a row exists in the source that no window this load reads can carry
+    (the reach guard below). It is the same address the post-ingest invariant
+    reads, for the same reason — a count has to come from the relation, not from
+    an endpoint that may filter.
+    """
+    conn = psycopg2.connect(**VERISIM_DB)
+    conn.set_session(readonly=True)
+    return conn
+
+
+def _stranded_rows(source_below: int, raw_below: int) -> int:
+    """Pure half of the reach guard: how many source rows raw holds no copy of.
+
+    Both counts are over the SAME slice — source rows below the reach that were
+    already written when this run read, and raw rows below the reach.
+
+    Append-only is what makes the difference the lost rows, and it is a property
+    of this relation, not a hope: the generator only ever INSERTs into
+    `timeclock.events` and neither the API nor the model deletes from it. It was
+    measured on dev 106 (2026-09-30) against the live loss: 11008 source ids vs
+    11006 raw ids, and **0** raw-only keys — every raw row below the reach is one
+    of those source rows.
+
+    Kept separate from the querying so the rule is unit-testable (see
+    dags/tests/test_incremental_watermarks.py section 7). One-sided, like
+    `_reconcile`: raw holding more than the source does is not this guard's
+    failure — `verify_raw_vs_source` owns the excess direction.
+    """
+    return max(0, source_below - raw_below)
+
+
+def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: str,
+                             conn, raw_schema: str, raw_table: str,
+                             watermark_col: str, window_start: str,
+                             window_end: str) -> None:
+    """Fail the load when a source row sits below the reach it just read.
+
+    A registered table's window is `[watermark - N days, now]`
+    (INCREMENTAL_LOOKBACK_DAYS). A source row below that start is not in this
+    window, and it is not in any later one either — the watermark only moves
+    forward — so such a row can only ever be repaired by hand. That is the one
+    hole the reach leaves, and it is exactly the hole the reach cannot measure
+    for itself: the run reconciliation only knows the *requested window's*
+    advertised total (a row that never entered a window was never advertised),
+    and `verify_raw_vs_source` fails on excess only.
+
+    So it is measured here, against the source's own table:
+
+      * source rows with `<watermark> < window_start` — below the reach — AND
+        `<insert_clock> < window_end` — already written when this run's reads
+        ended. The clock bound is what keeps a LIVE source from false-alarming:
+        a row the source writes while this load is running belongs to the next
+        run, whose window starts one watermark further on and whose reach still
+        covers it;
+      * raw rows with `<watermark> < window_start`.
+
+    Append-only makes the difference between the two counts the rows this load
+    lost (see `_stranded_rows`), and the message names them, because the only
+    remedies are a human's: a wider reach, the route's insert clock, or the
+    documented full reload.
+
+    This is the assertion the card asked for in place of a pairing invariant —
+    and the reason it is not a pairing one: pairing cannot see this loss at all.
+    The live case was a MATCHED clock_in/clock_out pair (dev 106, 2026-09-27,
+    written 18:16:35 stamped 00:25/01:04), so `assert_timeclock_pairs` passed in
+    both layers while raw was two rows short of the source. The unit that a loss
+    shows up in is a row, so the check counts rows.
+    """
+    src = _source_conn()
+    try:
+        with src.cursor() as cur:
+            cur.execute(
+                f"SELECT COUNT(*) FROM {source_relation} "
+                f"WHERE {watermark_col} < %s::timestamptz "
+                f"  AND {insert_clock} < %s::timestamptz",
+                [window_start, window_end],
+            )
+            source_below = cur.fetchone()[0]
+            if not source_below:
+                # The steady state for a source younger than the reach: nothing
+                # is below it at all, so there is no raw count to compare.
+                log.info("[%s] reach guard ok — no %s row below the window start %s",
+                         task_id, source_relation, window_start)
+                return
+            cur.execute(
+                f"SELECT {watermark_col}::text, {insert_clock}::text "
+                f"FROM {source_relation} "
+                f"WHERE {watermark_col} < %s::timestamptz "
+                f"  AND {insert_clock} < %s::timestamptz "
+                f"ORDER BY {watermark_col} DESC LIMIT 5",
+                [window_start, window_end],
+            )
+            newest = cur.fetchall()
+    finally:
+        src.close()
+
+    with conn.cursor() as cur:
+        cur.execute(
+            f'SELECT COUNT(*) FROM "{raw_schema}"."{raw_table}" '
+            f'WHERE ("{watermark_col}"::timestamptz) < %s::timestamptz',
+            [window_start],
+        )
+        raw_below = cur.fetchone()[0]
+
+    stranded = _stranded_rows(source_below, raw_below)
+    if not stranded:
+        log.info("[%s] reach guard ok — %d row(s) below the window start %s, all "
+                 "present in raw", task_id, source_below, window_start)
+        return
+
+    detail = "; ".join(f"{wm} (written {clock})" for wm, clock in newest)
+    raise RuntimeError(
+        f"[{task_id}] {stranded} row(s) of {source_relation} are STRANDED below "
+        f"this load's reach: the source holds {source_below} row(s) with "
+        f"{watermark_col} < {window_start} that were already written when this "
+        f"run's reads ended ({window_end}), and {raw_schema}.{raw_table} holds "
+        f"only {raw_below} below that bound. The reach is "
+        f"{INCREMENTAL_LOOKBACK_DAYS.get(task_id)} day(s) "
+        f"(INCREMENTAL_LOOKBACK_DAYS) and the watermark only moves forward, so no "
+        f"later run will fetch them either. Newest stranded row(s): {detail}. "
+        f"Remedy: widen the reach for this table (or move it onto its route's "
+        f"insert clock), then re-read the day(s) — airflow/README.md → "
+        f"\"Forcing a full reload\", or e2e-testing/repair-timeclock-break-pairs.sh "
+        f"for a timeclock day."
+    )
+
+
+# ---------------------------------------------------------------------------
 # Core callable — one PythonOperator per table calls this
 # ---------------------------------------------------------------------------
 
@@ -1547,6 +1756,11 @@ def ingest_table(
 ) -> dict:
     params_conf = context.get("params") or {}
     now_iso = datetime.now(timezone.utc).isoformat()
+
+    # This table's reach-back registration (INCREMENTAL_LOOKBACK_DAYS), read once
+    # here so the post-load reach guard can see it whatever branch the window
+    # computation below takes.
+    lookback_days = INCREMENTAL_LOOKBACK_DAYS.get(task_id)
 
     # The run's read cut. A referencing route reads before the route it
     # references (REFERENCING_ROUTES in the DAG body), so the referenced route's
@@ -1703,7 +1917,9 @@ def ingest_table(
 
         # `end` is an incremental load's coverage end (its window end); a
         # whole-table load has none. Initialised here so the cut returned at the
-        # end of the task is total whatever the config says.
+        # end of the task is total whatever the config says. `start` is the same
+        # for the reach guard: only the incremental branches set it.
+        start = None
         end = None
 
         if strategy == "full":
@@ -1745,16 +1961,16 @@ def ingest_table(
             elif table_exists and watermark_col in raw_cols:
                 start = _get_watermark(conn, raw_schema, raw_table, watermark_col)
                 end = read_cut or now_iso
-                lookback_days = INCREMENTAL_LOOKBACK_DAYS.get(task_id)
                 if lookback_days:
                     # The watermark is a backdating column: the rows that were
                     # inserted since the last run may sit *below* it, so the
                     # window has to reach back past it (see the constant's
                     # comment). Re-upserting the trailing window is deliberate —
                     # the PK upsert makes it idempotent, and it is what heals a
-                    # partial load left by an earlier run. No entry is configured
-                    # today; the branch is the retained implementation of the
-                    # shape (see the constant).
+                    # partial load left by an earlier run. One entry is
+                    # configured today (`timeclock_events`); the residue it
+                    # cannot reach is what `_assert_no_stranded_rows` fails on
+                    # after the load.
                     wm_dt, date_only = _parse_window(start)
                     start = _fmt_window(wm_dt - timedelta(days=lookback_days),
                                         date_only)
@@ -1965,6 +2181,18 @@ def ingest_table(
             else:
                 log.info("[%s] reconciliation ok — %d distinct rows landed vs %d advertised",
                          task_id, landed, bar)
+
+        # The reach guard (see _assert_no_stranded_rows). Only the registered
+        # tables can lose a row this way — their watermark is a date column the
+        # source moves backwards — and the check is against the source's own
+        # table, because neither the window reconciliation above nor
+        # verify_raw_vs_source can see a row that never entered a window.
+        if strategy == "incremental" and lookback_days and start and end:
+            _assert_no_stranded_rows(
+                task_id, SOURCE_RELATIONS[task_id],
+                BACKDATING_SOURCE_CLOCKS[task_id], conn,
+                raw_schema, raw_table, watermark_col, start, end,
+            )
 
         log.info("[%s] done — %d total rows written to %s.%s", task_id, written, raw_schema, raw_table)
 

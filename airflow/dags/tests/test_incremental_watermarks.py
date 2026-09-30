@@ -37,10 +37,14 @@ What it proves, and why each part is load-bearing:
      instant without losing the row instead of delaying it. Same shape of check
      (`clock_sets()`), different clock — see section 5 for what is specific to it.
 
-  2. No configured table carries a bounded reach-back (`INCREMENTAL_LOOKBACK_DAYS`
-     is empty). Any entry is a deliberate, documented heal for a backdating
-     watermark; re-adding one for a table that has an insert clock would silently
-     re-widen a window that is now exact.
+  2. The bounded reach-back is registered for exactly one table — `timeclock_events`,
+     the last watermark left on a backdating date column whose route has no
+     insert clock (t_64da90fb). Any entry is a deliberate, documented heal: one
+     for a table that already has an insert clock would silently re-widen a
+     window that is now exact, and a registration whose source insert clock is
+     not declared cannot be guarded at all, so both are pinned here. The reach
+     also has to cover the source's own span of the watermark column (4e): a
+     backdated row can be stamped as old as the oldest day the source holds.
 
   3. Behaviour, driven through `ingest_table` with the DB and HTTP seams stubbed
      (no EDW, no source, nothing written):
@@ -81,6 +85,16 @@ What it proves, and why each part is load-bearing:
      state-bounded window does not carry (6b), while it keeps its own clock and
      watermark (6c) and hands the same instant on (6d). No instant, no load (6e);
      a param-driven reload holds it (6f).
+
+  7. The reach guard (t_64da90fb). The residue a bounded reach cannot take is
+     measured rather than assumed: `_assert_no_stranded_rows` fails the load when
+     the source holds a row below the reach that was already written when the run
+     read. The pure decision (7a-7c), the query-then-raise behaviour over stubbed
+     source/EDW connections (7d-7e), and that the guard is wired into the
+     registered table's load — and only that one (7f-7g). The live case it exists
+     for was a MATCHED clock_in/clock_out pair that left raw two rows short while
+     `assert_timeclock_pairs` passed in both layers: pairing cannot see it, a row
+     count can.
 """
 from __future__ import annotations
 
@@ -223,6 +237,56 @@ class _Capture(logging.Handler):
         self.records.append(record)
 
 
+class _ScriptedCursor:
+    """Cursor for the reach guard: fetches pop its connection's answer queue.
+
+    `fetchone` answers a scalar count, `fetchall` a scripted list of row-tuples
+    (the guard's "name the rows" query) — each answer is one queue entry.
+    """
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.conn.queries.append((sql, params))
+
+    def fetchone(self):
+        return self.conn.answers.pop(0)
+
+    def fetchall(self):
+        return self.conn.answers.pop(0)
+
+
+class _ScriptedConn:
+    """A stub connection whose cursors answer from a scripted queue of rows.
+
+    Used for the reach guard, which needs a source connection and the EDW one:
+    nothing is written, and each fetch returns the next scripted entry (a tuple
+    for `fetchone`, a list of tuples for `fetchall`), so the check can drive the
+    count/compare/raise path without a database.
+    """
+
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.queries = []
+        self.closed = False
+
+    def cursor(self):
+        return _ScriptedCursor(self)
+
+    def close(self):
+        self.closed = True
+
+    def set_session(self, **kwargs):
+        pass
+
+
 # The bounds the routes declare in /openapi.json (checked live as check 4a).
 ROUTE_PARAMS = {"start_dt", "end_dt", "created_after", "created_before",
                 "updated_after", "updated_before"}
@@ -282,7 +346,16 @@ def drive(mod, task_id, watermark, params=None, raw_cols=None, log_capture=None,
         "_edw_conn", "_acquire_table_lock", "_ensure_schema",
         "_raw_columns", "_get_watermark", "_route_query_params",
         "_effective_limit", "_probe_window", "_fetch_all", "_fetch_pages",
+        "_assert_no_stranded_rows",
     )}
+
+    # The reach guard is stubbed, not skipped: whether a load runs it at all is
+    # part of what this suite pins (section 7f/7g). Its own behaviour is driven
+    # directly in 7d/7e.
+    guard_calls = []
+
+    def fake_guard(*args, **kwargs):
+        guard_calls.append(args)
 
     def fake_fetch_all(path, params, start_key, end_key, single_limit=None):
         captured["fetch_params"] = dict(params)
@@ -327,6 +400,7 @@ def drive(mod, task_id, watermark, params=None, raw_cols=None, log_capture=None,
     mod._probe_window = lambda *a, **k: None
     mod._fetch_all = fake_fetch_all
     mod._fetch_pages = fake_fetch_pages
+    mod._assert_no_stranded_rows = fake_guard
     if log_capture is not None:
         logging.getLogger("gia_watermarks").addHandler(log_capture)
     try:
@@ -348,6 +422,7 @@ def drive(mod, task_id, watermark, params=None, raw_cols=None, log_capture=None,
             logging.getLogger("gia_watermarks").removeHandler(log_capture)
         for name, fn in saved.items():
             setattr(mod, name, fn)
+    captured["guard_calls"] = guard_calls
     if capture is not None:
         capture.update(captured)
     return captured.get("fetch_params", {})
@@ -406,29 +481,41 @@ def main():
           str(getattr(gia, "AS_OF_ROUTES", None)))
 
     # ------------------------------------------------------------------
-    # 2. the bounded reach-back mechanism is retained, and unused
+    # 2. the bounded reach-back: registered for the one table that needs it
     # ------------------------------------------------------------------
-    check("2a no configured table carries a lookback", lookback == {}, str(lookback))
+    # t_64da90fb. The registry was empty while every table with a backdating
+    # watermark sat on its route's insert clock. `timeclock_events` is the one
+    # route left whose watermark is a backdating date column with no insert clock
+    # on the route, so it is the one entry — an entry for a table that HAS an
+    # exact clock would silently re-widen a window that is now precise (1f
+    # guards the created_at side of exactly that).
+    check("2a the reach-back is registered for exactly timeclock_events",
+          set(lookback) == {"timeclock_events"}, str(lookback))
+    cfg = configs.get("timeclock_events", (None,) * 9)
+    check("2b the registered table is the backdating one (watermark event_dt, "
+          "date-column bounds, no insert clock of its own)",
+          (cfg[5], cfg[6], cfg[7], cfg[8])
+          == ("incremental", "event_dt", "start_dt", "end_dt"),
+          f"{cfg[5:9]}")
+    check("2c every registered table declares its source insert clock — the guard "
+          "cannot measure the residue without one",
+          all(t in gia.BACKDATING_SOURCE_CLOCKS for t in lookback),
+          str(gia.BACKDATING_SOURCE_CLOCKS))
+    check("2d the reach is at least this DAG's own history horizon (1 year), so it "
+          "covers any source younger than that",
+          bool(lookback) and all(d >= 365 for d in lookback.values()), str(lookback))
 
     wm = "2026-09-21T00:59:45.810233-04:00"
 
-    # Retained capability: registered under a table that has no insert clock (so
-    # the registration is not a contradiction of check 1f), the branch still
-    # shifts the window. Pinned so it cannot rot into dead code unnoticed.
-    stand_in = next(t for t, c in configs.items()
-                    if c[5] == "incremental"
-                    and c[6] not in ("created_at", "updated_at", *BACKDATING)
-                    and t not in (getattr(gia, "AS_OF_ROUTES", {}) or {})
-                    and t not in (getattr(gia, "SNAPSHOT_BOUND_ROUTES", {}) or {}))
-    saved_lookback = gia.INCREMENTAL_LOOKBACK_DAYS
-    gia.INCREMENTAL_LOOKBACK_DAYS = {stand_in: 7}
-    got = drive(gia, stand_in, wm)
-    want_start = (datetime.fromisoformat(wm) - timedelta(days=7)).isoformat()
-    check(f"2b a registered lookback still fetches [watermark - 7d, now] "
-          f"(on {stand_in})",
-          got.get(configs[stand_in][7]) == want_start,
-          f"{configs[stand_in][7]}={got.get(configs[stand_in][7])} want={want_start}")
-    gia.INCREMENTAL_LOOKBACK_DAYS = saved_lookback
+    # The mechanism, driven on the table that actually uses it: the window is
+    # [watermark - reach, now]. (It used to be proven on a hand-picked stand-in
+    # because the registry was empty; now the shipped registration is the proof.)
+    got = drive(gia, "timeclock_events", wm)
+    want_start = (datetime.fromisoformat(wm)
+                  - timedelta(days=lookback["timeclock_events"])).isoformat()
+    check("2e the registered table fetches [watermark - reach, now]",
+          got.get("start_dt") == want_start,
+          f"start_dt={got.get('start_dt')} want={want_start}")
 
     # ------------------------------------------------------------------
     # 3. behaviour — the window the loader actually requests
@@ -579,6 +666,29 @@ def main():
                 check(f"4c {path} really filters on {a_param}/{b_param}", False,
                       f"{type(exc).__name__}: {exc}")
 
+    # 4e. The reach has to cover the source's own span of the watermark column:
+    # a row can be backdated no deeper than the OLDEST day the source holds, so a
+    # source that has outgrown the reach is the one case no future window heals.
+    # `_assert_no_stranded_rows` fails the load on it rather than hiding it; this
+    # check is the configuration's side of the same fact.
+    for task_id, days in sorted(lookback.items()):
+        if conn is None:
+            check(f"4e {task_id}'s reach covers the source's whole span", False, db_err)
+            continue
+        wm_col = configs[task_id][6]
+        rel = gia.SOURCE_RELATIONS[task_id]
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT min({wm_col}), max({wm_col}) FROM {rel}")
+                lo, hi = cur.fetchone()
+            span_days = (hi - lo).total_seconds() / 86400.0
+            check(f"4e {task_id}'s reach ({days}d) covers the source's whole "
+                  f"{wm_col} span ({lo} → {hi} = {span_days:.1f}d)",
+                  days >= span_days, f"reach={days}d span={span_days:.1f}d")
+        except Exception as exc:  # noqa: BLE001
+            check(f"4e {task_id}'s reach covers the source's whole span", False,
+                  f"{type(exc).__name__}: {exc}")
+
     # ------------------------------------------------------------------
     # 5. as-of behaviour (t_5a16129f) — a route whose rows mutate is bounded by
     #    the read instant of the child that shares its clock, and refuses to run
@@ -675,6 +785,79 @@ def main():
                     **as_of_kwargs(gia, route, instant_cut))
         check(f"6f {route} holds its end at the instant even on a param-driven reload",
               got.get(end_param) == instant_cut, f"{end_param}={got.get(end_param)}")
+
+    # ------------------------------------------------------------------
+    # 7. the reach guard (t_64da90fb) — the residue the reach cannot take is
+    #    measured, not assumed
+    # ------------------------------------------------------------------
+    # 7a-7c: the pure decision. Append-only is what makes the difference between
+    # the two counts the lost rows — measured on dev 106 against the live loss:
+    # 11008 source ids, 11006 raw ids, 0 raw-only keys.
+    check("7a a source row below the reach with no raw copy is stranded",
+          gia._stranded_rows(3, 1) == 2 and gia._stranded_rows(1, 0) == 1,
+          str((gia._stranded_rows(3, 1), gia._stranded_rows(1, 0))))
+    check("7b a raw table holding every one of them is not short",
+          gia._stranded_rows(3, 3) == 0 and gia._stranded_rows(0, 0) == 0,
+          str((gia._stranded_rows(3, 3), gia._stranded_rows(0, 0))))
+    check("7c raw holding MORE below the reach than the source does is not this "
+          "guard's failure (one-sided, like _reconcile)",
+          gia._stranded_rows(2, 5) == 0, str(gia._stranded_rows(2, 5)))
+
+    # 7d-7g: the query-then-raise behaviour, over stubbed connections. The
+    # window bounds are the real ones from the dev 106 loss so the SQL is driven
+    # with the shape it sees in production (a raw watermark with an offset).
+    win_start = "2026-09-30T00:59:39.001639-04:00"
+    win_end = "2026-09-30T18:13:40.168904+00:00"
+
+    def guard_with(source_answers, raw_below):
+        src = _ScriptedConn(source_answers)
+        edw = _ScriptedConn([(raw_below,)])
+        # setattr, not attribute assignment: the module is loaded dynamically.
+        saved = getattr(gia, "_source_conn")
+        setattr(gia, "_source_conn", lambda: src)
+        try:
+            gia._assert_no_stranded_rows(
+                "timeclock_events", "timeclock.events", "created_at", edw,
+                "raw_timeclock", "events", "event_dt", win_start, win_end)
+        except Exception as exc:  # noqa: BLE001 — the caller decides
+            return f"{type(exc).__name__}: {exc}", src, edw
+        finally:
+            setattr(gia, "_source_conn", saved)
+        return None, src, edw
+
+    err, src, edw = guard_with(
+        [(2,), [("2026-09-27 00:25:00-04", "2026-09-27 18:16:35-04")]], 0)
+    check("7d a stranded row fails the load, naming the row, the reach and the way out",
+          err is not None and "STRANDED" in err and "2026-09-27 00:25:00-04" in err
+          and "365 day(s)" in err and "full reload" in err and src.closed,
+          str(err)[:240])
+    check("7e ... and the counts it compared came from this run's own window bounds",
+          any(p == [win_start, win_end] for _, p in src.queries if p),
+          str([p for _, p in src.queries if p]))
+
+    err, src, edw = guard_with([(2,), [("a", "b")]], 2)
+    check("7f a raw table holding them passes silently", err is None, str(err))
+
+    err, src, edw = guard_with([(0,)], 0)
+    check("7g with nothing below the reach the raw side is not even queried",
+          err is None and not edw.queries, str(edw.queries))
+
+    # 7h-7j: the wiring. Only a table with a reach can have a residue below it, so
+    # only that load runs the guard — and it runs it against the relation and
+    # insert clock the registry names, not a guess.
+    cap = {}
+    drive(gia, "timeclock_events", wm, capture=cap)
+    check("7h the registered table's load runs the reach guard",
+          bool(cap.get("guard_calls")), str(cap.get("guard_calls"))[:200])
+    check("7i ... against its registered source relation and insert clock",
+          bool(cap.get("guard_calls"))
+          and cap["guard_calls"][0][1] == "timeclock.events"
+          and cap["guard_calls"][0][2] == "created_at",
+          str(cap.get("guard_calls"))[:200])
+    cap = {}
+    drive(gia, "pos_price_history", wm, capture=cap)
+    check("7j a table with no registration does not run it",
+          not cap.get("guard_calls"), str(cap.get("guard_calls")))
 
     if conn is not None:
         conn.close()
