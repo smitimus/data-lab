@@ -21,14 +21,80 @@ Built from a custom Dockerfile (`airflow/Dockerfile`) on top of `apache/airflow:
 
 ## Usage Notes
 - **First run:** Airflow runs DB migrations on startup (1–2 min). Wait for the webserver to show "healthy" before triggering DAGs.
-- **Trigger manually:** Airflow UI → DAGs → grocery_pipeline → ▶ Trigger
+- **Trigger manually:** Airflow UI → DAGs → `grocery_complete_pipeline` → ▶ Trigger — the only DAG you should ever trigger by hand (it fires the ingest and the transform; see "The 6-hourly cadence" below)
 - **dbt commands** must run inside the Airflow worker container:
   ```bash
   docker exec airflow-worker bash -c \
     "cd /opt/airflow/dbt/grocery && dbt run --profiles-dir /opt/airflow/dbt --no-use-colors"
   ```
-- **DAG logs:** Airflow UI → DAGs → grocery_pipeline → click a run → click a task
+- **DAG logs:** Airflow UI → DAGs → `grocery_complete_pipeline` → click a run → click a task
 - `DOCKER_GID` must match the host docker group GID — the installer detects this automatically
+
+## The 6-hourly cadence (who triggers the ingest)
+
+`grocery_ingest_api` and `grocery_dbt` are `schedule=None` — **nothing schedules them.**
+The only thing that ever runs them is `grocery_complete_pipeline`, which *is* scheduled:
+
+| DAG | `schedule` | started by |
+|-----|------------|------------|
+| `grocery_complete_pipeline` | `0 */6 * * *` | the scheduler (timetable) |
+| `grocery_ingest_api` | `None` | the parent's `ingest` task |
+| `grocery_dbt` | `None` | the parent's `transform` task |
+| `grocery_freshness` | `0 */6 * * *` | the scheduler, independently of the chain (paused on some slots) |
+
+So on a running slot the ingest refills every raw table by itself, **four times a day,
+forever**, with no human in the loop and no external scheduler anywhere — which is why
+searching the guest for a cron entry, a `dags trigger` loop, or a cron/scheduler
+container finds nothing at all (t_da3a9c44, 2026-09-30).
+
+- `ingest` and `transform` are `TriggerDagRunOperator`s with `wait_for_completion=True`,
+  so the child DagRuns are created **in-process by the worker**, never over the REST API.
+  There is no apiserver `POST …/dagRuns` line for the ingest to find either.
+- **The cron is evaluated in UTC, not ET.** `AIRFLOW__CORE__DEFAULT_TIMEZONE` is unset,
+  so `TZ=America/New_York` in `global.env` only moves the container clock. The four runs
+  land at **00:00 / 06:00 / 12:00 / 18:00 UTC = 20:00 / 02:00 / 08:00 / 14:00 in
+  America/New_York** (measured on both slots, 2026-09-30). The `grocery_complete_pipeline`
+  docstring claimed "ET" until this note.
+- It is **armed by provisioning, not by a human**: `infra/scripts/app-layer.sh` step 8
+  (and `infra/restore.md` » "Step 5: Enable Airflow DAGs") unpause all four DAGs on every
+  slot they provision. That unpause is deliberate — "unpausing is what keeps an instance
+  self-driving" — and it means the cadence runs on **every** slot, not only dev.
+
+### The run history is easy to mistake for a hand-run
+
+Every automated ingest run is indistinguishable from a manual one by its run id:
+
+| started by | `run_type` | `triggered_by` | `triggering_user_name` |
+|---|---|---|---|
+| the 6-hourly parent | `operator_triggered` | `OPERATOR` | NULL |
+| `airflow dags trigger` (CLI) | `manual` | `CLI` | `default` |
+| `POST /api/v2/dags/<dag_id>/dagRuns` | `manual` | `REST_API` | the authenticated user |
+
+All three write a `manual__<iso>` run id. **`triggered_by` is the discriminator**, and
+`OPERATOR` can only be written by a `TriggerDagRunOperator` running *inside this Airflow* —
+it cannot come from another host, a cron job, or a container:
+
+```bash
+docker exec postgres psql -U postgres -d airflow -c \
+  "select dag_id, run_type, triggered_by, count(*) from dag_run group by 1,2,3 order by 1,2"
+```
+
+### Reserving a window (single writer)
+
+A deliberate multi-cycle test on a slot must assume the automated run will fire at the
+four times above and TRUNCATE-and-refill every raw table. The per-table advisory lock in
+`ingest_table` only makes the two loaders serialise (and the loser fail naming the
+holder) — it does not exempt a test. To hold a slot quiet, pause the **parent**:
+
+```bash
+docker exec airflow-apiserver airflow dags pause   grocery_complete_pipeline
+# ... reserved window ...
+docker exec airflow-apiserver airflow dags unpause grocery_complete_pipeline
+```
+
+Pausing a *child* is the wrong lever: `grocery_ingest_api` paused leaves the parent
+firing its `ingest` task, which then waits on a paused DAG until `execution_timeout`
+(2 h) and fails the parent run.
 
 ## Source Addressing (verisim → ingest)
 

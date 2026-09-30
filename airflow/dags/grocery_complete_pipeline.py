@@ -10,7 +10,11 @@ Runs the full grocery pipeline end-to-end:
   3. grocery_freshness   — check source freshness (via grocery_dbt DAG)
 
 Each child DAG runs to completion before the next starts.
-Schedule: every 6 hours (00:00, 06:00, 12:00, 18:00 ET).
+Schedule: every 6 hours on the **UTC** clock (00:00, 06:00, 12:00, 18:00 UTC =
+20:00, 02:00, 08:00, 14:00 America/New_York). The cron is evaluated in UTC even
+though global.env sets TZ=America/New_York, which only moves the container clock —
+this DAG is what arms the 6-hourly ingest, so read `airflow/README.md` » "The
+6-hourly cadence" before changing the schedule or reserving a slot (t_da3a9c44).
 
 The readiness gate exists because provisioning unpauses this DAG as soon as the
 stack is up: with catchup=False the unpause immediately starts a run, which used to
