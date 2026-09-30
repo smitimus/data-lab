@@ -21,8 +21,11 @@
 -- `clock_out_at > clock_in_at` is exactly the condition under which the mart's
 -- crossover term is 0 — the rows where the two nets must be equal.
 --
--- mart_attendance_summary rounds its hours to numeric(5,2) and int_hr_labor_enriched
--- does not, so the tolerance is two rounding steps.
+-- mart_attendance_summary rounds its hours to numeric(5,2) (the clocked span and the
+-- break sum, each to 2 decimals) and int_hr_labor_enriched does not, so the tolerance
+-- is one rounding step per rounded term plus headroom: measured worst case on the test
+-- slot with the fix in place is 0.0069h, while the smallest real drift this can hide —
+-- one 30-minute break pair not netted out — is 0.5h, 25x the tolerance.
 select
     i.employee_id,
     i.scheduled_date,
@@ -38,4 +41,4 @@ join {{ ref('mart_attendance_summary') }} a
 where i.net_hours_worked is not null
   and a.net_hours_worked is not null
   and a.clock_out_at > a.clock_in_at
-  and abs(i.net_hours_worked - a.net_hours_worked) > 0.01
+  and abs(i.net_hours_worked - a.net_hours_worked) > 0.02
