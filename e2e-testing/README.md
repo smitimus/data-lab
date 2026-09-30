@@ -157,12 +157,31 @@ docker exec airflow-worker sh -c 'cd /opt/airflow/dbt/grocery && \
   dbt test --select assert_timeclock_pairs --profiles-dir /opt/airflow/dbt --no-use-colors'
 ```
 
-Measured on test 107, 2026-09-30: 12 rows in the source, 12 re-read into the EDW
-(that day's window: 246 rows, `reconciliation ok — 246 distinct rows landed vs 246
-advertised`), `assert_timeclock_pairs` PASS. Dev 106 needed nothing — its seed day
-stopped before 18:00 local, so it has no breaks at all on 2026-09-21 (and a fresh
-seed before 18:00 local cannot reach the defect either way; that caveat lives on
-t_a24cfbc6).
+Measured on 2026-09-30. Test 107: 12 rows closed in the source, then the windowed
+re-read of 2026-09-21 (that day's window: 246 rows, `reconciliation ok — 246
+distinct rows landed vs 246 advertised`) turned `assert_timeclock_pairs` from
+`[FAIL 12]` to PASS, and the staging suite from ERROR 3 to ERROR 2 (the two left
+are t_e8dd729a's online FK orphans — 19 events / 259 items, untouched by this).
+A fresh seed before 18:00 local cannot reach the break defect either way; that
+caveat lives on t_a24cfbc6.
+
+Dev 106 needed no source repair — its seed day stopped before 18:00 local, so
+2026-09-21 holds no breaks at all — **but it was red from the other side of the
+same trap**: its raw held 96 of the source's 99 clock_outs for that day, a punch
+the day's read had already passed, so `assert_timeclock_pairs` was failing there
+too (`[FAIL 3]` in its 08:01 run) while the source was already correct. A windowed
+re-read with no source repair closed it (198 rows landed vs 198 advertised; PASS).
+That is the case the re-read half exists for on its own: the EDW can be the one
+that is behind.
+
+Note what `--re-read` costs: it triggers the whole ingest DAG, so the `full` tables
+reload as they always do, the incremental ones take that day's window, and the run
+holds `grocery_ingest_api`'s `max_active_runs=1` slot for its duration — a
+scheduled pipeline run that arrives meanwhile queues behind it, and the per-table
+advisory lock is what keeps the two from colliding. Expect minutes, not seconds;
+on a slot whose seed day was regenerated more than once that day's item tables are
+large (dev 106's 2026-09-21 ran to hundreds of thousands of `pos_transaction_items`
+— the run is an ordinary ingest and is safe to leave to finish).
 
 ## The shipped-defaults guard on a slot (t_5807e8f9)
 
