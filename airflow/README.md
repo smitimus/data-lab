@@ -436,8 +436,8 @@ select count(*) from raw_online.order_items i
 `TABLE_CONFIGS` gives every table one of two strategies. `full` TRUNCATEs the raw
 table and re-reads everything the source holds; `incremental` fetches the window
 `[MAX(watermark_col) in raw, now]` — widened by a per-table lookback where the
-watermark column is a *backdating* column (`INCREMENTAL_LOOKBACK_DAYS`, empty today;
-see the next section) — and upserts it.
+watermark column is a *backdating* column (`INCREMENTAL_LOOKBACK_DAYS`, which holds
+`{"timeclock_events": 365}` today; see the next section) — and upserts it.
 
 The trade-off, stated because it is not free: **a full reload heals any past gap on
 every run, an incremental load does not — a delta that was missed stays missed**
@@ -530,15 +530,17 @@ Three things to know before copying this shape onto another table:
 
 The bounded reach-back that `pos_returns` and `pos_return_items` used between
 t_4788529f and t_b474c79e (21 days of `return_dt` — the generator's own maximum
-offset) is still implemented and tested, with **no table registered**: it is the
-shape a backdating watermark needs, and every table that needed it is now on its
-route's insert clock. Register a table there rather than inventing a second
-mechanism if a route with a backdating watermark turns up without one.
+offset) is still implemented and tested, and one table is registered on it today:
+`timeclock_events`, the one route left whose watermark is a backdating date column
+with no insert clock on the route (see the next subsection). Register a table there
+rather than inventing a second mechanism if another such route turns up.
 
 `dags/tests/test_incremental_watermarks.py` pins all of it: all six tables on the
-insert clock with the right bound names, no configured lookback while the mechanism
-still shifts a window when one is registered, the transition fallback (with its
-WARNING), the param window landing on the `created_at` bounds, and — against the
+insert clock with the right bound names, the one reach-back registration
+(`timeclock_events`, its source insert clock declared, and the reach covering the
+source's own span of the watermark column), the transition fallback (with its
+WARNING), the param window landing on the `created_at` bounds, the reach guard's
+decision table and its wiring, and — against the
 running source — that all six routes really declare `created_after`/`created_before`
 *and* really filter on them (FastAPI ignores an unknown query parameter *silently*,
 so a config naming a bound the route does not implement reads as a windowed fetch
@@ -550,8 +552,65 @@ source's own SQL count for it):
 docker exec airflow-worker python /opt/airflow/dags/tests/test_incremental_watermarks.py
 ```
 
-Two guards stay meaningful on a partial raw table, and neither of them makes the
-paragraph above untrue:
+### The route still without an insert clock: `/grocery/timeclock/events` (t_64da90fb)
+
+`timeclock.events.event_dt` is business time — the simulated instant a punch belongs
+to — and the source writes rows *below* the newest row on it in two ways that are
+both legitimate:
+
+* realtime: `generate_events()` stamps each tick's rows with
+  `simulation_dt.replace(minute=random.randint(0, 59))`, so a row written at 00:58
+  can carry 00:05 — below a watermark another employee's 00:58 row has already set;
+* any late write: a re-generated employee-day (the backfill's `generate_day_events`
+  for a past day) or a pair completed after the fact is stamped with that day's
+  timestamps, not with the moment it was written.
+
+So this entry is the one that carries a reach-back: **365 days**, the DAG's own
+history horizon (`INCREMENTAL_FALLBACK_DAYS`, and the width the documented full
+reload uses). The deepest a row can be backdated is the oldest day the source can
+re-write, which is bounded by how much history the source holds — a small static N
+would rot as a deployment ages. It is cheap for this table specifically: the whole
+history is ~11k rows and the window walk takes 2 requests (measured on dev 106: the
+run before the change fetched 3 rows in 1 request, the run after fetched 11008 rows
+in 2, ~1 s of the task).
+
+Measured while the loss was live on dev 106 (2026-09-30):
+
+```
+source timeclock.events   11008 rows      (min(event_dt) 2026-08-22, span 39.0d)
+raw_timeclock.events      11006 rows      -> assert_timeclock_pairs PASS on BOTH sides
+2 source-only keys: one employee-day, 2026-09-27 — clock_in 00:25 / clock_out 01:04,
+created_at 18:16:35 the same evening, ~17h below a watermark that had passed 16:13.
+```
+
+Note what that says about the gates that existed: the run reconciliation only knows
+the *requested window's* advertised total, `verify_raw_vs_source` fails on excess
+only, and the dbt invariant is a *pairing* test — a matched pair that never landed
+is invisible to all three. That is why the guard below counts rows against the
+source rather than pairing:
+
+* `_assert_no_stranded_rows` runs after every load of a registered table and fails
+  it when the source holds a row with `event_dt < window_start` (below the reach)
+  written before this run's reads ended (`created_at < window_end`) that raw does
+  not hold. The insert-clock bound is what keeps a live source from false-alarming:
+  a row written *during* the load belongs to the next run, whose window starts one
+  watermark further on and whose reach still covers it. The failure names the rows
+  and their insert times, because the remedies are a human's: a wider reach, the
+  route's insert clock, or the full reload below.
+* the reach is a heal, not a guarantee, and that is exactly what the guard is for: a
+  source older than a year, or a re-pin that lowers the reach, fails the load loudly
+  instead of leaving a silent shortfall.
+
+The durable fix is the same switch the six tables above took, and it is verisim's
+half: `timeclock.events.created_at` exists in the source table (`DEFAULT NOW()`,
+written by the same statement as the row) but `/grocery/timeclock/events` neither
+filters on nor returns it. The route's owner has offered
+`created_after`/`created_before` + the payload column (verisim t_a965bdb0's card);
+when it lands, this entry moves onto the insert clock and the reach comes back out.
+Until then the reach is what makes a late write land at all.
+
+Three guards stay meaningful on a partial raw table, and none of them makes the
+paragraphs above untrue:
 
 - the run's own reconciliation fails a task whose *requested window* advertised
   more rows than landed (it cannot see a row that never entered the window);
@@ -560,6 +619,11 @@ paragraph above untrue:
   construction. Nothing asserts that `raw_online.order_items` is a full mirror:
   `stg_online_order_items` and its `relationships_*` test only check uniqueness,
   not-null and FK direction (`assert_e2e_row_count_propagation` does not list it).
+- for the tables registered in `INCREMENTAL_LOOKBACK_DAYS` the load itself asserts
+  against the source that nothing sits below the reach it just read
+  (`_assert_no_stranded_rows`, above) — the one direction the other two cannot see,
+  and the only one that can be short by a *matched pair* while every count,
+  invariant and dashboard agrees.
 
 Force the whole history back into every incremental table in one run — upsert, no
 TRUNCATE, so it heals missing rows without dropping rows the source no longer has:

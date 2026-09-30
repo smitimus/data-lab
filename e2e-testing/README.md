@@ -102,12 +102,14 @@ bash e2e-test.sh                # data-correctness checks against a running stac
 
 bash repair-timeclock-break-pairs.sh [--apply] [--re-read] [--date YYYY-MM-DD]
                                 # not a test: the recovery for a live slot whose
-                                # timeclock history holds a break_start with no
-                                # break_end (the pre-ca5bafa generator, t_a24cfbc6),
-                                # which the raw layer's event_dt cursor can never
-                                # fetch a repair for. Report-only by default; closes
-                                # the pair in the SOURCE and re-reads the day into
-                                # the EDW. Runs on the slot. See the section below.
+                                # timeclock history needs SOURCE-side repair (a
+                                # break_start with no break_end, the pre-ca5bafa
+                                # generator, t_a24cfbc6). Report-only by default;
+                                # closes the pair in the SOURCE and re-reads the day
+                                # into the EDW. Runs on the slot. See the section
+                                # below — since t_64da90fb the ingest itself reaches
+                                # back 365 days, so a plain run fetches a late write
+                                # and this script is for row repair, not for reach.
 
 Exit 0 = all tests pass, 1 = any test fails.
 
@@ -119,14 +121,17 @@ before today. The generator used to write a break as two events in two different
 hourly ticks, and hour 18 — the last such hour — left every 18:xx break_start
 open: 12 employee-days on test 107's seed day 2026-09-21, `break_start` 24 /
 `break_end` 12, all at 18:00-18:53. The generator's fix (verisim `ca5bafa`) stops
-new ones; it cannot repair the rows already on disk, and **the ingest cannot
-either**:
+new ones; it cannot repair the rows already on disk:
 
-* the EDW cursor for this table is `event_dt` (business time), so a `break_end`
-  back-dated to the offending day sits below `MAX(event_dt)` — every later
-  incremental run starts past it;
 * the load is an upsert keyed on `event_id`, so re-reading that day from an
-  unrepaired source re-ingests the defect verbatim rather than removing it.
+  unrepaired source re-ingests the defect verbatim rather than removing it — the
+  SOURCE rows are what this script repairs;
+* the EDW cursor for this table is `event_dt` (business time), so a row a repair
+  back-dates to that day sits below `MAX(event_dt)`. Since t_64da90fb the ingest
+  reaches back 365 days under that watermark (the `timeclock_events` entry in
+  `INCREMENTAL_LOOKBACK_DAYS`, airflow/README.md → "The route still without an
+  insert clock"), so an ordinary ingest run now fetches it too — before that change
+  every later incremental run started past it and `--re-read` was the only way in.
 
 Recovery is therefore two halves, and this script is both:
 
@@ -144,8 +149,10 @@ bash repair-timeclock-break-pairs.sh --apply --re-read --date 2026-09-21
   reconstructible; the script reports it and leaves it alone.
 * `--re-read` uses the DAG's documented params
   (`{"start_dt": "...T00:00:00-04:00", "end_dt": "...T23:59:59-04:00"}`), built in
-  the source's own timezone, and waits for the run — the window is the whole point,
-  since no scheduled run will ever look at that day again.
+  the source's own timezone, and waits for the run — the window is the point, since
+  a scheduled run's own window starts at the watermark and only reaches back as far
+  as the reach (365 days for this table since t_64da90fb), while the params put an
+  arbitrarily old day back in play.
 * Both halves are idempotent, so re-running is safe. The default day predicate is
   the test's own (`event_date < current_date`): an open punch on the current day is
   legitimate.
