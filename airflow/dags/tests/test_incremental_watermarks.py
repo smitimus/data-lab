@@ -790,73 +790,90 @@ def main():
     # 7. the reach guard (t_64da90fb) — the residue the reach cannot take is
     #    measured, not assumed
     # ------------------------------------------------------------------
-    # 7a-7c: the pure decision. Append-only is what makes the difference between
-    # the two counts the lost rows — measured on dev 106 against the live loss:
-    # 11008 source ids, 11006 raw ids, 0 raw-only keys.
-    check("7a a source row below the reach with no raw copy is stranded",
-          gia._stranded_rows(3, 1) == 2 and gia._stranded_rows(1, 0) == 1,
-          str((gia._stranded_rows(3, 1), gia._stranded_rows(1, 0))))
+    # 7a-7c: the pure decision. Append-only is what makes a shortfall a loss rather
+    # than a source mutation — measured on dev 106 against the live loss: 11008
+    # source ids, 11006 raw ids, 0 raw-only keys. The check is on KEYS, not counts:
+    # the first live run of the guard (see probe-reach-guard.py) showed a count-only
+    # message naming rows that were not the missing ones.
+    check("7a a source row below the reach that raw does not hold is stranded",
+          [c[2] for c in gia._stranded_rows(
+              [("d1", "t1", "k1"), ("d2", "t2", "k2")], {"k1"})] == ["k2"],
+          str(gia._stranded_rows([("d1", "t1", "k1"), ("d2", "t2", "k2")], {"k1"})))
     check("7b a raw table holding every one of them is not short",
-          gia._stranded_rows(3, 3) == 0 and gia._stranded_rows(0, 0) == 0,
-          str((gia._stranded_rows(3, 3), gia._stranded_rows(0, 0))))
-    check("7c raw holding MORE below the reach than the source does is not this "
-          "guard's failure (one-sided, like _reconcile)",
-          gia._stranded_rows(2, 5) == 0, str(gia._stranded_rows(2, 5)))
+          gia._stranded_rows([("d", "t", "k")], {"k"}) == []
+          and gia._stranded_rows([], set()) == [])
+    check("7c the candidates keep their newest-first order, so the named rows are "
+          "the newest loss",
+          [c[2] for c in gia._stranded_rows(
+              [("d1", "t1", "k1"), ("d2", "t2", "k2"), ("d3", "t3", "k3")], {"k2"})]
+          == ["k1", "k3"])
 
-    # 7d-7g: the query-then-raise behaviour, over stubbed connections. The
-    # window bounds are the real ones from the dev 106 loss so the SQL is driven
-    # with the shape it sees in production (a raw watermark with an offset).
+    # 7d-7g: the query-then-raise behaviour, over stubbed connections. The window
+    # bounds are the real ones from the dev 106 loss so the SQL is driven with the
+    # shape it sees in production (a raw watermark carrying an offset).
     win_start = "2026-09-30T00:59:39.001639-04:00"
     win_end = "2026-09-30T18:13:40.168904+00:00"
 
-    def guard_with(source_answers, raw_below):
+    def guard_with(source_answers, edw_answers):
         src = _ScriptedConn(source_answers)
-        edw = _ScriptedConn([(raw_below,)])
+        edw = _ScriptedConn(edw_answers)
         # setattr, not attribute assignment: the module is loaded dynamically.
         saved = getattr(gia, "_source_conn")
         setattr(gia, "_source_conn", lambda: src)
         try:
             gia._assert_no_stranded_rows(
                 "timeclock_events", "timeclock.events", "created_at", edw,
-                "raw_timeclock", "events", "event_dt", win_start, win_end)
+                "raw_timeclock", "events", "event_id", "event_dt", win_start, win_end)
         except Exception as exc:  # noqa: BLE001 — the caller decides
             return f"{type(exc).__name__}: {exc}", src, edw
         finally:
             setattr(gia, "_source_conn", saved)
         return None, src, edw
 
-    err, src, edw = guard_with(
-        [(2,), [("2026-09-27 00:25:00-04", "2026-09-27 18:16:35-04")]], 0)
-    check("7d a stranded row fails the load, naming the row, the reach and the way out",
-          err is not None and "STRANDED" in err and "2026-09-27 00:25:00-04" in err
+    the_two = [("2026-09-27 00:25:00-04", "2026-09-27 18:16:35-04", "k1"),
+               ("2026-09-27 01:04:00-04", "2026-09-27 18:16:35-04", "k2")]
+    err, src, edw = guard_with([(2,), the_two], [(0,), []])
+    check("7d a stranded row fails the load, naming the key, the row, the reach and "
+          "the way out",
+          err is not None and "event_id=k1" in err and "2026-09-27 00:25:00-04" in err
           and "365 day(s)" in err and "full reload" in err and src.closed,
           str(err)[:240])
-    check("7e ... and the counts it compared came from this run's own window bounds",
-          any(p == [win_start, win_end] for _, p in src.queries if p),
+    check("7e ... and it compared this run's own window bounds against the source, "
+          "then asked raw for the candidates",
+          any(p == [win_start, win_end] for _, p in src.queries if p)
+          and any("ANY" in sql for sql, _ in edw.queries),
           str([p for _, p in src.queries if p]))
 
-    err, src, edw = guard_with([(2,), [("a", "b")]], 2)
+    err, src, edw = guard_with([(2,), the_two], [(2,), [("k1",), ("k2",)]])
     check("7f a raw table holding them passes silently", err is None, str(err))
 
-    err, src, edw = guard_with([(0,)], 0)
+    err, src, edw = guard_with([(0,)], [])
     check("7g with nothing below the reach the raw side is not even queried",
           err is None and not edw.queries, str(edw.queries))
 
-    # 7h-7j: the wiring. Only a table with a reach can have a residue below it, so
+    # A count shortfall with no candidate to name (the strand is wider than the
+    # report cap) still fails, and says so rather than printing nothing.
+    err, src, edw = guard_with([(3,), [("d", "t", "k1")]], [(1,), [("k1",)]])
+    check("7h a shortfall whose missing rows are beyond the report cap still fails "
+          "and says the cap hid them",
+          err is not None and "beyond the newest" in err, str(err)[:200])
+
+    # 7i-7k: the wiring. Only a table with a reach can have a residue below it, so
     # only that load runs the guard — and it runs it against the relation and
     # insert clock the registry names, not a guess.
     cap = {}
     drive(gia, "timeclock_events", wm, capture=cap)
-    check("7h the registered table's load runs the reach guard",
+    check("7i the registered table's load runs the reach guard",
           bool(cap.get("guard_calls")), str(cap.get("guard_calls"))[:200])
-    check("7i ... against its registered source relation and insert clock",
+    check("7j ... against its registered source relation, insert clock and key",
           bool(cap.get("guard_calls"))
           and cap["guard_calls"][0][1] == "timeclock.events"
-          and cap["guard_calls"][0][2] == "created_at",
+          and cap["guard_calls"][0][2] == "created_at"
+          and cap["guard_calls"][0][6] == "event_id",
           str(cap.get("guard_calls"))[:200])
     cap = {}
     drive(gia, "pos_price_history", wm, capture=cap)
-    check("7j a table with no registration does not run it",
+    check("7k a table with no registration does not run it",
           not cap.get("guard_calls"), str(cap.get("guard_calls")))
 
     if conn is not None:

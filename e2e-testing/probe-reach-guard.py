@@ -43,7 +43,7 @@ sys.modules["gia_reach_probe"] = gia
 spec.loader.exec_module(gia)
 
 cfg = {c[0]: c for c in gia.TABLE_CONFIGS}[TASK_ID]
-(_tid, _path, raw_schema, raw_table, _pk, _strategy, wm_col, _a, _b) = cfg
+(_tid, _path, raw_schema, raw_table, pk_col, _strategy, wm_col, _a, _b) = cfg
 relation = gia.SOURCE_RELATIONS[TASK_ID]
 clock = gia.BACKDATING_SOURCE_CLOCKS[TASK_ID]
 reach = gia.INCREMENTAL_LOOKBACK_DAYS[TASK_ID]
@@ -76,7 +76,8 @@ try:
         start = (wm_dt - timedelta(days=days)).isoformat()
         try:
             gia._assert_no_stranded_rows(TASK_ID, relation, clock, edw,
-                                         raw_schema, raw_table, wm_col, start, now_iso)
+                                         raw_schema, raw_table, pk_col,
+                                         wm_col, start, now_iso)
             print(f"[{label}] silent — window start {start}")
         except Exception as exc:  # noqa: BLE001 — the verdict is the point
             print(f"[{label}] FIRED — window start {start}")

@@ -109,6 +109,7 @@ PAGE_OVERLAP_FRACTION = 20  # consecutive pages overlap by 1/N of the page size 
 SMALL_TABLE_THRESHOLD = API_MAX_LIMIT  # kept for compatibility: page size below which one request suffices
 MAX_PAGES = 10_000  # safety cap: fail if pagination exceeds this (infinite loop guard for volatile endpoints)
 DISTINCT_TRACK_MAX = 1_000_000  # primary keys held in memory to verify a load landed everything the source advertised
+STRANDED_REPORT_MAX = 2_000  # source rows below a reach held in memory to NAME the ones raw is missing
 _PAGE_LIMIT_CACHE: dict = {}  # path -> largest `limit` the route accepts (probed once)
 _WINDOW_CACHE: dict = {}  # path -> (start_param, end_param) the route accepts, or None
 _ROUTE_PARAMS_CACHE: dict = {}  # path -> set of query parameters the route declares (None = spec unreadable)
@@ -1620,29 +1621,32 @@ def _source_conn():
     return conn
 
 
-def _stranded_rows(source_below: int, raw_below: int) -> int:
-    """Pure half of the reach guard: how many source rows raw holds no copy of.
+def _stranded_rows(candidates: list, present: set) -> list:
+    """Pure half of the reach guard: the candidate rows raw holds no copy of.
 
-    Both counts are over the SAME slice — source rows below the reach that were
-    already written when this run read, and raw rows below the reach.
+    `candidates` are (watermark, insert clock, primary key) tuples read from the
+    source below the reach, newest first; `present` is the set of primary keys raw
+    holds among the same slice. The difference is the loss, which is why the guard
+    can name it rather than only count it — the house rule for a data-integrity
+    finding is the offending keys, and the first live run of this check proved the
+    point: with the reach deliberately set to a day, the counts said "2 short" while
+    the row list (then "the newest below the reach") named two rows that were NOT
+    the missing ones.
 
-    Append-only is what makes the difference the lost rows, and it is a property
-    of this relation, not a hope: the generator only ever INSERTs into
-    `timeclock.events` and neither the API nor the model deletes from it. It was
-    measured on dev 106 (2026-09-30) against the live loss: 11008 source ids vs
-    11006 raw ids, and **0** raw-only keys — every raw row below the reach is one
-    of those source rows.
+    Append-only is the property that makes a shortfall a loss rather than a source
+    mutation, and it is a property of this relation, not a hope: the generator only
+    ever INSERTs into `timeclock.events` and neither the API nor the model deletes
+    from it — measured on dev 106 (2026-09-30) against the live loss: 11008 source
+    ids vs 11006 raw ids, and **0** raw-only keys.
 
     Kept separate from the querying so the rule is unit-testable (see
-    dags/tests/test_incremental_watermarks.py section 7). One-sided, like
-    `_reconcile`: raw holding more than the source does is not this guard's
-    failure — `verify_raw_vs_source` owns the excess direction.
+    dags/tests/test_incremental_watermarks.py section 7).
     """
-    return max(0, source_below - raw_below)
+    return [c for c in candidates if c[2] not in present]
 
 
 def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: str,
-                             conn, raw_schema: str, raw_table: str,
+                             conn, raw_schema: str, raw_table: str, pk_col: str,
                              watermark_col: str, window_start: str,
                              window_end: str) -> None:
     """Fail the load when a source row sits below the reach it just read.
@@ -1658,25 +1662,26 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
 
     So it is measured here, against the source's own table:
 
-      * source rows with `<watermark> < window_start` — below the reach — AND
-        `<insert_clock> < window_end` — already written when this run's reads
-        ended. The clock bound is what keeps a LIVE source from false-alarming:
-        a row the source writes while this load is running belongs to the next
-        run, whose window starts one watermark further on and whose reach still
-        covers it;
-      * raw rows with `<watermark> < window_start`.
+      * how many source rows sit below the reach and were already written when
+        this run's reads ended (`<insert_clock> < window_end`);
+      * how many raw rows sit below the reach;
+      * and, over the newest `STRANDED_REPORT_MAX` of those source rows, which
+        primary keys raw does not hold.
 
-    Append-only makes the difference between the two counts the rows this load
-    lost (see `_stranded_rows`), and the message names them, because the only
-    remedies are a human's: a wider reach, the route's insert clock, or the
-    documented full reload.
+    The insert-clock bound is what keeps a LIVE source from false-alarming: a row
+    the source writes while this load is running belongs to the next run, whose
+    window starts one watermark further on and whose reach still covers it.
+
+    The load fails when either measure disagrees — the count is the complete test
+    under append-only, the key set is what names the loss (and catches a source
+    that mutates rows, where the counts alone can be fooled).
 
     This is the assertion the card asked for in place of a pairing invariant —
     and the reason it is not a pairing one: pairing cannot see this loss at all.
     The live case was a MATCHED clock_in/clock_out pair (dev 106, 2026-09-27,
     written 18:16:35 stamped 00:25/01:04), so `assert_timeclock_pairs` passed in
-    both layers while raw was two rows short of the source. The unit that a loss
-    shows up in is a row, so the check counts rows.
+    both layers while raw was two rows short of the source. The unit a loss shows
+    up in is a row, so the check counts rows.
     """
     src = _source_conn()
     try:
@@ -1690,19 +1695,19 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
             source_below = cur.fetchone()[0]
             if not source_below:
                 # The steady state for a source younger than the reach: nothing
-                # is below it at all, so there is no raw count to compare.
+                # sits below it at all, so there is nothing to compare or name.
                 log.info("[%s] reach guard ok — no %s row below the window start %s",
                          task_id, source_relation, window_start)
                 return
             cur.execute(
-                f"SELECT {watermark_col}::text, {insert_clock}::text "
+                f"SELECT {watermark_col}::text, {insert_clock}::text, {pk_col}::text "
                 f"FROM {source_relation} "
                 f"WHERE {watermark_col} < %s::timestamptz "
                 f"  AND {insert_clock} < %s::timestamptz "
-                f"ORDER BY {watermark_col} DESC LIMIT 5",
-                [window_start, window_end],
+                f"ORDER BY {watermark_col} DESC LIMIT %s",
+                [window_start, window_end, STRANDED_REPORT_MAX],
             )
-            newest = cur.fetchall()
+            candidates = cur.fetchall()
     finally:
         src.close()
 
@@ -1713,23 +1718,34 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
             [window_start],
         )
         raw_below = cur.fetchone()[0]
+        cur.execute(
+            f'SELECT "{pk_col}"::text FROM "{raw_schema}"."{raw_table}" '
+            f'WHERE "{pk_col}"::text = ANY(%s)',
+            [[c[2] for c in candidates]],
+        )
+        present = {r[0] for r in cur.fetchall()}
 
-    stranded = _stranded_rows(source_below, raw_below)
-    if not stranded:
+    missing = _stranded_rows(candidates, present)
+    shortfall = max(0, source_below - raw_below)
+    if not missing and not shortfall:
         log.info("[%s] reach guard ok — %d row(s) below the window start %s, all "
                  "present in raw", task_id, source_below, window_start)
         return
 
-    detail = "; ".join(f"{wm} (written {clock})" for wm, clock in newest)
+    detail = "; ".join(f"{pk_col}={pk} at {wm} (written {clock})"
+                       for wm, clock, pk in missing[:5])
     raise RuntimeError(
-        f"[{task_id}] {stranded} row(s) of {source_relation} are STRANDED below "
-        f"this load's reach: the source holds {source_below} row(s) with "
-        f"{watermark_col} < {window_start} that were already written when this "
-        f"run's reads ended ({window_end}), and {raw_schema}.{raw_table} holds "
-        f"only {raw_below} below that bound. The reach is "
+        f"[{task_id}] the source is {shortfall} row(s) SHORT of raw below this "
+        f"load's reach ({len(missing)} of the newest {len(candidates)} missing): "
+        f"{source_relation} holds {source_below} row(s) with "
+        f"{watermark_col} < {window_start} already written when this run's reads "
+        f"ended ({window_end}), and {raw_schema}.{raw_table} holds {raw_below} "
+        f"below that bound. The reach is "
         f"{INCREMENTAL_LOOKBACK_DAYS.get(task_id)} day(s) "
         f"(INCREMENTAL_LOOKBACK_DAYS) and the watermark only moves forward, so no "
-        f"later run will fetch them either. Newest stranded row(s): {detail}. "
+        f"later run will fetch them either. Missing row(s): "
+        f"{detail or 'beyond the newest ' + str(STRANDED_REPORT_MAX) + ' — widen '
+                 'the report cap to name them'}. "
         f"Remedy: widen the reach for this table (or move it onto its route's "
         f"insert clock), then re-read the day(s) — airflow/README.md → "
         f"\"Forcing a full reload\", or e2e-testing/repair-timeclock-break-pairs.sh "
@@ -2191,7 +2207,7 @@ def ingest_table(
             _assert_no_stranded_rows(
                 task_id, SOURCE_RELATIONS[task_id],
                 BACKDATING_SOURCE_CLOCKS[task_id], conn,
-                raw_schema, raw_table, watermark_col, start, end,
+                raw_schema, raw_table, pk_col, watermark_col, start, end,
             )
 
         log.info("[%s] done — %d total rows written to %s.%s", task_id, written, raw_schema, raw_table)
