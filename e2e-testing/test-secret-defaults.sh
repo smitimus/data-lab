@@ -133,8 +133,16 @@ check_eq_secret() { # check_eq_secret <label> <got> <want> — same, but never p
 
 SENTINEL=GENERATE_ME_SECRET
 DUMMY_PREFIX=data-lab-shipped-default-key-
+# The three application secrets. CB_ADMIN_NAME/CB_ADMIN_PASSWORD (CloudBeaver's
+# console login, t_29683062) are deliberately NOT in this list: every use of
+# KEYS_STRING below asserts that the value is the *shared* secret, and
+# CloudBeaver's password is its own thing — folding it in would assert the
+# password equals AIRFLOW_SECRET_KEY. They get their own assertions instead,
+# because what matters for them is not "is a sentinel" but "is not the literal
+# admin" and "satisfies CloudBeaver's password policy".
 KEYS_STRING="AIRFLOW_SECRET_KEY AIRFLOW_JWT_SECRET SUPERSET_SECRET_KEY"
 KEYS_SHAPED="AIRFLOW_FERNET_KEY ENCRYPTION_KEY"
+KEYS_CLOUDBEAVER="CB_ADMIN_NAME CB_ADMIN_PASSWORD"
 
 env_value() {   # env_value <file> <key>   (strips an inline comment)
   sed -n "s/^$2=//p" "$1" | head -1 | sed 's/[[:space:]]*#.*$//'
@@ -220,6 +228,38 @@ echo "part 1 — global.env carries recognisable defaults"
 for k in $KEYS_STRING; do
   check_eq_secret "global.env $k is the $SENTINEL sentinel" "$(env_value "$GLOBAL" "$k")" "$SENTINEL"
 done
+# CloudBeaver's console login must ALSO ship as a sentinel (t_29683062). The
+# specific assertion is "not the literal admin": a committed concrete value here
+# is exactly the finding, and a generic sentinel check would still pass if
+# someone shipped CB_ADMIN_PASSWORD=admin as a "recognisable default".
+for k in $KEYS_CLOUDBEAVER; do
+  check_eq_secret "global.env $k is the $SENTINEL sentinel" "$(env_value "$GLOBAL" "$k")" "$SENTINEL"
+done
+check "global.env carries no literal admin password" \
+  "$(env_value "$GLOBAL" CB_ADMIN_PASSWORD | grep -qx admin && echo 1 || echo 0)"
+# The compose form must not be a literal AND must not fall back to one. The
+# fallback form (${CB_ADMIN_PASSWORD:-admin}) is the shape this card called out
+# as WORSE than a plain literal -- it looks overridable, so a reader assumes the
+# host is safe, while a clone with no value in global.env silently gets admin.
+# Two separate patterns, because a regex written for the first does not match
+# the second: that is exactly how the fallback form slipped past an earlier
+# version of this assertion.
+check "cloudbeaver/compose.yaml holds no CB_ADMIN literal" \
+  "$(grep -qE '^ *CB_ADMIN_(NAME|PASSWORD): *"?admin"?[[:space:]]*$' "$ROOT/cloudbeaver/compose.yaml" && echo 1 || echo 0)"
+check "cloudbeaver/compose.yaml CB_ADMIN_* has no admin fallback" \
+  "$(grep -qE '^ *CB_ADMIN_(NAME|PASSWORD): .*:-admin' "$ROOT/cloudbeaver/compose.yaml" && echo 1 || echo 0)"
+check "cloudbeaver/compose.yaml CB_ADMIN_* is required, not defaulted" \
+  "$(grep -qE '^ *CB_ADMIN_(NAME|PASSWORD): .*\$\{CB_ADMIN_[A-Z]+:\?' "$ROOT/cloudbeaver/compose.yaml" && echo 0 || echo 1)"
+# The password policy was relaxed to 5/0/false to admit the literal "admin".
+# Nothing above would notice if it came back, so pin the restored values.
+check "cloudbeaver/compose.yaml restores minLength 8" \
+  "$(grep -qE 'CLOUDBEAVER_POLICY_MIN_LENGTH: *"8"' "$ROOT/cloudbeaver/compose.yaml" && echo 0 || echo 1)"
+check "cloudbeaver/compose.yaml restores minNumberCount 1" \
+  "$(grep -qE 'CLOUDBEAVER_POLICY_MIN_NUMBER_COUNT: *"1"' "$ROOT/cloudbeaver/compose.yaml" && echo 0 || echo 1)"
+check "cloudbeaver/compose.yaml restores requireMixedCase true" \
+  "$(grep -qE 'CLOUDBEAVER_POLICY_REQUIRE_MIXED_CASE: *"true"' "$ROOT/cloudbeaver/compose.yaml" && echo 0 || echo 1)"
+check "cloudbeaver/compose.yaml has no MIN_NUMBER_COUNT 0" \
+  "$(grep -qE 'CLOUDBEAVER_POLICY_MIN_NUMBER_COUNT: *"0"' "$ROOT/cloudbeaver/compose.yaml" && echo 1 || echo 0)"
 check_eq_secret "AIRFLOW_FERNET_KEY decodes to ${DUMMY_PREFIX}001" \
   "$(b64txt "$(env_value "$GLOBAL" AIRFLOW_FERNET_KEY)")" "${DUMMY_PREFIX}001"
 check_eq_secret "ENCRYPTION_KEY decodes to ${DUMMY_PREFIX}002" \
@@ -254,9 +294,12 @@ echo
 
 # --- part 4: the generator recognises and replaces the sentinel -------------
 echo "part 4 — generate-secrets.sh replaces the sentinel (offline copy of the tree)"
-mkdir -p "$WORK/airflow" "$WORK/dockhand"
+mkdir -p "$WORK/airflow" "$WORK/dockhand" "$WORK/cloudbeaver"
 cp "$GLOBAL" "$GEN" "$ROOT/global-env-sync.py" "$WORK/"
-for svc in airflow dockhand; do
+# cloudbeaver joins the fixture because global-env-sync.py only writes a .env for
+# a stack whose .env.example it can find, and the CB_ADMIN_* assertions in part 4
+# read cloudbeaver/.env — that file is where compose actually picks the values up.
+for svc in airflow dockhand cloudbeaver; do
   cp "$ROOT/$svc/.env.example" "$ROOT/$svc/compose.yaml" "$WORK/$svc/"
   cp "$WORK/$svc/.env.example" "$WORK/$svc/.env"
 done
@@ -284,6 +327,31 @@ check_eq_secret "the shared secret reached airflow/.env" "$(env_value "$WORK/air
 check_eq_secret "the shared secret reached dockhand/.env" "$(env_value "$WORK/dockhand/.env" SUPERSET_SECRET_KEY)" "$SHARED"
 check_eq_secret "AIRFLOW_FERNET_KEY was left alone" "$(env_value "$WORK/global.env" AIRFLOW_FERNET_KEY)" "$FERNET_BEFORE"
 check_eq_secret "ENCRYPTION_KEY was left alone" "$(env_value "$WORK/global.env" ENCRYPTION_KEY)" "$ENC_BEFORE"
+# CloudBeaver's console login (t_29683062). Unlike the three above it is NOT
+# the shared secret, and the property that matters is CloudBeaver's own
+# password policy — compose.yaml's restored minLength 8 / minNumberCount 1 /
+# requireMixedCase. If the generator ever produced a value its own service
+# would reject, that is a lockout on a fresh clone, so assert it here rather
+# than discovering it on first login.
+for k in $KEYS_CLOUDBEAVER; do
+  check "the log reports it generated $k" \
+    "$(grep -q "Set $k" "$WORK/generate.log" && echo 0 || echo 1)"
+done
+CB_PASS="$(env_value "$WORK/global.env" CB_ADMIN_PASSWORD)"
+check "the generated CloudBeaver password is not the literal admin" \
+  "$([ "$CB_PASS" != admin ] && echo 0 || echo 1)"
+check "the generated CloudBeaver password meets minLength 8" \
+  "$([ ${#CB_PASS} -ge 8 ] && echo 0 || echo 1)"
+check "the generated CloudBeaver password has mixed case" \
+  "$([ "$CB_PASS" != "$(printf '%s' "$CB_PASS" | tr 'A-Z' 'a-z')" ] && echo 0 || echo 1)"
+check "the generated CloudBeaver password has a digit" \
+  "$(printf '%s' "$CB_PASS" | grep -q '[0-9]' && echo 0 || echo 1)"
+check "the generated CloudBeaver password has no '=' padding" \
+  "$(printf '%s' "$CB_PASS" | grep -q '=' && echo 1 || echo 0)"
+check "the CloudBeaver password reached cloudbeaver/.env" \
+  "$([ "$(env_value "$WORK/cloudbeaver/.env" CB_ADMIN_PASSWORD)" = "$CB_PASS" ] && echo 0 || echo 1)"
+check "generate-secrets.sh warns that CB_ADMIN_* only apply on first init" \
+  "$(grep -q 'first workspace init' "$WORK/generate.log" && echo 0 || echo 1)"
 SUM_BEFORE="$(sed -n 's/^\(AIRFLOW_[A-Z_]*\|SUPERSET_SECRET_KEY\|ENCRYPTION_KEY\)=.*/&/p' "$WORK/global.env" | md5sum)"
 ( cd "$WORK" && bash generate-secrets.sh ) > /dev/null 2>&1
 SUM_AFTER="$(sed -n 's/^\(AIRFLOW_[A-Z_]*\|SUPERSET_SECRET_KEY\|ENCRYPTION_KEY\)=.*/&/p' "$WORK/global.env" | md5sum)"
@@ -329,10 +397,20 @@ check "install.sh still defines patch_global_secret()" \
   "$(grep -q '^patch_global_secret() {' "$WORK/patch-fns.sh" && echo 0 || echo 1)"
 check "install.sh still calls patch_global_secret for all five keys" \
   "$(for k in $KEYS_STRING $KEYS_SHAPED; do grep -q "^  patch_global_secret $k " "$ROOT/install.sh" || echo miss; done | grep -q miss && echo 1 || echo 0)"
+# CloudBeaver's two (t_29683062). This assertion is not belt-and-braces: when
+# compose.yaml's :? guard landed while install.sh did NOT patch these, a fresh
+# install shipped GENERATE_ME_SECRET straight into cloudbeaver/.env and the
+# stack refused to start. install.sh keeps its own copies of the generators
+# rather than sourcing generate-secrets.sh, so every sentinel it owns has to be
+# patched here too or the two paths drift.
+check "install.sh still calls patch_global_secret for both CloudBeaver keys" \
+  "$(for k in $KEYS_CLOUDBEAVER; do grep -q "patch_global_secret $k " "$ROOT/install.sh" || echo miss; done | grep -q miss && echo 1 || echo 0)"
 
 P_SHARED="SYNTHETIC-shared-secret-0001"
 P_FERNET="U1lOVEhFVElDLWZlcm5ldC1rZXktMzItYnl0ZXMtMDE="
 P_ENC="U1lOVEhFVElDLWRvY2toYW5kLWtleS0zMi1ieXRlcy0y"
+P_CBUSER="probeadmin"
+P_CBPASS="Pr0beGeneratedPw99"
 # install.sh's logger, stubbed: the extracted functions log what they did
 log() { :; }
 # the patch writes `global.env` in its cwd, so give it one
@@ -347,12 +425,18 @@ cp "$GLOBAL" "$WORK/patchdir/global.env"
   patch_global_secret SUPERSET_SECRET_KEY "$P_SHARED"
   patch_global_secret AIRFLOW_FERNET_KEY  "$P_FERNET"
   patch_global_secret ENCRYPTION_KEY      "$P_ENC"
+  patch_global_secret CB_ADMIN_NAME       "$P_CBUSER"
+  patch_global_secret CB_ADMIN_PASSWORD   "$P_CBPASS"
 ) > "$WORK/patch.log" 2>&1
 check "the extracted patch functions run" $?
 for k in $KEYS_STRING; do
   check_eq_secret "install.sh writes $k into global.env" \
     "$(env_value "$WORK/patchdir/global.env" "$k")" "$P_SHARED"
 done
+check_eq_secret "install.sh writes CB_ADMIN_NAME into global.env" \
+  "$(env_value "$WORK/patchdir/global.env" CB_ADMIN_NAME)" "$P_CBUSER"
+check_eq_secret "install.sh writes CB_ADMIN_PASSWORD into global.env" \
+  "$(env_value "$WORK/patchdir/global.env" CB_ADMIN_PASSWORD)" "$P_CBPASS"
 check_eq_secret "install.sh writes AIRFLOW_FERNET_KEY into global.env" \
   "$(env_value "$WORK/patchdir/global.env" AIRFLOW_FERNET_KEY)" "$P_FERNET"
 check_eq_secret "install.sh writes ENCRYPTION_KEY into global.env" \
@@ -361,13 +445,13 @@ check "no sentinel left after the patch" \
   "$(grep -q "$SENTINEL" "$WORK/patchdir/global.env" && echo 1 || echo 0)"
 check "the shipped-default comments survive the patch" \
   "$(grep -qc '^# Shipped default' "$WORK/patchdir/global.env" && echo 0 || echo 1)"
-# the patch's footprint must be exactly the five secrets — nothing else may move
+# the patch's footprint must be exactly the seven secrets — nothing else may move
 cp "$GLOBAL" "$WORK/before.rest"
 cp "$WORK/patchdir/global.env" "$WORK/after.rest"
 CHANGED="$(diff "$WORK/before.rest" "$WORK/after.rest" \
   | sed -n 's/^[<>] \([A-Za-z_][A-Za-z_0-9]*\)=.*/\1/p' | sort -u | tr '\n' ' ')"
-check_eq "the patch changes only the five secrets" \
-  "$CHANGED" "AIRFLOW_FERNET_KEY AIRFLOW_JWT_SECRET AIRFLOW_SECRET_KEY ENCRYPTION_KEY SUPERSET_SECRET_KEY "
+check_eq "the patch changes only the seven secrets" \
+  "$CHANGED" "AIRFLOW_FERNET_KEY AIRFLOW_JWT_SECRET AIRFLOW_SECRET_KEY CB_ADMIN_NAME CB_ADMIN_PASSWORD ENCRYPTION_KEY SUPERSET_SECRET_KEY "
 # the re-run promise: a value this host already owns must survive untouched
 (
   cd "$WORK/patchdir" || exit 1
@@ -378,11 +462,17 @@ check_eq "the patch changes only the five secrets" \
   patch_global_secret SUPERSET_SECRET_KEY "ANOTHER-shared-secret-9999"
   patch_global_secret AIRFLOW_FERNET_KEY  "U1lOVEhFVElDLWZlcm5ldC1rZXktMzItYnl0ZXMtOTk="
   patch_global_secret ENCRYPTION_KEY      "U1lOVEhFVElDLWRvY2toYW5kLWtleS0zMi1ieXRlcy05OQ=="
+  patch_global_secret CB_ADMIN_NAME       "another-cb-user-9999"
+  patch_global_secret CB_ADMIN_PASSWORD   "An0therCBPa55word999"
 ) > /dev/null 2>&1
 for k in $KEYS_STRING; do
   check_eq_secret "a re-run keeps the per-host $k" \
     "$(env_value "$WORK/patchdir/global.env" "$k")" "$P_SHARED"
 done
+check_eq_secret "a re-run keeps the per-host CB_ADMIN_NAME" \
+  "$(env_value "$WORK/patchdir/global.env" CB_ADMIN_NAME)" "$P_CBUSER"
+check_eq_secret "a re-run keeps the per-host CB_ADMIN_PASSWORD" \
+  "$(env_value "$WORK/patchdir/global.env" CB_ADMIN_PASSWORD)" "$P_CBPASS"
 check_eq_secret "a re-run keeps the per-host AIRFLOW_FERNET_KEY" \
   "$(env_value "$WORK/patchdir/global.env" AIRFLOW_FERNET_KEY)" "$P_FERNET"
 check_eq_secret "a re-run keeps the per-host ENCRYPTION_KEY" \

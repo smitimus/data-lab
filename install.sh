@@ -142,6 +142,34 @@ generate_encryption_key() {
   openssl rand -base64 32 | tr -d '\n'
 }
 
+# CloudBeaver console login (t_29683062).  Keep generate_cb_admin_name() and
+# generate_cb_admin_password() in step with the same-named functions in
+# generate-secrets.sh -- this file has its own copies of every generator rather
+# than sourcing that script, and the two drifting is how a sentinel ends up
+# unfilled on one install path and filled on the other.
+#
+# The password is 24 chars built to satisfy CloudBeaver's own policy (minLength
+# 8, mixed case, one digit) ON EVERY DRAW, not probabilistically: a plain
+# 24-char base64 draw contains a digit only ~98% of the time, so roughly 1 fresh
+# clone in 50 would ship a password the service refuses at first login. One char
+# is drawn from each of lower/upper/digit/'+', the rest from the union, then
+# shuffled. See the longer note in generate-secrets.sh.
+generate_cb_admin_name() {
+  printf 'admin'
+}
+
+generate_cb_admin_password() {
+  python3 - <<'PY'
+import secrets, string
+groups = (string.ascii_lowercase, string.ascii_uppercase, string.digits, "+")
+alphabet = "".join(groups)
+pw = [secrets.choice(g) for g in groups]
+pw += [secrets.choice(alphabet) for _ in range(20)]
+secrets.SystemRandom().shuffle(pw)
+print("".join(pw))
+PY
+}
+
 # ------------------------------------------------------------
 # is_shipped_default VALUE
 #
@@ -1082,6 +1110,12 @@ main() {
   patch_global_secret SUPERSET_SECRET_KEY "$SHARED_SECRET"
   patch_global_secret AIRFLOW_FERNET_KEY  "$FERNET_KEY"
   patch_global_secret ENCRYPTION_KEY      "$DOCKHAND_KEY"
+  # CloudBeaver's console login, same reasoning (t_29683062).  These two MUST
+  # be patched here as well as in generate-secrets.sh: compose.yaml reads them
+  # with a :? guard, so a sentinel that survived this install would stop the
+  # cloudbeaver stack from starting rather than falling back to a default.
+  patch_global_secret CB_ADMIN_NAME       "$(generate_cb_admin_name)"
+  patch_global_secret CB_ADMIN_PASSWORD   "$(generate_cb_admin_password)"
 
   # --- Sync global env vars ------------------------------------------------
   # global-env-sync.py reads global.env and pushes every variable it defines

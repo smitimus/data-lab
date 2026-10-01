@@ -110,21 +110,34 @@ generate_cb_admin_name() {
     printf 'admin'
 }
 
-# CloudBeaver console password: 24 chars of urlsafe base64 (openssl's default
-# for -base64 18 is 24), i.e. 144 bits of entropy from a CSPRNG.
+# CloudBeaver console password: 24 characters, 144 bits from the system CSPRNG.
 #
-# The alphabet is the whole point: openssl -base64 emits A–Z a–z 0–9 + / and
-# strips '=' padding, so a generated value always carries mixed case AND a
-# digit or symbol across 24 characters, with no rejection-sampling loop needed
-# to satisfy a policy. It also matters for the HTTP hop: '=' is not special in
-# a shell variable or a compose environment value, but avoiding the padding
-# char keeps it safe in a URL or a query string too.
+# The alphabet is deliberately built to satisfy CloudBeaver's RESTORED policy
+# (minLength 8, requireMixedCase true, minNumberCount 1) on every single draw:
+# one character is taken from each of lower / upper / digit / '+' and the other
+# 20 from the union, then shuffled.
 #
-# It satisfies CloudBeaver's own restored policy (minLength 8, mixed case, at
-# least one number) with room to spare, so the generated credential cannot be
-# rejected by the very policy this change reinstates.
+# Why not just `openssl rand -base64 18 | tr -d '\n='` and hope: a 24-char
+# base64 draw contains a digit only ~98% of the time ((54/64)^24), so roughly
+# 1 fresh clone in 50 would generate a password that the service's own policy
+# then refuses. That failure is nasty — the generator reports success, the
+# value lands in global.env and cloudbeaver/.env, and the symptom is a
+# first-login rejection on a brand-new stack. Constructing the guarantees in
+# removes the case instead of making it unlikely.
+#
+# '=' is excluded from the alphabet (it is padding) and '/' in favour of '+', so
+# the value survives a URL or a query string as well as a shell variable and a
+# compose environment value.
 generate_cb_admin_password() {
-    openssl rand -base64 18 | tr -d '\n='
+    python3 - <<'PY'
+import secrets, string
+groups = (string.ascii_lowercase, string.ascii_uppercase, string.digits, "+")
+alphabet = "".join(groups)
+pw = [secrets.choice(g) for g in groups]              # guarantees all four
+pw += [secrets.choice(alphabet) for _ in range(20)]   # fills out to 24
+secrets.SystemRandom().shuffle(pw)
+print("".join(pw))
+PY
 }
 
 # --- Env file helpers --------------------------------------------------------

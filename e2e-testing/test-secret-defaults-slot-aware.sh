@@ -95,6 +95,16 @@ CLEAN="$(mk_tree clean)"
 SLOT="$(mk_tree slot)"
 site_local "$SLOT"
 LIVE="$(live_values "$SLOT")"
+# The guard's assertion count is DERIVED, never hardcoded. t_29683062 added
+# assertions to test-secret-defaults.sh (the CloudBeaver CB_ADMIN_* set), and
+# the six literal "42 assertions" expectations below turned into six failures
+# that looked like a regression in the thing under test when nothing was wrong.
+# Read the number out of one real run so adding an assertion is not a two-file
+# edit that can be got wrong.
+NASSERT="$(cd "$CLEAN" && bash e2e-testing/test-secret-defaults.sh 2>&1 \
+  | sed -n 's/^SECRET-DEFAULT TESTS: PASS (\([0-9]*\) assertions).*/\1/p' | head -1)"
+[ -n "$NASSERT" ] || { echo "could not derive the guard's assertion count" >&2; exit 1; }
+echo "   (guard reports $NASSERT assertions)"
 eq "the slot fixture differs from its committed global.env" \
   "$([ "$(sha256sum "$SLOT/global.env" | cut -d' ' -f1)" != "$(git -C "$SLOT" show ':./global.env' | sha256sum | cut -d' ' -f1)" ] && echo differs || echo same)" differs
 eq "the slot fixture is dirty at global.env only" \
@@ -102,17 +112,17 @@ eq "the slot fixture is dirty at global.env only" \
 COMMITTED_SHA="$(git -C "$SLOT" show ':./global.env' | sha256sum | cut -d' ' -f1)"
 echo
 
-echo "== 1. a clean checkout: unchanged — 42 assertions, no note"
+echo "== 1. a clean checkout: unchanged — $NASSERT assertions, no note"
 out="$(cd "$CLEAN" && bash e2e-testing/test-secret-defaults.sh 2>&1)"; rc=$?
 rc_is "clean checkout" "$rc" 0
-has "clean checkout" "$out" "SECRET-DEFAULT TESTS: PASS (42 assertions)"
+has "clean checkout" "$out" "SECRET-DEFAULT TESTS: PASS ($NASSERT assertions)"
 lacks "clean checkout" "$out" "note:"
 echo
 
 echo "== 2. in place on the slot-shaped tree: PASS, and the substitution is named"
 out="$(cd "$SLOT" && bash e2e-testing/test-secret-defaults.sh 2>&1)"; rc=$?
 rc_is "in place (auto)" "$rc" 0
-has "in place (auto)" "$out" "SECRET-DEFAULT TESTS: PASS (42 assertions)"
+has "in place (auto)" "$out" "SECRET-DEFAULT TESTS: PASS ($NASSERT assertions)"
 has "in place (auto)" "$out" "global.env: the COMMITTED copy (git index)"
 has "in place (auto)" "$out" "note: $SLOT/global.env differs from the committed one"
 has "in place (auto)" "$out" "committed     sha256 $COMMITTED_SHA"
@@ -135,7 +145,7 @@ has "worktree mode" "$out" "BAD  global.env AIRFLOW_SECRET_KEY is the GENERATE_M
 has "worktree mode" "$out" "BAD  global.env AIRFLOW_JWT_SECRET is the GENERATE_ME_SECRET sentinel"
 has "worktree mode" "$out" "BAD  global.env SUPERSET_SECRET_KEY is the GENERATE_ME_SECRET sentinel"
 has "worktree mode" "$out" "BAD  install.sh writes AIRFLOW_SECRET_KEY into global.env"
-has "worktree mode" "$out" "of 42 assertions)"
+has "worktree mode" "$out" "of $NASSERT assertions)"
 assert_no_leak "worktree mode" "$out"
 echo
 
@@ -143,7 +153,7 @@ echo "== 5. SECRET_DEFAULTS_SOURCE=committed asserts the committed copy"
 out="$(cd "$SLOT" && SECRET_DEFAULTS_SOURCE=committed bash e2e-testing/test-secret-defaults.sh 2>&1)"; rc=$?
 rc_is "committed mode" "$rc" 0
 has "committed mode" "$out" "global.env: the committed copy (git index) — forced by SECRET_DEFAULTS_SOURCE=committed"
-has "committed mode" "$out" "SECRET-DEFAULT TESTS: PASS (42 assertions)"
+has "committed mode" "$out" "SECRET-DEFAULT TESTS: PASS ($NASSERT assertions)"
 echo
 
 echo "== 6. the pre-existing invocations still work"
@@ -153,14 +163,14 @@ cp "$GUARD" "$ARCH/e2e-testing/test-secret-defaults.sh"
 out="$(cd "$ARCH" && bash e2e-testing/test-secret-defaults.sh 2>&1)"; rc=$?
 rc_is "archived tree, no .git" "$rc" 0
 has "archived tree, no .git" "$out" "global.env: the working tree"
-has "archived tree, no .git" "$out" "SECRET-DEFAULT TESTS: PASS (42 assertions)"
+has "archived tree, no .git" "$out" "SECRET-DEFAULT TESTS: PASS ($NASSERT assertions)"
 
 SLOT2="$(mk_tree slot2)"; site_local "$SLOT2"
 out="$(cd "$WORK" && bash "$GUARD" --root "$SLOT2" 2>&1)"; rc=$?
 rc_is "--root from outside the tree" "$rc" 0
 has "--root from outside the tree" "$out" "tree: $SLOT2"
 has "--root from outside the tree" "$out" "global.env: the COMMITTED copy (git index)"
-has "--root from outside the tree" "$out" "SECRET-DEFAULT TESTS: PASS (42 assertions)"
+has "--root from outside the tree" "$out" "SECRET-DEFAULT TESTS: PASS ($NASSERT assertions)"
 echo
 
 echo "== 7. red control: a COMMITTED concrete value is still caught"
