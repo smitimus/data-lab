@@ -270,14 +270,26 @@ else
     done
     [ "$WRITERS_OK" -gt 0 ] || bad "no airflow/dbt-docs service could write the tree"
 
-    # git must not see a permission change, or the deployed checkout has silently
-    # diverged from origin/main.
-    GITDIRTY="$(probe "git -C /opt/data-lab -c safe.directory=/opt/data-lab status --porcelain -- airflow/dbt | wc -l")"
-    case "$GITDIRTY" in
-      ''|*[!0-9]*) skp "git status probe inconclusive ('$GITDIRTY')" ;;
-      0) ok "git working tree clean for airflow/dbt/**" ;;
-      *) bad "git sees $GITDIRTY changed file(s) under airflow/dbt — mode churn" ;;
+    # git must not see a MODE change, or the deployed checkout has silently
+    # diverged from origin/main. Content edits are a different matter: another
+    # session may legitimately be mid-edit in this tree, and flagging its work as
+    # a permission failure is noise that trains people to ignore this check. So
+    # assert on `diff --summary`'s "mode change" lines specifically.
+    MODE_CH="$(probe "git -C /opt/data-lab -c safe.directory=/opt/data-lab diff --summary -- airflow/dbt | grep -c 'mode change'")"
+    case "$MODE_CH" in
+      ''|*[!0-9]*) skp "git mode probe inconclusive ('$MODE_CH')" ;;
+      0) ok "git records NO mode change under airflow/dbt (core.fileMode is satisfied)" ;;
+      *) bad "git sees $MODE_CH mode change(s) under airflow/dbt — exec bit diverges from the index"
+         probe "git -C /opt/data-lab -c safe.directory=/opt/data-lab diff --summary -- airflow/dbt" | sed 's/^/         /' ;;
     esac
+    # Reported, not asserted: content edits here are normally another session's
+    # live work, and a number helps the next reader tell "someone is editing" from
+    # "the permissions are wrong".
+    CONTENT="$(probe "git -C /opt/data-lab -c safe.directory=/opt/data-lab status --porcelain -- airflow/dbt | wc -l")"
+    if [ -n "$CONTENT" ] && [ "$CONTENT" != "0" ]; then
+      echo "  --   $CONTENT content change(s) under airflow/dbt (not asserted here:"
+      echo "       another session's work, or a real edit — check who owns them)"
+    fi
 
     # dbt itself must still parse the tree it is pointed at.
     if probe "docker exec airflow-worker sh -c \"cd /opt/airflow/dbt/grocery && dbt parse --profiles-dir /opt/airflow/dbt --no-use-colors\"" \
