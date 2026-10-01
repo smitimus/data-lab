@@ -107,7 +107,9 @@ and a deep link to the run in the UI. Never the webhook URL — only its host.
     "cd /opt/airflow/dbt/grocery && dbt run --profiles-dir /opt/airflow/dbt --no-use-colors"
   ```
 - **DAG logs:** Airflow UI → DAGs → `grocery_complete_pipeline` → click a run → click a task
-- `DOCKER_GID` must match the host docker group GID — the installer detects this automatically
+- **No container in this stack mounts the docker socket.** As of 261001 airflow does
+  not either — the `docker exec` examples above are run **from the host**, by a
+  human or a script, not from inside a container. See `docs/accepted-docker-sockets.md`.
 
 ## The 6-hourly cadence (who triggers the ingest)
 

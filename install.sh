@@ -191,7 +191,7 @@ patch_global_secret() {
 }
 
 # ------------------------------------------------------------
-# fill_env EXAMPLE TARGET IP TZ INSTALL_DIR DOCKER_GID
+# fill_env EXAMPLE TARGET IP TZ INSTALL_DIR
 #           FERNET_KEY SHARED_SECRET ENC_KEY CONF_DIR
 #
 # Generates a .env file from a .env.example template by substituting
@@ -203,15 +203,20 @@ patch_global_secret() {
 #   YOUR_TIMEZONE           → system timezone (e.g. America/New_York)
 #   YOUR_INSTALL_DIR        → path where the repo was cloned
 #   YOUR_CONF_DIR           → path where runtime config/data is stored
-#   DETECT_ME_DOCKER_GID    → numeric GID of the docker group
 #   GENERATE_ME_FERNET_KEY  → Airflow Fernet key
 #   GENERATE_ME_SECRET      → shared session signing key
 #   GENERATE_ME_ENCRYPTION_KEY → Dockhand encryption key
+#
+# 261001: the DOCKER_GID / DETECT_ME_DOCKER_GID token was removed (audit C3,
+# t_e059c85d). It existed only so an airflow container could open the docker
+# socket it used to mount; that mount and its group_add are gone (see
+# docs/accepted-docker-sockets.md). Nothing substitutes this token any more, so
+# leaving the parameter in place would just be a silently-dead argument.
 # ------------------------------------------------------------
 fill_env() {
   local example="$1" target="$2"
-  local ip="$3" tz="$4" install_dir="$5" docker_gid="$6"
-  local fernet_key="$7" shared_secret="$8" enc_key="$9" conf_dir="${10}"
+  local ip="$3" tz="$4" install_dir="$5"
+  local fernet_key="$6" shared_secret="$7" enc_key="$8" conf_dir="${9}"
   local host_short; host_short="$(hostname -s 2>/dev/null)" || host_short="localhost"
 
   sed \
@@ -220,7 +225,6 @@ fill_env() {
     -e "s|YOUR_HOSTNAME|${host_short}|g" \
     -e "s|YOUR_INSTALL_DIR|${install_dir}|g" \
     -e "s|YOUR_CONF_DIR|${conf_dir}|g" \
-    -e "s|DETECT_ME_DOCKER_GID|${docker_gid}|g" \
     -e "s|GENERATE_ME_FERNET_KEY|${fernet_key}|g" \
     -e "s|GENERATE_ME_SECRET|${shared_secret}|g" \
     -e "s|GENERATE_ME_ENCRYPTION_KEY|${enc_key}|g" \
@@ -1020,6 +1024,10 @@ main() {
   # TZ_VAL:     system timezone from /etc/timezone, propagated to containers.
   # DOCKER_GID: numeric GID of the docker group.  Containers that mount
   #             /var/run/docker.sock need to run as this GID to access it.
+  #             261001: no container mounts the docker socket for airflow any
+  #             more (audit C3, t_e059c85d), so this is detected only to keep the
+  #             installer honest about the host, not to write a .env key. The
+  #             `docker_gid` argument of fill_env() was removed with the mount.
   # CONF_DIR:   runtime data directory — inside the repo dir (repo/_conf)
   #             (e.g. repo at /opt/data-lab → conf at /opt/data-lab/_conf).
   IP=$(ip route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}') || IP="127.0.0.1"
@@ -1054,7 +1062,7 @@ main() {
       continue
     fi
     fill_env "$example" "$target" \
-      "$IP" "$TZ_VAL" "$INSTALL_DIR" "$DOCKER_GID" \
+      "$IP" "$TZ_VAL" "$INSTALL_DIR" \
       "$FERNET_KEY" "$SHARED_SECRET" "$DOCKHAND_KEY" "$CONF_DIR"
     log "Generated ${target}"
   done < <(find . -name '.env.example' -print0)

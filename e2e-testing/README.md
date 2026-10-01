@@ -129,6 +129,19 @@ bash cve-scan.sh [--host <t>]   # Trivy CVE scan of the pinned image set (t_c7a8
 
 bash e2e-test.sh                # data-correctness checks against a running stack
 
+bash test-accepted-sockets.sh    # the accepted /var/run/docker.sock set (audit C3,
+                                # t_e059c85d): resolves every compose.yaml through
+                                # `docker compose config` — so YAML anchors and
+                                # `<<:` merge keys are expanded exactly as the daemon
+                                # sees them, which is how airflow's 6 inherited
+                                # holders were ever missed — and asserts the set of
+                                # socket/group_add holders equals the two documented
+                                # in docs/accepted-docker-sockets.md. Needs the
+                                # docker CLI but NOT a running daemon. A red control
+                                # re-adds the socket to airflow-scheduler in a temp
+                                # copy and asserts the check REJECTS it, so a pass
+                                # is not vacuous (t_35b04ad9 shape).
+
 bash repair-timeclock-break-pairs.sh [--apply] [--re-read] [--date YYYY-MM-DD]
                                 # not a test: the recovery for a live slot whose
                                 # timeclock history needs SOURCE-side repair (a

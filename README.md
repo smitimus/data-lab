@@ -90,9 +90,8 @@ for d in airflow postgres superset cloudbeaver homepage dbt-docs dockhand verisi
   cp $d/.env.example $d/.env
 done
 
-# Docker group GID — Airflow mounts the docker socket and needs the numeric GID
-DGID=$(getent group docker | cut -d: -f3)
-sed -i "s|DETECT_ME_DOCKER_GID|${DGID}|g" airflow/.env
+# No docker group GID is needed: as of 261001 no container mounts the docker
+# socket for airflow (see docs/accepted-docker-sockets.md).
 
 # Generate this host's secrets and propagate them to every service .env.
 # Same generator install.sh runs: it writes into global.env (the source of

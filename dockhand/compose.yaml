@@ -1,5 +1,15 @@
 # Dockhand — Docker management platform
 # 260405 - initial setup
+# 261001 - ACCEPTED docker.sock mount (audit C3, t_e059c85d). KEPT ON PURPOSE —
+#          Dockhand IS a Docker management UI; the socket is its product, not an
+#          accident, so this is the one genuinely indefensible-to-remove mount.
+#          See docs/accepted-docker-sockets.md for the accepted set + the guard.
+#          OPEN GAP, tracked on card t_e059c85d: dockhand answers its API
+#          unauthenticated. Verified live on CT106 2026-10-01 — from the LAN
+#          listener on 0.0.0.0:3000, `/api/stacks` and `/api/containers` both
+#          return 200 with no credential. With the socket mounted, that is a
+#          read-mostly-but-not-read-only Docker control plane on the LAN: closing
+#          it needs front auth or a socket proxy, which is beyond a compose edit.
 # 261001 - PINNED BY DIGEST (was `:latest`). Audit finding H6, card t_c7a88c03.
 #          This tag had ALREADY drifted under us — see the note on the `image:` line.
 

@@ -1,6 +1,17 @@
 # dashboard for services
 # 251124 - working
 # 251219 - standardized: field order, added logging
+# 261001 - ACCEPTED docker.sock mount (audit C3, t_e059c85d). KEPT ON PURPOSE —
+#          see the accepted-socket list in docs/accepted-docker-sockets.md.
+#          The card proposed dropping this mount and it was NOT done: homepage
+#          needs the socket for LABEL-BASED AUTO-DISCOVERY, not (only) for the
+#          unused container widget the card named. Verified live on CT106:
+#          GET /api/services returns every tile with "server":"my-docker", i.e.
+#          homepage resolves each service by asking the daemon. Drop the socket
+#          and the whole dashboard goes blank.
+#          Residual risk: root-equivalent, like the host docker group. Mitigation
+#          is upstream of the mount — homepage runs no user code and has no
+#          inbound write path — and the port is LAN-bound, not internet-facing.
 # 261001 - PINNED BY DIGEST (was `:latest`). Audit finding H6, card t_c7a88c03.
 services:
   homepage:

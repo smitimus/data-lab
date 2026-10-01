@@ -20,6 +20,13 @@
 # Based on official 3.1.3 template, customized for this project structure
 # 260320 - added JWT secret, dbt profiles dir, fixed load examples; chmod dbt in init
 # 260320 - added docker.io + /var/run/docker.sock for Meltano docker exec trigger (Phase 2)
+# 261001 - the Meltano trigger it was added for is GONE (see 8cee1bd), and the
+#          socket + DOCKER_GID group_add were removed from this file entirely.
+#          Nothing mounts /var/run/docker.sock in airflow any more. If you are
+#          re-adding a docker-socket mount to airflow, read
+#          docs/accepted-docker-sockets.md first and run
+#          `bash e2e-testing/test-accepted-sockets.sh` — the guard fails on any
+#          airflow mount, because no airflow service has a use for one today.
 # 260320 - moved dags + dbt mounts to stacks/ for self-contained redeployment
 # 260320 - consolidated data/ into conf/ (single runtime directory)
 #
@@ -93,10 +100,20 @@ x-airflow-common:
     - ${CONF}/airflow/plugins:/opt/airflow/plugins
     - ${CONF}/airflow/data:/opt/airflow/data
     - ./dbt:/opt/airflow/dbt
-    - /var/run/docker.sock:/var/run/docker.sock
+  # 261001 — /var/run/docker.sock and the docker GID group_add REMOVED (audit C3,
+  # t_e059c85d). Both lived here on the `&a1` anchor, so every airflow service that
+  # merges it inherited root-equivalent host access — 6 services, not the 1 the
+  # change-note below claimed. Two independent reasons the capability is unused:
+  #   1. The reason it was added (line 22) was a Meltano trigger. Meltano left the
+  #      stack in 8cee1bd; ingestion is API-only now.
+  #   2. No DAG reaches it. Every `docker exec` in airflow/dags/ is inside a
+  #      docstring telling a human to run it FROM THE HOST; the tasks themselves
+  #      are BashOperator(dbt ...) and PythonOperator, and `docker` appears in no
+  #      python file in the repo (no SDK import, no subprocess call).
+  # The `user: <uid>:0` primary group is unchanged and still owns the conf dirs
+  # (they are root:root on the host), so task write access is unaffected — only
+  # docker-group access is gone.
   user: ${AIRFLOW_UID:-${PUID:-50000}}:0
-  group_add:
-    - "${DOCKER_GID:-995}"  # docker group — allows docker exec via the mounted socket
   depends_on: &a2
     redis:
       condition: service_healthy

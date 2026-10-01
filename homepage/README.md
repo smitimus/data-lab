@@ -10,6 +10,15 @@
 ## What It Does
 Service dashboard and link aggregator. Displays all running stack services as clickable tiles, reads service metadata via Docker socket, and shows health status. The homepage auto-discovers services via Docker labels — no manual config needed when adding new stacks.
 
+## The Docker socket mount here is required, not incidental
+`compose.yaml` mounts `/var/run/docker.sock`, and audit C3 (t_e059c85d) proposed
+removing it. **It was kept.** The mount is what backs the label auto-discovery
+above, not just the `my-docker` widget in `config/docker.yaml` (that widget is
+indeed unreferenced — only `my-docker:` itself is defined, no layout asks for it).
+Verified live on CT106 2026-10-01: `GET /api/services` returns every tile with
+`"server":"my-docker"`, so homepage asks the daemon for each service. Without the
+socket the dashboard renders nothing. See `docs/accepted-docker-sockets.md`.
+
 ## Key Config Files
 - `_conf/homepage/` — all config YAML files (seeded from `stacks/homepage/` by `init.sh`)
   - `services.yaml` — service group definitions
