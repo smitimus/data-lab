@@ -44,26 +44,53 @@ brand-new H2 database. Writing a new value into `global.env` on a host whose
 workspace already exists changes the env and **not** the credential — the old
 password keeps working while both files claim otherwise.
 
-To actually rotate it, reset the workspace so auth re-initializes from the env:
+### In place, once the console is reachable
+
+`authChangeLocalPassword` rewrites the credential in the existing store and
+touches nothing else — no lost connections, no lost users:
+
+```bash
+# 1. record the new value FIRST, so there is always a way back in
+NEWPW=$(bash -c 'source <(sed -n "/^generate_cb_admin_password() {/,/^}/p" generate-secrets.sh); generate_cb_admin_password')
+#    ... write it into global.env and run python3 global-env-sync.py ...
+# 2. then rotate the live credential with NEWPW as both old and new are wrong
+#    here: the console's CURRENT password is what you must supply as old.
+curl -s -c /tmp/cb.jar -X POST http://localhost:8978/api/gql \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"query authLogin($provider: ID!, $credentials: Object) { authInfo: authLogin(provider: $provider, credentials: $credentials) { userTokens { displayName } } }","variables":{"provider":"local","credentials":{"user":"admin","password":"<MD5(CURRENT) UPPERCASED>"}}}'
+curl -s -b /tmp/cb.jar -X POST http://localhost:8978/api/gql \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"query authChangeLocalPassword($o: String!, $n: String!) { authChangeLocalPassword(oldPassword: $o, newPassword: $n) }","variables":{"o":"<MD5(CURRENT) UPPERCASED>","n":"<MD5(NEW) UPPERCASED>"}}'
+```
+
+**Record the new password before you rotate, never after.** If you shred the
+generated value first and the rotation then leaves you unable to log back in,
+recovery means the workspace wipe below — and you no longer know what the
+credential is supposed to be.
+
+Two traps in that call, both of which produce a misleading error:
+- the password is sent as **`MD5(password).toUpperCase()`**, never plaintext —
+  the `local` provider declares that parameter `encryption: "hash"` and the
+  server compares the hash. A plaintext POST returns "Invalid user
+  credentials", indistinguishable from a genuinely wrong password;
+- the session is a **`cb-session-id` cookie in the response HEADERS** of
+  `authLogin`, not in the body. Skip it and the change-password call answers
+  "User must be logged in", which reads like a bad password rather than a
+  missing session.
+
+### Losing the password (workspace reset)
+
+If the current password is unknown, the only deterministic path is to wipe the
+workspace so auth re-initializes from the env:
 
 ```bash
 cd ${CONF}/cloudbeaver
 docker compose down
 rm -rf workspace/.data workspace/GlobalConfiguration   # discards auth + saved connections
 docker compose up -d
+bash /opt/data-lab/init.sh                             # reseed connections
 ```
 
-Read the new password back out of `global.env` and confirm it before you trust it:
-
-```bash
-grep '^CB_ADMIN_PASSWORD=' /opt/data-lab/global.env
-```
-
-**What this costs:** everything under `workspace/`. Saved connections (reseed
-with `init.sh` — see Usage Notes above) and any CloudBeaver users created since
-first init are gone. Connections come back from `init.sh`; extra users do not.
-
-Note that CloudBeaver's login form sends the password as
-`MD5(password).toUpperCase()`, so anything scripted against the API must hash it
-first — a plaintext POST returns "Invalid user credentials" and is
-indistinguishable from a genuinely wrong password.
+**What this costs:** everything under `workspace/`. Saved connections come back
+from `init.sh`; any CloudBeaver users created since first init do not. Back up
+`_conf/cloudbeaver/workspace` first if that matters.
