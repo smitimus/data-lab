@@ -6,14 +6,45 @@
 #          off a cached image. quay.io serves the identical image — verified digest
 #          sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e, which
 #          matches the minio/minio:latest that CT 107 has been running.
+# 261001 - PINNED BY DIGEST (was `:latest`). See the note on each `image:` below.
 # Standalone service; joins postgres_network so airflow-worker reaches it at
 # http://minio:9000. Web console exposed on host at ${IP}:9001.
-# TODO: pin minio/mc (and minio) to a specific RELEASE.* tag or digest for reproducibility.
 
 services:
   minio:
     container_name: minio
-    image: quay.io/minio/minio:latest
+    # PINNED BY DIGEST — do not put a floating tag back here.
+    #
+    # The RELEASE.* tags MinIO published are GONE from every registry this stack
+    # can reach, so a tag pin could not be re-resolved on a fresh host anyway:
+    #   * quay.io/minio/minio — anonymous pull now 401 UNAUTHORIZED for the whole
+    #     minio namespace. `docker pull quay.io/minio/mc:latest` on dev 106:
+    #     "401 UNAUTHORIZED". The 260920 repoint bought time, not a source.
+    #   * docker.io/minio/minio — repository deleted upstream (the failure the
+    #     260920 note describes). Both `minio/minio` and `minio/mc` HEAD 404.
+    #   * ghcr.io / mirror.gcr.io / registry.k8s.io — never carried these images.
+    # This is upstream deprecation, not a registry outage: MinIO's community
+    # images were retired and the project's own mirror is the stale one now.
+    #
+    # A digest cannot move: both slots already hold these exact bytes (verified
+    # 261001 — dev 106 and test 107 report identical RepoDigests for both images),
+    # so this pin records what is actually running rather than changing it, and a
+    # host that already has the image starts; a host that does NOT gets a loud
+    # pull failure at `compose up` instead of silently coming up on different
+    # bytes. That failure mode is the point: this stack cannot be rebuilt from a
+    # registry today, and the pin makes that a visible fact.
+    #
+    # Self-hosting these bytes (docker save | a registry we control | a vendored
+    # tarball in deploy/) is the follow-up that would actually restore fresh-host
+    # rebuildability — see the card's handoff. Until then treat dev 106 / test 107
+    # as the two places these images exist, and do NOT prune them.
+    #
+    # Version here is RELEASE.2025-09-07T16-13-09Z (commit 07c3a429bfed), read
+    # from `minio --version` inside the running container.
+    # A digest pin is immutable, so `missing` keeps `compose up` from chasing a
+    # registry manifest that no longer exists on a host that holds the image.
+    image: quay.io/minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+    pull_policy: missing
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY}
@@ -42,7 +73,14 @@ services:
   # One-shot bucket provisioning (idempotent via --ignore-existing).
   minio-init:
     container_name: minio-init
-    image: quay.io/minio/mc:latest
+    # PINNED BY DIGEST — the mc client ships on its own cadence from the server
+    # (this is RELEASE.2025-08-13T08-35-41Z, one release behind the server), and
+    # `mc mb --ignore-existing` in the command below must stay compatible with the
+    # server's S3 API. Same registry story as `minio` above: quay.io 401s for
+    # anonymous pulls of this namespace, docker.io deleted it, and both slots
+    # already hold these bytes. Do not prune on either host.
+    image: quay.io/minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
+    pull_policy: missing
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY}
