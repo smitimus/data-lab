@@ -63,46 +63,61 @@ Re-pushing the same layer content produces a **real manifest**, which hashes to
 - to see that the manifest is the one we pinned, ask the registry:
   `bash e2e-testing/lib/registry-digest.sh gitea.afastbox.com/admin/minio sha256:a1a8bd4a…`
 
-### What a fresh slot now needs
+### A fresh slot needs no credential
 
-A registry credential. Gitea's package registry is private, so pulling these requires
-a login — see the "registry access" section below. This is a deliberate trade: a
-revocable read-only token is recoverable after a prune in a way that bytes sitting in
-one LXC's image store never were.
+**These packages pull anonymously.** Verified 2026-10-01 by deleting the images from a
+host that had never run this stack, logging that host out of the registry, and then
+pulling the pinned digests with the real `docker` client: all three succeed.
 
-```bash
-# what a fresh slot does first (deploy path, not a human step)
-docker login gitea.afastbox.com --username admin --password-stdin < <(get-token)
-```
+Gitea challenges with `Bearer realm="…/v2/token"` and its token endpoint issues an
+anonymous-scope token for these repos, so `docker pull` succeeds with no stored login.
+A bare `curl` to `/v2/…/manifests/<digest>` **without** that token exchange returns
+401 — that is the unauthenticated challenge, not a refusal, and it is why a naive
+probe can make a publicly pullable image look private. If you are writing a checker,
+do the token exchange; do not conclude "private" from a raw 401.
+
+Consequence: a fresh slot needs nothing pre-loaded and no secret. It clones the repo
+and runs `compose up`.
 
 ## Registry access
 
 The three byte-preservation-critical images live in our Gitea container registry
 under the `admin` owner:
 
-| Image | Repository | Tag |
-|---|---|---|
-| minio server | `gitea.afastbox.com/admin/minio` | `latest` |
-| minio client | `gitea.afastbox.com/admin/mc` | `latest` |
-| verisim-grocery | `gitea.afastbox.com/admin/verisim-grocery` | `dev-2026-09-21-0745` |
+| Image | Repository | Tag | Pullable anonymously |
+|---|---|---|---|
+| minio server | `gitea.afastbox.com/admin/minio` | `latest` | yes |
+| minio client | `gitea.afastbox.com/admin/mc` | `latest` | yes |
+| verisim-grocery | `gitea.afastbox.com/admin/verisim-grocery` | `dev-2026-09-21-0745` | yes |
 
-**The registry is private**, so a pull needs a token. Nothing in the repo carries one.
+The `verisim-grocery` tag is dated rather than `latest` on purpose: a moving tag
+under a digest pin is a contradiction, and a dated tag is what a release process
+produces. `latest` here on the minio images is harmless because nothing pins the
+tag — the pin is the digest, and the digest is what `compose` asks for.
 
 To re-publish after a deliberate bump (the sanctioned path is in
 `docs/image-pins.lock`):
 
 ```bash
-# on a host that holds the image
-docker tag <image> gitea.afastbox.com/admin/<name>:<tag>
+# on a host that holds the image (a login is only needed to PUSH)
+docker login gitea.afastbox.com --username admin --password-stdin
+docker tag  <image> gitea.afastbox.com/admin/<name>:<tag>
 docker push gitea.afastbox.com/admin/<name>:<tag>
 # then edit minio/compose.yaml AND docs/image-pins.lock in ONE commit
-bash e2e-testing/verify-image-pins.sh --online    # confirms the new digest resolves
+bash e2e-testing/verify-image-pins.sh --online     # confirms the new digest resolves
 ```
 
-**If you are reading this because you are about to prune a slot: you no longer have
-to be afraid of it.** The bytes are in the registry, so `docker system prune` is
-recoverable. It was not true before 2026-10-01, when these two images existed only in
-dev 106's and test 107's image stores and a prune would have been permanent.
+**Before you prune a slot, run the check rather than trusting this paragraph:**
+
+```bash
+bash e2e-testing/verify-registry-recovery.sh
+# REGISTRY RECOVERY: SAFE  -> a prune is recoverable
+# REGISTRY RECOVERY: AT RISK -> do NOT prune; the bytes exist in no registry
+```
+
+That is the claim this card makes, and it is a check rather than a comment because the
+thing it replaced was a comment that was true for months while the bytes stayed in two
+LXC image stores.
 
 ## Operations
 
