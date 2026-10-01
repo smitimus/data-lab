@@ -98,6 +98,18 @@ if not token:
     print("  which is correct — it is not evidence the limit is missing.")
 
 print()
+print("REGRESSION GUARD: superset-setup authenticates 4x at every stack start")
+print("  (this runs BEFORE the burst below, on purpose: the burst deliberately")
+print("   exhausts the login budget, so anything checking the budget afterwards")
+print("   would only be measuring the burst's own leftovers)")
+chain = [call(8088, "/api/v1/security/login", data=login_body())[0] for _ in range(6)]
+print("  6 sequential logins: %s" % chain)
+ok_chain = all(c == 200 for c in chain)
+print("  [%s] the reseed chain clears the login budget (all 200)"
+      % ("OK  " if ok_chain else "FAIL"))
+results.append(ok_chain)
+
+print()
 print("MUST be limited (the two cases the card names):")
 results.append(burst("superset login", 8088, "/api/v1/security/login",
                      n=60, data=login_body()))
@@ -108,15 +120,6 @@ print()
 print("MUST stay unlimited (a limiter must not become an outage):")
 results.append(burst("superset /health", 8088, "/health", n=120, expect_429=False))
 results.append(burst("cloudbeaver /", 8978, "/", n=40, expect_429=False))
-
-print()
-print("REGRESSION GUARD: superset-setup authenticates 4x at every stack start")
-chain = [call(8088, "/api/v1/security/login", data=login_body())[0] for _ in range(6)]
-print("  6 sequential logins: %s" % chain)
-ok_chain = all(c == 200 for c in chain)
-print("  [%s] the reseed chain clears the login budget (all 200)"
-      % ("OK  " if ok_chain else "FAIL"))
-results.append(ok_chain)
 
 print()
 print("Documented residual gaps (no limit exists; see docs/rate-limiting.md):")
