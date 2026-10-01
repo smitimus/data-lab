@@ -5,6 +5,10 @@
 # 261001 - max_connections lowered from the 100 default and made per-host
 #           configurable (t_d41042aa). See the command: block below for why the
 #           number is this one and what it does NOT protect against.
+# 261001 - TLS enabled (t_2cecee9b). ssl=on, a locally-issued server
+#           certificate, and the repo's own pg_hba.conf wired in via hba_file
+#           so a client that cannot negotiate TLS is refused instead of being
+#           left to fall back to cleartext. See the ssl/hba block below.
 
 services:
   postgres:
@@ -45,9 +49,47 @@ services:
     # Changing this requires a container recreate, since it is a server start
     # parameter — `docker compose up -d --force-recreate postgres`. It takes
     # effect on restart only; there is no reload for max_connections.
+    #
+    # --- TLS (t_2cecee9b) -----------------------------------------------------
+    # Three more server start parameters, same caveat: no reload, so the
+    # container must be recreated for any of them to change.
+    #
+    # Why this is not a bridge-only nicety. `docker port postgres` on dev
+    # reports 0.0.0.0:5432 and [::]:5432 — this service is published to the
+    # LAN, not confined to the compose network. With ssl=off and a bare
+    # `host all all all scram-sha-256` rule, any host that can reach port 5432
+    # could capture the `postgres` superuser password in cleartext and replay
+    # it, which is the whole EDW.
+    #
+    # `ssl=on` alone does NOT enforce anything — measured on a probe container
+    # (2026-10-01): a `sslmode=disable` client still connected at ssl=f once
+    # the server had TLS on. Enabling TLS adds an option; it does not remove
+    # the cleartext path. The refusal comes from pg_hba, which is why
+    # hba_file is set to the repo's own file below rather than left to
+    # whatever initdb wrote.
+    #
+    # The certificate is issued locally by postgres/generate-tls-certs.sh
+    # (called from init.sh), one CA per host — no external PKI, no manual step,
+    # and the key never enters git because _conf/ is gitignored.
+    #
+    # server-combined.pem is cert+key in ONE file, mode 0600 owned by uid 999.
+    # Both halves of that are load-bearing, and both were found by measurement:
+    #   * 0600 root-owned  -> FATAL: could not load server certificate file
+    #                          (the server drops to uid 999 before reading it)
+    #   * 0644 anything     -> FATAL: private key file has group or world access
+    # generate-tls-certs.sh sets the mode and ownership; if you hand-copy a key
+    # in here instead, those two errors are what you get.
     command:
       - "-c"
       - "max_connections=${POSTGRES_MAX_CONNECTIONS:-40}"
+      - "-c"
+      - "ssl=on"
+      - "-c"
+      - "ssl_cert_file=/etc/pg/tls/server-combined.pem"
+      - "-c"
+      - "ssl_key_file=/etc/pg/tls/server-combined.pem"
+      - "-c"
+      - "hba_file=/etc/pg/hba.conf"
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -63,6 +105,26 @@ services:
     volumes:
       - ${CONF}/postgres/data:/var/lib/postgresql
       - ./init:/docker-entrypoint-initdb.d
+      # --- TLS material (t_2cecee9b) ---------------------------------------
+      # Written by postgres/generate-tls-certs.sh, which init.sh calls.
+      #
+      # The key file is mounted read-only and must ALREADY be 0600/uid-999 on
+      # the host: a bind mount carries the host's ownership and mode into the
+      # container unchanged, so Postgres's own permission checks apply to
+      # whatever init.sh left. Getting this wrong does not degrade gracefully —
+      # the server refuses to start (see the note on `command:` above).
+      #
+      # Deliberately NOT copied into the container image or written into the
+      # repo: _conf/ is gitignored, and a committed key would be one key shared
+      # by every clone, which is what would make verify-full meaningless.
+      - ${CONF}/postgres/tls/server-combined.pem:/etc/pg/tls/server-combined.pem:ro
+      # The repo's own authentication rules, overriding whatever initdb wrote.
+      # Read-only on purpose — the file is documentation-as-code, not runtime
+      # state.
+      - ./pg_hba.conf:/etc/pg/hba.conf:ro
+      # Trust anchor, so clients inside this container can verify. (Only
+      # Airflow's own connections matter here; the other stacks mount it too.)
+      - ${CONF}/postgres/tls/ca.crt:/etc/pg/tls/ca.crt:ro
     ports:
       - ${POSTGRES_PORT:-5432}:5432
     healthcheck:

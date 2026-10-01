@@ -41,6 +41,14 @@ services:
       # the seeded file used to be described as "pre-set admin/admin" which
       # described nothing this mount actually does (t_29683062).
       - ./seed/GlobalConfiguration/initial-data.conf:/opt/cloudbeaver/conf/initial-data.conf:ro
+      # Trust anchor for the EDW's TLS (t_2cecee9b). The two seeded datasources
+      # that point at `postgres` now carry
+      # `sslmode=verify-full&sslrootcert=/etc/pg/tls/ca.crt` in their JDBC url
+      # (see seed/GlobalConfiguration/.dbeaver/data-sources.json), and the JDBC
+      # driver resolves that path inside the JVM — so without this mount both
+      # connections fail with "root certificate file ... does not exist".
+      # Read-only; a client never writes a trust anchor.
+      - ${CONF}/postgres/tls/ca.crt:/etc/pg/tls/ca.crt:ro
     ports:
       - ${CLOUDBEAVER_PORT:-8978}:8978
     restart: always

@@ -4,10 +4,36 @@ import os
 SECRET_KEY = os.environ.get("SUPERSET_SECRET_KEY", "change-me-in-env")
 
 # Metadata database (where Superset stores dashboards, charts, users)
+#
+# sslmode=verify-full (t_2cecee9b): this instance is published to the LAN and
+# SQL Lab runs arbitrary SQL against the EDW as the `postgres` superuser, so
+# the metadata credential is worth protecting in transit too. verify-full also
+# pins the server's identity, which turns a future move to a remote DB into a
+# loud failure instead of a silent plaintext session.
+#
+# Same requirement for the Grocery EDW connection that setup.py creates —
+# that URI is built in superset/setup.py and carries its own sslmode.
+#
+# There is deliberately NO global knob here for "all connections created in the
+# UI". I looked for one and it does not exist in this version: superset/config.py
+# in apache/superset:4.1.2 has no DATABASE_CONNECTION_URL and no
+# DATABASE_CONNECTION_CREDENTIALS_NO_PASSWORD (verified by grepping the
+# installed module, not from documentation), and the UI has no field that sets
+# sslmode for a new connection. So a connection a human adds by hand still gets
+# no sslmode, and libpq will take whatever the server offers.
+#
+# That residual gap is closed from the other end instead: postgres/pg_hba.conf
+# is all-hostssl, so a connection created in the UI with no sslmode is REFUSED
+# rather than silently allowed in cleartext. That is the better place to enforce
+# it anyway — a client-side default can always be overridden by whoever holds
+# the connection form, a server-side rule cannot. The client-side sslmode here
+# and in setup.py is defence in depth and a tripwire for a future remote move,
+# not the enforcement point.
 SQLALCHEMY_DATABASE_URI = (
     f"postgresql://{os.environ.get('POSTGRES_USER', 'postgres')}"
     f":{os.environ.get('POSTGRES_PASSWORD', 'postgres')}"
     f"@postgres:5432/superset"
+    f"?sslmode=verify-full&sslrootcert=/etc/pg/tls/ca.crt"
 )
 
 # Allow all features useful for a demo

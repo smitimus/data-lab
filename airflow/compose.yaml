@@ -29,6 +29,10 @@
 #          airflow mount, because no airflow service has a use for one today.
 # 260320 - moved dags + dbt mounts to stacks/ for self-contained redeployment
 # 260320 - consolidated data/ into conf/ (single runtime directory)
+# 261001 - Postgres connections now assert sslmode=verify-full (t_2cecee9b), and
+#          the CA that verifies them is mounted read-only into every service
+#          that touches the EDW. Also fixed a literal `***` standing in for
+#          RESULT_BACKEND's password since the initial release — see below.
 #
 # This configuration uses:
 # - CeleryExecutor for distributed task execution
@@ -51,8 +55,40 @@ x-airflow-common:
   environment: &a3
     AIRFLOW__CORE__EXECUTOR: CeleryExecutor
     AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
-    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow
-    AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow
+    # --- Postgres over TLS (t_2cecee9b) ---------------------------------
+    # sslmode=verify-full is not decoration. `postgres` is published on
+    # 0.0.0.0:5432, so these two URIs put the `postgres` SUPERUSER password on
+    # the wire. With no explicit sslmode the client takes whatever the server
+    # offers and silently continues in cleartext if it offers none - which is
+    # exactly what happened before postgres/compose.yaml set ssl=on.
+    #
+    # verify-full (not require) so the server certificate is checked against the
+    # CA mounted at /etc/pg/tls/ca.crt AND its name must match `postgres`. That
+    # second half is the point: it is a tripwire. If this EDW is ever moved to a
+    # remote host, a self-signed cert or a name mismatch fails the connection
+    # rather than quietly becoming a plaintext session to a stranger's database.
+    #
+    # Both URIs sit on this shared anchor, so every airflow service that merges
+    # it gets TLS. Read `docker compose config` to confirm the resolved set -
+    # not this file, because that is the C3 lesson: anchors propagate further
+    # than they read.
+    #
+    # Double-quoted because a bare `&` is not accepted by every YAML parser in
+    # the chain (PyYAML rejects it, `docker compose config` tolerates it).
+    # Quoting costs nothing and keeps both happy.
+    #
+    # RESULT_BACKEND carried a literal `***` in place of ${POSTGRES_PASSWORD}
+    # from the initial release (f8abb98), and was live that way on dev - the
+    # string `***` WAS the password, so the Celery result backend could never
+    # have authenticated to the metadata DB. Fixed here because this is the same
+    # line the TLS change edits, and leaving a known-wrong credential in a line
+    # I am rewriting is not defensible. Verified live: the running scheduler's
+    # environment held `db+postgresql://postgres:***@postgres:5432/airflow`.
+    # Consequence to watch: the result backend now actually works, so if a queue
+    # was quietly falling back to a no-op backend that behaviour changes on the
+    # next DAG run.
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow?sslmode=verify-full&sslrootcert=/etc/pg/tls/ca.crt"
+    AIRFLOW__CELERY__RESULT_BACKEND: "db+postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow?sslmode=verify-full&sslrootcert=/etc/pg/tls/ca.crt"
     AIRFLOW__CELERY__BROKER_URL: redis://:@redis:6379/0
     AIRFLOW__CELERY__CELERY_CONFIG_OPTIONS: airflow.providers.celery.executors.default_celery.DEFAULT_CELERY_CONFIG
     AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
@@ -100,6 +136,15 @@ x-airflow-common:
     - ${CONF}/airflow/plugins:/opt/airflow/plugins
     - ${CONF}/airflow/data:/opt/airflow/data
     - ./dbt:/opt/airflow/dbt
+    # Trust anchor for the EDW's TLS (t_2cecee9b). Required by the
+    # `sslrootcert=/etc/pg/tls/ca.crt` in SQL_ALCHEMY_CONN above — libpq
+    # reads the CA from this exact path inside the container, so without the
+    # mount every airflow service fails its first DB connection with
+    # "root certificate file ... does not exist".
+    #
+    # On the anchor so all seven services that merge it can verify. Read-only:
+    # clients never need to write a trust anchor.
+    - ${CONF}/postgres/tls/ca.crt:/etc/pg/tls/ca.crt:ro
   # 261001 — /var/run/docker.sock and the docker GID group_add REMOVED (audit C3,
   # t_e059c85d). Both lived here on the `&a1` anchor, so every airflow service that
   # merges it inherited root-equivalent host access — 6 services, not the 1 the

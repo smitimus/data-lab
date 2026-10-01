@@ -11,3 +11,18 @@ grocery:
       schema: staging
       threads: 4
       connect_timeout: 10
+      # TLS (t_2cecee9b). dbt takes `sslmode` as a native profile key and hands
+      # it to libpq, so these two lines are the whole mechanism.
+      #
+      # verify-full rather than require: the server certificate is checked
+      # against the CA *and* its name must match `postgres` above. That second
+      # half is what makes this a tripwire — dbt runs inside the airflow worker
+      # and writes to the EDW as the superuser, so if the EDW is ever moved to a
+      # remote host an unexpected certificate fails the task instead of writing
+      # warehouse output over a plaintext session to a stranger's database.
+      #
+      # This copy is hardcoded rather than env_var-driven (unlike
+      # dbt-docs/profiles.yml) because it is what gets mounted into
+      # airflow-worker. The CA is mounted at this path by airflow/compose.yaml.
+      sslmode: verify-full
+      sslrootcert: /etc/pg/tls/ca.crt

@@ -134,6 +134,30 @@ mkdir -p $CONF/superset/data                         # Superset cache and export
 mkdir -p $CONF/dockhand                              # Dockhand app database (SQLite)
 
 # -----------------------------------------------------------------------------
+# Issue the Postgres TLS certificate (audit H8, t_2cecee9b)
+# -----------------------------------------------------------------------------
+# Before `postgres` will start with `ssl=on` it needs a server certificate, and
+# every client in the stack is configured with `sslmode=verify-full`, which also
+# needs the CA that signed it. Both are issued here so that the documented
+# procedure — `bash init.sh && bash start.sh` — remains the whole procedure, with
+# no manual TLS step a fresh clone could skip.
+#
+# The script is idempotent, so this runs on every init.sh without rotating the
+# certificate on a host that already has a valid one (rotating it would break
+# every running client until they were recreated).
+echo "=== Issuing Postgres TLS certificate ==="
+if bash "$STACKS/postgres/generate-tls-certs.sh"; then
+    :
+else
+    # Do not abort the whole init: init.sh also seeds every other service, and
+    # the useful message is the script's. Postgres will then fail to start with
+    # a clear error naming the missing certificate, rather than silently coming
+    # up without TLS.
+    echo "WARNING: certificate generation failed — Postgres will not start until this succeeds."
+    echo "         Re-run: bash $STACKS/postgres/generate-tls-certs.sh --force"
+fi
+
+# -----------------------------------------------------------------------------
 # Seed config files into _conf/
 # -----------------------------------------------------------------------------
 # Several services need config files present before the container starts.

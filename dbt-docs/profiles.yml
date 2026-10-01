@@ -11,3 +11,20 @@ grocery:
       schema: staging
       threads: 4
       connect_timeout: 10
+      # TLS (t_2cecee9b). dbt takes `sslmode` as a native profile key and
+      # passes it to libpq, so this is the whole mechanism — no URI to build.
+      #
+      # verify-full rather than require, so the server certificate is checked
+      # against the CA AND its name must match the host above. That is the
+      # tripwire: dbt writes to the EDW as the `postgres` superuser, and if the
+      # EDW is ever moved to a remote box an unexpected certificate fails the
+      # run instead of shipping data over a plaintext session to a stranger's
+      # database.
+      #
+      # `sslrootcert` must point at a path that exists inside every container
+      # that runs dbt here (dbt-docs and airflow-worker); it is mounted from
+      # ${CONF}/postgres/tls/ca.crt in both compose files. A missing file makes
+      # dbt fail loudly — `dbt debug` and the dbt-docs entrypoint both surface
+      # it — rather than connecting without TLS.
+      sslmode: verify-full
+      sslrootcert: /etc/pg/tls/ca.crt

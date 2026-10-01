@@ -88,6 +88,30 @@ import os
 # 98,112 — and then spent hours pulling that instance's 6.6M transaction_items).
 # Service DNS cannot drift: it resolves inside the stack or the task fails.
 VERISIM_API_URL = os.getenv("VERISIM_API_URL", "http://verisim-grocery:8000")
+# NOTE: this source DB has NO sslmode, deliberately (t_2cecee9b).
+#
+# The shared EDW was moved to verify-full TLS in that card, but this connection
+# points at the verisim-grocery container's own embedded Postgres, which still
+# reports `ssl = off` (measured on dev, 2026-10-01) and is published on
+# 0.0.0.0:5499. Adding sslmode=verify-full here would therefore FAIL every
+# ingest with a certificate error — the failure mode would be "the pipeline
+# stopped", which is much worse than the cleartext it would prevent, and it
+# would be a failure I introduced by editing a dict I could not fix properly.
+#
+# So this is a documented residual, not an oversight:
+#   * The source DB lives inside the verisim release image (pinned by digest in
+#     verisim-grocery/compose.yaml). This repo cannot enable ssl=on on it or
+#     ship a pg_hba.conf for it — that is a change to the verisim image, owned
+#     by verisim-dev.
+#   * Its credential is the `verisim` role, not the `postgres` superuser, so the
+#     blast radius of a sniff is smaller than the EDW's.
+#   * The `datalab_shared` bridge that carries it also carries the EDW, so the
+#     amplifier (a compromised container on that network) is the same one the
+#     EDW side now mitigates.
+#
+# Closing it properly needs a verisim card: enable ssl=on with a certificate the
+# worker trusts, then add sslmode here. Until then this connection is cleartext
+# and the fact should be visible rather than implied safe.
 VERISIM_DB = {
     "host": os.getenv("VERISIM_DB_HOST", "verisim-grocery"),
     "port": int(os.getenv("VERISIM_DB_PORT", "5432")),
@@ -102,6 +126,22 @@ EDW_CONN = {
     "dbname": "grocery",
     "user": "postgres",
     "password": "postgres",
+    # TLS (t_2cecee9b). psycopg2 takes these as keyword args, so this is the
+    # whole mechanism — there is no URI to build here.
+    #
+    # verify-full checks the server certificate against the CA *and* requires
+    # its name to match `postgres`. The ingest authenticates as the `postgres`
+    # superuser and runs on the `datalab_shared` bridge that also carries the
+    # verisim source, so the EDW credential is one of the most valuable things
+    # on that network. See postgres/pg_hba.conf: the server refuses any TCP
+    # client that cannot negotiate TLS, so this is defence in depth for the
+    # credential and a tripwire for a future remote move.
+    #
+    # The CA is mounted read-only at this path in airflow-worker by
+    # airflow/compose.yaml. If it is missing, psycopg2 raises rather than
+    # connecting without TLS.
+    "sslmode": "verify-full",
+    "sslrootcert": "/etc/pg/tls/ca.crt",
 }
 PAGE_SIZE = 1000  # legacy default page size; the effective page is probed per route (_effective_limit)
 PREFERRED_LIMIT = 10_000  # largest page this API accepts on most routes (422 above it, measured)

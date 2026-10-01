@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 import time
 from typing import Any, Dict, List, Optional
 import requests
@@ -279,12 +280,37 @@ def verisim_stop_generator(base_url: str) -> Dict[str, Any]:
 
 
 # ---------------- D. Database helpers ----------------
+# EDW_TLS (t_2cecee9b): the shared EDW refuses any TCP client that cannot
+# negotiate TLS (postgres/pg_hba.conf is all-hostssl), so a test that connects
+# without sslmode gets "no pg_hba.conf entry ... no encryption" and fails for a
+# reason that has nothing to do with what it is testing. verify-full also proves
+# the tests exercise the real connection path, certificate included.
+#
+# The CA path must exist inside whatever container runs these tests. These
+# helpers run on the HOST in e2e-test.sh, so the host copy at
+# ${CONF}/postgres/tls/ca.crt is what is read there; override with
+# EDW_SSL_ROOT_CERT if a test runs elsewhere.
+EDW_SSLROOTCERT = os.environ.get(
+    "EDW_SSL_ROOT_CERT",
+    os.environ.get("CONF", "/opt/data-lab/_conf") + "/postgres/tls/ca.crt",
+)
+EDW_SSLMODE = os.environ.get("EDW_SSL_MODE", "verify-full")
+
+
 def edw_connect(host: str, port: int, dbname: str, user: str, password: str) -> psycopg2.extensions.connection:
-    conn = psycopg2.connect(host=host, port=port, dbname=dbname, user=user, password=password, cursor_factory=RealDictCursor)
+    conn = psycopg2.connect(
+        host=host, port=port, dbname=dbname, user=user, password=password,
+        cursor_factory=RealDictCursor,
+        sslmode=EDW_SSLMODE, sslrootcert=EDW_SSLROOTCERT,
+    )
     return conn
 
 
 def source_db_connect(host: str, port: int, dbname: str, user: str, password: str) -> psycopg2.extensions.connection:
+    # Deliberately NOT given sslmode: this is the verisim source DB, which still
+    # runs ssl=off inside its own image. Adding it here would fail the
+    # connection outright rather than test anything. See the note on VERISIM_DB
+    # in airflow/dags/grocery_ingest_api.py.
     conn = psycopg2.connect(host=host, port=port, dbname=dbname, user=user, password=password, cursor_factory=RealDictCursor)
     return conn
 

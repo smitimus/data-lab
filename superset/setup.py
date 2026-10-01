@@ -23,6 +23,23 @@ GROCERY_URI = (
     f"{os.environ.get('POSTGRES_USER', 'postgres')}:"
     f"{os.environ.get('POSTGRES_PASSWORD', 'postgres')}"
     f"@postgres:5432/grocery"
+    # sslmode=verify-full (t_2cecee9b). This URI is stored in Superset as the
+    # "Grocery — EDW" database connection and is the superuser credential, so
+    # every chart and SQL Lab query on this instance authenticates with it.
+    # Without an explicit sslmode, libpq takes whatever the server offers and
+    # continues in cleartext when it offers nothing.
+    #
+    # verify-full also checks the server's NAME against the certificate, which
+    # is what makes this a tripwire rather than decoration: if this EDW ever
+    # moves to a remote host, an unexpected or self-signed certificate fails
+    # the connection instead of quietly opening a plaintext session.
+    #
+    # The CA must exist at this path inside whichever container runs this
+    # script (superset-setup) — mounted in superset/compose.yaml. setup.py is
+    # idempotent and re-runs on every stack start, so if it ever fails to
+    # connect, the dashboards stop being updated rather than silently querying
+    # the database unauthenticated.
+    f"?sslmode=verify-full&sslrootcert=/etc/pg/tls/ca.crt"
 )
 
 # ── Auth ──────────────────────────────────────────────────────────────────────

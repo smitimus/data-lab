@@ -36,6 +36,13 @@ services:
       <<: *superset-env
     volumes:
       - ${CONF}/superset:/app/superset_home
+      # Trust anchor for the EDW's TLS (t_2cecee9b). Required by the
+      # `sslrootcert=/etc/pg/tls/ca.crt` in superset_config.py and setup.py
+      # — libpq reads the CA from this path inside the container, so without
+      # the mount every connection fails with 'root certificate file .. does
+      # not exist'. Read-only: a client never writes a trust anchor.
+      - ${CONF}/postgres/tls/ca.crt:/etc/pg/tls/ca.crt:ro
+      - ${CONF}/superset:/app/superset_home
     command:
       - "bash"
       - "-c"
@@ -77,6 +84,14 @@ services:
     volumes:
       - ${CONF}/superset:/app/superset_home
       - ${CONF}/superset/data:/app/superset_data
+      # Trust anchor for the EDW's TLS (t_2cecee9b). Required by the
+      # `sslrootcert=/etc/pg/tls/ca.crt` in superset_config.py and setup.py
+      # — libpq reads the CA from this path inside the container, so without
+      # the mount every connection fails with 'root certificate file .. does
+      # not exist'. Read-only: a client never writes a trust anchor.
+      - ${CONF}/postgres/tls/ca.crt:/etc/pg/tls/ca.crt:ro
+      - ${CONF}/superset:/app/superset_home
+      - ${CONF}/superset/data:/app/superset_data
     ports:
       - "${SUPERSET_PORT:-8088}:8088"
     depends_on:
@@ -107,6 +122,13 @@ services:
       SUPERSET_ADMIN_USERNAME: admin
       SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:-admin}
     volumes:
+      - ${CONF}/superset:/app/superset_home
+      # Trust anchor for the EDW's TLS (t_2cecee9b). Required by the
+      # `sslrootcert=/etc/pg/tls/ca.crt` in superset_config.py and setup.py
+      # — libpq reads the CA from this path inside the container, so without
+      # the mount every connection fails with 'root certificate file .. does
+      # not exist'. Read-only: a client never writes a trust anchor.
+      - ${CONF}/postgres/tls/ca.crt:/etc/pg/tls/ca.crt:ro
       - ${CONF}/superset:/app/superset_home
     command: ["bash", "-c", "pip install --quiet requests && python /app/superset_home/setup.py && python /app/superset_home/create_grocery_ops_dashboard.py --superset-url http://superset:8088 && python /app/superset_home/create_missing_dashboards.py --superset-url http://superset:8088 && python /app/superset_home/create_data_quality_dashboard.py --superset-url http://superset:8088"]
     depends_on:
