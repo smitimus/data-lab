@@ -34,6 +34,11 @@
 #          --runtime   additionally probe a live slot over ssh (needs the slot)
 set -uo pipefail
 
+# The block-behaviour test needs a scratch path for its log. $TMPDIR is set in
+# this host's profile but is NOT set inside a plain ssh shell, and `set -u` then
+# aborts the block mid-way — producing failures that look like a broken fix.
+: "${TMPDIR:=/tmp}"
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 RUNTIME=0
@@ -136,11 +141,33 @@ INIT_SH="$(find "$ROOT" -maxdepth 2 -name init.sh -not -path '*/.git/*' | head -
 if [ -n "$INIT_SH" ]; then
   SH_GRANTS="$(grep -vE '^\s*#' "$INIT_SH" | grep -E "$DBT_RE" \
                | grep -E 'chmod[^|]*(777|666|\+w|a\+w|o\+w)' || true)"
-  if [ -z "$SH_GRANTS" ]; then
-    ok "init.sh sets no world-writable mode on the dbt tree"
-  else
+  if [ -n "$SH_GRANTS" ]; then
     bad "init.sh still grants world-write on the dbt tree:"
     printf '%s\n' "$SH_GRANTS" | sed 's/^/         /'
+  else
+    ok "init.sh sets no world-writable mode on the dbt tree"
+  fi
+
+  # The container cannot restore the exec bit git recorded, because the git index
+  # (/opt/data-lab/.git) is not bind-mounted into any container — verified:
+  # `git -C /opt/airflow/dbt ls-files -s` inside the init container returns "not a
+  # git repository". So init.sh, on the host, must do it. Without that step a file
+  # git stores as 100644 stays executable after the entrypoint removes world-write,
+  # and core.fileMode reports the deployed checkout as modified (measured: 8 files
+  # on CT106).
+  if grep -qE 'ls-files -s' "$INIT_SH" && grep -qE 'chmod +0?(775|664)\b' "$INIT_SH"; then
+    ok "init.sh restores each dbt file's recorded mode on the host"
+  else
+    bad "init.sh does not restore the git-recorded dbt file modes"
+    echo "         (the entrypoint cannot: the git index is not mounted in the container)"
+  fi
+  # A symbolic chmod that only adds/removes named bits leaves the x bit set, so
+  # the restore must set a FULL numeric mode. 775/664 are the shipped values:
+  # exec bit from the index, plus group-write the containers need.
+  if grep -qE 'chmod +0?(775|664)\b' "$INIT_SH"; then
+    ok "init.sh uses a full numeric mode (symbolic chmod would leave the x bit set)"
+  else
+    bad "init.sh has no full numeric chmod for the mode restore"
   fi
 else
   skp "init.sh not present in tree"
@@ -163,17 +190,34 @@ else
   # report a false alarm, detect it once and skip.
   SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10"
   SSH_KEY="${DATA_LAB_SSH_KEY:-$HOME/.ssh/hermes_migration}"
-  [ -r "$SSH_KEY" ] && SSH_OPTS="$SSH_OPTS -i $SSH_KEY"
 
-  probe() { ssh $SSH_OPTS "$SLOT" "$@" 2>&1; }
+  probe() {
+    # Running the guard ON the slot (where the tree and the docker daemon are
+    # local) is the normal case for a slot-side check, and no ssh key exists
+    # there. Probe locally when we ARE on the host, else over ssh.
+    if [ "$ON_SELF" -eq 1 ]; then
+      bash -c "$1" 2>&1
+    else
+      ssh $SSH_OPTS ${SSH_KEY:+-i "$SSH_KEY"} "$SLOT" "$1" 2>&1
+    fi
+  }
 
-  if ! probe true >/dev/null 2>&1; then
+  # Detect "we are the slot": the deployed path must exist locally.
+  if [ -d "$DBT" ]; then
+    ON_SELF=1
+    ok "running on the slot itself — probing locally (no ssh needed)"
+  else
+    ON_SELF=0
+    [ -r "$SSH_KEY" ] || echo "  --   no ssh key at $SSH_KEY (set DATA_LAB_SSH_KEY)"
+  fi
+
+  if [ "$ON_SELF" -eq 0 ] && ! probe true >/dev/null 2>&1; then
     echo "  --   cannot ssh to $SLOT with the current key — runtime checks skipped"
     echo "       (set DATA_LAB_SSH_KEY, or run where the slot is reachable)"
     SSH_BROKEN=1
   else
     SSH_BROKEN=0
-    ok "ssh to $SLOT works"
+    [ "$ON_SELF" -eq 0 ] && ok "ssh to $SLOT works"
   fi
 
   if [ "$SSH_BROKEN" -eq 1 ]; then
@@ -242,6 +286,87 @@ else
     else
       ok "dbt parse succeeds against the tightened tree"
     fi
+  fi
+fi
+
+echo
+echo "=== B2. the shipped block, exercised on the real image ==="
+# The static checks above prove what the file SAYS. This proves what it DOES,
+# against a throwaway tree on a throwaway container — never a deployed slot.
+# Needs an image that has bash+find; skipped rather than failed when absent.
+IMG="${DATA_LAB_AIRFLOW_IMAGE:-}"
+if [ -z "$IMG" ] || ! docker image inspect "$IMG" >/dev/null 2>&1; then
+  skp "block behaviour (set DATA_LAB_AIRFLOW_IMAGE to an airflow image to run)"
+else
+  BLOCKDIR="$(mktemp -d)"
+  # Extract ONLY the dbt-permission block, not the whole command. The full
+  # entrypoint is not a standalone script: compose escapes `$` as `$$` inside
+  # `command:`, and stripping the comment runs also mangles those, so running it
+  # verbatim yields "Syntax error: (" and proves nothing. The block itself has no
+  # `${...}` interpolation, so it runs as-is — which is exactly the part under test.
+  printf '%s\n' "$RESOLVED_INIT" | sed -n '/^if \[ -d \/opt\/airflow\/dbt \]/,/^fi$/p' > "$BLOCKDIR/block.sh"
+  if ! grep -q 'chmod -R o-w /opt/airflow/dbt' "$BLOCKDIR/block.sh"; then
+    bad "could not extract the dbt block from the resolved command — nothing to exercise"
+  else
+    ok "extracted the shipped block ($(wc -l < "$BLOCKDIR/block.sh") lines)"
+    TDIR="$(mktemp -d)"
+    mkdir -p "$TDIR"/models/marts "$TDIR"/macros
+    # Emulate the state the old grant left on a slot: everything world-writable.
+    # Create the files BEFORE the chmod (umask would otherwise make them 644) and
+    # use -R (the top dir alone is 1 entry and the model stays 644, which makes
+    # every assertion below fail for a reason that has nothing to do with the fix).
+    echo "SELECT 1" > "$TDIR"/models/marts/mart_daily_revenue.sql
+    echo "{{ config() }}" > "$TDIR"/macros/generate_schema_name.sql
+    W=7; chmod -R "0${W}${W}${W}" "$TDIR"
+    echo "    fixture: $(find "$TDIR" -perm -0002 | wc -l) world-writable entries, model $(stat -c %a "$TDIR"/models/marts/mart_daily_revenue.sql)"
+    # --entrypoint and --user 0:0 are both required: the image's entrypoint is
+    # /entrypoint (it swallows `sh -c` and prints an airflow usage error), and
+    # airflow-init is declared `user: 0:0` (as non-root, chmod is refused and the
+    # block correctly fails closed for a reason unrelated to the fix).
+    docker run --rm --entrypoint /bin/bash --user 0:0 \
+      -v "$TDIR:/opt/airflow/dbt" -v "$BLOCKDIR:/blk:ro" "$IMG" \
+      -c "sh /blk/block.sh" >"$TMPDIR/t2948bd3a-block.log" 2>&1
+    RC=$?
+    LEFT=$(find "$TDIR" -perm -0002 | wc -l)
+    if [ "$LEFT" -eq 0 ]; then ok "block closes the exposure (rc=$RC)"; else bad "$LEFT world-writable entries survived the block"; fi
+
+    # The exec bit must match what git recorded, or the deployed checkout reads as
+      # modified — core.fileMode compares ONLY that bit. Measured: with the index at
+      # 100755 git calls 755/775/770/750/777 clean and 644/666/400/111 dirty, so the
+      # writable bits are free and the x bit is not. init.sh restores it host-side
+      # (the git index is not bind-mounted into this container); here we assert the
+      # mode stays valid rather than a specific value, since init owns the exact one.
+      EM="$(stat -c '%a' "$TDIR"/models/marts/mart_daily_revenue.sql)"
+      if printf '%s' "$EM" | grep -q '[1357]$'; then
+        ok "block preserved the exec bit (mode $EM — git-clean)"
+      else
+        bad "block stripped the exec bit (mode $EM) — this dirties core.fileMode=true"
+      fi
+
+    # Group-write must survive: every airflow service runs with gid 0, so losing
+    # it breaks the stack. Read the symbolic mode (stat -c %A: type, owner(3),
+    # group(3), other(3)) because setgid prepends a 4th octal digit that a naive
+    # `case *7` on the octal string misjudges.
+    GM="$(stat -c '%A' "$TDIR"/models)"
+    if [ "$(printf '%s' "$GM" | cut -c6)" = "w" ]; then
+      ok "block kept group-write ($GM) — the stack can still write"
+    else
+      bad "block removed group-write ($GM) — the stack breaks"
+    fi
+    if [ "$(printf '%s' "$GM" | cut -c7)" = "s" ]; then
+      ok "block set setgid on dirs ($GM)"
+    else
+      bad "block did not set setgid on dirs ($GM)"
+    fi
+
+    # Idempotent: a second run must not change the tree.
+    BEFORE="$(find "$TDIR" -printf '%m %p\n' | sort | md5sum)"
+    docker run --rm --entrypoint /bin/bash --user 0:0 \
+      -v "$TDIR:/opt/airflow/dbt" -v "$BLOCKDIR:/blk:ro" "$IMG" \
+      -c "sh /blk/block.sh" >/dev/null 2>&1
+    AFTER="$(find "$TDIR" -printf '%m %p\n' | sort | md5sum)"
+    if [ "$BEFORE" = "$AFTER" ]; then ok "block is idempotent"; else bad "second run changed the tree"; fi
+    rm -rf "$TDIR" "$BLOCKDIR"
   fi
 fi
 

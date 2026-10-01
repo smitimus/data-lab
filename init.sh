@@ -133,6 +133,73 @@ mkdir -p $CONF/postgres/data                         # PostgreSQL data files (WA
 mkdir -p $CONF/superset/data                         # Superset cache and export scratch space
 mkdir -p $CONF/dockhand                              # Dockhand app database (SQLite)
 
+
+# -----------------------------------------------------------------------------
+# Restore dbt file modes from the git index (audit M3, t_2948bd3a).
+#
+# The airflow-init entrypoint removes world-write from the whole dbt tree, but
+# it cannot restore each file's recorded mode: the git index lives at
+# /opt/data-lab/.git and is NOT bind-mounted into any container, so `git ls-files`
+# inside the init container matches nothing. Because the tree arrives with an
+# exec bit on every file (from the old world-writable grant), files git stores
+# as 100644 end up 100755 — and core.fileMode compares exactly that bit, so the
+# deployed checkout reads as modified. Measured: 8 files on CT106.
+#
+# So do it here, on the HOST, where the index is. Only the executable bit is
+# touched: the read/write bits are invisible to git and group-write must stay so
+# the containers (which all run with gid 0) can write the tree.
+# -----------------------------------------------------------------------------
+echo "=== Restoring dbt file modes from the git index ==="
+DBT_DIR="$STACKS/airflow/dbt"
+DBT_REL="airflow/dbt"
+if [ -d "$DBT_DIR" ] && git -C "$STACKS" rev-parse --git-dir >/dev/null 2>&1; then
+    RESTORED=0
+    # `git ls-files -s -- airflow/dbt` emits paths RELATIVE TO THE REPO ROOT, i.e.
+    # already prefixed `airflow/dbt/`. Target them as "$STACKS/$REL", NOT as
+    # "$DBT_DIR/$REL" — the latter doubles the prefix and every [ -e ] fails
+    # silently, so the loop reports 0 restored and looks like it ran.
+    #
+    # Each mode is set from scratch rather than nudged: the tree arrives at 777,
+    # so removing only the group/other WRITE bits would leave other-EXEC set and
+    # the tree still world-readable-and-touchable. Owner stays as-is because the
+    # container's chown owns it; group-write is preserved because every airflow
+    # service and dbt-docs runs with gid 0 and must write this tree.
+    while read -r MODE _ _ REL; do
+        [ -n "$REL" ] || continue
+        TARGET="$STACKS/$REL"
+        [ -e "$TARGET" ] || continue
+        case "$MODE" in
+            # Set the FULL mode, owner included. A symbolic chmod only ADDS or
+            # REMOVES the bits named: the file arrives with x already set from
+            # the old grant, so `g+r,o-w` leaves it executable and a file git
+            # records as 100644 stays 100755 — the one bit core.fileMode compares.
+            # An explicit numeric mode is idempotent, which is what a re-run needs.
+            #
+            # Mode is the exec bit PLUS group-write. group-write must survive:
+            # every airflow service and dbt-docs runs with gid 0, and the tree is
+            # chowned to the container uid (1000 on CT106, 50000 on CT107), so
+            # group is the ONLY common handle between them — without g+w a slot
+            # breaks with PermissionError. Others get read-only, never write.
+            # git cannot see any of this: core.fileMode compares the x bit alone.
+            100755) chmod 0775 "$TARGET" 2>/dev/null && RESTORED=$((RESTORED+1)) ;;
+            100644) chmod 0664 "$TARGET" 2>/dev/null && RESTORED=$((RESTORED+1)) ;;
+        esac
+    done < <(git -C "$STACKS" ls-files -s -- "$DBT_REL" 2>/dev/null)
+    # Directories are not tracked, so the loop above cannot reach them, and the
+    # old grant made them world-writable too. Give them the mode the container
+    # block establishes: setgid, group rwx, no access for others. Group-write is
+    # what lets the stack write; setgid keeps new files in group root.
+    find "$DBT_DIR" -type d -exec chmod g+rwx,o-w {} + 2>/dev/null
+    find "$DBT_DIR" -type d -exec chmod g+s {} + 2>/dev/null
+    echo "  restored recorded mode on $RESTORED tracked file(s)"
+    if [ "$RESTORED" -eq 0 ]; then
+        echo "  WARNING: no dbt file matched — the tree and the index disagree."
+        echo "           Check that this checkout has $DBT_REL/ tracked."
+    fi
+else
+    echo "  skipped (no git index or no dbt tree at $DBT_DIR)"
+fi
+
 # -----------------------------------------------------------------------------
 # Issue the Postgres TLS certificate (audit H8, t_2cecee9b)
 # -----------------------------------------------------------------------------
