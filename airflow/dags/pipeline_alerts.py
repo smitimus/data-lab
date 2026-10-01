@@ -236,21 +236,32 @@ def is_ntfy(url: str) -> bool:
     return host == "ntfy.sh" or host.startswith("ntfy.") or ".ntfy." in host
 
 
-def build_payload(url: str, message: str) -> tuple[dict[str, Any], dict[str, str]]:
-    """``(json_body, headers)`` for ``url`` — ntfy shape or the generic one."""
+def build_payload(url: str, message: str) -> tuple[bytes, dict[str, str]]:
+    """``(body, headers)`` for ``url`` — ntfy shape or the generic one.
+
+    ntfy takes its metadata in **headers**, never in a JSON body: probed against
+    ntfy.sh on 2026-10-01, posting ``{"message": ..., "priority": ...}`` with
+    ``Content-Type: application/json`` returns HTTP 200 and delivers the body
+    **verbatim as the message text** — the operator would have been paged with a
+    wall of raw JSON. The body is plain text and the title/priority/tags ride
+    in ``X-Title``/``X-Priority``/``X-Tags``, which ntfy does honour. Only the
+    JSON shape is used for non-ntfy receivers, where ``{"text": ...}`` is what
+    Slack and the common webhook sinks accept.
+    """
     if is_ntfy(url):
-        title = "data-lab: DAG run failed"
         return (
+            message.encode("utf-8"),
             {
-                "topic": "",  # the topic is in the URL path; ntfy ignores an empty one
-                "title": title,
-                "message": message,
-                "priority": _PRIORITY_HIGH,
-                "tags": _TAGS,
+                "Content-Type": "text/plain; charset=utf-8",
+                "X-Title": "data-lab: DAG run failed",
+                "X-Priority": str(_PRIORITY_HIGH),
+                "X-Tags": ",".join(_TAGS),
             },
-            {"Title": title, "Priority": str(_PRIORITY_HIGH)},
         )
-    return ({"text": message}, {})
+    return (
+        json.dumps({"text": message}).encode("utf-8"),
+        {"Content-Type": "application/json"},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -297,8 +308,8 @@ def notify(context: Mapping[str, Any] | None = None, url: str | None = None,
     try:
         response = requests.post(
             target,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json", **headers},
+            data=body,
+            headers=headers,
             timeout=timeout_s(),
         )
     except Exception as exc:  # noqa: BLE001 — a failed POST must not raise here

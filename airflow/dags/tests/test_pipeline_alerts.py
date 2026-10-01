@@ -86,7 +86,11 @@ DAG_MODULES = [
 
 
 def test_every_dag_alerts() -> None:
-    alerts = load(f"{DAGS_DIR}/pipeline_alerts.py", "alerts_under_test")
+    # The CANONICAL module object — the one the DAG files imported. Comparing
+    # against a freshly loaded copy (same file, different module name) would
+    # make this a function-identity test that can never pass, since each
+    # load_module creates a new function object for the same source.
+    alerts = importlib.import_module("pipeline_alerts")
     for name in DAG_MODULES:
         mod = load(f"{DAGS_DIR}/{name}.py", name)
         # Each module exposes the DAG it built as `dag` (context-manager form).
@@ -203,15 +207,24 @@ def test_delivery() -> None:
         _with_stub(alerts, stub)
         ok = alerts.notify({"dag_id": "grocery_dbt", "run_id": "manual_x"},
                            url="https://ntfy.sh/datalab-test-topic")
-        body = json.loads(stub.calls[0]["data"].decode())
+        body = stub.calls[0]["data"]
+        headers = stub.calls[0]["headers"]
         check("4 a 2xx is a delivered alert", ok is True)
         check("4 the POST goes to the configured URL",
               stub.calls[0]["url"] == "https://ntfy.sh/datalab-test-topic")
-        check("4 ntfy host gets the ntfy body shape",
-              "message" in body and "priority" in body and "title" in body,
-              ",".join(sorted(body)))
+        # The ntfy regression, measured 2026-10-01: posting a JSON body to
+        # ntfy.sh returns HTTP 200 and delivers the body VERBATIM as the
+        # message, so the operator is paged with raw JSON. Metadata has to
+        # ride in headers and the body has to be plain text.
+        check("4 ntfy body is plain text, not JSON",
+              not body.decode().lstrip().startswith("{"), body.decode()[:60])
+        check("4 ntfy body carries the message itself",
+              b"DAG run failed" in body or b"dag_id" in body, body.decode()[:60])
+        check("4 ntfy title/priority ride in headers",
+              headers.get("X-Title") and headers.get("X-Priority") == "5",
+              str(headers))
         check("4 ntfy priority is high so it is not buried",
-              body["priority"] >= 4, str(body.get("priority")))
+              int(headers.get("X-Priority", 0)) >= 4, headers.get("X-Priority", "?"))
 
         # --- generic receiver ---
         stub = _StubRequests(_Response(200))
