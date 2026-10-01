@@ -8,23 +8,20 @@ The heavy lifting lives in export_exec_report.export().
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
-from airflow import DAG
 from airflow.operators.python import PythonOperator
 
 from export_exec_report import export
+from pipeline_dag import build_dag
 
-DEFAULT_ARGS = {
-    "owner": "infra-dev",
-    "retries": 1,
-    "retry_delay": timedelta(minutes=5),
-}
-
-with DAG(
+# `build_dag` (not a bare `DAG`) so this DAG alerts on failure like every other
+# one — a failed exec export is an invisible loss of the daily report, since
+# nothing else in the stack produces it (t_e5a0c41f).
+with build_dag(
     dag_id="exec_report_s3_export",
     description="Daily CSV export of Superset exec dashboard (Store — Executive Performance Overview) to MinIO S3 (reports/).",
-    default_args=DEFAULT_ARGS,
+    default_args={"owner": "infra-dev"},
     schedule="0 6 * * *",          # 06:00 daily
     start_date=datetime(2026, 7, 20),
     catchup=False,

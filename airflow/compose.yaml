@@ -76,6 +76,16 @@ x-airflow-common:
     _PIP_ADDITIONAL_REQUIREMENTS: ${_PIP_ADDITIONAL_REQUIREMENTS:-}
     DBT_PROFILES_DIR: /opt/airflow/dbt
     TZ: ${TZ}
+    # Failure alerting (t_e5a0c41f). Set on the shared `x-airflow-common` block
+    # because a DAG-level on_failure_callback is executed by the DAG PROCESSOR
+    # (dag_processing.processor._execute_dag_callbacks), not by the worker that
+    # ran the task — so the dag-processor is the container that must hold the
+    # webhook URL. Set everywhere so the worker/airflow dags test CLI and the
+    # callback can never disagree about whether alerting is configured.
+    # Empty by default: an unset receiver makes failures log one loud ERROR,
+    # which is the intended failure mode, not a silent no-op.
+    DATA_LAB_ALERT_WEBHOOK_URL: ${DATA_LAB_ALERT_WEBHOOK_URL:-}
+    DATA_LAB_ALERT_TIMEOUT_S: ${DATA_LAB_ALERT_TIMEOUT_S:-10}
   volumes:
     - ./dags:/opt/airflow/dags
     - ${CONF}/airflow/logs:/opt/airflow/logs

@@ -16,8 +16,87 @@ Built from a custom Dockerfile (`airflow/Dockerfile`) on top of `apache/airflow:
 ## Key Config Files
 - `airflow/dags/grocery_ingest_api.py` — API ingestion DAG (HTTP → raw_* schemas)
 - `airflow/dags/grocery_dbt.py` — dbt transformation DAG (raw → staging → marts → tests)
+- `airflow/dags/pipeline_dag.py` — **every DAG is built here** (`build_dag`), so alerting/retry/serialisation rules cannot be forgotten per-DAG
+- `airflow/dags/pipeline_alerts.py` — the `on_failure_callback` that POSTs a failed DAG run to a webhook
 - `airflow/dbt/grocery/` — dbt project (27 staging models, 14 mart models, 7 custom tests)
 - `airflow/dbt/profiles.yml` — dbt connection profiles (grocery + gasstation)
+
+## Failure alerting (t_e5a0c41f)
+
+**Nothing in this stack emails anybody.** There is no SMTP configuration, and
+there never was — yet `grocery_freshness` carried `email_on_failure: True`
+while the other DAGs set it `False`, so a stale source or a dead pipeline was
+invisible until a human opened the UI. The 6-hourly cadence below makes that
+a real risk: nothing but this stack watches this stack.
+
+A failed DAG run now POSTs a webhook:
+
+```
+Airflow scheduler  ──►  airflow-dag-processor  ──►  DATA_LAB_ALERT_WEBHOOK_URL
+        (marks the run failed)   (executes on_failure_callback)
+```
+
+### Configure a receiver
+
+The URL is a **credential** — an ntfy topic is only private because its URL is
+secret, and a Slack incoming-webhook URL is a bearer token. `global.env` ships
+the variable **empty** and each host fills it in. Never commit a real one (it is
+published to the GitHub mirror).
+
+```bash
+# 1. set it on THIS host only
+sed -i "s|^DATA_LAB_ALERT_WEBHOOK_URL=.*|DATA_LAB_ALERT_WEBHOOK_URL=https://ntfy.sh/<your-topic>|" \
+  /opt/data-lab/global.env
+
+# 2. propagate to every service .env
+cd /opt/data-lab && python3 global-env-sync.py
+
+# 3. recreate the Airflow containers so they pick up the new env.
+#    (`stop.sh` takes no arguments — it stops every stack. For Airflow alone:
+#    docker compose -f /opt/data-lab/airflow/compose.yaml up -d --force-recreate)
+docker compose -f /opt/data-lab/airflow/compose.yaml up -d --force-recreate
+```
+
+Accepted formats, chosen by host:
+- **ntfy** (`https://ntfy.sh/<topic>`) — high-priority message titled
+  "data-lab: DAG run failed".
+- **anything taking `{"text": "..."}`** — Slack incoming webhooks, most generic sinks.
+
+### Verify it works
+
+```bash
+# send a synthetic alert (exit 0 = the receiver accepted it)
+docker exec airflow-dag-processor python /opt/airflow/dags/pipeline_alerts.py --test
+
+# prove it end to end without waiting for a real failure
+docker exec airflow-dag-processor airflow dags test grocery_freshness   # 2026-09-29
+# ...or break something on purpose: stop the verisim container and let a run fail
+```
+
+The regression suite (every DAG alerts, the payload shapes, the unconfigured-is-loud
+rule, and that the URL is never logged):
+
+```bash
+docker exec airflow-dag-processor python /opt/airflow/dags/tests/test_pipeline_alerts.py
+```
+
+### What a message contains
+
+`dag_id`, `run_id`, logical date, Airflow's own failure `reason`, the failing
+task and attempt when the callback context carries one, the slot it came from,
+and a deep link to the run in the UI. Never the webhook URL — only its host.
+
+### Reading the noise
+
+- **A failed umbrella run sends two messages** (e.g. `grocery_complete_pipeline`
+  and the `grocery_ingest_api` run it triggered, which is `schedule=None`).
+  That is deliberate: suppressing the child would make a hand-triggered child
+  run fail silently. Every message names its `dag_id`.
+- **No `DATA_LAB_ALERT_WEBHOOK_URL` is a loud state, not a silent one**: each
+  process logs one `ERROR` saying a run failed and went unreported.
+- **`email_on_failure` stays `False`** in every DAG. The flag is inert without
+  SMTP and reads like "someone was told"; `pipeline_dag.HOUSE_DEFAULTS` pins it
+  off so the dead configuration cannot come back.
 
 ## Usage Notes
 - **First run:** Airflow runs DB migrations on startup (1–2 min). Wait for the webserver to show "healthy" before triggering DAGs.

@@ -25,22 +25,18 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from airflow import DAG
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.providers.standard.sensors.python import PythonSensor
 
+from pipeline_dag import build_dag
 from verisim_readiness import POKE_INTERVAL_S, READINESS_TIMEOUT_MIN, is_ready
 
-default_args = {
-    "owner": "airflow",
-    "depends_on_past": False,
-    "email_on_failure": False,
-    "email_on_retry": False,
-    "retries": 0,
-    "retry_delay": timedelta(minutes=2),
-}
+# `retries: 0` stays: the umbrella DAG's children are the DAGs that retry
+# themselves, and a second attempt here would re-trigger a whole 6-hourly
+# pipeline cycle. Alerting comes from `build_dag` (t_e5a0c41f).
+default_args = {"retries": 0}
 
-with DAG(
+with build_dag(
     dag_id="grocery_complete_pipeline",
     description="Full grocery pipeline: API ingest → dbt transform",
     default_args=default_args,

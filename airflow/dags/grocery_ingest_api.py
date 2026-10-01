@@ -58,9 +58,10 @@ from typing import Any
 import psycopg2
 import psycopg2.extras
 import requests
-from airflow import DAG
 from airflow.operators.python import PythonOperator
 from airflow.utils.task_group import TaskGroup
+
+from pipeline_dag import build_dag
 
 log = logging.getLogger(__name__)
 
@@ -2420,16 +2421,9 @@ grouped: dict = defaultdict(list)
 for cfg in TABLE_CONFIGS:
     grouped[_schema_group(cfg[0])].append(cfg)
 
-default_args = {
-    "owner": "airflow",
-    "depends_on_past": False,
-    "email_on_failure": False,
-    "email_on_retry": False,
-    "retries": 1,
-    "retry_delay": timedelta(minutes=2),
-}
+default_args = {"retries": 1}
 
-with DAG(
+with build_dag(
     dag_id="grocery_ingest_api",
     description=(
         "API-based ingestion grocery source → EDW raw (32 tables, 9 schemas). "

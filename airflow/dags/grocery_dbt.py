@@ -18,22 +18,16 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from airflow import DAG
 from airflow.operators.bash import BashOperator
 from airflow.utils.task_group import TaskGroup
+
+from pipeline_dag import build_dag
 
 DBT = (
     "cd /opt/airflow/dbt/grocery && dbt {cmd} --profiles-dir /opt/airflow/dbt --no-use-colors"
 )
 
-default_args = {
-    "owner": "airflow",
-    "depends_on_past": False,
-    "email_on_failure": False,
-    "email_on_retry": False,
-    "retries": 1,
-    "retry_delay": timedelta(minutes=2),
-}
+default_args = {}
 
 STAGING_SELECT = "staging"   # the layer is built by ONE dbt invocation — see the
                              # comment at staging.run_staging before splitting it.
@@ -69,7 +63,7 @@ MART_MODELS = [
     "mart_transport_load_summary",
 ]
 
-with DAG(
+with build_dag(
     dag_id="grocery_dbt",
     description="dbt transform grocery raw → staging → marts (32 staging, 42 mart models, dbt-resolved deps)",
     default_args=default_args,
