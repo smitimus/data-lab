@@ -576,6 +576,43 @@ models:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1000
       max_value: 5000000
+- name: int_price_elasticity_panel
+  description: >
+    Daily price/quantity panel with the two-way (product, date) fixed-effect
+    transform that `mart_product_price_elasticity` regresses on. Grain: one row
+    per (product_id, sale_month, sale_date).
+    Added in t_75b61c1a with the elasticity rebuild and documented here so
+    `ci/check_models_documented.py` passes — the model itself is not new
+    surface, it is the intermediate the new estimator reads. `dx_price` /
+    `dy_units` are the de-meaned logs; the slope is `sum(dx*dy) / sum(dx*dx)`,
+    which is exact OLS once both effects are partialled out.
+    `day_paid_price` is the REALISED units-weighted price charged that day, not a
+    `price_history` lookup: since verisim t_08deeddf the till charges the ad's
+    `promoted_price` on an ad week, and the shelf-price lookup disagreed with
+    what was actually charged on 0.52% of product-days.
+  columns:
+  - name: product_id
+    tests:
+    - not_null
+  - name: sale_month
+    tests:
+    - not_null
+  - name: sale_date
+    tests:
+    - not_null
+  - name: day_units
+    tests:
+    - not_null
+  - name: dy_units
+    tests:
+    - not_null
+  - name: dx_price
+    tests:
+    - not_null
+  data_tests:
+  - dbt_expectations.expect_table_row_count_to_be_between:
+      min_value: 1000
+      max_value: 5000000
 - name: mart_category_sales_performance
   description: >
     Sales performance sliced by product category rather than department: revenue,

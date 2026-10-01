@@ -1,0 +1,134 @@
+# Data Lab CI
+
+PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
+**t_7561c4b8** (enforcement semantics). Authoritative source of truth is
+**Gitea** (`admin/data-lab`); the workflow runs on the GitHub **mirror**.
+
+## What is checked, and by what
+
+| Check | Script | Blocking? | Catches |
+|---|---|---|---|
+| DAG compile + import + DAG-id uniqueness | `lint_dags.py` | yes | a DAG that compiles but stopped being discoverable; a renamed/removed repo-local import; two DAGs sharing a `dag_id` |
+| Model documentation contract | `check_models_documented.py` | yes | a model `.sql` that shipped with no YAML entry (no description, no tests, no MetricFlow exposure) and the mirror case — a YAML entry whose `.sql` is gone |
+| `dbt build` against a throwaway postgres | `dbt-build-ci.sh` | yes | any model error, and any **error-severity** test failure |
+| `ruff` | workflow step | no (advisory) | style, dead imports — reported as a warning, never fails the run |
+| `shellcheck` on `ci/dbt-build-ci.sh` | workflow step | yes | quoting/word-splitting bugs in the gate itself |
+
+There is no `|| true`, no `continue-on-error` and no severity bypass anywhere in
+the blocking path. `dbt_project.yml` sets `+severity: error` (t_03a3b9fd) and
+this is what finally enforces it on every PR.
+
+## Where it runs, and why not Gitea Actions
+
+Gitea is the source of truth but has **zero Actions runners** — verified
+2026-10-01 across every scope the API exposes (`/repos/admin/data-lab/actions/runners`
+→ `total_count: 0`; org, admin and user scopes 404). A `.gitea/workflows/` file
+would sit in the repo forever and never run, which is worse than no CI.
+
+Gitea pushes a mirror commit to `smitimus/data-lab` (see `infra/mirrors.conf`),
+and GitHub Actions is the surface the sibling verisim repo already proves works
+(`smitimus/verisim`, workflow "Verisim Grocery CI/CD", state `active`).
+
+## ⚠ The gate is INERT until it is observed running
+
+`mirror-push.sh data-lab --publish-github` needs explicit approval in the session
+that runs it, so **a commit to Gitea does not reach GitHub on its own.** Until a
+real PR has been opened and this workflow has been seen green *and* seen failing
+on a broken model:
+
+* treat this directory as unproven in CI, and
+* keep using `e2e-testing/full-cycle.sh` as the release gate — which is the
+  correct heavyweight gate regardless (t_7561c4b8).
+
+See "Proof status" below for exactly what was verified locally and what was not.
+
+## The raw fixture
+
+`dbt build` needs a raw landzone. There is no static copy in this repo to stub
+from:
+
+* `postgres/init/01_databases.sql` contains three `CREATE DATABASE` statements
+  and no raw schema at all, and
+* the real raw layer is built at runtime by the `grocery_ingest_api` DAG from
+  the Verisim API payload.
+
+So `generate_raw_fixture.py` **generates** it, from the contract:
+
+* the table/column set comes from `ci/raw_columns.py`, dumped from
+  `information_schema` on the live EDW (32 tables, 401 columns, every one `text`
+  — the landzone really is all-text because `_ensure_table` builds each table
+  from JSON). **Not** from `models/sources.yml`, which documents only the
+  columns carrying tests; a fixture built from it fails with
+  `column "_sdc_extracted_at" does not exist` in 23 of the 34 staging models.
+* row counts clear the `expect_table_row_count_to_be_between` floors that carry
+  the default `severity: error` (20,000 transactions / 100,000 line items are
+  the two that matter).
+* the data satisfies the error-severity business assertions on purpose, so CI is
+  green for the right reason: transaction and line-item totals balance, returns
+  reconcile to an earlier sale, online orders reconcile, timeclock punches pair,
+  and both labour models agree on net hours.
+* prices walk within each calendar month and six ad weeks each promote a fifth
+  of the catalogue, so the two statistical marts **publish** estimates instead of
+  nulling them — a flat-price fixture would make
+  `assert_price_elasticity_is_measurable` pass vacuously.
+
+Deterministic: seeded (`SEED = 20260930`), dates relative to `--anchor-date`
+(default today). Same inputs, same rows, every run.
+
+Two tests are left to speak for themselves rather than designed around, because
+they are `severity: warn` and describe real upstream defects:
+`assert_e2e_fk_integrity` (3 known orphan edges) and
+`assert_loyalty_points_balance` (413 known balance-chain breaks).
+
+## Running it locally
+
+The script is the same one CI runs — there is no second implementation that can
+drift.
+
+```bash
+# with a postgres reachable at the PG* vars
+PGHOST=localhost PGDATABASE=grocery_ci bash ci/dbt-build-ci.sh
+
+# the two fast checks need nothing at all
+python3 ci/lint_dags.py
+python3 ci/check_models_documented.py
+```
+
+To regenerate `ci/raw_columns.py` after a verisim schema change:
+
+```bash
+psql -h <host> -U postgres -d grocery -tAF'|' -c "
+  select table_schema, table_name, ordinal_position, column_name, data_type
+  from information_schema.columns
+  where table_schema like 'raw%' and table_schema <> 'raw_drift_control'
+  order by 1,2,3" > raw_ddl.tsv
+python3 ci/dump_raw_columns.py raw_ddl.tsv ci/raw_columns.py
+```
+
+## Known limits, stated rather than hidden
+
+1. **`grocery_ingest_api.py` is not import-checked.** It builds a 32-entry route
+   table at import time out of module-level objects, which a stub cannot satisfy.
+   `lint_dags.py` reports it `skipped` with the reason, and still compile-checks
+   it and checks its `dag_id`. Its live parse is covered by the e2e gate and by
+   `airflow dags list` on a running slot. Pass `--strict-import` to make any
+   other inconclusive module a failure.
+2. **Stubs prove availability, not correctness.** A stubbed `BashOperator`
+   accepts any keyword argument, so a typo'd one is not caught here. What the
+   stub does prove is that each DAG module body runs to completion with every
+   name resolved and every DAG constructed.
+3. **The fixture is synthetic.** It proves the dbt project builds and its own
+   tests hold against a contract-shaped landzone. It does not prove anything
+   about Verisim's real generator, which is why the e2e gate stays the release
+   gate.
+4. **GitHub-hosted minutes.** The dbt job runs a `postgres:18` service container
+   and `dbt deps` from hub.getdbt.com, so it needs network and costs minutes.
+
+## Proof status (2026-10-01)
+
+| Proof | Result |
+|---|---|
+| `lint_dags.py` on `origin/main` | green — 9/9 compile, 8 import clean, 5 unique `dag_id`s |
+| `check_models_documented.py` on `origin/main` | green — 82/82 models documented |
+| `dbt build` against a throwaway postgres on a slot | see the card summary for the final run |
+| workflow executed on GitHub | **not yet** — needs the mirror publish approval |

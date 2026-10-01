@@ -1,0 +1,164 @@
+# Data Lab CI — the PR-level gate (t_08134a54).
+#
+# WHY GITHUB AND NOT GITEA
+# ------------------------
+# Gitea is the source of truth for data-lab (`origin` =
+# https://gitea.afastbox.com/admin/data-lab.git), but the Gitea instance has
+# ZERO Actions runners registered — checked 2026-10-01 across every scope the
+# API exposes (repo: total_count=0; org, admin and user scopes: 404). A
+# `.gitea/workflows/` file would therefore sit in the repo forever and never
+# execute, which is worse than no CI: the card would look satisfied.
+#
+# Gitea pushes a MIRROR COMMIT to GitHub (infra/mirrors.conf: data-lab ->
+# smitimus/data-lab), and GitHub Actions is what the sibling verisim repo proves
+# works end to end (workflow "Verisim Grocery CI/CD", active). So the gate runs
+# on the mirror. Gitea remains authoritative for the code.
+#
+# COST AND DEPLOYMENT — read before assuming this runs automatically
+# -----------------------------------------------------------------
+# These jobs need GitHub-hosted minutes and a PostgreSQL service container.
+# `mirror-push.sh data-lab --publish-github` needs explicit approval in the
+# session that runs it, so a commit to Gitea does NOT reach GitHub on its own.
+# Until the workflow's first run is observed green on a real PR, treat this file
+# as INERT and keep using e2e-testing/full-cycle.sh as the release gate — which
+# is the correct heavyweight gate regardless (t_7561c4b8).
+name: Data Lab CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# A new push to a PR supersedes the run in flight.
+concurrency:
+  group: data-lab-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Fast, dependency-free checks. Runs on everything; no postgres, no dbt.
+  # ---------------------------------------------------------------------------
+  static:
+    name: DAG lint + mart contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install static-check deps
+        run: pip install --quiet pyyaml ruff
+
+      # ruff is run as a LINT, not as the gate. The gate on DAG correctness is
+      # ci/lint_dags.py; ruff catches style and dead code so review is cheaper.
+      # It runs check-only (no --fix) because this job must not mutate the tree.
+      - name: ruff (advisory)
+        run: |
+          ruff check airflow/dags/ ci/ --output-format=github || \
+            echo "::warning title=ruff findings::ruff reported findings (advisory, not blocking)"
+        continue-on-error: true
+
+      # BLOCKING. Compiles every DAG module, imports every DAG module against a
+      # stubbed Airflow surface, asserts each one declares a DAG, and asserts
+      # the dag_ids are unique. Catches a DAG that imports cleanly but stopped
+      # being discoverable, which `airflow dags list` on a healthy scheduler
+      # does not.
+      - name: DAG lint (blocking)
+        run: python ci/lint_dags.py
+
+      # BLOCKING. Every models/marts/*.sql must appear in a models.yml. A mart
+      # that lands without a YAML entry builds and ships with no description, no
+      # tests and no MetricFlow exposure, and dbt does not complain — the
+      # reverted marts expansion was exactly this. Both directions fail: an
+      # undocumented model, and a YAML entry whose .sql is gone.
+      - name: Mart models documented (blocking)
+        run: python ci/check_marts_documented.py
+
+      # BLOCKING. The repo-level lint that keeps the shell harnesses honest.
+      - name: shellcheck the CI + e2e harnesses
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          shellcheck ci/dbt-build-ci.sh
+
+  # ---------------------------------------------------------------------------
+  # 2. The dbt gate. Blocking, no bypass.
+  # ---------------------------------------------------------------------------
+  dbt:
+    name: dbt build (blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: grocery_ci
+        ports: ['5432:5432']
+        # postgres 18 initialises a cluster with a few seconds of delay; wait
+        # for it rather than letting the first connection race and fail the run
+        # for a reason that has nothing to do with the change under test.
+        options: >-
+          --health-cmd "pg_isready -U postgres -d grocery_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: grocery_ci
+      CI_WORK_DIR: /tmp/ci-dbt
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # Pinned to the versions the stack actually runs (airflow/requirements.txt
+      # and the live worker image on 2026-10-01: dbt-core 1.11.12,
+      # dbt-postgres 1.11.0). An unpinned `dbt-core` would make this gate
+      # silently change meaning on every runner refresh.
+      - name: Install dbt + psycopg2
+        run: |
+          pip install --quiet \
+            'dbt-core==1.11.12' \
+            'dbt-postgres==1.11.0' \
+            'psycopg2-binary' \
+            'pyyaml'
+
+      # BLOCKING. No `|| true`, no continue-on-error, no --warn-error, no
+      # severity bypass. dbt_project.yml sets `+severity: error` (t_03a3b9fd)
+      # and this job is what finally enforces it on every PR.
+      #
+      # The raw landzone is GENERATED from models/sources.yml rather than
+      # checked in, because the real one is built at runtime by
+      # grocery_ingest_api from the Verisim API payload — there is no static
+      # copy of it in this repo to stub from. See ci/generate_raw_fixture.py
+      # for what the fixture satisfies and why.
+      - name: dbt deps + build against a throwaway postgres
+        run: bash ci/dbt-build-ci.sh
+
+      - name: dbt build log (always)
+        if: always()
+        run: cat "$CI_WORK_DIR/dbt-build.log" 2>/dev/null || echo "(no dbt-build.log)"
+
+      # Always tear the database down: a service container persists for the rest
+      # of the job, and leaving staging/mart relations behind would let a later
+      # step read a stale build instead of a failure.
+      - name: teardown
+        if: always()
+        run: |
+          psql -h "$PGHOST" -U "$PGUSER" -d "$PGDATABASE" -c \
+            'drop schema if exists mart cascade; drop schema if exists intermediate cascade; drop schema if exists staging cascade;' \
+            || true
