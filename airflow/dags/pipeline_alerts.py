@@ -79,6 +79,7 @@ import socket
 import sys
 from datetime import datetime, timezone
 from typing import Any, Mapping
+from urllib.parse import urlsplit
 
 try:  # requests is in the Airflow image; the fallback keeps the module importable
     import requests  # noqa: PLC0415 — optional at import time so tests can stub it
@@ -132,7 +133,6 @@ def receiver_label(url: str) -> str:
     if not url:
         return "(unset)"
     try:
-        from urllib.parse import urlsplit
         return urlsplit(url).netloc or "(unparseable)"
     except Exception:  # noqa: BLE001 — a label must never raise
         return "(unparseable)"
@@ -142,7 +142,7 @@ def receiver_label(url: str) -> str:
 # Message construction (pure — no I/O, unit-testable)
 # ---------------------------------------------------------------------------
 
-def _env(label: str, name: str) -> str:
+def _env(name: str) -> str:
     return (os.getenv(name) or "").strip()
 
 
@@ -152,11 +152,11 @@ def _base_url() -> str:
     Read from the environment rather than ``airflow.conf`` so this module
     imports (and its tests run) outside a configured Airflow process.
     """
-    base = _env("base_url", "AIRFLOW__WEBSERVER__BASE_URL")
+    base = _env("AIRFLOW__WEBSERVER__BASE_URL")
     if base:
         return base.rstrip("/")
-    ip = _env("ip", "IP")
-    port = _env("port", "AIRFLOW_PORT") or "8080"
+    ip = _env("IP")
+    port = _env("AIRFLOW_PORT") or "8080"
     return f"http://{ip}:{port}" if ip else ""
 
 
@@ -167,13 +167,12 @@ def _host_label() -> str:
     names nothing an operator recognises, so the base URL host (compose sets it
     to this slot's ``${IP}``) is the useful identity.
     """
-    from urllib.parse import urlsplit
     return urlsplit(_base_url()).netloc or socket.gethostname() or "unknown"
 
 
 def _component() -> str:
     """Which Airflow component ran the callback (useful when a DAG fails twice)."""
-    return _env("component", "HOSTNAME") or "unknown"
+    return _env("HOSTNAME") or "unknown"
 
 
 def _as_text(value: Any) -> str:
@@ -231,7 +230,6 @@ def build_message(context: Mapping[str, Any] | None = None) -> str:
 
 
 def is_ntfy(url: str) -> bool:
-    from urllib.parse import urlsplit
     host = (urlsplit(url).hostname or "").lower()
     return host == "ntfy.sh" or host.startswith("ntfy.") or ".ntfy." in host
 
