@@ -43,12 +43,22 @@
 # Repo is the registry-qualified path with NO tag and NO digest. One line per image.
 # `#` starts a comment. verify-image-pins.sh parses this file; keep the format.
 
-# --- minio: the two that cannot be re-pulled at all -------------------------
-# Registry-retired (quay 401s the minio namespace; Docker Hub deleted the repo).
-# dev 106 and test 107 are the only places these bytes exist. Do NOT prune them.
-# Vendoring them so a fresh slot can rebuild is t_03f13a8f. See minio/README.md.
-quay.io/minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e	# RELEASE.2025-09-07T16-13-09Z (commit 07c3a429bfed) — registry-retired, local-only
-quay.io/minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727	# RELEASE.2025-08-13T08-35-41Z (commit 7394ce0dd2a8) — registry-retired, local-only
+# --- minio: republished to a registry we own 261001 ---------------------------
+# Registry-retired upstream: quay 401s the whole minio namespace and Docker Hub
+# deleted the repo, so these bytes existed ONLY in dev 106's and test 107's image
+# stores. A `docker system prune` on either slot was unrecoverable.
+# Fixed (t_03f13a8f) by pushing both images to gitea.afastbox.com/admin/{minio,mc}.
+#
+# The digests BELOW are new real manifest digests, not the old local-only values.
+# The old pins (14cea493…, a7fe349e…) were image IDs / config digests — provable
+# because RepoDigests equalled .Id on both slots — so they were never re-resolvable
+# manifests and could only ever match a host that already had the bytes. These are
+# the digests the registry now serves, so a fresh slot can pull them.
+# Runtime is unchanged: same config digest, same 9/6 layers, same versions. A slot
+# is still verified against 14cea493… / a7fe349e… by `docker inspect`, because
+# that is what a container reports.
+gitea.afastbox.com/admin/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2	# RELEASE.2025-09-07T16-13-09Z (commit 07c3a429bfed) — republished 261001; config digest 14cea493…, 9 layers
+gitea.afastbox.com/admin/mc@sha256:eb4ea9884b77704230e2423e9004d2fa738dc272876b9cc41a297d29443b8780	# RELEASE.2025-08-13T08-35-41Z (commit 7394ce0dd2a8) — republished 261001; config digest a7fe349e…, 6 layers
 
 # --- dockhand: pinned 261001, and the case that proves the finding -----------
 # `:latest` had ALREADY moved before this pin: on 2026-09-30 Docker Hub's
@@ -71,18 +81,25 @@ ghcr.io/gethomepage/homepage@sha256:643bd0be730d40f69d58028a55d1a896739333e88157
 # app-layer.sh step 6b fetch. Re-pinning this one is a release decision, not a
 # chore: build, publish, then bump here and in compose.yaml together.
 #
-# !! ORPHANED PIN — found 2026-10-01 by verify-image-pins.sh --online !!
-# The registry cannot serve this digest: `GET manifests/sha256:39f53c44…` -> 404,
-# and scanning all 18 published tags shows NONE of them names it. The repo is
-# alive and has since published (18 tags, `latest` is now a02cbcfb…, 2026-10-01),
-# so this is not a retired image — the digest was simply dropped from publication
-# while the pin still names it. Cause of that is a force-push or a re-publish that
-# did not include this manifest.
+# !! ORPHANED PIN — FIXED 261001 by t_03f13a8f, AND THE DIGEST NEVER MOVED !!
+# The history, because the "why" is what stops this recurring. The registry could
+# not serve this digest: `GET manifests/sha256:39f53c44…` -> 404, and scanning all
+# 18 published tags showed NONE named it. The repo was alive and had since
+# published (18 tags, `latest` is now a02cbcfb…), so this was not a retired image
+# — the digest had been dropped from publication by a force-push or a re-publish,
+# while the pin still named it. Correct and unfetchable at the same time.
 #
-# Consequence: a FRESH slot cannot build verisim-grocery. app-layer.sh step 6b
-# fails the `provisioned` claim loudly rather than serving something else, which is
-# the correct behaviour, but it is a broken rebuild path until this is re-pinned to
-# a digest the registry actually serves. dev 106 and test 107 both hold these exact
-# bytes today, so the running fleet is fine — do not prune them.
-# Re-pin deliberately: cut a release, then bump compose.yaml and this line together.
-smiti/verisim-grocery@sha256:39f53c449f3b2ab8dc133aa7f644b2585c6fca421e6adc8068b2478fbdd6b900	# ORPHANED: digest 404s and is under no published tag (2026-10-01) — fleet holds the bytes; rebuild path broken
+# FIX: the same bytes were pushed to gitea.afastbox.com/admin/verisim-grocery as
+# tag dev-2026-09-21-0745. Because the local image was already an OCI index, the
+# manifest digest is byte-for-byte the SAME sha256:39f53c44… — only the repo path
+# changed. A rebuild would have produced a different digest, so the unchanged value
+# is itself the evidence that no redeploy happened.
+#
+# Lesson that generalises: a pin into SOMEONE ELSE'S registry is only as durable as
+# their publishing hygiene, and a force-push is enough to orphan it silently. The
+# two registries that can orphan you without deleting anything are Docker Hub and
+# quay.io; this repo now keeps its byte-preservation-critical images in our own
+# Gitea, where a force-push is a reviewable event rather than an anonymous one.
+# Publish new verisim releases there too (t_6543a6fe) or re-mirror them, so the
+# next pin is not orphaned either.
+gitea.afastbox.com/admin/verisim-grocery@sha256:39f53c449f3b2ab8dc133aa7f644b2585c6fca421e6adc8068b2478fbdd6b900	# verisim 37c8d7d + 80b3e0f, built 2026-09-21T18:25-04:00 — was ORPHANED in Docker Hub (404, under no tag); republished 261001, digest UNCHANGED
