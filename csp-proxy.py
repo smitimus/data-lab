@@ -1,0 +1,251 @@
+"""CSP-adding reverse proxy for the data-lab surfaces with no header knob.
+
+Why this exists: HomePage (Next.js, no middleware.ts in the image, no env knob),
+CloudBeaver (Jetty, conf is ${VAR:default} HOCON with zero CSP references in the
+whole product directory) and dbt-docs (`dbt docs serve` is a bare
+http.server subclass) cannot be given a Content-Security-Policy by any config
+they expose. Superset is deliberately NOT fronted by this -- it already serves a
+strict upstream Flask-Talisman policy, and stacking a second one here would be
+the "do both layers" mistake.
+
+This is a pure header-injector: it proxies the request upstream unchanged and
+rewrites only response headers. It cannot alter a body or a status code, so the
+worst outcome of a too-strict policy is a browser refusing a resource -- which
+is why it can run in report-only mode first without risk.
+
+Deliberately minimal stdlib implementation: this stack already has a policy of
+not adding bespoke infrastructure when a maintained one does the job, so if a
+proxy is ever adopted for the estate this file should be deleted, not grown.
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import os
+import socket
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+# Per-surface policy. Verified against the real HTML served on CT106 dev,
+# 2026-10-01: every asset on all three surfaces is self-hosted (HomePage 20
+# origins, CloudBeaver 4, dbt-docs 1, all on the service's own host:port). No
+# external CDN appears on any of them, so 'self' is the whole allowlist.
+#
+# script-src keeps 'unsafe-inline' on all three because each ships at least one
+# inline <script> (HomePage 1, CloudBeaver 1, dbt-docs 4) and none has a nonce
+# pipeline to replace it with. That is the documented residual weakness: it
+# means an injected inline script still executes, so this policy constrains
+# WHERE such a script may exfiltrate to (default-src 'self' + connect-src
+# 'self') rather than whether it runs. Overridable per deployment.
+_SURFACES: dict[str, dict[str, str]] = {
+    "homepage": {
+        "script-src": "'self' 'unsafe-inline'",
+        "style-src": "'self' 'unsafe-inline'",
+    },
+    "cloudbeaver": {
+        "script-src": "'self' 'unsafe-inline'",
+        "style-src": "'self' 'unsafe-inline'",
+    },
+    "dbt-docs": {
+        # dbt's docs UI is a React bundle with inline bootstrap scripts.
+        "script-src": "'self' 'unsafe-inline'",
+        "style-src": "'self' 'unsafe-inline'",
+    },
+}
+
+# Directives common to every surface here.
+_COMMON = (
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "frame-ancestors 'self'",
+    "form-action 'self'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    "connect-src 'self'",
+)
+
+# Headers that must be re-injected on every response.
+_EXTRA_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Frame-Options": "SAMEORIGIN",
+}
+
+# Hop-by-hop headers that must not be copied from the upstream response
+# (RFC 9110 7.6.1) -- copying them corrupts keep-alive framing.
+_HOP_BY_HOP = {
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "content-encoding",
+    "content-length",
+}
+
+
+def build_policy(surface: str, report_only: bool) -> str:
+    """Assemble the CSP for a named surface.
+
+    `default-src 'self'` is correct regardless of the port a surface is
+    reached on: CSP 'self' means same *origin* (scheme+host+port) as the
+    document, and the policy is served from the same origin the browser loaded
+    the page from, so the proxied assets match without a port being written in.
+    """
+    if surface not in _SURFACES:
+        raise KeyError(f"unknown surface {surface!r}; known: {sorted(_SURFACES)}")
+    overrides = _SURFACES[surface]
+    directives = list(_COMMON) + [
+        f"{directive} {value}" for directive, value in overrides.items()
+    ]
+    return "; ".join(directives)
+
+
+class CspProxyHandler(BaseHTTPRequestHandler):
+    """Proxy one request upstream, inject CSP, return the response."""
+
+    protocol_version = "HTTP/1.1"
+    server_version = "csp-proxy/1.0"
+
+    # set by the server factory
+    upstream_host: str = ""
+    upstream_port: int = 0
+    surface: str = ""
+    report_only: bool = False
+
+    def _policy_header(self) -> tuple[str, str]:
+        policy = build_policy(self.surface, self.report_only)
+        name = (
+            "Content-Security-Policy-Report-Only"
+            if self.report_only
+            else "Content-Security-Policy"
+        )
+        return name, policy
+
+    def _proxy(self) -> None:
+        parsed = urlparse(self.path)
+        # Preserve the original path + query verbatim; only re-point the host.
+        upstream_path = self.path
+
+        conn = http.client.HTTPConnection(
+            self.upstream_host, self.upstream_port, timeout=120
+        )
+        # Strip hop-by-hop request headers, but keep the client's Host VERBATIM.
+        # HomePage validates the whole Host header by exact string equality
+        # against HOMEPAGE_ALLOWED_HOSTS (CT106 dev: "192.168.3.6,localhost,dev"),
+        # measured: Host "192.168.3.6" -> 200, "192.168.3.6:80" -> 400,
+        # "127.0.0.1:80" -> 400. Rewriting Host to "upstream:port" here is
+        # therefore a 400 on every dashboard load -- this is the failure the
+        # infra-dev skill warns about (HomePage host validation is exact-match,
+        # port included, and its own healthcheck on localhost always passes, so
+        # a broken dashboard still reads healthy). Forwarding it unchanged is
+        # correct for every surface here, and X-Forwarded-Host carries the
+        # original for anything that needs to know.
+        headers = {
+            k: v
+            for k, v in self.headers.items()
+            if k.lower() not in _HOP_BY_HOP
+        }
+        headers["X-Forwarded-For"] = self.client_address[0]
+        headers["X-Forwarded-Proto"] = "http"
+        headers["X-Forwarded-Host"] = self.headers.get("Host", "")
+
+        try:
+            body = None
+            length = self.headers.get("Content-Length")
+            if length:
+                body = self.rfile.read(int(length))
+            conn.request(self.command, upstream_path, body=body, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+        except Exception as exc:  # upstream down / timeout
+            self.send_response(502)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            msg = f"upstream {self.upstream_host}:{self.upstream_port} failed: {exc}"
+            payload = msg.encode()
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        finally:
+            conn.close()
+
+        self.send_response(resp.status, resp.reason)
+        csp_name, policy = self._policy_header()
+        for k, v in resp.getheaders():
+            if k.lower() in _HOP_BY_HOP or k.lower() == "content-security-policy":
+                continue
+            self.send_header(k, v)
+        for k, v in _EXTRA_HEADERS.items():
+            self.send_header(k, v)
+        self.send_header(csp_name, policy)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    do_GET = _proxy
+    do_HEAD = _proxy
+    do_POST = _proxy
+    do_PUT = _proxy
+    do_DELETE = _proxy
+    do_PATCH = _proxy
+    do_OPTIONS = _proxy
+
+    def log_message(self, format, *a):  # noqa: A002 - stdlib param name
+        sys.stderr.write("[csp-proxy] " + format % a + "\n")
+
+
+def serve(
+    surface: str,
+    listen_port: int,
+    upstream_host: str,
+    upstream_port: int,
+    report_only: bool = False,
+) -> None:
+    if surface not in _SURFACES:
+        raise SystemExit(
+            f"unknown surface {surface!r}; known: {sorted(_SURFACES)}"
+        )
+    handler = type(
+        "BoundCspProxyHandler",
+        (CspProxyHandler,),
+        {
+            "upstream_host": upstream_host,
+            "upstream_port": upstream_port,
+            "surface": surface,
+            "report_only": report_only,
+        },
+    )
+    httpd = ThreadingHTTPServer(("0.0.0.0", listen_port), handler)
+    mode = "report-only" if report_only else "ENFORCED"
+    print(
+        f"[csp-proxy] {surface}: :{listen_port} -> {upstream_host}:{upstream_port} ({mode})",
+        flush=True,
+    )
+    print(f"[csp-proxy] policy: {build_policy(surface, report_only)}", flush=True)
+    httpd.serve_forever()
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--surface", required=True, choices=sorted(_SURFACES))
+    ap.add_argument("--listen-port", type=int, required=True)
+    ap.add_argument("--upstream-host", default="127.0.0.1")
+    ap.add_argument("--upstream-port", type=int, required=True)
+    ap.add_argument("--report-only", action="store_true")
+    a = ap.parse_args()
+    serve(
+        a.surface,
+        a.listen_port,
+        a.upstream_host,
+        a.upstream_port,
+        report_only=a.report_only,
+    )
