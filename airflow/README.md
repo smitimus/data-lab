@@ -18,7 +18,7 @@ Built from a custom Dockerfile (`airflow/Dockerfile`) on top of `apache/airflow:
 - `airflow/dags/grocery_dbt.py` — dbt transformation DAG (raw → staging → marts → tests)
 - `airflow/dags/pipeline_dag.py` — **every DAG is built here** (`build_dag`), so alerting/retry/serialisation rules cannot be forgotten per-DAG
 - `airflow/dags/pipeline_alerts.py` — the `on_failure_callback` that POSTs a failed DAG run to a webhook
-- `airflow/dbt/grocery/` — dbt project (27 staging models, 14 mart models, 7 custom tests)
+- `airflow/dbt/grocery/` — dbt project (32 staging models, 42 mart models, 15 custom tests)
 - `airflow/dbt/profiles.yml` — dbt connection profiles (grocery + gasstation)
 
 ## Failure alerting (t_e5a0c41f)

@@ -32,36 +32,14 @@ default_args = {}
 STAGING_SELECT = "staging"   # the layer is built by ONE dbt invocation — see the
                              # comment at staging.run_staging before splitting it.
 
-MART_MODELS = [
-    "mart_daily_revenue",
-    "mart_department_performance",
-    "mart_location_performance",
-    "mart_product_performance",
-    "mart_inventory_summary",
-    "mart_supply_chain_summary",
-    "mart_shrink_analysis",
-    "mart_promotion_effectiveness",
-    "mart_department_shrinkage",
-    "mart_labor_efficiency",
-    "mart_employee_productivity",
-    "mart_employee_cost",
-    "mart_department_labor",
-    "mart_loyalty_cohort",
-    "mart_attendance_summary",
-    "mart_daily_attendance_stats",
-    "mart_daily_fulfillment_summary",
-    "mart_delivery_performance",
-    "mart_employee_hours_vs_schedule",
-    "mart_fleet_utilization",
-    "mart_fulfillment_operations",
-    "mart_fulfillment_pick_accuracy",
-    "mart_hourly_sales_pattern",
-    "mart_inventory_turnover",
-    "mart_order_fulfillment_funnel",
-    "mart_store_weekly_summary",
-    "mart_transport_daily_metrics",
-    "mart_transport_load_summary",
-]
+# There is deliberately no MART_MODELS list here, and there was never a reason
+# to add one. `run_marts` selects the whole `marts` path, so a per-model list
+# was read by nothing: it drifted to 28 of the 42 marts (t_5697f5b4) purely as
+# maintenance debt, and every reader who trusted it — including the module
+# docstring and three AGENTS.md/READMEs — was reading a number that had stopped
+# describing the project. A list that no code reads is a comment that lies.
+# dbt's own node graph is the model list; `dags/tests/test_manifest_vs_docs.py`
+# checks every doc claim against it so the counts cannot drift apart again.
 
 with build_dag(
     dag_id="grocery_dbt",
