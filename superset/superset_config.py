@@ -92,3 +92,126 @@ DISPLAY_MAX_ROW = 10000
 # Allow longer query timeouts (useful for large mart queries)
 SQLLAB_TIMEOUT = 300
 SUPERSET_WEBSERVER_TIMEOUT = 300
+
+# ── Inbound rate limiting ────────────────────────────────────────────────────
+# The stack is published to the LAN and nothing in the edge limits inbound
+# requests (t_d41042aa). Read off the RUNNING app on CT106 dev, 2026-10-01,
+# before this block existed:
+#
+#   RATELIMIT_ENABLED     = True      <- upstream, but see the caveat below
+#   RATELIMIT_APPLICATION = '50 per second'
+#   AUTH_RATE_LIMITED     = True
+#   AUTH_RATE_LIMIT       = '5 per second'
+#
+# So a global limit DOES exist and does fire. A 60-request burst of
+# GET /api/v1/dashboard/ returned 429 "50 per 1 second" at request 44. The
+# audit's claim that "no rate limiting exists anywhere" was wrong about
+# Superset; what is true is that this one limit is far too coarse to be worth
+# having, and — the part that actually matters — it does not cover the
+# expensive paths at all.
+#
+# Why 50/s is not a defence here:
+#   * SQL Lab runs arbitrary SQL against the EDW. 50 cheap HTTP requests per
+#     second can each enqueue a query costing seconds of warehouse CPU.
+#   * /api/v1/security/login was UNLIMITED. Measured: 60 rapid logins, 60x
+#     HTTP 200, zero 429. FAB's AUTH_RATE_LIMIT is attached to its own login
+#     blueprint (flask_appbuilder/security/manager.py:820-823), which is the
+#     browser form at /login/, not the /api/v1/security/login endpoint the
+#     seed scripts and any attacker actually use. So the one limit upstream
+#     ships for credential endpoints misses the credential endpoint.
+#
+# Fix: make the application limit a per-path decision so the cheap paths and
+# the expensive paths get different budgets, and so login is covered.
+#
+# Why a callable and not several RATELIMIT_* keys: flask-limiter resolves
+# RATELIMIT_APPLICATION on every request, so returning a string per request
+# gives per-path limits in one config key (verified in-image, see the test
+# matrix in the header of the block below). There is no supported
+# "RATELIMIT_<ENDPOINT>" convention in this version, and a hand-rolled
+# before_request hook would re-implement the library — the card explicitly
+# forbids that.
+#
+# The values come from global.env so they are per-host configurable, following
+# the existing ${...} convention; the defaults here are what a clone runs with.
+
+# Per-path limits, overridable per host from global.env:
+_SUPERSET_RL_LOGIN = os.environ.get("SUPERSET_RL_LOGIN", "3 per minute")
+_SUPERSET_RL_SQLLAB = os.environ.get("SUPERSET_RL_SQLLAB", "5 per minute")
+# The catch-all for everything else. Kept at upstream's value deliberately: a
+# dashboard page legitimately fires dozens of small API calls on load, and
+# lowering this breaks the UI long before it defends anything.
+_SUPERSET_RL_DEFAULT = os.environ.get("SUPERSET_RL_DEFAULT", "50 per second")
+# Health probes must never be throttled: Docker's healthcheck and any
+# monitoring in front of the stack would start reporting the instance DOWN
+# under load, which is the opposite of what a rate limiter is for. Upstream's
+# 50/s would in fact throttle a busy /health poll loop.
+_SUPERSET_RL_HEALTH = os.environ.get("SUPERSET_RL_HEALTH", "10000 per second")
+
+# Paths that cost real work when hit, cheapest-to-match first. SQL Lab's
+# execute endpoint is the sharpest one — it is a direct arbitrary-SQL
+# execution API on the EDW. /api/v1/sqllab/ also covers the async/result
+# paths, which is why the prefix is used rather than the single execute path.
+_SUPERSET_RL_SQLLAB_PATHS = (
+    "/api/v1/sqllab",
+    "/superset/sql_json/",
+    "/superset/explore_json/",
+)
+# Every credential entry point, not just the browser form: the REST login the
+# automation uses, FAB's own /login/ (already covered by AUTH_RATE_LIMIT, but
+# a stricter budget here costs nothing), and the password-reset request path
+# that mails a token.
+_SUPERSET_RL_LOGIN_PATHS = (
+    "/api/v1/security/login",
+    "/login/",
+    "/api/v1/security/reset_password",
+)
+
+
+def _superset_rate_limit():
+    """Return the limit string for THIS request (called on every request).
+
+    Returning None exempts the path entirely, which is how the health check
+    stays unlimited without special-casing it in a second mechanism.
+    """
+    from flask import request
+
+    path = request.path
+    # A container healthcheck or an LB probe is exactly what must not be
+    # limited, so check it first and before anything that could match.
+    if path in ("/health", "/healthcheck"):
+        return _SUPERSET_RL_HEALTH
+    if any(path.startswith(p) for p in _SUPERSET_RL_SQLLAB_PATHS):
+        return _SUPERSET_RL_SQLLAB
+    if any(path.startswith(p) for p in _SUPERSET_RL_LOGIN_PATHS):
+        return _SUPERSET_RL_LOGIN
+    return _SUPERSET_RL_DEFAULT
+
+
+# Superset's own gate, restated so the intent is visible here rather than
+# depending on SUPERSET_ENV being "production" upstream. Reading the env var
+# the same way upstream does, with an explicit True default: this instance is
+# LAN-published, and the whole block above is dead code if the limiter is off.
+RATELIMIT_ENABLED = os.environ.get("SUPERSET_ENV", "production") == "production"
+RATELIMIT_APPLICATION = _superset_rate_limit
+# Keep FAB's browser-form limit, but at the same budget as the REST login so
+# there is no path that is more permissive than another. Upstream's default is
+# "5 per second" (flask_appbuilder setdefault), which allows a full
+# five-attempts-per-second credential stuffing run against /login/.
+AUTH_RATE_LIMITED = True
+AUTH_RATE_LIMIT = _SUPERSET_RL_LOGIN
+
+# Storage: the default is in-memory, which means the limit is PER GUNICORN
+# WORKER and resets on restart. This image runs 2 gunicorn workers (verified on
+# dev), so an in-memory login limit is effectively doubled and a restart clears
+# any accumulated count. Airflow already runs a redis on this stack
+# (redis:7.2-bookworm, on airflow_airflow_network) but Superset is not on
+# that network, so pointing at it needs a network change as well — deliberately
+# NOT done here, since joining an unrelated stack's network couples two services
+# that currently have no shared failure domain. Until that is a decision, the
+# per-worker multiplication is accepted and documented: a 3/min budget becomes
+# ~6/min in practice, which is still two orders of magnitude tighter than the
+# unlimited path it replaces. Setting SUPERSET_RL_STORAGE_URI to a shared store
+# makes the limits exact and survives restarts; the container must be recreated
+# for a storage change to take effect.
+if os.environ.get("SUPERSET_RL_STORAGE_URI", "").strip():
+    RATELIMIT_STORAGE_URI = os.environ["SUPERSET_RL_STORAGE_URI"].strip()

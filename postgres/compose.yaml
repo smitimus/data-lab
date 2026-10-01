@@ -2,11 +2,52 @@
 # Provides a single PostgreSQL instance with multiple databases for all data engineering tools
 # 250106 - initial setup: shared PostgreSQL with init script for multiple databases
 # 260320 - init SQL moved to stacks/postgres/init/ (self-contained redeploy)
+# 261001 - max_connections lowered from the 100 default and made per-host
+#           configurable (t_d41042aa). See the command: block below for why the
+#           number is this one and what it does NOT protect against.
 
 services:
   postgres:
     container_name: postgres
     image: postgres:18
+    # Inbound connection limiting (t_d41042aa).
+    #
+    # Port 5432 is published to the LAN, and before this block the server
+    # accepted up to max_connections=100 client connections with no per-role
+    # cap: verified on dev, every role in pg_roles had rolconnlimit=-1
+    # (unlimited), including the `postgres` superuser that Airflow, Superset,
+    # dbt-docs, CloudBeaver and the EDW tooling all authenticate as. A
+    # connection flood is cheap to send and expensive to absorb — each backend
+    # is a forked process with its own memory.
+    #
+    # This is a CEILING, not a rate limiter. Lowering it bounds the blast
+    # radius (a flood now fails with "too many clients" after N, instead of
+    # driving the host into swap and taking every stack on the box down with
+    # it), but it cannot distinguish 100 legitimate pipeline connections from
+    # 100 hostile ones — Postgres has no native per-IP connection-rate limit.
+    # The actual rate limit has to live at the edge or on the role, and
+    # neither exists here: see airflow/README.md and cloudbeaver/README.md for
+    # the per-service residual gaps this leaves, and note that Postgres is
+    # published DIRECTLY on 5432 with no proxy in front of it.
+    #
+    # Why 40 and not 100: measured steady state on dev is 16 connections
+    # (8 unattributed, 7 airflow metadata, 1 each for the probe/EDW), and the
+    # 6-hourly grocery pipeline runs dbt with 4 concurrent threads. 40 leaves
+    # roughly 2x headroom over the observed peak while cutting the ceiling to
+    # 40% of the default. Raise it per host in global.env if a real workload
+    # needs more — a too-low value fails loudly and immediately at pipeline
+    # start ("sorry, too many clients already"), it does not corrupt anything.
+    #
+    # superuser_reserved_connections (3 by default) is left alone: it is the
+    # escape hatch that lets a superuser get in to raise this limit or clean
+    # up, which is worth more than the three slots it costs.
+    #
+    # Changing this requires a container recreate, since it is a server start
+    # parameter — `docker compose up -d --force-recreate postgres`. It takes
+    # effect on restart only; there is no reload for max_connections.
+    command:
+      - "-c"
+      - "max_connections=${POSTGRES_MAX_CONNECTIONS:-40}"
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
