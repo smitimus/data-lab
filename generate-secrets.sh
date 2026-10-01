@@ -20,6 +20,8 @@
 #   AIRFLOW_JWT_SECRET      – Airflow API JWT signing (shared)
 #   SUPERSET_SECRET_KEY     – Superset session signing (shared)
 #   ENCRYPTION_KEY          – Dockhand credential encryption at rest
+#   CB_ADMIN_NAME           – CloudBeaver console username
+#   CB_ADMIN_PASSWORD       – CloudBeaver console password
 #
 # Key design:
 #   - Secrets go into global.env (not directly into service .env files), so
@@ -44,6 +46,17 @@
 #     so on an instance that has already provisioned connections the generated
 #     value leaves that ciphertext unreadable. The generation branch warns with
 #     the re-encrypt command (data-lab t_19e41e00) — the third at-rest key.
+#   - CB_ADMIN_PASSWORD is a sentinel and IS generated, but it has a different
+#     failure mode from every secret above: CloudBeaver applies CB_ADMIN_NAME /
+#     CB_ADMIN_PASSWORD only on FIRST workspace initialization, when they seed
+#     the local auth provider into a fresh H2 database. On a host whose
+#     workspace already exists, generating the value is a NO-OP — the old
+#     admin password stays live while global.env and cloudbeaver/.env both claim
+#     otherwise. So the generation branch also warns, naming the workspace
+#     reset that actually applies it (cloudbeaver/README.md). Wiping the
+#     workspace re-initializes auth from the env, but it also discards saved
+#     connections and any users created since first init — a deliberate step,
+#     never a side effect of running this script.
 # =============================================================================
 
 set -euo pipefail
@@ -84,6 +97,47 @@ generate_secret() {
 # Dockhand encryption key: exactly 32 bytes before base64 encoding.
 generate_encryption_key() {
     openssl rand -base64 32 | tr -d '\n'
+}
+
+# CloudBeaver console username. Not a random blob: it is a name a human types,
+# and CloudBeaver's own docs and the stack's homepage tile both show it. Fixed
+# at "admin" because renaming the account buys nothing — an attacker who finds
+# the console finds it by port, not by guessing usernames — while a random
+# username in a README is a support burden. The password is what has to be
+# strong. Shipped as GENERATE_ME_SECRET like the others so the generator owns
+# the value and a clone can never silently fall back to a literal.
+generate_cb_admin_name() {
+    printf 'admin'
+}
+
+# CloudBeaver console password: 24 characters, 144 bits from the system CSPRNG.
+#
+# The alphabet is deliberately built to satisfy CloudBeaver's RESTORED policy
+# (minLength 8, requireMixedCase true, minNumberCount 1) on every single draw:
+# one character is taken from each of lower / upper / digit / '+' and the other
+# 20 from the union, then shuffled.
+#
+# Why not just `openssl rand -base64 18 | tr -d '\n='` and hope: a 24-char
+# base64 draw contains a digit only ~98% of the time ((54/64)^24), so roughly
+# 1 fresh clone in 50 would generate a password that the service's own policy
+# then refuses. That failure is nasty — the generator reports success, the
+# value lands in global.env and cloudbeaver/.env, and the symptom is a
+# first-login rejection on a brand-new stack. Constructing the guarantees in
+# removes the case instead of making it unlikely.
+#
+# '=' is excluded from the alphabet (it is padding) and '/' in favour of '+', so
+# the value survives a URL or a query string as well as a shell variable and a
+# compose environment value.
+generate_cb_admin_password() {
+    python3 - <<'PY'
+import secrets, string
+groups = (string.ascii_lowercase, string.ascii_uppercase, string.digits, "+")
+alphabet = "".join(groups)
+pw = [secrets.choice(g) for g in groups]              # guarantees all four
+pw += [secrets.choice(alphabet) for _ in range(20)]   # fills out to 24
+secrets.SystemRandom().shuffle(pw)
+print("".join(pw))
+PY
 }
 
 # --- Env file helpers --------------------------------------------------------
@@ -305,6 +359,44 @@ else
         warn "  marks that line service-specific, and the sync preserves such a line"
         warn "  instead of carrying the change across. See global.env (Secrets)."
     fi
+fi
+
+# CB_ADMIN_NAME / CB_ADMIN_PASSWORD (CloudBeaver console login — unique, not shared)
+CB_NAME_EXISTING=$(get_env "$GLOBAL_ENV" "CB_ADMIN_NAME")
+CB_PASS_EXISTING=$(get_env "$GLOBAL_ENV" "CB_ADMIN_PASSWORD")
+if is_missing "$CB_NAME_EXISTING"; then
+    set_env_var "$GLOBAL_ENV" "CB_ADMIN_NAME" "$(generate_cb_admin_name)"
+    success "Set CB_ADMIN_NAME"
+    GENERATED=$((GENERATED + 1))
+else
+    info "CB_ADMIN_NAME already set — skip"
+fi
+if is_missing "$CB_PASS_EXISTING"; then
+    set_env_var "$GLOBAL_ENV" "CB_ADMIN_PASSWORD" "$(generate_cb_admin_password)"
+    success "Set CB_ADMIN_PASSWORD"
+    GENERATED=$((GENERATED + 1))
+    # This one cannot be a silent write, and the reason is not obvious enough
+    # to leave to the reader: CloudBeaver applies CB_ADMIN_NAME /
+    # CB_ADMIN_PASSWORD ONLY when it initializes the workspace for the first
+    # time — they seed the local auth provider into a brand-new H2 database.
+    # On a host whose workspace already exists (any host that has run the
+    # stack once), this write changes global.env and cloudbeaver/.env and NOT
+    # the live credential, which stays whatever it was at first init. So the
+    # value below is correct but inert until the workspace is reset. Say so,
+    # loudly, and name the step that actually applies it — otherwise the file
+    # and the running service disagree with no error anywhere (t_29683062).
+    warn "CB_ADMIN_PASSWORD is applied by CloudBeaver ONLY on first workspace init."
+    warn "  If this host's workspace already exists, the password is STILL the"
+    warn "  old one until you reset it — the value above changed the env, not"
+    warn "  the credential:"
+    warn "    cd \${CONF}/cloudbeaver && docker compose down"
+    warn "    rm -rf workspace/.data workspace/GlobalConfiguration"
+    warn "    docker compose up -d   # re-initializes auth from CB_ADMIN_*"
+    warn "  That discards saved connections and any CloudBeaver users created"
+    warn "  since first init, so it is a deliberate step — not something this"
+    warn "  script does for you. See cloudbeaver/README.md."
+else
+    info "CB_ADMIN_PASSWORD already set — skip"
 fi
 
 # --- Sync secrets to service .env files -------------------------------------

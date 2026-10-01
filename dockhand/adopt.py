@@ -2,7 +2,14 @@
 """
 Bulk-adopt all compose stacks into Dockhand.
 Run after first start: python3 adopt.py [--password PASSWORD]
-Default password: admin
+
+Credentials come from the environment (DOCKHAND_USERNAME / DOCKHAND_PASSWORD) and
+fall back to the flags; the flags fall back to "admin" because Dockhand ships
+with auth DISABLED on this stack, so there is usually nothing to authenticate
+with at all. That fallback is a default for a service with no admin credential
+to leak — not a published secret. Dockhand is a different card's subject
+(t_a5d61edf / H6); what matters here is that nothing here is a silent
+overridable-only path (t_29683062 fixed that shape in cloudbeaver).
 """
 
 import argparse
@@ -41,9 +48,15 @@ def request(method, path, data=None, headers=None):
 
 
 def main():
+    # Env first, then flags: adopt.py is called by install.sh without credentials
+    # on a stack where Dockhand's auth is off, and by a human who may have set
+    # DOCKHAND_PASSWORD in the environment. Flags last so an explicit
+    # --password on the command line still wins over the environment.
     parser = argparse.ArgumentParser()
-    parser.add_argument("--password", default="admin")
-    parser.add_argument("--username", default="admin")
+    parser.add_argument("--password",
+                        default=os.environ.get("DOCKHAND_PASSWORD", "admin"))
+    parser.add_argument("--username",
+                        default=os.environ.get("DOCKHAND_USERNAME", "admin"))
     args = parser.parse_args()
 
     # Login (optional — Dockhand may have auth disabled)
