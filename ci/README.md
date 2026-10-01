@@ -126,9 +126,47 @@ python3 ci/dump_raw_columns.py raw_ddl.tsv ci/raw_columns.py
 
 ## Proof status (2026-10-01)
 
+Both directions were run on the **test** slot (CT107, 192.168.3.7) against a
+throwaway `grocery_ci` database, using this exact `ci/dbt-build-ci.sh`:
+
 | Proof | Result |
 |---|---|
-| `lint_dags.py` on `origin/main` | green — 9/9 compile, 8 import clean, 5 unique `dag_id`s |
-| `check_models_documented.py` on `origin/main` | green — 82/82 models documented |
-| `dbt build` against a throwaway postgres on a slot | see the card summary for the final run |
+| `lint_dags.py` on `origin/main` | **green** — 9/9 compile, 8 import clean, 5 unique `dag_id`s, 1 declared skip |
+| `check_models_documented.py` on `origin/main` | **green** — 82/82 models documented, no orphans |
+| `dbt build`, clean tree | **green** — `PASS=703 ERROR=0`, exit 0, `run_results: {pass: 621, success: 82, warn: 1}` |
+| `dbt build`, `nulls` break | **RED** — `Failure in test not_null_mart_daily_revenue_total_revenue`, `ERROR=1`, exit 1 |
+| `dbt build`, `bad-sql` break | **RED** — `Failure in model mart_daily_revenue` (Database Error), `ERROR=1`, exit 1 |
+| `break_a_model.py` leaves the tree clean | verified — it copies to `<repo>.broken` and deletes that |
 | workflow executed on GitHub | **not yet** — needs the mirror publish approval |
+
+The `nulls` break is the one that matters. It makes the model emit a NULL
+`total_revenue` while still compiling and building, so the model run succeeds
+and the failure comes from an **error-severity test**. That is the proof that
+`+severity: error` (t_03a3b9fd) is actually enforced on a PR, which a syntax
+error cannot demonstrate — that only proves dbt can report a crash. My first
+attempt at this break removed `location_id` from the GROUP BY, which made
+Postgres reject the query and produced a model error instead; the test gate was
+never reached. That is why the break is a NULL projection, and why
+`break_a_model.py` says so in its docstring.
+
+### Reproducing
+
+```bash
+# on a slot, from the repo root
+bash ci/dbt-build-ci.sh                       # expect exit 0
+python3 ci/break_a_model.py . nulls          # writes ./t_08134a54-ci.broken
+bash ci/dbt-build-ci.sh                       # from inside .broken — expect exit 1
+```
+
+## Not in scope
+
+* **The mirror publish.** `mirror-push.sh data-lab --publish-github` needs an
+  approval in the session that runs it. Until that happens the workflow has
+  never executed, and this README should be believed over a green tick.
+* **Gitea Actions runners.** If Gitea ever gets a runner registered, moving the
+  workflow to `.gitea/workflows/` would put the gate on the authoritative
+  remote instead of the mirror. That is an infra change (t_1b56500e's
+  neighbourhood), not a data one.
+* **The e2e harness pre-flight** (working-tree clean / HEAD pushed before an
+  e2e pass counts) — that is `workspace-doctor.sh --pre-e2e`, card
+  **t_1b56500e**, infra-dev's.
