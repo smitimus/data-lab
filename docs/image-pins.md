@@ -77,12 +77,15 @@ A grep cannot tell these apart, which is the whole reason the script exists:
    - **RETIRED** — the publisher withdrew the image. `quay.io/minio/*` (quay 401s
      the whole namespace, Docker Hub 404s).
    - **ORPHANED** — the repo is alive and publishing, but *this digest* is under no
-     tag. `smiti/verisim-grocery` as of 2026-10-01: 18 published tags, live
-     `latest`, and `sha256:39f53c44…` under none of them. Verified by walking every
-     tag, not inferred from one 404.
+     tag. `smiti/verisim-grocery` before 261001: 18 published tags, live `latest`,
+     and `sha256:39f53c44…` under none of them. Verified by walking every tag, not
+     inferred from one 404.
 3. **Pinned, locally-only** — consequence of (2): the bytes exist only where they
-   already are. dev 106 and test 107 are the only holders of both minio images.
-   **Do not prune them on either host.**
+   already are. Before 261001, dev 106 and test 107 were the only holders of both
+   minio images, so a prune on either was unrecoverable. **No pin is in this state
+   now** — all five resolve (`e2e-testing/verify-registry-recovery.sh` asks the
+   registry, not the image store, so it can tell the two apart). It stays in the
+   taxonomy because the next orphan will look exactly like this.
 
 `--allow-unreachable` downgrades state 2 to a warning. It is off by default because
 the point of surfacing it is that the rebuild path is broken and needs an owner.
@@ -144,28 +147,38 @@ daily, so a scan result is a dated record, not a standing claim, and the committ
 
 | image | pin | registry | CVE (CRIT/HIGH) |
 |---|---|---|---|
-| `quay.io/minio/minio` | `14cea493d9a3…` | **retired** (401) | 9 / 112 |
-| `quay.io/minio/mc` | `a7fe349ef4bd…` | **retired** (401) | 2 / 51 |
+| `gitea.afastbox.com/admin/minio` | `a1a8bd4ac40a…` | **reachable** (republished 261001) | 9 / 112 |
+| `gitea.afastbox.com/admin/mc` | `eb4ea9884b77…` | **reachable** (republished 261001) | 2 / 51 |
 | `fnsys/dockhand` | `63ffc7dd086f…` (v1.0.48) | reachable | 0 / 7 |
 | `ghcr.io/gethomepage/homepage` | `643bd0be730d…` (v2.4.0) | reachable | 2 / 18 |
-| `smiti/verisim-grocery` | `39f53c449f3b…` | **orphaned** (404) | 1 / 117 |
+| `gitea.afastbox.com/admin/verisim-grocery` | `39f53c449f3b…` | **reachable** (relocated 261001) | 1 / 117 |
 
 Scanned with Trivy 0.75.0 on test 107 against the local image IDs; full record in
 [`cve-scan-2026-10-01.md`](cve-scan-2026-10-01.md).
+
+The three registry pins moved on 2026-10-01 and the CVE counts travelled with the bytes —
+same config digests (`14cea493…`, `a7fe349e…`), same 9/6 and 1 layers, same versions.
+`quay.io/minio/minio@sha256:14cea493d9a3…` was **retired** (quay 401s the whole `minio`
+namespace) and `smiti/verisim-grocery@sha256:39f53c449f3b…` was **orphaned** (alive repo,
+that digest under no tag — a force-push or re-publish had dropped it). Both now resolve
+under `gitea.afastbox.com/admin/*` (`t_03f13a8f`), so state 1 above is what a fresh slot
+gets. The old values are kept in `docs/image-pins.lock` as the history.
 
 Two things that scan is evidence of, not a suggestion:
 
 - **minio/mc is the sharp end.** `minio-init` runs `mc` as a one-shot on every
   `compose up` with the S3 root credentials in its environment, and the pinned
-  binary carries 2 CRITICAL / 51 HIGH. The image cannot be upgraded by a re-pin
-  because no registry serves any other version of it — vendoring the bytes (and
-  building a patched one) is the only path. `t_03f13a8f`.
+  binary carries 2 CRITICAL / 51 HIGH. Republishing made the vulnerable build
+  *recoverable*, not *upgradable*: no registry serves any other version of it, so
+  upgrading is still a vendor-or-build decision (build a patched image and publish
+  that, rather than a re-pin). `t_03f13a8f`.
 - **These counts are dominated by the base OS**, not by application code, which is
   why the fix for a future finding is nearly always a re-pin rather than a patch.
 
 ## Related
 
-- `minio/README.md` — why those two images cannot be re-pulled, in full.
+- `minio/README.md` — why those two images could not be re-pulled, and what republished
+  them to `gitea.afastbox.com/admin/*` on 261001, in full.
 - `e2e-testing/test-source-pin.sh` — the older, verisim-specific pin check. Kept:
   it asserts the data-contract properties of that one stack (pull_policy, no other
   stack claiming the same container_name). `verify-image-pins.sh` is repo-wide and
