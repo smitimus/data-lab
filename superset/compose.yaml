@@ -16,7 +16,7 @@ x-superset-env: &superset-env
   # bottom of superset_config.py; set per host in global.env. The health limit
   # must stay generous — the container healthcheck polls /health, and a
   # throttled health probe reports the container DOWN.
-  SUPERSET_RL_LOGIN: ${SUPERSET_RL_LOGIN:-3 per minute}
+  SUPERSET_RL_LOGIN: ${SUPERSET_RL_LOGIN:-10 per minute}
   SUPERSET_RL_SQLLAB: ${SUPERSET_RL_SQLLAB:-5 per minute}
   SUPERSET_RL_DEFAULT: ${SUPERSET_RL_DEFAULT:-50 per second}
   SUPERSET_RL_HEALTH: ${SUPERSET_RL_HEALTH:-10000 per second}

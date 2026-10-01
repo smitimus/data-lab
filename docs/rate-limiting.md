@@ -16,7 +16,7 @@ per-service, and only two of the published ports have any inbound limit at all.
 | 5432 | postgres | **ceiling only**, 40 concurrent connections | `postgres/compose.yaml` `command:` |
 | 8080 | airflow | **none** | — |
 | 8082 | dbt-docs | none | — |
-| 8088 | superset | **per-path**: login 3/min, SQL Lab 5/min, everything else 50/s, `/health` unlimited | `superset/superset_config.py` |
+| 8088 | superset | **per-path**: login 10/min, SQL Lab 5/min, everything else 50/s, `/health` unlimited | `superset/superset_config.py` |
 | 8501 / 8010 / 5499 | verisim-grocery | none | — |
 | 8978 | cloudbeaver | **none** | — |
 | 9000 / 9001 | minio | none | — |
@@ -76,6 +76,47 @@ different string per path gives per-path limits in one config key. Verified
 in-image against flask-limiter 3.7.0, through the same `init_app` path FAB uses:
 login → `429` on the 4th request, SQL Lab → `429` on the 6th, `/health` → 150
 consecutive `200`.
+
+### The login budget is 10/min, and that number was not the first one
+
+The first value deployed was 3/min, chosen from the security side alone. It
+broke the stack's own reseed chain, which is the one thing a rate limit must
+never do. `superset-setup` runs `setup.py` plus three `create_*_dashboard.py`
+scripts in sequence at every stack start, and **each authenticates separately**
+— four logins back to back. Measured on the live instance at 3/min: login 1 →
+200, login 2 → 200, login 3 → **429**. What that leaves behind is the
+previously-seeded dashboard set and a failed setup, which is the worst possible
+failure mode for this kind of change.
+
+A multi-value limit (`"3 per minute; 10 per 5 minutes"`) would express "strict
+sustained rate, generous burst", but it **does not work** here: verified in-image,
+flask-limiter 3.7.0 applies only the first element and still blocks at 3. So
+the burst allowance has to come from a single number that fits the workflow.
+10/min caps credential stuffing at 600 attempts/hour per source IP and clears
+the chain with 6 requests of headroom.
+
+`e2e-testing/test-rate-limits.sh` guards this: it fails if six sequential
+logins do not all return 200.
+
+### Testing the SQL Lab path needs a bearer token
+
+Worth knowing before anyone "fixes" a red test: an unauthenticated POST to
+`/api/v1/sqllab/execute/` returns **400 "The CSRF token is missing"** and never
+reaches the rate limiter, because CSRF (card `t_fe20cb78`) rejects it in a
+`before_request` handler. A burst built that way reports a limit as missing when
+it is present. The test logs in once and sends `Authorization: Bearer`.
+
+The proven result on the live instance, authenticated:
+
+```
+superset login            n=60  {200: 3, 429: 57}   first429_at=3   (at 3/min)
+superset SQL Lab execute  n=30  {400: 5, 429: 25}   first429_at=5
+  429 body: "429 Too Many Requests: 5 per 1 minute"
+superset /health          n=120 {200: 120}         never throttled
+```
+
+(The 400s on the SQL Lab line are the empty `{}` body failing validation *after*
+the limiter admits it — they are the requests that counted against the budget.)
 
 Limits come from `global.env` (`SUPERSET_RL_LOGIN`, `SUPERSET_RL_SQLLAB`,
 `SUPERSET_RL_DEFAULT`, `SUPERSET_RL_HEALTH`, `SUPERSET_RL_STORAGE_URI`), so they

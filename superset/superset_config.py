@@ -135,7 +135,25 @@ SUPERSET_WEBSERVER_TIMEOUT = 300
 # the existing ${...} convention; the defaults here are what a clone runs with.
 
 # Per-path limits, overridable per host from global.env:
-_SUPERSET_RL_LOGIN = os.environ.get("SUPERSET_RL_LOGIN", "3 per minute")
+#
+# The login budget is 10 per minute, not the 3 this block first shipped with.
+# 3 was chosen from the security side alone and broke the stack's own reseed
+# chain, which is exactly the failure a limit must not cause:
+# `superset-setup` runs setup.py + three create_*_dashboard.py scripts in
+# sequence at every stack start, and EACH authenticates separately via
+# /api/v1/security/login — four logins back to back, inside a second. At
+# 3/min the fourth was refused with 429 and the dashboards would not seed.
+# Proven on the live instance at 3/min: "login 1 -> 200, login 2 -> 200,
+# login 3 -> 429", and the already-seeded dashboard set is what a
+# superset-setup failure leaves behind.
+#
+# 10/min still caps credential stuffing at 600 attempts/hour per source IP,
+# which is a real reduction from the unlimited path, and clears the chain with
+# 6 requests of headroom. Note a multi-value limit ("3 per minute; 10 per 5
+# minutes") does NOT work here — verified in-image, flask-limiter 3.7.0
+# applies only the first element and blocks at 3 — so the burst allowance has
+# to come from the single number being large enough for the workflow.
+_SUPERSET_RL_LOGIN = os.environ.get("SUPERSET_RL_LOGIN", "10 per minute")
 _SUPERSET_RL_SQLLAB = os.environ.get("SUPERSET_RL_SQLLAB", "5 per minute")
 # The catch-all for everything else. Kept at upstream's value deliberately: a
 # dashboard page legitimately fires dozens of small API calls on load, and
