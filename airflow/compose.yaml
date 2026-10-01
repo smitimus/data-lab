@@ -323,9 +323,42 @@ services:
 
         echo
 
-        echo "Fixing dbt directory permissions..."
+        # dbt tree permissions (audit M3, t_2948bd3a).
+        #
+        # This used to be `chmod -R 777 /opt/airflow/dbt`, which made 1534 model
+        # and macro files world-WRITABLE on every stack start -- i.e. any local
+        # user could rewrite SQL that the next dbt run executes, through a path
+        # no alerting distinguishes from a normal pipeline run. It ran from the
+        # airflow-init ENTRYPOINT, so it was self-healing in the wrong direction:
+        # a hand-tightened perm was loosened again at the next `compose up`.
+        #
+        # Only the OTHER-WRITE bit is removed (o-w). The mode is otherwise left
+        # exactly as git recorded it, on purpose: `git ls-files -s` records 130 of
+        # the 138 tracked dbt files as 100755, and core.fileMode=true on both
+        # slots, so normalising to 644/750 would dirty the working tree and
+        # silently diverge the deployed repo from origin/main. The exec bit on a
+        # .sql file is meaningless anyway; the writable bits are the risk.
+        #
+        # group-write is KEPT deliberately: every airflow service and dbt-docs
+        # runs with gid 0, so group-root + g+w lets the stack write the tree
+        # whatever uid AIRFLOW_UID resolves to per slot (1000 on CT106, 50000
+        # fallback on CT107). setgid on directories keeps newly created files in
+        # that group. Dropping to 750 would be tighter, but needs the AIRFLOW_UID
+        # bug fixed first: the init container never receives AIRFLOW_UID, so its
+        # chown falls back to 50000 while the stack may run as a different uid.
+        echo "Fixing dbt directory permissions (removing world-write)..."
 
-        chmod -R 777 /opt/airflow/dbt || echo "Warning: chmod dbt failed (may not be mounted yet)"
+        if [ -d /opt/airflow/dbt ]; then
+          chmod -R o-w /opt/airflow/dbt || echo "Warning: chmod dbt failed"
+          find /opt/airflow/dbt -type d -exec chmod g+s {} + || echo "Warning: setgid dbt failed"
+          if find /opt/airflow/dbt -perm -0002 -print -quit | grep -q .; then
+            echo "ERROR: world-writable entries remain under /opt/airflow/dbt"
+            exit 1
+          fi
+          echo "dbt tree verified: no world-writable entries."
+        else
+          echo "dbt mount not present (may not be mounted yet) - nothing to fix."
+        fi
 
         echo
 
@@ -337,6 +370,14 @@ services:
       _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_WWW_USER_USERNAME:-admin}
       _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_WWW_USER_PASSWORD:-admin}
       _PIP_ADDITIONAL_REQUIREMENTS: ""
+      # 261001 - audit M3 (t_2948bd3a): the entrypoint branches on ${AIRFLOW_UID}
+      # to chown /opt/airflow, but the value was never passed into the container
+      # environment, so the variable was always empty inside and the chown fell
+      # back to the literal 50000. That is a real uid on CT107, but CT106 sets
+      # AIRFLOW_UID=1000 and runs the whole stack as 1000, so init kept
+      # handing the running stack a tree owned by an id it does not use. Passing
+      # it in makes the chown agree with the `user:` on every other service.
+      AIRFLOW_UID: ${AIRFLOW_UID:-${PUID:-50000}}
     user: 0:0
     networks:
       - airflow_network
