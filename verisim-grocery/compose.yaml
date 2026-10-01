@@ -34,11 +34,24 @@ services:
     # the order-events route and a state clock on orders — the two clocks the
     # data-lab online-order ingest needs). Built 2026-09-21T18:25-04:00 on the
     # brain host, carried between hosts as
-    # `smiti/verisim-grocery:t_01b4fe4f-2`. It is NOT in the registry yet —
-    # `docker pull smiti/verisim-grocery@sha256:39f53c4…` is a 404. When
-    # verisim-dev publishes a release (t_6543a6fe) re-pin this line to the
-    # published reference, which is a deliberate, reviewable edit — not a tag
-    # that drifts underneath us.
+    # `smiti/verisim-grocery:t_01b4fe4f-2`.
+    #
+    # 261001 - THE ORPHANED PIN IS FIXED, AND THE DIGEST DID NOT MOVE.
+    # This digest used to 404 in Docker Hub: the repo was alive and publishing,
+    # but no tag named this manifest (a force-push or re-publish had dropped it),
+    # so the pin was correct and unfetchable at the same time. The same bytes are
+    # now published at gitea.afastbox.com/admin/verisim-grocery:dev-2026-09-21-0745,
+    # and because the local image was already an OCI index the manifest digest is
+    # UNCHANGED — sha256:39f53c44… is the same value it always was. Only the repo
+    # path changed. That is the proof this is a relocation and not a redeploy: a
+    # rebuild would have produced a different digest.
+    #
+    # So `docker pull gitea.afastbox.com/admin/verisim-grocery@sha256:39f53c44…`
+    # now returns a manifest, and a fresh slot can build this stack for the first
+    # time since the 260921 pin. The contract the DAG depends on is unchanged.
+    # A future release still re-pins this line — deliberately, in review — to
+    # whatever verisim-dev publishes (t_6543a6fe); publish there AND here, or
+    # re-mirror, so the next pin is never orphaned again.
     #
     # Start-up of this build repairs the history already on disk in place
     # (pos.reconcile_promotions): promo windows widen to cover recorded usage
@@ -51,10 +64,11 @@ services:
     # sha256:e342aaf… (verisim e9bd295, t_51bbc12e — as `:t_51bbc12e` /
     # `dev-2026-09-21-2147`). Rollback is re-pinning that line and
     # `compose up -d --no-deps --force-recreate verisim-grocery`.
-    image: smiti/verisim-grocery@sha256:39f53c449f3b2ab8dc133aa7f644b2585c6fca421e6adc8068b2478fbdd6b900
+    image: gitea.afastbox.com/admin/verisim-grocery@sha256:39f53c449f3b2ab8dc133aa7f644b2585c6fca421e6adc8068b2478fbdd6b900
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
-    # on a host that already holds the pinned image.
+    # on a host that already holds the pinned image. A host that does NOT hold them
+    # still pulls them — the registry serves this digest now (see above).
     pull_policy: missing
     ports:
       - "${VERISIM_POSTGRES_PORT:-5499}:5432"

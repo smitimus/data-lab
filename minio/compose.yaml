@@ -7,6 +7,11 @@
 #          sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e, which
 #          matches the minio/minio:latest that CT 107 has been running.
 # 261001 - PINNED BY DIGEST (was `:latest`). See the note on each `image:` below.
+# 261001 - REPUBLISHED to gitea.afastbox.com/admin/{minio,mc}. The images were
+#          retired upstream and existed in no reachable registry, so the digest
+#          pins above could only ever resolve on the two slots that already held
+#          the bytes. They are now in a registry we control and a fresh slot can
+#          rebuild this stack (t_03f13a8f).
 # Standalone service; joins postgres_network so airflow-worker reaches it at
 # http://minio:9000. Web console exposed on host at ${IP}:9001.
 
@@ -26,24 +31,29 @@ services:
     # This is upstream deprecation, not a registry outage: MinIO's community
     # images were retired and the project's own mirror is the stale one now.
     #
-    # A digest cannot move: both slots already hold these exact bytes (verified
-    # 261001 — dev 106 and test 107 report identical RepoDigests for both images),
-    # so this pin records what is actually running rather than changing it, and a
-    # host that already has the image starts; a host that does NOT gets a loud
-    # pull failure at `compose up` instead of silently coming up on different
-    # bytes. That failure mode is the point: this stack cannot be rebuilt from a
-    # registry today, and the pin makes that a visible fact.
+    # 261001 - REPUBLISHED to a registry we own. The bytes are now at
+    # gitea.afastbox.com/admin/minio, so a fresh slot can finally rebuild this
+    # stack. This image line is that fix; the `image:` digest is a real registry
+    # manifest digest (the one quay would have served), so it re-resolves for any
+    # host with registry access, not just the two that already hold the bytes.
     #
-    # Self-hosting these bytes (docker save | a registry we control | a vendored
-    # tarball in deploy/) is the follow-up that would actually restore fresh-host
-    # rebuildability — see the card's handoff. Until then treat dev 106 / test 107
-    # as the two places these images exist, and do NOT prune them.
+    # The digest MOVED, and that is expected, not a redeploy. The old pin
+    # (sha256:14cea493…) was the image ID / config digest — proven by RepoDigests
+    # equalling .Id on both slots — so it was never a re-resolvable manifest at
+    # all. Re-pushing re-encodes the same layer content into a real manifest, which
+    # hashes to a different digest. The RUNTIME bytes are identical: same config
+    # digest 14cea493…, same 9 layers, same version below. `docker inspect` on a
+    # running container reports the config/image id, so a slot running this is
+    # still verified against 14cea493…, not against the new manifest digest.
     #
-    # Version here is RELEASE.2025-09-07T16-13-09Z (commit 07c3a429bfed), read
-    # from `minio --version` inside the running container.
-    # A digest pin is immutable, so `missing` keeps `compose up` from chasing a
-    # registry manifest that no longer exists on a host that holds the image.
-    image: quay.io/minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+    # Version is RELEASE.2025-09-07T16-13-09Z (commit 07c3a429bfed), read from
+    # `minio --version` inside the running container.
+    #
+    # pull_policy: missing keeps `compose up` from re-fetching on a host that
+    # already holds the image. It does NOT block a fresh host: with the bytes in a
+    # registry, a host that lacks them still pulls them. Do not remove the pin
+    # argument, but do not read it as "this image is unresolvable" any more.
+    image: gitea.afastbox.com/admin/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
     pull_policy: missing
     command: server /data --console-address ":9001"
     environment:
@@ -76,10 +86,12 @@ services:
     # PINNED BY DIGEST — the mc client ships on its own cadence from the server
     # (this is RELEASE.2025-08-13T08-35-41Z, one release behind the server), and
     # `mc mb --ignore-existing` in the command below must stay compatible with the
-    # server's S3 API. Same registry story as `minio` above: quay.io 401s for
-    # anonymous pulls of this namespace, docker.io deleted it, and both slots
-    # already hold these bytes. Do not prune on either host.
-    image: quay.io/minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
+    # server's S3 API. Same registry story and same 261001 republish as `minio`
+    # above: quay.io 401s anonymous pulls of this namespace and docker.io deleted
+    # it, so the bytes now live at gitea.afastbox.com/admin/mc. As with the server,
+    # the digest moved from the old local-only sha256:a7fe349e… to a real manifest
+    # digest; the running config digest is still a7fe349e….
+    image: gitea.afastbox.com/admin/mc@sha256:eb4ea9884b77704230e2423e9004d2fa738dc272876b9cc41a297d29443b8780
     pull_policy: missing
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY}

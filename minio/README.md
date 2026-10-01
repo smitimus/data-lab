@@ -9,10 +9,10 @@ It exists to be the exec report's export target (data-lab#35 / #36): the
 `exec_report_s3_export` DAG writes the 8 charts of the "Store — Executive Performance
 Overview" dashboard to the `reports` bucket each day, under `exec-report/<date>/`.
 
-## The image is PINNED BY DIGEST
+## The image is PINNED BY DIGEST, in a registry we control
 
-    image: quay.io/minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
-    image: quay.io/minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
+    image: gitea.afastbox.com/admin/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
+    image: gitea.afastbox.com/admin/mc@sha256:eb4ea9884b77704230e2423e9004d2fa738dc272876b9cc41a297d29443b8780
 
 Versions behind those digests, read from `--version` inside the running containers:
 `minio` = **RELEASE.2025-09-07T16-13-09Z** (commit `07c3a429bfed`), `mc` =
@@ -20,13 +20,12 @@ Versions behind those digests, read from `--version` inside the running containe
 cadence, which is why `mc` trails the server by one release.
 
 A floating tag is not a version, and this image was already the reason the stack could
-differ between slots — see the history note in `compose.yaml`. Pinning records the bytes
-that are actually running; it does not change them.
+differ between slots — see the history note in `compose.yaml`.
 
-## What you must know before you touch this: these images cannot be re-pulled
+## Why the repo is `gitea.afastbox.com` and not `quay.io` (261001, t_03f13a8f)
 
-**There is no registry left that serves them.** Verified 2026-10-01 against live
-registries, not inferred:
+**MinIO retired these community images, and no reachable registry served them
+anymore.** Verified 2026-10-01 against live registries, not inferred:
 
 | Source | Result |
 |---|---|
@@ -35,23 +34,75 @@ registries, not inferred:
 | `ghcr.io`, `mirror.gcr.io`, `registry.k8s.io` | never carried these images |
 | `public.ecr.aws` | not published there |
 
-So the `RELEASE.*` tags this stack was supposed to pin to are gone upstream — that is
-upstream image retirement, not a registry outage, and no tag pin would have been
-re-resolvable on a fresh host either. The 2026-09-20 repoint to quay.io bought time; it
-did not find a durable source.
+That is upstream image retirement, not a registry outage. No tag pin would have been
+re-resolvable on a fresh host either — the `RELEASE.*` tags this stack was supposed to
+pin to are simply gone.
 
-Consequences, stated plainly:
+So the bytes were **pushed to our own Gitea registry** on 2026-10-01, and the pins moved
+to `gitea.afastbox.com/admin/{minio,mc}`. That is the whole reason the repo path is
+ours: it is the one registry where a prune, a force-push, or a vendor's decision
+cannot take the only copy of these bytes away from us.
 
-- **dev (106) and test (107) are the only two places these bytes exist.** Both hold
-  identical `RepoDigests` for both images (verified 2026-10-01). Do **not** prune them on
-  either host.
-- `pull_policy: missing` is set on both services so `compose up` does not chase a manifest
-  that does not exist. A host that holds the image starts; a host that does not gets a
-  loud pull failure at `compose up` instead of silently coming up on different bytes.
-- A fresh slot cannot bring up `minio` until the bytes are vendored somewhere we control
-  (`docker save` into a tarball under the deploy tree, or a registry we own). **That is
-  the open follow-up, not this file.** If you need it, do not work around it by putting
-  `:latest` back — see the `PINNED BY DIGEST` comment on the `image:` line.
+### The digests changed, and the runtime did not — this is not a redeploy
+
+The old pins were `sha256:14cea493…` (server) and `sha256:a7fe349e…` (client). Those
+were **image IDs / config digests, not registry manifests** — provable because
+`RepoDigests` equalled `.Id` on both slots. A pin naming a config digest can never
+resolve on a host that does not already hold the bytes, which is exactly why these
+pins were described as "records of what the slots run" rather than something a fresh
+slot could honour.
+
+Re-pushing the same layer content produces a **real manifest**, which hashes to
+`a1a8bd4a…` / `eb4ea988…`. So:
+
+- the running code is unchanged — same config digest (`14cea493…` / `a7fe349e…`),
+  same 9 / 6 layers, same `RELEASE.*` versions;
+- `docker inspect` on a running `minio`/`minio-init` container still reports the
+  **config** digest, so the `--host` check in `verify-image-pins.sh` compares
+  `14cea493…`, **not** the new manifest digest;
+- to see that the manifest is the one we pinned, ask the registry:
+  `bash e2e-testing/lib/registry-digest.sh gitea.afastbox.com/admin/minio sha256:a1a8bd4a…`
+
+### What a fresh slot now needs
+
+A registry credential. Gitea's package registry is private, so pulling these requires
+a login — see the "registry access" section below. This is a deliberate trade: a
+revocable read-only token is recoverable after a prune in a way that bytes sitting in
+one LXC's image store never were.
+
+```bash
+# what a fresh slot does first (deploy path, not a human step)
+docker login gitea.afastbox.com --username admin --password-stdin < <(get-token)
+```
+
+## Registry access
+
+The three byte-preservation-critical images live in our Gitea container registry
+under the `admin` owner:
+
+| Image | Repository | Tag |
+|---|---|---|
+| minio server | `gitea.afastbox.com/admin/minio` | `latest` |
+| minio client | `gitea.afastbox.com/admin/mc` | `latest` |
+| verisim-grocery | `gitea.afastbox.com/admin/verisim-grocery` | `dev-2026-09-21-0745` |
+
+**The registry is private**, so a pull needs a token. Nothing in the repo carries one.
+
+To re-publish after a deliberate bump (the sanctioned path is in
+`docs/image-pins.lock`):
+
+```bash
+# on a host that holds the image
+docker tag <image> gitea.afastbox.com/admin/<name>:<tag>
+docker push gitea.afastbox.com/admin/<name>:<tag>
+# then edit minio/compose.yaml AND docs/image-pins.lock in ONE commit
+bash e2e-testing/verify-image-pins.sh --online    # confirms the new digest resolves
+```
+
+**If you are reading this because you are about to prune a slot: you no longer have
+to be afraid of it.** The bytes are in the registry, so `docker system prune` is
+recoverable. It was not true before 2026-10-01, when these two images existed only in
+dev 106's and test 107's image stores and a prune would have been permanent.
 
 ## Operations
 
@@ -96,12 +147,16 @@ two in sync if you change a bucket name.
 - `docs/image-pins.md` + `docs/image-pins.lock` — the repo-wide pin rule, the
   checker (`e2e-testing/verify-image-pins.sh`) and the reviewed-digest record
   (audit H6, `t_c7a88c03`). That card pinned `dockhand` and `homepage`; the two
-  minio images here were pinned by `t_fb328b0c`. It also found that this stack's
-  pin is registry-RETIRED while `smiti/verisim-grocery`'s is ORPHANED (the repo
-  publishes, but under no tag does it publish that digest) — different problems,
-  both meaning a fresh slot cannot rebuild, and both tracked on `t_03f13a8f`.
+  minio images here were pinned by `t_fb328b0c`. As of 2026-10-01 (`t_03f13a8f`)
+  every digest in this repo resolves in a registry — including the
+  `smiti/verisim-grocery` pin that was ORPHANED (the Docker Hub repo published, but
+  under no tag did it publish that digest). Both problems had the same cause class:
+  a pin into a registry whose publishing we do not control.
 - The CVE scan of these two images is in `docs/cve-scan-2026-10-01.md`:
   **9 CRITICAL / 112 HIGH** on `minio` and **2 CRITICAL / 51 HIGH** on `mc`. The
   `mc` figure is the sharp end — `minio-init` runs it on every `compose up` with the
-  S3 root credentials in its environment, and no registry serves a newer build to
-  re-pin to. That is a vendor-or-build decision, not a compose edit.
+  S3 root credentials in its environment, and MinIO publishes no newer build to
+  re-pin to. **Republishing to our own registry does not fix that**: it makes the
+  vulnerable build recoverable, not upgradable. Closing it means a vendor-or-build
+  decision (a rebuilt image from source, or replacing MinIO), not a compose edit —
+  see the card's option 3.
