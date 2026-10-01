@@ -19,11 +19,15 @@
 -- pre-fix data the two forms agreed (24,015 rows either way) because the
 -- violations were whole-month offsets, but the day form is the intended rule.
 --
--- Known coverage edge: raw_pos.coupons is loaded from an `active_only` route
--- (SOURCE_PARTIAL in grocery_ingest_api), so an item whose coupon has since
--- been deactivated drops out of this join instead of being checked. The
+-- Known coverage edge: raw_pos.coupons is still loaded from an `active_only`
+-- route (SOURCE_PARTIAL in grocery_ingest_api), so an item whose coupon has
+-- since been deactivated drops out of this join instead of being checked. The
 -- relationships test on stg_pos_transaction_items.coupon_id is the soft guard
--- for that side of the pair.
+-- for that side of the pair. The DEAL side of this pair no longer has the edge —
+-- t_27c2dcf7 moved raw_pos.combo_deals to `active_only=false`, so
+-- assert_deal_dates_valid.sql covers every deal the source holds. Coupons are
+-- the same fix away; every coupon's window currently runs to 2027-09-21, so
+-- nothing has retired yet and this gap is latent.
 
 select
     ti.item_id,

@@ -17,6 +17,24 @@
 -- 1,909 flagged vs 9,529 attributed — the deal gap runs the other way because
 -- deal_id tags participating lines whether or not the combo condition was met
 -- and savings applied.
+--
+-- WHAT CHANGED (t_27c2dcf7)
+-- ---------------------------
+-- `is_active` on a combo-deal row is the deal's own retirement flag, not a
+-- constant `true`. The grain is one row per promotion the source holds — a
+-- deal that was used and then retired is present and is no longer active,
+-- which is the row that carries its own redemption history. Before, the raw
+-- table held only the active slice (the route defaulted to `active_only=true`),
+-- so hardcoding true was accurate but also uninformative: the retired deals
+-- were missing, and with them the 56,036 redemptions of the deals the
+-- transactions referencing them had been discounted by. Filter `is_active` for
+-- the currently-offered promotions; leave it unfiltered for redemption
+-- analysis, where a retired deal is history rather than noise.
+--
+-- The two families remain asymmetric in `is_active` semantics: a coupon is
+-- still an `active_only` slice (still in SOURCE_PARTIAL in the ingest), so every
+-- coupon row here is active and the flag only records that. A coupon is one
+-- `valid_until` away from changing this.
 
 {{
     config(
@@ -140,7 +158,16 @@ combo_rows as (
         coalesce(dia.item_total, 0)                                 as attributed_item_total,
         d.valid_from,
         d.valid_until,
-        true                                                        as is_active,
+        -- The deal's OWN retirement flag (t_27c2dcf7). This was hardcoded
+        -- `true as is_active` because the raw table only ever held active
+        -- deals — the route defaulted to `active_only=true`, so every row
+        -- loaded was active by construction and the column said nothing. The
+        -- route is now called with `active_only=false` (the source retires a
+        -- deal by flagging it, never by deleting the row, precisely so its
+        -- redemptions survive), so a hardcoded true would report retired deals
+        -- as live and double every "active promotions" count. A deal retired
+        -- after legitimate use is exactly the row that is here.
+        d.is_active,
         null::bigint                                                as coupon_txn_count,
         null::numeric                                               as coupon_total_savings,
         cb.combo_txn_count,

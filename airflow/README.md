@@ -210,9 +210,16 @@ and **fails the run when the EDW holds more rows than the source**.
   load is a primary-key upsert, so a faithful load can never exceed the source
   count. Any excess means a foreign instance, a reloaded source, or an append where
   an upsert was intended.
-- Shortfalls are logged, not failed — `pos_coupons` and `pos_combo_deals` serve a
-  subset of their relation (`active_only=True`), and partial loads are already fatal
-  in `_assert_complete` (rows written vs the API's own advertised total).
+- Shortfalls are logged, not failed — `pos_coupons` still serves a subset of its
+  relation (the route's `active_only=True` default, hence its entry in
+  `SOURCE_PARTIAL`), and partial loads are already fatal in `_assert_complete`
+  (rows written vs the API's own advertised total).
+- `pos_combo_deals` is **not** in that set any more (t_27c2dcf7): its route is
+  called with `active_only=false`, so the whole relation is mirrored, retired
+  deals included, and a shortfall there is a real failure. It had to be — the
+  active-only slice could not resolve the `transaction_items.deal_id` references
+  that pointed at it (56,036 unresolvable), and `severity: warn` on that FK test
+  is what let it read as a source gap instead of a mirror that was too narrow.
 - The raw→source mapping lives in `SOURCE_RELATIONS` in the DAG. Adding a table to
   `TABLE_CONFIGS` without adding it there **fails at DAG parse time**, so a new
   table cannot quietly go unreconciled.

@@ -208,12 +208,26 @@ models:
         tests: [not_null]
       # Promotion attribution (t_f0bdffaf). Both were exposed as `null::text`
       # until the promo validity windows upstream covered their own usage
-      # (t_01b4fe4f). The FK tests are soft on purpose: raw_pos.coupons and
-      # raw_pos.combo_deals are read from `active_only` API routes
-      # (SOURCE_PARTIAL in grocery_ingest_api), so a promo that is deactivated
-      # after it was used legitimately stops being loaded while the items that
-      # reference it stay — a real gap in the source snapshot, not a defect in
-      # this model. The hard assertion on these columns is the date rule
+      # (t_01b4fe4f). The two FK edges are NOT in the same state, and the
+      # difference is the whole point of t_27c2dcf7:
+      #
+      #   coupon_id — soft (`warn`) on purpose. raw_pos.coupons is still read from
+      #     the route's `active_only=true` default (SOURCE_PARTIAL), so a coupon
+      #     deactivated after legitimate use stops being loaded while the items
+      #     referencing it stay. That is a known, still-open coverage edge: every
+      #     coupon's window currently runs to 2027-09-21, so nothing has retired
+      #     yet and the gap is latent, not absent.
+      #
+      #   deal_id — hard (`error`, no config). The route is now called with
+      #     `active_only=false`, so raw_pos.combo_deals holds every deal the
+      #     source has, retired ones included, and this edge can only fail on a
+      #     genuinely absent parent. It was `warn` while the route mirrored just
+      #     the active slice, and that warn is what let 56,036 unresolvable
+      #     deal_ids sit in the EDW reading as "a real gap in the source". It was
+      #     not one: the source enforces the FK and has 0 orphans, so the gap was
+      #     this mirror's own doing. The soft severity is what hid it.
+      #
+      # The hard assertion on both columns' contents is the date rule
       # (tests/assert_coupon_dates_valid.sql, assert_deal_dates_valid.sql).
       - name: coupon_id
         description: "Coupon the line was discounted by (raw_pos.transaction_items.coupon_id); null when no coupon applied."
@@ -229,8 +243,6 @@ models:
           - relationships:
               to: ref('stg_pos_combo_deals')
               field: deal_id
-              config:
-                severity: warn
     data_tests:
       # Same derivation as stg_pos_transactions, at ~5.81 lines per transaction
       # (measured on dev 106: 5,223,199 items / 898,856 transactions): the smallest
@@ -420,8 +432,19 @@ models:
         tests: [not_null]
       - name: valid_until
         tests: [not_null]
+      - name: is_active
+        description: "Source's own retirement flag. Null-tolerant on purpose: this table is still an `active_only` slice (SOURCE_PARTIAL), so every row here is active and the column is only useful to say so — it becomes load-bearing the day the route is called with `active_only=false`, which is what the deals table does."
+        tests:
+          - not_null:
+              config:
+                severity: warn
 
   - name: stg_pos_combo_deals
+    description: >-
+      Every combo deal the source holds, retired ones included: the ingest calls
+      the route with `active_only=false` (t_27c2dcf7) so transaction_items can
+      resolve the deals they were discounted by. The grain is one row per deal,
+      not one row per *active* deal — filter `is_active` for the latter.
     columns:
       - name: deal_id
         tests: [unique, not_null]
@@ -429,6 +452,22 @@ models:
         tests: [not_null]
       - name: valid_until
         tests: [not_null]
+      - name: is_active
+        description: >-
+          The source's own retirement flag (verisim 68fdea4, projected by the
+          route). It is NOT derivable from `valid_until` and must not be
+          recomputed from it — the source retires on its own clock. This is the
+          column that distinguishes a historical deal from a live one, so it
+          carries `not_null`: a NULL here means the route stopped projecting it
+          (a pre-68fdea4 image), and every "active promotions" count would then
+          read a retired deal as live. `is_active` is added by the ingest's
+          schema-drift ALTER, so a slot that has not loaded since the deploy
+          fails this test rather than reporting 8 live deals.
+          No `accepted_values` test: the model's own `is_active::boolean` cast
+          already rejects anything that is not a boolean, and dbt would render
+          the values as text literals to compare against a boolean column.
+        tests:
+          - not_null
 
   # ── Timeclock ─────────────────────────────────────────────────────────────
 

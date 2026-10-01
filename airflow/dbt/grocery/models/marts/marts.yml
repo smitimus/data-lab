@@ -341,6 +341,11 @@ models:
       min_value: 50
       max_value: 100000
 - name: mart_promotion_redemption
+  description: >
+    One row per promotion the source holds. Since t_27c2dcf7 that includes
+    retired combo deals, so the grain is "every promotion", not "every promotion
+    currently offered" — filter `is_active` for the latter. A retired deal is
+    here precisely because its redemptions survived its retirement.
   columns:
   - name: promotion_id
     tests:
@@ -352,6 +357,17 @@ models:
         values:
         - coupon
         - combo_deal
+  - name: is_active
+    description: >
+      The source's own retirement flag, asymmetric by promotion_type by design.
+      A `combo_deal` row reports the deal's real flag (false once the source
+      retired it, t_27c2dcf7). A `coupon` row is always true, because
+      raw_pos.coupons is still an `active_only` slice (SOURCE_PARTIAL in the
+      ingest) so a retired coupon is not in the mart at all. Do not read the two
+      families' `is_active = false` counts as comparable: the deal side counts
+      real retirements, the coupon side can only ever be zero. Never NULL —
+      stg_pos_combo_deals carries `not_null` on this column, so a NULL here
+      would mean the upstream column went missing, not that a promotion ended.
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1

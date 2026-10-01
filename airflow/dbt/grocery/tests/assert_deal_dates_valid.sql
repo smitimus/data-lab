@@ -17,10 +17,14 @@
 -- transaction_dt (timestamptz) to valid_until (date), which promotes the date to
 -- midnight and flags every purchase made on the last valid day.
 --
--- Known coverage edge: as with coupons, raw_pos.combo_deals is loaded from an
--- `active_only` route (SOURCE_PARTIAL), so a deal that has since been
--- deactivated drops out of this join instead of being checked. The
--- relationships test on stg_pos_transaction_items.deal_id is the soft guard.
+-- Coverage: COMPLETE as of t_27c2dcf7. It used to be partial: raw_pos.combo_deals
+-- was loaded from an `active_only` route (SOURCE_PARTIAL), so a deal deactivated
+-- after it was used dropped out of this join instead of being checked — the test
+-- could not see 56,036 items whose deal it did not hold. The ingest now passes
+-- `active_only=false`, so the join covers every deal the source has and a
+-- violation of any kind fails. (raw_pos.coupons is still an `active_only` slice,
+-- so its own test, assert_coupon_dates_valid.sql, still has that edge; the
+-- relationships test on coupon_id is its soft guard.)
 
 select
     ti.item_id,

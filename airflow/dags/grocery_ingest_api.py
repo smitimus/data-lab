@@ -358,7 +358,34 @@ TABLE_CONFIGS = [
      "raw_pos", "coupons",    "coupon_id",
      "full", None, None, None),
 
-    ("pos_combo_deals", "/grocery/pos/combo-deals",
+    # `active_only=false` — mirror the WHOLE relation, retired deals included
+    # (t_27c2dcf7). The route defaults to `active_only=true`, and that default
+    # made the EDW unable to resolve its own foreign key: `seed_combo_deals`
+    # flips `is_active = FALSE` once `valid_until` passes and never deletes the
+    # row, precisely because its redemptions stay on disk, so a deal used
+    # legitimately on 2026-08-22 and retired on 2026-08-29 vanished from this
+    # response while the ~56k transaction_items referencing it stayed. Measured on
+    # the test slot: 4 rows served by default, 8 with `active_only=false`, and
+    # 56,036 of 68,194 deal references unresolvable against the default —
+    # `dbt test --select stg_pos_transaction_items` reported
+    # `WARN 56036 relationships_..._deal_id_...fkey`.
+    #
+    # It was never a source gap. `transaction_items.deal_id` has an enforced FK
+    # (`transaction_items_deal_id_fkey`) and orphans inside the source are 0;
+    # every reference is servable. So the subset had to stop being deliberate:
+    # this route is no longer in SOURCE_PARTIAL, and the `deal_id` relationships
+    # test in staging.yml is back to `severity: error`.
+    #
+    # The retired rows are only distinguishable because the route projects
+    # `is_active` (verisim 68fdea4, which mirrors what the coupons route always
+    # projected). `_upsert_rows` inserts the intersection of the raw table's
+    # columns and the API's keys, so without `raw_pos.combo_deals.is_active` the
+    # field is dropped and 8 rows would read as 8 live deals — every
+    # "active promotions" count silently doubling. That is the load-order
+    # dependency: the column has to exist in raw before this parameter is
+    # flipped, which is why `stg_pos_combo_deals` carries it and both slots need
+    # the verisim image first.
+    ("pos_combo_deals", "/grocery/pos/combo-deals?active_only=false",
      "raw_pos", "combo_deals", "deal_id",
      "full", None, None, None),
 
@@ -736,7 +763,22 @@ SOURCE_RELATIONS = {
 # Endpoints that intentionally serve a SUBSET of their source relation
 # (`active_only=True` by default in the Verisim API). For these a shortfall is
 # expected and is only reported; an *excess* is always a failure.
-SOURCE_PARTIAL = {"pos_coupons", "pos_combo_deals"}
+#
+# `pos_combo_deals` left this set in t_27c2dcf7. It was here because its route
+# defaults to `active_only=true`, so a deal retired after it was used dropped out
+# of the response while the transaction_items referencing it stayed — measured
+# 56,036 unresolvable deal_ids, which read as "a real gap in the source" and
+# were not one: the source has an enforced FK and 0 orphans. The route is now
+# called with `active_only=false`, so the EDW mirrors the whole relation and this
+# table reconciles like any other; an *excess* is a real failure signal again.
+#
+# `pos_coupons` is the same route shape with the same default, one `valid_until`
+# away from the identical failure — every coupon's window currently runs to
+# 2027-09-21, so nothing has retired yet. It is a copy for the same fix (drop the
+# default on the route, drop the name here) and deliberately NOT done here: a
+# full-mirror load of coupons needs its own measurement, not an assumption
+# carried across from the deals.
+SOURCE_PARTIAL = {"pos_coupons"}
 
 _unmapped = sorted(c[0] for c in TABLE_CONFIGS if c[0] not in SOURCE_RELATIONS)
 if _unmapped:
@@ -802,14 +844,18 @@ REFERENCING_ROUTES = [
     # stg_pos_transaction_items by t_f0bdffaf). Child first, as everywhere else:
     # the items route reads, then each promo route reloads its table, so every
     # coupon/deal those lines reference is in raw before the lines are staged.
-    # Both promo routes are `full` mirrors of an `active_only` API route
-    # (SOURCE_PARTIAL), which is why the dbt side of these two edges is
-    # `severity: warn`: a promo deactivated after it was used legitimately drops
-    # out of the source snapshot while the items that reference it stay — a real
-    # gap in the source, not a defect in the model. Declaring the edges is what
-    # leaves that warn measuring the source's gap and nothing else; undeclared,
-    # whether the parent is in raw at all is scheduling luck (t_27132746, on the
-    # FK tests 1c9a833 added).
+    # The dbt side of the DEAL edge is `severity: error` (t_27c2dcf7): the route
+    # is now called with `active_only=false`, so raw_pos.combo_deals holds every
+    # deal the source still has, retired ones included, and the only thing this
+    # edge can observe is a genuinely missing parent. It was `severity: warn`
+    # while the route mirrored only the active slice, which is what let 56,036
+    # unresolvable deal_ids sit in the EDW reading as "a real gap in the source"
+    # — it was not: the source enforces the FK and has 0 orphans. The COUPON edge
+    # stays `warn` for now: same route shape, same default, so it is the same
+    # latent gap and it is still SOURCE_PARTIAL.
+    # Declaring both edges is what leaves each one measuring the source and
+    # nothing else: undeclared, whether the parent is in raw at all is scheduling
+    # luck (t_27132746, on the FK tests 1c9a833 added).
     ("pos_transaction_items",           "pos_coupons"),
     ("pos_transaction_items",           "pos_combo_deals"),
     ("pos_products",                    "pos_departments"),
@@ -1158,7 +1204,15 @@ def _spec_path_matches(spec_path: str, request_path: str) -> bool:
     (`/{industry}/pos/transactions`) while the ingest calls the concrete form
     (`/grocery/pos/transactions`), so an exact string compare finds nothing and
     marks a perfectly good window as unsupported.
+
+    A `request_path` may carry inline query parameters (a TABLE_CONFIGS entry
+    pins a route's behaviour that way — `pos_combo_deals` uses
+    `?active_only=false`, t_27c2dcf7). The spec only describes the path, so the
+    query is stripped before the segment compare; otherwise the last segment
+    becomes `combo-deals?active_only=false`, matches nothing, and this function
+    silently reports the route as declaring no query parameters.
     """
+    request_path = request_path.split("?", 1)[0]
     spec_parts = spec_path.strip("/").split("/")
     req_parts = request_path.strip("/").split("/")
     if len(spec_parts) != len(req_parts):
@@ -2223,7 +2277,10 @@ def ingest_table(
             landed = len(seen_pks)
             if landed < bar and task_id in SOURCE_PARTIAL:
                 # `active_only` endpoints serve a subset of their relation by
-                # design, so a shortfall here is expected (see SOURCE_PARTIAL).
+                # design, so a shortfall here is expected (see SOURCE_PARTIAL —
+                # today that is pos_coupons alone; pos_combo_deals stopped being
+                # a subset in t_27c2dcf7 and now has to land every advertised
+                # row like every other table).
                 log.info("[%s] subset endpoint — %d distinct rows landed vs %d "
                          "advertised; shortfall expected, not a failure",
                          task_id, landed, bar)
@@ -2389,10 +2446,12 @@ def verify_raw_vs_source(**context) -> None:
       * the raw table was loaded from a source that was reloaded underneath it,
       * a future change broke the upsert back into a blind append.
 
-    Shortfalls are logged but not failed: several endpoints legitimately serve a
-    subset of their relation (SOURCE_PARTIAL), and a load interrupted by a live
-    source is not an invariant violation. Partial loads are already fatal in
-    _assert_complete, which compares rows written against the API's own total.
+    Shortfalls are logged but not failed: one endpoint legitimately serves a
+    subset of its relation (pos_coupons — see SOURCE_PARTIAL; pos_combo_deals
+    stopped being one in t_27c2dcf7 and is reconciled in full), and a load
+    interrupted by a live source is not an invariant violation. Partial loads
+    are already fatal in _assert_complete, which compares rows written against
+    the API's own total.
     """
     _assert_api_is_this_source()
 
