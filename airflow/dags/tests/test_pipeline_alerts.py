@@ -220,6 +220,12 @@ def test_delivery() -> None:
               not body.decode().lstrip().startswith("{"), body.decode()[:60])
         check("4 ntfy body carries the message itself",
               b"DAG run failed" in body or b"dag_id" in body, body.decode()[:60])
+        # The body must be BYTES on the wire. A str here still works over real
+        # HTTP (requests encodes it) but broke the test with a confusing
+        # AttributeError, and a str body is what let a send site keep pointing
+        # at the pre-encoding variable: assert the type, not just the content.
+        check("4 the body is bytes, not a str", isinstance(body, bytes),
+              type(body).__name__)
         check("4 ntfy title/priority ride in headers",
               headers.get("X-Title") and headers.get("X-Priority") == "5",
               str(headers))

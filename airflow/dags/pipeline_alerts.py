@@ -297,8 +297,8 @@ def notify(context: Mapping[str, Any] | None = None, url: str | None = None,
             _warned_unconfigured = True
         return False
 
-    body = message if message is not None else build_message(context)
-    payload, headers = build_payload(target, body)
+    text = message if message is not None else build_message(context)
+    body, headers = build_payload(target, text)
 
     if requests is None:
         log.error("[alert] cannot send the alert to %s: the requests package is "
