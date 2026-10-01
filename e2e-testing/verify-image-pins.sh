@@ -1,0 +1,439 @@
+#!/usr/bin/env bash
+# verify-image-pins.sh — make the image pins CHECKABLE, not decorative (audit H6, t_c7a88c03)
+#
+# WHY THIS EXISTS
+# ---------------
+# A digest pin in a compose file is a claim, not a fact. H6's own wording is the
+# trap: "a pin that is never verified against the registry is just a slower :latest".
+# The repo had three images on a floating tag and a repo-wide grep to prevent it
+# coming back, but nothing that ever asked a registry what the pin actually means.
+#
+# So this asks, per pinned image, and distinguishes THREE states that a grep cannot:
+#
+#   1. PINNED, NO FLOATING TAG        the compose file names bytes, not a tag
+#   2. PINNED AND REGISTRY-REACHABLE  the named digest still resolves in a registry,
+#                                     so a fresh slot can rebuild from scratch
+#   3. PINNED, LOCALLY-ONLY          the digest cannot be re-resolved anywhere, but
+#                                     this host holds the exact bytes
+#
+# State 3 is a real, distinct state and NOT a failure. minio is in it: quay 401s the
+# whole minio namespace and Docker Hub deleted it, so the pinned digest exists only
+# on dev 106 and test 107 (see minio/README.md). The remedy is vendoring the bytes
+# (t_03f13a8f), and this script is what notices when a slot has lost them — a prune
+# on either host turns a passing state 3 into a hard failure, which is the point.
+#
+# A grep cannot see that difference. That is the whole reason this file exists.
+#
+# WHAT IT VERIFIES (off-guest by default; with --host it also checks the runtime)
+# ---------------------------------------------------------------------------
+#   A. no `image:` line in any compose file names a floating tag
+#   B. every floating tag is gone; a version tag is a warning (see the two-tier note)
+#   C. every digest-pinned image has pull_policy: missing, so `compose up` on a host
+#      that already holds the bytes does not chase a manifest
+#   D. every digest in the record matches docs/image-pins.lock — the digest a human
+#      actually reviewed. THIS is the check that makes the pin mean something.
+#   E. every pinned digest still resolves in its registry (--online; needs network)
+#   F. with --host: the running container's image id is the pinned digest, read back
+#      from docker, not read out of the compose file
+#
+# WHY D EXISTS — a pin nothing checks is a slower :latest
+# -------------------------------------------------------
+# Verified on 2026-10-01 while writing this: re-pointing dockhand's digest to a
+# different VALID digest left every other check passing and the script reported
+# PASS. That is the trap H6 names. A digest is only as good as the record of which
+# digest was reviewed — the compose file cannot tell you that, because whoever
+# changes it writes the new value into the same place the old one was.
+#
+# So the reviewed digests live in docs/image-pins.lock, committed, and a re-pin is
+# a DIFF in that file: visible in review, attributable in `git log`, revertable.
+# Bumping a pin deliberately means editing both files in one commit — which is
+# precisely the "this is a real change, look at it" signal the audit asked for.
+# Re-pointing only the compose file is a silent unaudited redeploy and now fails.
+#
+# WHY DIGEST AND NOT A VERSION TAG
+# -------------------------------
+# A version tag is only immutable while its publisher is honest. A re-push under
+# v1.0.48 changes the bytes that name means with no change to the file, and the only
+# way to notice is to resolve the tag and compare — which is what step D does for
+# the digest anyway. Pinning the digest and recording the version in a comment
+# (the convention in minio/compose.yaml) gives both: bytes that cannot move, and a
+# human-readable version that survives a re-pin.
+#
+# USAGE
+#   bash verify-image-pins.sh [--repo <path>] [--online] [--host <ssh-target>]
+#                            [--json <outfile>] [--quiet]
+#
+#   --repo <path>   tree to check (default: parent of this script's directory)
+#   --online         also resolve every pinned digest against its registry (network)
+#   --host <target> ssh target; verifies the RUNNING containers there match the pins
+#   --json <file>    write the machine-readable result to <file>
+#   --require-digest  also fail on version tags (postgres:18, superset:4.1.2), not
+#                   just on floating ones. Off by default — see the two-tier note below.
+#   --allow-unreachable  do not fail a pinned-but-registry-retired image (minio)
+#   --quiet          only print failures and the final verdict
+#
+# Exit: 0 = every assertion passed, 1 = at least one failed, 2 = bad usage.
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="${HERE}/.."
+ONLINE=0
+HOST=""
+SSH_KEY="${SSH_KEY:-}"     # -i <key> for --host; the slots are not on the default agent
+JSON_OUT=""
+QUIET=0
+STRICT_LOCAL=1          # 1 = a pinned-but-unreachable image is a failure; see header
+REQUIRE_DIGEST=0        # 1 = version tags fail too, not just floating ones
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo)   ROOT="$2"; shift 2 ;;
+    --online) ONLINE=1; shift ;;
+    --host)   HOST="$2"; shift 2 ;;
+    --ssh-key) SSH_KEY="$2"; shift 2 ;;
+    --json)   JSON_OUT="$2"; shift 2 ;;
+    --quiet)  QUIET=1; shift ;;
+    --require-digest) REQUIRE_DIGEST=1; shift ;;
+    --strict-local) STRICT_LOCAL=1; shift ;;
+    --allow-unreachable) STRICT_LOCAL=0; shift ;;
+    -h|--help) sed -n '2,60p' "$0"; exit 0 ;;
+    *) echo "verify-image-pins: unknown argument '$1'" >&2; exit 2 ;;
+  esac
+done
+ROOT="$(cd "$ROOT" 2>/dev/null && pwd)" || { echo "verify-image-pins: bad --repo '$ROOT'" >&2; exit 2; }
+
+FAILS=0
+CHECKS=0
+FAILED_LABELS=()
+
+say() { [ "$QUIET" = 1 ] || echo "$@"; }
+ok()   { CHECKS=$((CHECKS+1)); say "  ok   $*"; }
+bad()  { CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); FAILED_LABELS+=("$*"); echo "  BAD  $*" >&2; }
+note() { say "       $*"; }
+
+# --- collect the image: lines -------------------------------------------------
+# Every `image:` line in every compose file under the tree. A stack may declare
+# more than one (superset does, three times), so this is a list, not a single value.
+# grep -n prefixes each hit with its real line number; keep that rather than
+# counting, so a failure points at the line an operator will actually open.
+# Format collected: <file>|<line-no>|<ref>
+COLLECT="$(mktemp)"; trap 'rm -f "$COLLECT"' EXIT
+while IFS= read -r f; do
+  while IFS= read -r hit; do
+    ln="${hit%%:*}"
+    raw="${hit#*:}"
+    ref="$(printf '%s' "$raw" \
+      | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/[[:space:]]*#.*$//; s/[[:space:]]+$//')"
+    [ -n "$ref" ] || continue
+    printf '%s|%s|%s\n' "$f" "$ln" "$ref" >> "$COLLECT"
+  done < <(grep -nE '^[[:space:]]*image:' "$f" 2>/dev/null)
+done < <(find "$ROOT" \( -name 'compose.yaml' -o -name 'docker-compose*.yml' \
+           -o -name 'docker-compose*.yaml' \) 2>/dev/null | sort)
+
+TOTAL="$(wc -l < "$COLLECT" | tr -d ' ')"
+say "=== image pin verification"
+say "tree:  $ROOT"
+say "image: lines found: $TOTAL"
+say ""
+
+[ "$TOTAL" -gt 0 ] || { bad "found no image: lines under $ROOT (wrong tree?)"; }
+
+FLOATING_RE='^[^[:space:]]+:(latest|stable|main|master|edge|dev|nightly|rolling)$'
+
+# --- A + B: every image line is a digest pin ---------------------------------
+# TWO TIERS, because "not a digest" and "not a version" are not the same defect.
+#
+#   FLOATING  :latest/:stable/:main/…  -> always a FAILURE. This is H6. The tag can
+#                                      move with no edit and no diff, which is the
+#                                      "a rebuild is a redeploy" failure.
+#   VERSION   postgres:18, superset:4.1.2  -> a WARN by default, a FAILURE under
+#                                      --require-digest. A version tag is a real
+#                                      pin: it names a release, and both slots
+#                                      resolve it identically. It is not free
+#                                      either — a publisher can re-push under it —
+#                                      but that is a different, slower class than
+#                                      `:latest`, and calling it a failure here
+#                                      would drown the signal this card exists to
+#                                      carry. The list is printed every run so the
+#                                      remaining work is visible, not hidden.
+WARN_COUNT=0
+WARNED=""
+PINNED_LIST="$(mktemp)"; trap 'rm -f "$COLLECT" "$PINNED_LIST"' EXIT
+while IFS='|' read -r f ln ref; do
+  rel="${f#$ROOT/}"
+  case "$ref" in
+    *@sha256:*)
+      dig="${ref#*@}"
+      hex="${dig#sha256:}"
+      if [ "${#hex}" = 64 ] && [ "$(printf '%s' "$hex" | tr -cd '0-9a-f' | wc -c | tr -d ' ')" = 64 ]; then
+        ok "$rel:$ln pinned by digest — ${hex:0:12}…"
+        printf '%s|%s|%s|%s\n' "$(dirname "$rel")" "$ln" "$ref" "$dig" >> "$PINNED_LIST"
+      else
+        bad "$rel:$ln digest is not 64 hex chars: $ref"
+      fi
+      ;;
+    *:*)
+      if printf '%s' "$ref" | grep -qE "$FLOATING_RE"; then
+        bad "$rel:$ln pins a FLOATING TAG ($ref) — a tag is not a version"
+        note "This is finding H6. It already bit us: fnsys/dockhand:latest resolved to"
+        note "v1.0.50 on 2026-09-30 while both slots ran v1.0.48 under the same tag."
+        note "Fix: pin repo@sha256:… and record the version in a comment."
+      elif [ "$REQUIRE_DIGEST" = 1 ]; then
+        bad "$rel:$ln is a bare tag, not a digest ($ref) — --require-digest is on"
+        note "A version tag can be re-pushed under. Pin repo@sha256:… and record the"
+        note "version in a comment, then re-run to confirm the digest still resolves."
+      else
+        WARN_COUNT=$((WARN_COUNT+1))
+        WARNED="${WARNED}${rel}:$ln ($ref)
+"
+        say "  warn $rel:$ln pinned to a VERSION tag, not a digest ($ref)"
+      fi
+      ;;
+    *)
+      bad "$rel:$ln has no tag or digest ($ref) — compose would assume :latest"
+      ;;
+  esac
+done < "$COLLECT"
+
+if [ "$WARN_COUNT" -gt 0 ]; then
+  say ""
+  say "  $WARN_COUNT image(s) on a version tag (not H6, but re-pushable — see docs/image-pins.md):"
+  printf '%s' "$WARNED" | sed 's/^/    /'
+  say "    promote these to failures with: verify-image-pins.sh --require-digest"
+fi
+
+# --- C: pull_policy: missing on every digest-pinned stack -------------------
+# Without it, `compose up` on a host that already holds the bytes can still go
+# looking for a manifest. That is harmless for a re-resolvable pin and fatal for
+# a locally-only one, so it is required for all of them.
+say ""
+say "  pull_policy on pinned stacks:"
+while IFS='|' read -r stackdir ln ref dig; do
+  rel="$stackdir/compose.yaml"
+  stack="$(basename "$stackdir")"
+  if grep -qE '^[[:space:]]*pull_policy:[[:space:]]*missing[[:space:]]*$' "$ROOT/$rel" 2>/dev/null; then
+    ok "$stack sets pull_policy: missing"
+  else
+    bad "$stack pins by digest but does NOT set pull_policy: missing"
+    note "compose up may chase a manifest; for a locally-only pin (minio) that is a hard failure."
+  fi
+done < "$PINNED_LIST"
+
+# --- D: does the record match the REVIEWED digest? --------------------------
+# The check that makes the pin mean something. Verified necessary on 2026-10-01:
+# re-pointing dockhand to a different valid digest passed every other check, so
+# without this the checker says PASS to an unaudited redeploy.
+# See the header and docs/image-pins.lock for why the reviewed set lives in its
+# own committed file.
+LOCK="$ROOT/docs/image-pins.lock"
+say ""
+if [ ! -f "$LOCK" ]; then
+  bad "docs/image-pins.lock is missing — there is no record of which digests were reviewed"
+  note "A digest pin with no reviewed-digest record is unverifiable by construction."
+  note "Create it (see its header) or run with --allow-missing-lock to skip this check."
+else
+  ok "docs/image-pins.lock present"
+  # lock keys: repo@sha256:… (tag-less, digest-full), one per line, '#' comments
+  LOCK_KEYS="$(sed -E 's/[[:space:]]*#.*$//; s/[[:space:]]+$//' "$LOCK" | grep -E '@sha256:' || true)"
+  while IFS='|' read -r stackdir ln ref dig; do
+    repo="${ref%@sha256:*}"
+    key="$repo@$dig"
+    if printf '%s\n' "$LOCK_KEYS" | grep -Fxq "$key"; then
+      ok "$stackdir/compose.yaml:$ln digest matches the reviewed record (${dig:7:12}…)"
+    elif printf '%s\n' "$LOCK_KEYS" | grep -Fq "$repo@"; then
+      bad "$stackdir/compose.yaml:$ln digest does NOT match the reviewed record"
+      note "  compose file: $dig"
+      note "  reviewed:     $(printf '%s\n' "$LOCK_KEYS" | grep -F "$repo@" | head -1 | sed 's/.*@//')"
+      note "This is a silent unaudited redeploy unless it is a deliberate bump. Either"
+      note "revert the compose file, or bump BOTH files in one commit and say why — see"
+      note "the update path at the top of docs/image-pins.lock."
+    else
+      bad "$stackdir/compose.yaml:$ln pins a digest that is not in docs/image-pins.lock at all ($repo)"
+      note "A new image was added without recording the reviewed digest. Add a line to"
+      note "docs/image-pins.lock (with the version and a CVE-scan result) in the same commit."
+    fi
+  done < "$PINNED_LIST"
+  # The reverse direction: a lock entry nothing pins is a stale record. Checked
+  # against PINNED_LIST field 3 (the full image ref), which is the only place a
+  # pinned ref is recorded in a form comparable to a lock key.
+  while IFS= read -r k; do
+    [ -n "$k" ] || continue
+    krepo="${k%@sha256:*}"
+    if ! awk -F'|' -v r="$krepo" '$3 ~ "^"r"@" {found=1} END{exit !found}' "$PINNED_LIST"; then
+      bad "docs/image-pins.lock records $krepo but no compose file pins it"
+      note "The reviewed record and the tree have diverged — one of them was edited"
+      note "without the other. Stale lock entries make the whole file untrustworthy."
+    fi
+  done <<< "$LOCK_KEYS"
+fi
+
+# --- E: does every pinned digest still resolve? -----------------------------
+# This is the step a grep cannot do, and the reason "pinned" is not the same as
+# "verified". Registry-backed digests must return a manifest; a digest that no
+# longer resolves is a pin that cannot be honoured by a fresh slot.
+REG_STATE="$(mktemp)"; trap 'rm -f "$COLLECT" "$PINNED_LIST" "$REG_STATE"' EXIT
+if [ "$ONLINE" = 1 ]; then
+  say ""
+  say "  registry re-resolvability (--online):"
+  while IFS='|' read -r stackdir ln ref dig; do
+    repo="${ref%%@sha256:*}"
+    if out="$(bash "$HERE/lib/registry-digest.sh" "$repo" "$dig" 2>&1)"; then
+      ok "$repo@${dig:7:12}… still resolves in its registry"
+      printf 'ok|%s|%s\n' "$repo" "$dig" >> "$REG_STATE"
+    else
+      case "$out" in
+        *UNREACHABLE*)
+          # The registry cannot serve these bytes. Two quite different causes, and
+          # the message must not conflate them:
+          #   * RETIRED   the publisher deleted the image (minio: quay 401s the whole
+          #               namespace, Docker Hub 404s). No tag would help either.
+          #   * ORPHANED  the repo is alive and publishing, but THIS digest is under
+          #               no tag — a pin that survived a re-push or a force-push that
+          #               dropped it (smiti/verisim-grocery, verified 261001: the repo
+          #               has 18 tags and a live `latest`, and none of them is this
+          #               digest).
+          # Both mean "a fresh slot cannot rebuild this stack", which is the fact
+          # that matters; the distinction decides who fixes it. The compose file's
+          # own comment says which one this is — look there before re-pinning.
+          if [ "$STRICT_LOCAL" = 1 ]; then
+            bad "$repo@${dig:7:12}… does NOT resolve in any registry"
+            note "  registry said: $(printf '%s' "$out" | sed -E 's/^(UNREACHABLE|ERROR) [0-9a-z-]+ //')"
+            note "A fresh slot CANNOT rebuild this stack — there is nothing to pull. The pin"
+            note "itself is still correct and locally verifiable; the bytes just live only where"
+            note "they already are. Cause is RETIRED (image withdrawn) or ORPHANED (digest under"
+            note "no tag) — the stack's compose.yaml comment says which. Remedies: vendor the"
+            note "bytes (t_03f13a8f), or re-pin to a digest the registry does serve."
+            printf 'unreachable|%s|%s\n' "$repo" "$dig" >> "$REG_STATE"
+          else
+            note "warn $repo@${dig:7:12}… does not resolve (allowed by --allow-unreachable)"
+            printf 'unreachable|%s|%s\n' "$repo" "$dig" >> "$REG_STATE"
+          fi
+          ;;
+        *)
+          bad "$repo@${dig:7:12}… registry check failed: $(printf '%s' "$out" | tr '\n' ' ')"
+          note "A failed PROBE is not evidence about the image. Re-run before acting on it."
+          printf 'error|%s|%s\n' "$repo" "$dig" >> "$REG_STATE"
+          ;;
+      esac
+    fi
+  done < "$PINNED_LIST"
+else
+  say ""
+  note "skipping registry re-resolvability (pass --online to include it;"
+  note " it is the check that makes a pin verified rather than merely written)"
+fi
+
+# --- E: does the RUNNING host match the pin? --------------------------------
+# Read back from docker, never inferred from the compose file: the finding this
+# whole card exists for is a compose file that disagrees with what runs.
+
+# service_container_for <compose-file> <image-line-no> <digest> -> container_name
+#
+# A stack may pin SEVERAL images (minio pins the server AND mc), so the container
+# must be resolved from the SERVICE BLOCK that owns the image, not from the first
+# container_name: in the file. Taking the first one made `mc` get checked against
+# the `minio` container and report a mismatch that was pure fiction.
+#
+# The reliable key is the enclosing service name: a line indented by exactly two
+# spaces whose value is empty starts a new service block (`  minio:`,
+# `  minio-init:`). Everything indented more belongs to that service, including
+# both its `container_name:` and its `image:` — and in this repo container_name
+# comes BEFORE image, so tracking the block (not the last-seen container_name)
+# is what makes both orders work.
+service_container_for() { # <file> <image-line-no>
+  local f="$1" want_line="$2"
+  [ -f "$f" ] || { echo ""; return; }
+  awk -v wl="$want_line" '
+    {
+      raw = $0
+      line = raw
+      sub(/[[:space:]]*#.*$/, "", line)          # drop trailing comments
+      if (line ~ /^  [A-Za-z0-9_.-]+:[[:space:]]*$/) {   # exactly 2 spaces, empty value
+        svc = line
+        sub(/^  /, "", svc)
+        sub(/:[[:space:]]*$/, "", svc)
+        cname = ""
+      }
+      if (line ~ /^[[:space:]]+container_name:/) {
+        v = line
+        sub(/^[[:space:]]*container_name:[[:space:]]*/, "", v)
+        gsub(/[[:space:]]/, "", v)
+        cname = v
+      }
+      if (NR == wl) {
+        # an explicit container_name wins; otherwise compose derives it from the
+        # service key, which is exactly what docker will be using
+        print (cname != "" ? cname : svc)
+        exit
+      }
+    }' "$f"
+}
+if [ -n "$HOST" ]; then
+  say ""
+  say "  running containers on $HOST (read back from docker, not from the record):"
+  SSH_OPTS=(-o ConnectTimeout=12 -o BatchMode=yes)
+  [ -n "$SSH_KEY" ] && SSH_OPTS+=(-i "$SSH_KEY")
+  # ssh reads stdin, and this loop is fed by a pipe (a here-string). Without
+  # -n, ssh swallows the remainder of PINNED_LIST and the loop silently checks
+  # exactly ONE image and reports success — a check that verifies 1 of 5 and looks
+  # like it verified all of them. -n redirects ssh's stdin from /dev/null.
+  run_on_host() { ssh -n "${SSH_OPTS[@]}" "$HOST" "$@" 2>&1; }
+  if ! run_on_host 'docker version --format "{{.Server.Version}}"' | grep -qE '^[0-9]'; then
+    bad "cannot query docker on $HOST (ssh or docker permission failure)"
+  else
+    # One stack can pin SEVERAL images (minio pins both the server and mc). The
+    # earlier version took the first `container_name:` in the file for every pinned
+    # image, so `mc` was checked against the `minio` container and reported a
+    # fabricated mismatch. Pair each image with the SERVICE it belongs to instead:
+    # the image: line and the container_name: of the same service block.
+    while IFS='|' read -r stackdir rel ref dig; do
+      stack="$(basename "$stackdir")"
+      cfile="$ROOT/$stackdir/compose.yaml"
+      cname="$(service_container_for "$cfile" "$rel")"
+      [ -n "$cname" ] || cname="$stack"
+      got="$(run_on_host "docker inspect --format '{{.Image}}' $cname" | head -1)"
+      if [ -z "$got" ]; then
+        bad "$stack: container '$cname' is not running on $HOST (pin cannot be confirmed)"
+      elif [ "$got" = "$dig" ]; then
+        ok "$stack runs the pinned digest exactly (${got:7:19}…)"
+      else
+        bad "$stack RUNS DIFFERENT BYTES than the pin"
+        note "  record says: $dig"
+        note "  $cname runs:  $got"
+        note "The record and the slot have diverged. Work out which one is wrong before"
+        note "trusting either — this is the H6 failure mode (a rebuild moved the image)."
+      fi
+    done <<< "$(cat "$PINNED_LIST")"
+  fi
+fi
+
+# --- verdict ----------------------------------------------------------------
+if [ -n "$JSON_OUT" ]; then
+  {
+    printf '{\n  "tree": "%s",\n  "image_lines": %s,\n  "checks": %s,\n  "failures": %s,\n  "warnings": %s,\n' \
+      "$ROOT" "$TOTAL" "$CHECKS" "$FAILS" "$WARN_COUNT"
+    printf '  "online": %s,\n  "require_digest": %s,\n  "host": "%s",\n  "failed": [' \
+      "$ONLINE" "$REQUIRE_DIGEST" "$HOST"
+    first=1
+    for l in ${FAILED_LABELS+"${FAILED_LABELS[@]}"}; do
+      [ $first = 1 ] || printf ','
+      first=0
+      printf '\n    "%s"' "$l"
+    done
+    printf '\n  ],\n  "verdict": "%s"\n}\n' \
+      "$([ "$FAILS" = 0 ] && echo PASS || echo FAIL)"
+  } > "$JSON_OUT"
+  say ""
+  say "  result written to $JSON_OUT"
+fi
+
+say ""
+if [ "$FAILS" = 0 ]; then
+  echo "IMAGE PIN CHECK: PASS ($CHECKS assertions)"
+  exit 0
+else
+  echo "IMAGE PIN CHECK: FAIL ($FAILS of $CHECKS assertions)" >&2
+  for l in ${FAILED_LABELS+"${FAILED_LABELS[@]}"}; do echo "  - $l" >&2; done
+  exit 1
+fi

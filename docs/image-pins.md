@@ -1,0 +1,175 @@
+# Image pins — the rule, the checker, and how to update one
+
+Audit finding **H6** (card `t_c7a88c03`). The finding was that four images rode a
+floating tag, so a rebuild silently changed the base image with no diff and no CVE
+scan. Fixing the tags was the easy half. This file is the half that keeps the fix
+from decaying.
+
+## The rule
+
+Every `image:` line in this repo names **bytes**, not a name:
+
+```yaml
+image: ghcr.io/gethomepage/homepage@sha256:643bd0be…   # v2.4.0
+```
+
+- **No `:latest`** — ever, in any compose file. Not as a stopgap, not "temporarily
+  while we sort out the digest". A floating tag is the exact condition H6 describes.
+- **Digest, not version tag** — a version tag can be re-pushed under by its
+  publisher with no change to this file. `postgres:18` and `superset:4.1.2` are still
+  on version tags; they are *warnings*, listed on every run, and can be promoted to
+  failures with `--require-digest`. They are not H6, and treating them as H6 would
+  bury the signal.
+- **`pull_policy: missing`** on every digest-pinned service, so a host that already
+  holds the exact bytes does not chase a manifest at `compose up`.
+- **The version goes in a comment**, not in the `image:` line. Bytes on the line,
+  the human-readable release next to it.
+
+## Why the pin needed a second file
+
+Writing the digest was necessary and **not sufficient**. Measured on 2026-10-01
+while building the checker: re-pointing `dockhand`'s `image:` to a *different but
+perfectly valid* digest — a real one, `fnsys/dockhand` v1.0.50, HTTP 200 from
+Docker Hub — left every other check green and the checker reporting `PASS`.
+
+That is H6's second pitfall exactly: *a pin that is never verified against
+something is just a slower `:latest`.* A compose file cannot carry the record of
+which digest was reviewed, because whoever re-pins writes the new value into the
+same line the old one was on.
+
+So the reviewed digests live in **[`image-pins.lock`](image-pins.lock)** — a
+separate committed file. Re-pointing only the compose file is now a **failure**,
+and it is test case 3 in `e2e-testing/test-image-pins.sh`.
+
+## The checker
+
+```bash
+bash e2e-testing/verify-image-pins.sh                          # offline, fast
+bash e2e-testing/verify-image-pins.sh --online                 # + registry reachability
+bash e2e-testing/verify-image-pins.sh --host root@192.168.3.7 --ssh-key ~/.ssh/hermes_migration
+bash e2e-testing/verify-image-pins.sh --json /tmp/pins.json   # machine-readable
+bash e2e-testing/verify-image-pins.sh --require-digest         # promote version tags to failures
+bash e2e-testing/test-image-pins.sh                            # the 11 negative tests
+```
+
+What each mode proves:
+
+| Mode | Proves | Needs |
+|---|---|---|
+| default | no floating tag; every pin is a well-formed digest; `pull_policy` present; record matches `image-pins.lock` | nothing |
+| `--online` | each pinned digest **still resolves** in its registry | network |
+| `--host <t>` | the **running** container's image id equals the pin, read from `docker` | ssh + docker on the target |
+| `--require-digest` | version tags fail too (not H6; opt-in) | — |
+
+`--host` is the one that closes the loop. The finding this card exists for is a
+compose file that disagrees with what runs, so the runtime check reads the digest
+back off the container rather than trusting the record. A pin that no longer
+matches a running slot is reported as **divergence**, not silently accepted.
+
+### The three states, and why the distinction matters
+
+A grep cannot tell these apart, which is the whole reason the script exists:
+
+1. **Pinned, registry-reachable** — a fresh slot can rebuild from scratch.
+2. **Pinned, registry-retired / orphaned** — the pin is correct and locally
+   verifiable, but nothing can re-fetch the bytes. *Not* a failure of the pin; a
+   failure of the rebuild path. Two causes, and they need different owners:
+   - **RETIRED** — the publisher withdrew the image. `quay.io/minio/*` (quay 401s
+     the whole namespace, Docker Hub 404s).
+   - **ORPHANED** — the repo is alive and publishing, but *this digest* is under no
+     tag. `smiti/verisim-grocery` as of 2026-10-01: 18 published tags, live
+     `latest`, and `sha256:39f53c44…` under none of them. Verified by walking every
+     tag, not inferred from one 404.
+3. **Pinned, locally-only** — consequence of (2): the bytes exist only where they
+   already are. dev 106 and test 107 are the only holders of both minio images.
+   **Do not prune them on either host.**
+
+`--allow-unreachable` downgrades state 2 to a warning. It is off by default because
+the point of surfacing it is that the rebuild path is broken and needs an owner.
+
+## Updating a pin — the sanctioned path
+
+This is card item 4: "bumping these four by hand is the ongoing cost. State it in
+the repo." The cost is real and here is the deliberate procedure.
+
+**1. Resolve the new digest and check it exists.**
+
+```bash
+bash e2e-testing/lib/registry-digest.sh <repo> <new-digest>   # exit 0 = resolves
+```
+
+**2. Read the version out of the image, not out of a tag list.**
+
+```bash
+docker run --rm <repo>@<new-digest> --version
+```
+
+**3. Scan it.** A re-pin is the moment a new base image enters the estate, which is
+the only moment a scan is worth running.
+
+```bash
+bash e2e-testing/cve-scan.sh --host root@192.168.3.7 --out docs/cve-scan-$(date -u +%F).md
+```
+
+**4. Edit BOTH files in ONE commit** — the `image:` line in the stack's
+`compose.yaml` **and** the matching line in `docs/image-pins.lock` — and put the
+why in the commit message. The lock's per-line comment should carry the version and
+anything the next re-pin needs to know.
+
+**5. Prove it on both slots, reading the digest back off the running containers:**
+
+```bash
+bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.6 --ssh-key ~/.ssh/hermes_migration
+bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.7 --ssh-key ~/.ssh/hermes_migration
+```
+
+Editing only the compose file is a silent unaudited redeploy and the checker fails
+on it. That is the intended behaviour, not an obstacle.
+
+### Cadence
+
+There is no automated bump, deliberately. A bot that re-pins to whatever is newest
+reproduces H6 with extra steps — it would move the base image without a human having
+looked at it, which is the finding. The cost of a manual bump is the cost of a
+review; the point of this file is that the review is where the value is.
+
+What *is* worth automating is **detection**, and that is what `--online` gives you:
+a scheduled run that fails the moment a pinned digest stops resolving, or the moment
+the record and the tree disagree. Detection is cheap and boring; a bump is a
+decision. Re-run the CVE scan whenever a bump happens — Trivy's database moves
+daily, so a scan result is a dated record, not a standing claim, and the committed
+`docs/cve-scan-*.md` files are that history.
+
+## Current state (2026-10-01)
+
+| image | pin | registry | CVE (CRIT/HIGH) |
+|---|---|---|---|
+| `quay.io/minio/minio` | `14cea493d9a3…` | **retired** (401) | 9 / 112 |
+| `quay.io/minio/mc` | `a7fe349ef4bd…` | **retired** (401) | 2 / 51 |
+| `fnsys/dockhand` | `63ffc7dd086f…` (v1.0.48) | reachable | 0 / 7 |
+| `ghcr.io/gethomepage/homepage` | `643bd0be730d…` (v2.4.0) | reachable | 2 / 18 |
+| `smiti/verisim-grocery` | `39f53c449f3b…` | **orphaned** (404) | 1 / 117 |
+
+Scanned with Trivy 0.75.0 on test 107 against the local image IDs; full record in
+[`cve-scan-2026-10-01.md`](cve-scan-2026-10-01.md).
+
+Two things that scan is evidence of, not a suggestion:
+
+- **minio/mc is the sharp end.** `minio-init` runs `mc` as a one-shot on every
+  `compose up` with the S3 root credentials in its environment, and the pinned
+  binary carries 2 CRITICAL / 51 HIGH. The image cannot be upgraded by a re-pin
+  because no registry serves any other version of it — vendoring the bytes (and
+  building a patched one) is the only path. `t_03f13a8f`.
+- **These counts are dominated by the base OS**, not by application code, which is
+  why the fix for a future finding is nearly always a re-pin rather than a patch.
+
+## Related
+
+- `minio/README.md` — why those two images cannot be re-pulled, in full.
+- `e2e-testing/test-source-pin.sh` — the older, verisim-specific pin check. Kept:
+  it asserts the data-contract properties of that one stack (pull_policy, no other
+  stack claiming the same container_name). `verify-image-pins.sh` is repo-wide and
+  does not subsume it.
+- `t_03f13a8f` — vendor or publish minio/mc and the verisim pin.
+- `t_44f5663e` (verisim CI gating), `t_08134a54` (data-lab CI) — where this checker
+  should eventually be wired to fail a build.

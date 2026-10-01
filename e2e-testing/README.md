@@ -98,6 +98,35 @@ bash test-secret-defaults-slot-aware.sh # offline tests for that slot-awareness 
                                 # printed; and that the clean-checkout / git-archive
                                 # invocations and the exit-2 usage errors hold
 
+bash verify-image-pins.sh       # the repo-wide image-pin check (audit H6, t_c7a88c03):
+                                # asserts no `image:` line names a floating tag, that
+                                # every digest pin is well-formed and carries
+                                # `pull_policy: missing`, and that the record matches
+                                # the reviewed digests in docs/image-pins.lock. That
+                                # last check is the load-bearing one: re-pointing an
+                                # `image:` line to a different VALID digest passes
+                                # every other test and is exactly H6's "a pin that is
+                                # never verified is a slower :latest". Add --online to
+                                # resolve each pinned digest against its registry, and
+                                # --host <ssh-target> to compare the pins against the
+                                # images a running slot actually has. Offline and
+                                # fast by default; exit 1 on any failure.
+
+bash test-image-pins.sh         # the 11 NEGATIVE tests for the checker above: every
+                                # case breaks the tree on purpose (floating tag,
+                                # re-pointed valid digest, missing/stale lock entry,
+                                # malformed digest, missing pull_policy) and asserts
+                                # the checker FAILS. A pin checker that has only ever
+                                # reported PASS is not a checker.
+
+bash cve-scan.sh [--host <t>]   # Trivy CVE scan of the pinned image set (t_c7a88c03).
+                                # Reads docs/image-pins.lock — the reviewed set, not
+                                # the compose files — and writes a dated record to
+                                # docs/cve-scan-YYYY-MM-DD.md. Needs trivy where the
+                                # images are: pass --host for minio, whose bytes exist
+                                # only on the slots. A missing trivy is exit 2, never
+                                # a clean result. See docs/image-pins.md.
+
 bash e2e-test.sh                # data-correctness checks against a running stack
 
 bash repair-timeclock-break-pairs.sh [--apply] [--re-read] [--date YYYY-MM-DD]

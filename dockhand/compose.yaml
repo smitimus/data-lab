@@ -1,9 +1,32 @@
 # Dockhand — Docker management platform
 # 260405 - initial setup
+# 261001 - PINNED BY DIGEST (was `:latest`). Audit finding H6, card t_c7a88c03.
+#          This tag had ALREADY drifted under us — see the note on the `image:` line.
 
 services:
   dockhand:
-    image: fnsys/dockhand:latest
+    # PINNED BY DIGEST — do not put a floating tag back here.
+    #
+    # This is the clearest case of why. The fleet was running the bytes that
+    # `:latest` pointed at on 2026-09-14; by 2026-09-30 upstream had published
+    # v1.0.50 and `:latest` resolved to sha256:aeb119a8… — while BOTH slots still
+    # ran sha256:63ffc7dd… (v1.0.48). So `:latest` was already naming two different
+    # images at once: what we run, and what the next `compose pull` would fetch.
+    # A rebuild on either slot would have silently moved this service to code that
+    # was never reviewed, never scanned and never diffed. That is finding H6.
+    #
+    # The digest below is the bytes both slots actually run, verified 261001 by
+    # reading `RepoDigests` back on dev 106 and test 107 (identical on both).
+    # Docker Hub still serves it: `GET /v2/fnsys/dockhand/manifests/<digest>`
+    # returns 200, and the same digest is published as tag `v1.0.48` — so unlike
+    # minio (minio/README.md) this pin IS re-resolvable on a fresh host. The
+    # version is recorded here for humans; the digest is what compose resolves.
+    #
+    # `missing` so `compose up` uses the exact bytes named here when the host
+    # already has them, rather than re-resolving anything. With a digest pin the
+    # two are the same image, so this costs nothing and saves a registry round trip.
+    image: fnsys/dockhand@sha256:63ffc7dd086f5d10506ccf488bcb30ce40401975212fcc1bed9ec891243c9fb4
+    pull_policy: missing
     container_name: dockhand
     restart: unless-stopped
     ports:

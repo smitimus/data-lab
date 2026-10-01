@@ -1,0 +1,88 @@
+# image-pins.lock — the digests a human actually reviewed (audit H6, t_c7a88c03)
+#
+# WHY THIS FILE EXISTS
+# --------------------
+# A digest pin in a compose file is a claim. This file is the record of which claim
+# was made, and `e2e-testing/verify-image-pins.sh` fails when the compose file and
+# this file disagree.
+#
+# The failure it prevents was measured, not theorised. On 2026-10-01, while
+# building the checker, re-pointing dockhand's `image:` to a different VALID digest
+# (one that really exists in Docker Hub) left every other check passing and the
+# checker reported PASS. The pin was "verified" and meant nothing. That is finding
+# H6's second pitfall exactly: a pin that is never checked against something is just
+# a slower :latest.
+#
+# The compose file cannot carry this by itself — whoever re-pins writes the new
+# value into the same line the old one was on, so the record looks untouched. A
+# second, separately-committed file makes the change a DIFF: visible in review,
+# attributable in `git log <file>`, revertable with `git revert`.
+#
+# HOW TO UPDATE A PIN (the sanctioned path — card item 4, "decide the update path")
+# --------------------------------------------------------------------------------
+#  1. Resolve the new digest:
+#       bash e2e-testing/lib/registry-digest.sh <repo> <new-digest>   # does it resolve?
+#       curl -sI -H "Authorization: Bearer $TOK" \
+#         -H "Accept: application/vnd.oci.image.index.v1+json" \
+#         "https://<registry>/v2/<path>/manifests/<new-digest>" | grep -i docker-content-digest
+#  2. Read the version out of the image, not out of the tag list:
+#       docker run --rm <repo>@<new-digest> --version
+#  3. Scan it (see docs/image-pins.md — this is the step that makes a bump a review):
+#       bash e2e-testing/cve-scan.sh
+#  4. Edit BOTH files in ONE commit: the `image:` line in the stack's compose.yaml
+#     AND the line below. Write what the bump is and why in the commit message.
+#  5. Prove it on both slots, reading the digest back off the running container:
+#       bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.6
+#       bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.7
+#
+# Editing only the compose file is a silent unaudited redeploy and the checker fails
+# on it. That is the whole point of this file.
+#
+# FORMAT
+#   <repo>@<sha256:…> <TAB> <TAB # note: version, and anything a re-pin must know>
+# Repo is the registry-qualified path with NO tag and NO digest. One line per image.
+# `#` starts a comment. verify-image-pins.sh parses this file; keep the format.
+
+# --- minio: the two that cannot be re-pulled at all -------------------------
+# Registry-retired (quay 401s the minio namespace; Docker Hub deleted the repo).
+# dev 106 and test 107 are the only places these bytes exist. Do NOT prune them.
+# Vendoring them so a fresh slot can rebuild is t_03f13a8f. See minio/README.md.
+quay.io/minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e	# RELEASE.2025-09-07T16-13-09Z (commit 07c3a429bfed) — registry-retired, local-only
+quay.io/minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727	# RELEASE.2025-08-13T08-35-41Z (commit 7394ce0dd2a8) — registry-retired, local-only
+
+# --- dockhand: pinned 261001, and the case that proves the finding -----------
+# `:latest` had ALREADY moved before this pin: on 2026-09-30 Docker Hub's
+# fnsys/dockhand:latest resolved to sha256:aeb119a8… (v1.0.50) while both slots were
+# still running the v1.0.48 bytes below. A rebuild on either slot would therefore
+# have been an unreviewed jump two releases. This digest still resolves (HTTP 200)
+# and is also published as tag v1.0.48.
+fnsys/dockhand@sha256:63ffc7dd086f5d10506ccf488bcb30ce40401975212fcc1bed9ec891243c9fb4	# v1.0.48 (2026-09-14) — what dev 106 and test 107 both ran on 2026-10-01
+
+# --- homepage: pinned 261001 ------------------------------------------------
+# `:latest` == v2.4.0 == the bytes both slots run. Not drifted, but a `:latest` pin
+# is a promise about the past: the next upstream release would land on both slots
+# as an unreviewed change to the service holding the docker.sock mount.
+ghcr.io/gethomepage/homepage@sha256:643bd0be730d40f69d58028a55d1a896739333e8815786df42bc97f109ecbe61	# v2.4.0 (2026-09-17) — also what :latest resolved to on 2026-10-01
+
+# --- verisim-grocery: our own code, pinned 260921 ---------------------------
+# This one is a DATA CONTRACT, not just a service: the DAG ingests 32 named
+# relations from it. On 2026-09-21 dev and test ran the same `:latest` with
+# different bytes and 5 ingests stalled (t_9f544379). Pinned by digest + the
+# app-layer.sh step 6b fetch. Re-pinning this one is a release decision, not a
+# chore: build, publish, then bump here and in compose.yaml together.
+#
+# !! ORPHANED PIN — found 2026-10-01 by verify-image-pins.sh --online !!
+# The registry cannot serve this digest: `GET manifests/sha256:39f53c44…` -> 404,
+# and scanning all 18 published tags shows NONE of them names it. The repo is
+# alive and has since published (18 tags, `latest` is now a02cbcfb…, 2026-10-01),
+# so this is not a retired image — the digest was simply dropped from publication
+# while the pin still names it. Cause of that is a force-push or a re-publish that
+# did not include this manifest.
+#
+# Consequence: a FRESH slot cannot build verisim-grocery. app-layer.sh step 6b
+# fails the `provisioned` claim loudly rather than serving something else, which is
+# the correct behaviour, but it is a broken rebuild path until this is re-pinned to
+# a digest the registry actually serves. dev 106 and test 107 both hold these exact
+# bytes today, so the running fleet is fine — do not prune them.
+# Re-pin deliberately: cut a release, then bump compose.yaml and this line together.
+smiti/verisim-grocery@sha256:39f53c449f3b2ab8dc133aa7f644b2585c6fca421e6adc8068b2478fbdd6b900	# ORPHANED: digest 404s and is under no published tag (2026-10-01) — fleet holds the bytes; rebuild path broken

@@ -92,10 +92,17 @@ DUPES="$(grep -rlE "^[[:space:]]*container_name:[[:space:]]*${SOURCE_SERVICE}[[:
            "$ROOT" --include='compose.yaml' 2>/dev/null | grep -v "^$RECORD$" || true)"
 check_eq "only one stack claims container_name: $SOURCE_SERVICE" "${DUPES:-}" ""
 
-# --- 4. report the other floating tags (same class, other stacks) -------------
+# 4. report the other floating tags (same class, other stacks) ------------
 # Not a failure: these are upstream images whose releases are not part of a data
 # contract. Printed because the class has bitten twice and the list is what a
 # future pinning pass would start from.
+#
+# 261001 (t_c7a88c03): this stack is no longer on the floating list — dockhand and
+# homepage were pinned by digest the same day, and minio by t_fb328b0c. The
+# repo-wide check that now owns that job is `verify-image-pins.sh` (it also proves
+# each pin against docs/image-pins.lock and, with --online/--host, against the
+# registry and the running slot). This script is kept for the verisim-specific
+# data-contract assertions above, which verify-image-pins.sh does not make.
 echo
 echo "  other stacks, for the record:"
 FLOATING=0

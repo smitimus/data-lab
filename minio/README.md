@@ -93,6 +93,15 @@ two in sync if you change a bucket name.
 
 - `reporting/README.md` — the scheduled digest and this bucket's role in it.
 - `airflow/dags/exec_report_s3_export_dag.py` — the DAG (`0 6 * * *`, `catchup=False`).
-- Security finding H6 (`t_c7a88c03`, infra-dev) covers the wider unpinned-image sweep:
-  `dockhand` and `homepage` are still on `:latest`, and the repo-wide pin check and CVE
-  scan live there. This card pinned the two minio images only.
+- `docs/image-pins.md` + `docs/image-pins.lock` — the repo-wide pin rule, the
+  checker (`e2e-testing/verify-image-pins.sh`) and the reviewed-digest record
+  (audit H6, `t_c7a88c03`). That card pinned `dockhand` and `homepage`; the two
+  minio images here were pinned by `t_fb328b0c`. It also found that this stack's
+  pin is registry-RETIRED while `smiti/verisim-grocery`'s is ORPHANED (the repo
+  publishes, but under no tag does it publish that digest) — different problems,
+  both meaning a fresh slot cannot rebuild, and both tracked on `t_03f13a8f`.
+- The CVE scan of these two images is in `docs/cve-scan-2026-10-01.md`:
+  **9 CRITICAL / 112 HIGH** on `minio` and **2 CRITICAL / 51 HIGH** on `mc`. The
+  `mc` figure is the sharp end — `minio-init` runs it on every `compose up` with the
+  S3 root credentials in its environment, and no registry serves a newer build to
+  re-pin to. That is a vendor-or-build decision, not a compose edit.
