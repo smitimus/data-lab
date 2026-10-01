@@ -1,5 +1,33 @@
 # AGENTS.md — Data Lab Analytics Stack
 
+## THIS repo is the deploy source. `project-data-dock` is NOT a second copy of it.
+
+**`admin/data-lab` is the only repo the slots are deployed from.**
+`infra/scripts/refresh-slot-tree.sh` bundles *this* repo's `origin/main` to a slot, and
+`deploy.sh` tars `$DEPLOY_ROOT/data-lab` (a clone of this repo) to the guest. `infra/slots.md`
+states it: "A slot's `/opt/data-lab` is a deployment target, not a working copy."
+
+`admin/project-data-dock` is a **full-tree workspace backup** of `/opt` — it carries this tree
+under a `data-lab/` prefix, alongside `verisim/`, `tradelab/`, `wiki/` and its own docs. It is
+not a deploy input and it is not a sibling to keep in sync. Two independent Gitea repos
+covering one tree is what let a closed CRITICAL fix be committed to the wrong one: on
+2026-10-01 the slots' refresh source was still missing audit C5, so `refresh-slot-tree.sh
+--force` on dev/106 would have overwritten the only deployed copy of the ownership
+hardening with `init.sh`'s original `chmod 777` grants (kanban t_9219e4fe).
+
+**Rules that follow:**
+
+- Commit a fix to **this** repo, even if you are standing in the dock repo or in a slot's
+  `/opt/data-lab` tree. Then let the normal deploy path carry it.
+- `project-data-dock`'s `data-lab/` subtree will keep drifting behind — that is expected and
+  harmless. Do not "reconcile" it by porting main's newer files backwards into the dock, and
+  do not treat a dock-only commit as missing security work: check whether *this* repo's
+  content already covers it. The two repos share **no commit lineage** (patch-id matching
+  between them is ~0%), so commit identity proves nothing — compare file content.
+- Never carry a `global.env` between them. The dock copy has committed literal secret values;
+  this repo ships `GENERATE_ME_SECRET` placeholders and a host's rotated secrets live only in
+  that host's own `global.env`.
+
 ## Git & push policy
 
 - **Gitea is the source of truth, and pushing to it is automatic.** `origin` is

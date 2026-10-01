@@ -121,14 +121,85 @@ if [ ${#EXISTING_DIRS[@]} -gt 0 ]; then
 fi
 
 # -----------------------------------------------------------------------------
+# Container uid resolution + ownership helper (audit C5, ae26403)
+#
+# Three runtime directories below are mounted into containers that deliberately
+# run as a NON-ROOT uid, so they must be writable by that uid -- but they are
+# NOT world writable. They used to be `chmod 777`, which granted write access to
+# every user on the host: Airflow task logs, the Superset package-install
+# scratch dir, and the MinIO object store (executive report exports). Narrowed
+# 2026-10-01; scripts/assert-no-world-writable.sh fails the build if a 777
+# returns.
+# -----------------------------------------------------------------------------
+
+# env_value KEY FILE... — print the first non-empty value of KEY, searching the
+# given files in order. Strips inline comments and surrounding quotes/whitespace.
+env_value() {
+    local key=$1; shift
+    local f line
+    for f in "$@"; do
+        [ -f "$f" ] || continue
+        line=$(sed -n "s/^[[:space:]]*${key}=//p" "$f" | head -1)
+        line=${line%%#*}                        # both files carry inline comments
+        line=$(printf '%s' "$line" | tr -d "\"' \r\n")
+        [ -n "$line" ] && { printf '%s' "$line"; return 0; }
+    done
+    return 0
+}
+
+# Mirror compose.yaml's interpolation chain: ${AIRFLOW_UID:-${PUID:-50000}}.
+# Resolve against the SAME files compose reads, so the uid init.sh chowns to is
+# the uid the container actually runs as -- a mismatch here is exactly the
+# failure mode this change has to avoid (a too-narrow dir silently breaking the
+# service).
+AIRFLOW_RUNTIME_UID=${AIRFLOW_UID:-$(env_value AIRFLOW_UID "$STACKS/airflow/.env" "$STACKS/global.env")}
+AIRFLOW_RUNTIME_UID=${AIRFLOW_RUNTIME_UID:-${PUID:-$(env_value PUID "$STACKS/airflow/.env" "$STACKS/global.env")}}
+case ${AIRFLOW_RUNTIME_UID:-} in
+    ''|*[!0-9]*) AIRFLOW_RUNTIME_UID=50000 ;;
+esac
+echo "  airflow runtime uid = ${AIRFLOW_RUNTIME_UID} (compose: \${AIRFLOW_UID:-\${PUID:-50000}}:0)"
+
+# apache/superset:4.1.2 bakes USER superset (uid 1000) into the image, and all
+# three superset services inherit it -- none of them sets `user:` in compose.
+# Verify after any image bump with: docker inspect superset --format '{{.Config.User}}'
+SUPERSET_UID=1000
+
+# minio/compose.yaml declares no `user:`, so the minio container runs as root
+# (uid 0) and is the only thing that mounts _conf/minio. The S3 export writes
+# through the boto3 API, never the filesystem, so nothing else needs access.
+MINIO_UID=0
+
+# set_owner PATH UID:GID -- chown a directory tree, best effort. init.sh normally
+# runs as root; when it does not we say so loudly instead of dying under `set -e`
+# or silently leaving a mode that the non-root container user cannot write to.
+set_owner() {
+    local target=$1 owner=$2
+    if chown -R "$owner" "$target" 2>/dev/null; then
+        return 0
+    fi
+    echo "  WARNING: could not chown '$target' to $owner (needs root)." >&2
+    echo "           Re-run init.sh as root -- a non-root container user that" >&2
+    echo "           mounts it will fail to write at start-up." >&2
+}
+
+# -----------------------------------------------------------------------------
 # Create runtime directories
 # -----------------------------------------------------------------------------
 # These directories are mounted into containers as volumes.  They must exist
 # on the host before `docker compose up` runs or Docker will create them as
 # root-owned, which can cause permission errors inside some containers.
+#
+# The three containers below are all in group 0 (airflow explicitly via the
+# `:0` in its user field), so group write is what grants access and "other" is
+# given nothing. If you change a container's uid, change the matching variable
+# above and re-verify with `docker inspect <c> --format '{{.Config.User}}'`.
 echo "=== Creating runtime directories ==="
 mkdir -p $CONF/airflow/{logs,config,plugins,data}   # Airflow worker logs, DAG plugins, and data
-chmod 777 $CONF/airflow/logs                        # airflow runs as UID 50000; needs to create log subdirs
+# airflow/logs -- the airflow services run as ${AIRFLOW_UID:-${PUID:-50000}}:0.
+# chown -R also repairs trees left behind by an earlier uid: a 50000-owned log
+# subtree is not writable by a container running as 1000, even at mode 777.
+set_owner $CONF/airflow/logs "${AIRFLOW_RUNTIME_UID}:0"
+chmod -R u+rwX,g+rwX,o-rwx $CONF/airflow/logs
 mkdir -p $CONF/postgres/data                         # PostgreSQL data files (WAL, tables, indexes)
 mkdir -p $CONF/superset/data                         # Superset cache and export scratch space
 mkdir -p $CONF/dockhand                              # Dockhand app database (SQLite)
@@ -234,12 +305,19 @@ fi
 
 echo "=== Seeding superset ==="
 mkdir -p $CONF/superset
-# pip-extra: world-writable dir so the non-root superset container user can install
-# psycopg2-binary here at init time; PYTHONPATH in compose.yaml points here so
-# both superset-init and the main superset container find the package.
-mkdir -p $CONF/superset/pip-extra && chmod 777 $CONF/superset/pip-extra
-# minio: world-writable data dir for S3 object storage (data-lab#35 report export).
-mkdir -p $CONF/minio && chmod 777 $CONF/minio
+# pip-extra: writable by the non-root superset container user (uid 1000) so it
+# can install psycopg2-binary here at init time; PYTHONPATH in compose.yaml
+# points here so both superset-init and the main superset container find the
+# package. Owned by that uid, not world writable (audit C5).
+mkdir -p $CONF/superset/pip-extra
+set_owner $CONF/superset/pip-extra "${SUPERSET_UID}:${SUPERSET_UID}"
+chmod 775 $CONF/superset/pip-extra
+# minio: S3 object storage for the data-lab#35 report export. minio/compose.yaml
+# declares no `user:`, so the container runs as root (uid 0) and is the only
+# writer. Owned by that uid, not world writable (audit C5).
+mkdir -p $CONF/minio
+set_owner $CONF/minio "${MINIO_UID}:${MINIO_UID}"
+chmod 750 $CONF/minio
 # superset_config.py — main Superset configuration (DB URI, secret key, feature flags).
 cp $STACKS/superset/superset_config.py $CONF/superset/superset_config.py
 # setup.py — Python script run by the superset-setup container on first boot
