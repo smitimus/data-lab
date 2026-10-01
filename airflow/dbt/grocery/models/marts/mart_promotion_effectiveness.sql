@@ -5,8 +5,78 @@
 -- Source: stg_pricing_weekly_ads, stg_pricing_ad_items, stg_pos_transaction_items,
 --         stg_pos_transactions, stg_pos_products (data-lab#26).
 --
--- promo_lift_vs_baseline_pct compares a product's on-ad units to its average
--- off-ad units across all weeks (baseline). Positive = ad weeks sell more.
+-- WHAT CHANGED (data-lab t_75b61c1a, source-side verisim t_08deeddf)
+-- ---------------------------------------------------------------
+-- The card asked for `promo_lift_vs_baseline_pct` to be re-baselined now that the
+-- ad price reaches `unit_price`. Measuring it first showed the old number was
+-- wrong for a different and larger reason. On the live EDW (dev 106, 495
+-- products, 40-day horizon):
+--
+--   1. IT WAS ~700x TOO BIG, AND NOT BECAUSE OF THE AD.
+--      The old figure averaged +125.58 over its 149 ad rows. The source writes
+--      two `scenario_tag` volume regimes per day (`normal` and `rush_hour`,
+--      ~2x apart), so a product's units track which DAYS its ad week happens to
+--      contain, not whether it was discounted. Holding the date effect constant
+--      the same ad days measure +0.18%, not +125.58% — the old comparison was
+--      reading the calendar.
+--
+--      `promo_lift_vs_baseline_pct` is now the coefficient on an `is_ad_item`
+--      dummy in a log-units model with product and date fixed effects, i.e.
+--      exp(beta) - 1. Demeaning rather than regressing explicitly keeps this in
+--      plain SQL, and because both effects are removed the dummy's
+--      cross-products with them vanish, so the slope of the residual on the
+--      dummy IS the coefficient the full fixed-effects model would give.
+--
+--      The OLD number is kept alongside as `promo_lift_naive_pct` so the change
+--      is auditable and a dashboard can show both. It is not asserted anywhere;
+--      it is the previous definition, verbatim.
+--
+--   2. THE BASELINE AVERAGED OVER COMBINATIONS, NOT WEEKS.
+--      `group by` included `discount_pct` and `promoted_price`, so a product
+--      with several off-ad weeks produced one row per (week, discount, price)
+--      tuple — measured 6.70 off-ad rows per product against 7 ad weeks — and
+--      "the average off-ad units" averaged over those tuples. The baseline is
+--      now computed at the grain it claims: one number per product, over its
+--      off-ad DAYS.
+--
+--   3. THE AD PRICE NOW REACHES unit_price (t_08deeddf).
+--      Before, an ad item was charged the shelf price and merely tagged, so the
+--      discount existed in `pricing.ad_items` and nowhere else. Now
+--      `transaction_items.unit_price` is the promoted price on an ad week, so
+--      `avg_unit_price` genuinely differs between ad and non-ad rows for the
+--      first time, and the discount reaches demand through the same elasticity
+--      channel as any other price move.
+--
+--      `avg_shelf_vs_charged` is the gap between the reference price and what
+--      the till charged. On a REDEPLOYED slot that gap IS the ad discount, which
+--      is what the name says it is. On a slot still running a pre-t_08deeddf
+--      image it is NOT: `stg_pos_products.reference_price` falls back to
+--      `current_price`, so the column reports how far a product's live price
+--      has drifted from the price its historic lines were written at — measured
+--      on dev 106 as a mean of +$15.36 with a range of -$10.22 to +$90.69,
+--      i.e. product price variation, not promotion. The authoritative discount
+--      on any slot is `discount_pct` and `promoted_price`, which come straight
+--      from `pricing.ad_items`.
+--
+-- NO HARD-CODED EXPECTED VALUE
+-- --------------------------
+-- There is deliberately no value band on `promo_lift_vs_baseline_pct`. It is a
+-- measured quantity whose true value depends on the source's own draw, so a
+-- band would assert the answer instead of measuring it. What is asserted is
+-- what must hold structurally: the lift is NULL (not 0) when a product has too
+-- few off-ad days to compare against, and `is_reliable` is false until the
+-- coefficient clears a stated t threshold.
+
+{{
+    config(
+        materialized='table'
+    )
+}}
+
+-- Minimum off-ad days a product needs before its ad weeks can be compared to
+-- anything. Below this the lift is not published rather than published as 0.
+{% set min_off_ad_days = 3 %}
+{% set reliability_t_threshold = 2.0 %}
 
 with ads as (
     select * from {{ ref('stg_pricing_weekly_ads') }}
@@ -32,7 +102,8 @@ products as (
         product_id,
         product_name,
         sku,
-        category
+        category,
+        reference_price
     from {{ ref('stg_pos_products') }}
 ),
 
@@ -48,6 +119,7 @@ labeled as (
         p.category,
         ai.discount_pct,
         ai.promoted_price,
+        p.reference_price,
         ti.quantity,
         ti.unit_price,
         ti.line_total,
@@ -76,7 +148,14 @@ weekly_summary as (
         count(distinct sale_date)               as days_active,
         sum(quantity)                           as total_units_sold,
         sum(line_total)::numeric(14,2)          as total_revenue,
-        avg(unit_price)::numeric(10,2)          as avg_unit_price
+        -- What the till charged. Since t_08deeddf this is the PROMOTED price on
+        -- an ad week, so it is the price of record rather than the shelf price.
+        avg(unit_price)::numeric(10,2)          as avg_unit_price,
+        -- The everyday price, so the discount the ad actually applied is the gap
+        -- between the two instead of something inferred from discount_pct.
+        -- Aggregated from `labeled.reference_price` (carried through the join)
+        -- rather than from the products CTE, which the GROUP BY folds away.
+        avg(reference_price)::numeric(10,2)        as avg_shelf_price
     from labeled
     where ad_week_start is not null
     group by
@@ -84,10 +163,152 @@ weekly_summary as (
         category, is_ad_item, discount_pct, promoted_price
 ),
 
-baseline as (
+-- ---------------------------------------------------------------------
+-- The lift, measured as a coefficient rather than as a raw ratio.
+-- ---------------------------------------------------------------------
+daily as (
+    select
+        l.product_id,
+        l.sale_date,
+        bool_or(l.is_ad_item)               as is_ad_item,
+        sum(l.quantity)                     as day_units
+    from labeled l
+    where l.ad_week_start is not null
+      and l.quantity > 0
+    group by l.product_id, l.sale_date
+),
+
+daily_logs as (
     select
         product_id,
-        avg(nullif(total_units_sold, 0))        as baseline_units
+        sale_date,
+        case when is_ad_item then 1 else 0 end as ad_flag,
+        ln(day_units)                        as ln_units
+    from daily
+    where day_units > 0
+),
+
+product_effect as (
+    select product_id, avg(ln_units) as product_mean_ln_units
+    from daily_logs
+    group by product_id
+),
+
+date_effect as (
+    select sale_date, avg(ln_units) as date_mean_ln_units
+    from daily_logs
+    group by sale_date
+),
+
+grand_mean as (
+    select avg(ln_units) as grand_mean_ln_units
+    from daily_logs
+),
+
+residual as (
+    select
+        d.product_id,
+        d.sale_date,
+        d.ad_flag,
+        d.ln_units
+            - p.product_mean_ln_units
+            - t.date_mean_ln_units
+            + g.grand_mean_ln_units        as dy_units
+    from daily_logs d
+    join product_effect p on p.product_id = d.product_id
+    join date_effect t     on t.sale_date   = d.sale_date
+    cross join grand_mean g
+),
+
+lift_coefficients as (
+    select
+        product_id,
+        sum(ad_flag * dy_units)             as ad_units_covar,
+        sum(ad_flag::numeric * ad_flag)     as ad_flag_sxx,
+        sum(dy_units * dy_units)            as units_variation_syy,
+        count(*) filter (where ad_flag = 0) as off_ad_days,
+        count(*) filter (where ad_flag = 1) as on_ad_days
+    from residual
+    group by product_id
+),
+
+lift as (
+    select
+        product_id,
+        off_ad_days,
+        on_ad_days,
+        ad_flag_sxx,
+        -- exp(beta) - 1, the multiplicative lift the ad is associated with.
+        case when ad_flag_sxx > 0
+             then exp(ad_units_covar / ad_flag_sxx) - 1
+        end                                  as raw_lift_pct,
+        -- Residual spread of the log-units model for this product, reused to put
+        -- a standard error on the lift.
+        --
+        -- `ad_flag_sxx` is the count of ON-AD days, so it is 0 for every product
+        -- that never appeared in an ad. The guard is on `ad_flag_sxx > 0`, not
+        -- merely on the expression, because `power(sxy, 2) / ad_flag_sxx` is
+        -- evaluated as a division: with sxx = 0 PostgreSQL raises
+        -- `division by zero` and the whole model fails, rather than returning a
+        -- NULL for that product. Caught by assert_promo_lift_is_measurable on
+        -- dev 106 before the guard was here.
+        case when ad_flag_sxx > 0
+             then greatest(units_variation_syy
+                           - power(ad_units_covar, 2) / ad_flag_sxx, 0)
+        end                                  as units_residual_ss,
+        -- Days, less the two effects partialled out, less the dummy.
+        greatest(off_ad_days + on_ad_days - 3, 1) as df_units
+    from lift_coefficients
+),
+
+lift_stats as (
+    -- Everything the final select needs about the lift, in one place, so no
+    -- column has to be re-derived from another.
+    select
+        product_id,
+        off_ad_days,
+        on_ad_days,
+        ad_flag_sxx,
+        units_residual_ss,
+        df_units,
+        -- exp(beta) - 1: the multiplicative lift associated with the ad.
+        raw_lift_pct,
+        -- The standard error of the LOG-scale coefficient beta, i.e. of
+        -- ln(1 + lift). It is a magnitude, so it is ABSOLUTE: an earlier
+        -- version multiplied by `ln(1 + raw_lift_pct)`, which carries the sign
+        -- of the estimate, and therefore published a negative standard error
+        -- for every product whose measured lift was negative (441 rows on dev
+        -- 106). Caught by assert_promo_lift_is_measurable.
+        case
+            when units_residual_ss > 0 and df_units > 0 and ad_flag_sxx > 0
+            then round(
+                sqrt(units_residual_ss / (df_units * ad_flag_sxx)), 6
+            )
+        end                                  as lift_se_log,
+        -- ... and the sign test lives on the coefficient itself.
+        case
+            when raw_lift_pct is not null and raw_lift_pct > -1
+             and units_residual_ss > 0 and df_units > 0 and ad_flag_sxx > 0
+            then round(
+                ln(1 + raw_lift_pct)
+                / sqrt(units_residual_ss / (df_units * ad_flag_sxx)), 4
+            )
+        end                                  as promo_lift_t
+    from lift
+),
+
+-- Baseline at the grain it claims: ONE number per product, the mean units on
+-- its off-ad days. Not an average over off-ad (week, discount, price) tuples.
+baseline as (
+    select d.product_id, avg(d.day_units) as baseline_units_per_day
+    from daily d
+    where d.is_ad_item = false
+    group by d.product_id
+),
+
+-- The previous definition, kept verbatim so the re-baseline is auditable.
+naive_baseline as (
+    select product_id, avg(nullif(total_units_sold, 0)) as baseline_weekly_units
     from weekly_summary
     where is_ad_item = false
     group by product_id
@@ -107,14 +328,35 @@ select
     w.total_units_sold,
     w.total_revenue,
     w.avg_unit_price,
-    coalesce(
-        round(
-            ((w.total_units_sold - b.baseline_units)
-             / nullif(b.baseline_units, 0) * 100)::numeric,
-            2
-        ),
-        0
-    )                                           as promo_lift_vs_baseline_pct
+    w.avg_shelf_price,
+    round(w.avg_shelf_price - w.avg_unit_price, 2)          as avg_shelf_vs_charged,
+    b.baseline_units_per_day,
+    nb.baseline_weekly_units,
+    l.off_ad_days,
+    l.on_ad_days,
+    -- Measured: the is_ad_item coefficient with product and date effects out.
+    -- NULL, not 0, when the product has too few off-ad days to compare against;
+    -- the old model reported a hard 0 there, which is indistinguishable from a
+    -- real zero.
+    case when l.off_ad_days >= {{ min_off_ad_days }}
+         then round(l.raw_lift_pct * 100, 2)
+    end                                                     as promo_lift_vs_baseline_pct,
+    l.lift_se_log                                      as promo_lift_se,
+    l.promo_lift_t,
+    -- The pre-t_75b61c1a figure, unchanged, for comparison. Reported, never
+    -- tested: it reads the date regime rather than the ad.
+    case when nb.baseline_weekly_units > 0
+         then round((w.total_units_sold - nb.baseline_weekly_units)
+                    / nb.baseline_weekly_units * 100, 2)
+    end                                                     as promo_lift_naive_pct,
+    case when l.off_ad_days >= {{ min_off_ad_days }}
+          and l.promo_lift_t is not null
+          and abs(l.promo_lift_t) >= {{ reliability_t_threshold }}
+         then true
+         else false
+    end                                                     as is_reliable
 from weekly_summary w
-left join baseline b on b.product_id = w.product_id
+left join baseline b       on b.product_id  = w.product_id
+left join naive_baseline nb on nb.product_id = w.product_id
+left join lift_stats l     on l.product_id  = w.product_id
 order by ad_week_start desc, is_ad_item desc, total_units_sold desc

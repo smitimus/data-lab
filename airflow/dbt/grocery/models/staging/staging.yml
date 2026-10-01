@@ -94,6 +94,26 @@ models:
               field: department_id
       - name: unit_price
         tests: [not_null]
+      - name: reference_price
+        description: >
+          The everyday shelf price the source's demand curve pivots on
+          (verisim t_08deeddf, `pos.products.reference_price`). Resolved through
+          `pos_reference_price()`, which probes the raw relation at compile
+          time: present -> coalesce(nullif(reference_price,0), current_price);
+          ABSENT (a slot on an older image, where the API route omits the key)
+          -> current_price. Not null either way — a product with no reference
+          price means "same as the current price", which is the correct reading.
+        tests: [not_null]
+      - name: unit_price_elasticity
+        description: >
+          This SKU's own slope in the source's
+          `weight = (paid / reference_price) ** price_elasticity`. A NULL from
+          the API means a pre-migration row, i.e. "use the configured default",
+          so this is never null: it falls back to -0.5, verisim's
+          `pricing.default_price_elasticity`, which the API does not surface. If
+          verisim moves that default, `pos_default_elasticity()` in
+          macros/pos_elasticity_columns.sql is the one constant to change.
+        tests: [not_null]
       - name: unit_cost
         tests: [not_null]
     data_tests:

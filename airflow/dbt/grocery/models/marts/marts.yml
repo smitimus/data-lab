@@ -281,6 +281,20 @@ models:
       min_value: 100
       max_value: 100000
 - name: mart_product_price_elasticity
+  description: >
+    Per product per calendar month, the OLS slope of log units on log price over
+    that product's daily observations, with a product and a date fixed effect.
+    Rebuilt in t_75b61c1a: the previous month-over-month %Δunits / %Δprice ratio
+    returned a mean of +67.2 with sd 954 and no row inside |e| < 5, because the
+    source's two daily volume regimes (`scenario_tag` normal / rush_hour, ~2x
+    apart) drove both sides of the ratio. Partialling out the date effect cuts
+    the residual sd of ln(units) from 1.4570 to 0.1591.
+    The x-axis is the REALISED units-weighted price from `int_pos_sales_enriched`,
+    not a `price_history` lookup — the latter agreed with what the till charged
+    on 0.52% of product-days. `price_elasticity` is NULL when the month cannot
+    identify a slope (fewer than 5 dates, or price variation below
+    `min_price_variation_sxx`); `is_reliable` additionally requires the t
+    statistic to clear 2.
   columns:
   - name: product_id
     tests:
@@ -292,6 +306,36 @@ models:
     tests:
     - not_null
   - name: effective_price
+    description: "Units-weighted average price actually charged in the month."
+  - name: price_elasticity
+    description: >
+      Measured slope of ln(units) on ln(price) within the month, NULL when the
+      panel could not identify it. Always read beside price_elasticity_se.
+  - name: price_elasticity_se
+    description: "Standard error of price_elasticity; NULL when unidentifiable."
+  - name: price_elasticity_t
+    description: "price_elasticity / price_elasticity_se."
+  - name: is_reliable
+    description: >
+      True only when the month identified a slope AND |t| >= 2. On a slot
+      running a pre-t_08deeddf image demand does not respond to price, so the
+      correct reading is a small estimate with a small t — is_reliable = false
+      is the correct answer there, not a failure.
+  - name: source_price_elasticity
+    description: >
+      The SKU's configured slope from `stg_pos_products.unit_price_elasticity`
+      (verisim t_08deeddf). Carried so the measured value can be compared with
+      the configured one without re-deriving anything.
+  - name: avg_price_ratio
+    description: >
+      effective_price / reference_price — the source's own dimensionless
+      `price_ratio`. It cannot serve as the regression baseline (ln of it is a
+      per-product constant, absorbed by the product effect); it is here to make
+      products comparable side by side.
+  - name: obs_days
+    description: >
+      Dates the product sold in the month. A fresh seed's first month is partial
+      (10 days measured on dev 106), which is why it publishes no elasticity.
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 50
@@ -313,6 +357,16 @@ models:
       min_value: 1
       max_value: 1000
 - name: mart_promotion_effectiveness
+  description: >
+    Weekly ad effectiveness per (ad week, product, ad-ness). Rebuilt in
+    t_75b61c1a: `promo_lift_vs_baseline_pct` is now the coefficient on an
+    `is_ad_item` dummy in a log-units model with product and date fixed effects,
+    not a raw ratio against an average of off-ad weeks. The old definition
+    measured +125.58% where the date-adjusted effect is +0.18% — it was reading
+    the source's daily volume regime, not the ad. The old figure is retained as
+    `promo_lift_naive_pct` for audit and is never tested.
+    The lift is NULL (not 0) when a product has fewer than 3 off-ad days to
+    compare against; `is_reliable` additionally requires |t| >= 2.
   columns:
   - name: ad_week_start
     tests:
@@ -330,6 +384,34 @@ models:
     tests:
     - not_null
   - name: promo_lift_vs_baseline_pct
+    description: >
+      Measured ad lift in percent (exp(beta)-1 * 100) with product and date
+      fixed effects removed. NULL when the product has too few off-ad days.
+      There is deliberately no value band: this is a measured quantity whose
+      true value depends on the source's own draw.
+  - name: promo_lift_se
+    description: "Standard error of the log-scale lift coefficient."
+  - name: promo_lift_t
+    description: "t statistic of the lift; drives is_reliable."
+  - name: promo_lift_naive_pct
+    description: >
+      The pre-t_75b61c1a definition, kept verbatim so the re-baseline is
+      auditable. Confined to calendar rather than to the ad.
+  - name: baseline_units_per_day
+    description: >
+      The product's mean units on its off-ad DAYS. Previously this averaged over
+      off-ad (week, discount_pct, promoted_price) tuples — measured 6.70 rows per
+      product against 7 ad weeks — so it was not the baseline it claimed to be.
+  - name: avg_unit_price
+    description: >
+      What the till charged. Since verisim t_08deeddf this is the PROMOTED price
+      on an ad week, so it is the price of record, not the shelf price.
+  - name: avg_shelf_vs_charged
+    description: >
+      avg_shelf_price - avg_unit_price. On a redeployed slot this is the ad
+      discount; on a pre-t_08deeddf slot `reference_price` falls back to
+      `current_price`, so it reports historical price drift instead. Use
+      discount_pct / promoted_price as the authoritative discount.
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1

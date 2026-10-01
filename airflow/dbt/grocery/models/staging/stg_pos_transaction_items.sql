@@ -12,7 +12,32 @@ with source as (
 ),
 
 products as (
-    select product_id, department_id
+    -- The CASCADE hazard on this reference, recorded because it cost real time
+    -- to diagnose and it will recur the next time a staging view gains a column.
+    --
+    -- `stg_pos_products` is a staging VIEW, and dbt materialises a view whose
+    -- column list changes as `drop view if exists ... cascade` + `create view`
+    -- — it cannot `CREATE OR REPLACE` when the shape differs, which dbt proved
+    -- by erroring `cannot drop columns from view` / `cannot change name of view
+    -- column`. That CASCADE destroys every dependent of the dropped view,
+    -- INCLUDING this one, and leaves no trace: the model file is present, its
+    -- SQL is valid, `raw_pos.transaction_items` holds 5,406,503 rows, and
+    -- `to_regclass` alone returns ABSENT.
+    --
+    -- Measured on dev 106, 2026-10-01:
+    --     dbt run --select stg_pos_products          -> items view ABSENT
+    --     (repeating it with an UNCHANGED column set -> items view ABSENT again)
+    --
+    -- So it is not a one-off and it is not specific to the two columns this
+    -- card adds; any single-model `dbt run --select <model>` on an upstream
+    -- staging view takes this view down with it. `grocery_dbt` is immune because
+    -- STAGING_MODELS is ordered — `stg_pos_products` is entry 6 and this model
+    -- is entry 9 — so the DAG always rebuilds this view after the cascade. Only
+    -- an out-of-DAG single-model run (which is how a dbt task is invoked, so
+    -- also how a human verifies one) hits it.
+    select
+        product_id,
+        department_id
     from {{ ref('stg_pos_products') }}
 ),
 

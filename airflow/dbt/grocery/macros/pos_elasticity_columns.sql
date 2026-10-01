@@ -1,0 +1,101 @@
+{#
+    Compile-time probes for source columns that may not exist yet.
+
+    WHY THIS IS NEEDED
+    ------------------
+    `/grocery/pos/products` (verisim base/api/main.py) probes information_schema
+    for the t_08deeddf columns and only selects them when they EXIST. A slot on
+    an older image therefore serves the payload WITHOUT the `reference_price`
+    key at all, and `raw_pos.products` is built by `_ensure_table` from the first
+    page of that payload — so on such a slot the RAW TABLE does not have the
+    columns either. `_detect_schema_drift` cannot help there: it adds a column
+    the API actually sends, and the API is not sending it.
+
+    A `coalesce(s.reference_price, ...)` does NOT solve this. dbt compiles the
+    column name straight into the SQL, so Postgres raises
+    `column "reference_price" does not exist` while PARSING, before coalesce
+    ever gets a chance to see a NULL. Measured on dev 106 (running the
+    pre-t_08deeddf image sha256:39f53c44):
+
+        Database Error in model mart_promotion_effectiveness
+          column "reference_price" does not exist
+          LINE 104:         reference_price
+
+    So the reference has to be chosen at compile time, by asking the database
+    which columns the raw relation actually has. That is what these macros do,
+    and they degrade to the documented pre-t_08deeddf semantics rather than
+    failing the build: no reference price means "same as the current price",
+    and no elasticity means "use the configured default".
+
+    The intent is that a redeployed slot always HAS both columns; this exists
+    for the window before it does.
+#}
+
+{#- Cached per (schema, table) so a model touching several columns probes once. -#}
+{% macro _relation_column_names(schema_name, table_name) -%}
+    {%- if not execute -%}
+        {#- parse time: no connection, assume the new shape so the SQL is complete -#}
+        {{- return(['reference_price', 'price_elasticity']) -}}
+    {%- endif -%}
+    {%- set cache_key = 'dl_colprobe__' ~ schema_name ~ '.' ~ table_name -%}
+    {%- if context.get(cache_key) is none -%}
+        {%- set rel = adapter.get_relation(
+                database=target.database, schema=schema_name, identifier=table_name) -%}
+        {%- if rel is none -%}
+            {%- set cols = [] -%}
+        {%- else -%}
+            {%- set cols = adapter.get_columns_in_relation(rel) | map(attribute='name') | list -%}
+        {%- endif -%}
+        {%- do context.update({cache_key: cols}) -%}
+    {%- endif -%}
+    {{- return(context[cache_key]) -}}
+{%- endmacro %}
+
+
+{#
+    `pos.products.reference_price`, the everyday shelf price the demand curve
+    pivots on.
+
+    Present  -> coalesce(nullif(reference_price, 0), current_price)
+    Absent   -> current_price
+
+    The route COALESCEs the column to `current_price`, so it is non-null
+    whenever the column exists; `nullif(..., 0)` defends against a zero shelf
+    price, and the fallback covers a present-but-null value. A pre-t_08deeddf
+    product has no reference price at all, so "same as the current price" is the
+    correct reading, not a guess.
+#}
+{% macro pos_reference_price(alias='s') -%}
+    {%- if 'reference_price' in _relation_column_names('raw_pos', 'products') -%}
+        coalesce(nullif({{ alias }}.reference_price::numeric, 0),
+                 {{ alias }}.current_price::numeric)
+    {%- else -%}
+        {{ alias }}.current_price::numeric
+    {%- endif -%}
+{%- endmacro %}
+
+
+{#
+    `pos.products.price_elasticity`, this SKU's own slope in
+
+        weight = (paid / reference_price) ** price_elasticity
+
+    NULL from the API means a pre-migration row, i.e. "use the configured
+    default". The API does not surface `pricing.default_price_elasticity`, so
+    -0.5 (verisim's own default) is applied here as the documented fallback. If
+    verisim ever moves that default, this constant moves with it.
+#}
+{% macro pos_price_elasticity(alias='s') -%}
+    {%- if 'price_elasticity' in _relation_column_names('raw_pos', 'products') -%}
+        coalesce({{ alias }}.price_elasticity::numeric, {{ pos_default_elasticity() }})
+    {%- else -%}
+        {{ pos_default_elasticity() }}::numeric
+    {%- endif -%}
+{%- endmacro %}
+
+
+{#- Verisim's `pricing.default_price_elasticity`. Named so the one place that -#}
+{#- hardcodes it is greppable from either side of the cross-repo contract.   -#}
+{% macro pos_default_elasticity() -%}
+    {{- return('-0.5') -}}
+{%- endmacro %}
