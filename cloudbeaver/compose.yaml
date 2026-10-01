@@ -5,7 +5,21 @@
 # 260321 - added verisim_network for direct access to verisim-base-postgres
 # 260426 - removed verisim_network: release stack uses published ports (5499), not docker network
 # 260712 - added CB_* env vars + seed initial-data.conf for admin/admin pre-seeding; pinned to 25.3.5 (26.x has H2 migration bug)
-
+# 260901 - admin credentials + password policy are env-driven (t_29683062); the
+#   literal "admin"/"admin" was hardcoded here, so no host could override it
+#   without editing this file. CB_ADMIN_* are GENERATE_ME_SECRET sentinels in
+#   global.env that generate-secrets.sh fills per host — they are NOT defaulted
+#   to admin/admin here, because a default is how the published credential came
+#   to be live on every host seeded from this tree. See global.env (Secrets).
+#
+# Password policy: these three are CloudBeaver's DEFAULTS (minLength 8,
+# minNumberCount 1, requireMixedCase true). The values that were here before
+# (5 / 0 / false) were a deliberate relaxation to admit the literal password
+# "admin" — a stack that weakened its own policy so its own default could log
+# in. With the credential generated, there is nothing left to admit, so the
+# policy goes back to what upstream ships. Setting only the password and leaving
+# these relaxed would have kept a permanently weakened policy for every
+# credential created afterwards.
 services:
   cloudbeaver:
     container_name: cloudbeaver
@@ -14,16 +28,18 @@ services:
       TZ: ${TZ}
       CB_SERVER_NAME: "Data Lab"
       CB_SERVER_URL: "http://${IP}:8978/"
-      CB_ADMIN_NAME: "admin"
-      CB_ADMIN_PASSWORD: "admin"
-      # Relax password policy to allow simple "admin" password
-      CLOUDBEAVER_POLICY_MIN_LENGTH: "5"
-      CLOUDBEAVER_POLICY_MIN_NUMBER_COUNT: "0"
-      CLOUDBEAVER_POLICY_REQUIRE_MIXED_CASE: "false"
+      CB_ADMIN_NAME: "${CB_ADMIN_NAME:?CB_ADMIN_NAME is unset — run: bash generate-secrets.sh}"
+      CB_ADMIN_PASSWORD: "${CB_ADMIN_PASSWORD:?CB_ADMIN_PASSWORD is unset — run: bash generate-secrets.sh}"
+      CLOUDBEAVER_POLICY_MIN_LENGTH: "8"
+      CLOUDBEAVER_POLICY_MIN_NUMBER_COUNT: "1"
+      CLOUDBEAVER_POLICY_REQUIRE_MIXED_CASE: "true"
     volumes:
       - ${CONF}/cloudbeaver/workspace:/opt/cloudbeaver/workspace
       - ${CONF}/cloudbeaver/logs:/opt/cloudbeaver/logs
-      # Override built-in initial-data.conf to pre-set admin/admin credentials
+      # Seed the administrators/user teams. It defines TEAMS, not credentials:
+      # the admin login comes from CB_ADMIN_NAME/CB_ADMIN_PASSWORD above, and
+      # the seeded file used to be described as "pre-set admin/admin" which
+      # described nothing this mount actually does (t_29683062).
       - ./seed/GlobalConfiguration/initial-data.conf:/opt/cloudbeaver/conf/initial-data.conf:ro
     ports:
       - ${CLOUDBEAVER_PORT:-8978}:8978
@@ -33,7 +49,7 @@ services:
       - homepage.name=CloudBeaver
       - homepage.icon=cloudbeaver.png
       - homepage.href=http://${IP}:${CLOUDBEAVER_PORT:-8978}/
-      - homepage.description=Database viewer — admin/admin (port 8978)
+      - homepage.description=Database viewer — creds in cloudbeaver/README.md (port 8978)
     networks:
       - cloudbeaver_network
       - postgres_network
