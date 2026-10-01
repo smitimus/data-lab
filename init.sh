@@ -18,11 +18,63 @@ STACKS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONF="$STACKS/_conf"
 
 # -----------------------------------------------------------------------------
+# --wipe — opt in to deleting _conf/ without an interactive prompt.
+#
+# Before this flag existed, the only way to say "yes" was to be at a terminal and
+# type it, but the wipe fired on EMPTY input (see confirm() below), so a
+# non-interactive run wiped by accident. This flag makes the destructive choice
+# explicit and greppable, so a caller that means it can say so, and an auditor
+# looking for "does anything delete the EDW" can see the answer is "only with
+# --wipe, or at a real prompt".
+# -----------------------------------------------------------------------------
+WIPE_CONF=0
+for arg in "$@"; do
+    case "$arg" in
+        --wipe) WIPE_CONF=1 ;;
+        -h|--help)
+            sed -n '2,7p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            echo
+            echo "Usage: init.sh [--wipe]"
+            echo
+            echo "  --wipe   delete existing _conf/ directories without prompting."
+            echo "           Without it, a non-interactive run NEVER wipes (it keeps"
+            echo "           existing data); an interactive run asks as before."
+            exit 0
+            ;;
+    esac
+done
+
+# -----------------------------------------------------------------------------
 # confirm MSG — prompts the user with MSG [Y/n] and returns 0 (yes) or 1 (no).
 # Default answer is yes, so pressing Enter without typing accepts.
+#
+# SECURITY (2026-10-01, t_f4202b79): this function used to answer "yes" on EMPTY
+# input. Non-interactively (stdin closed / not a TTY — CI, an agent, an SSH
+# one-liner, `init.sh < /dev/null`) `read` returns immediately with resp="",
+# which fell through to the `*)` arm and returned 0 — so the wipe below ran
+# with nobody there to answer it. On CT106 `dev` that destroyed the live 16 GB
+# data-lab EDW: postgres came up against an empty PGDATA, ran initdb +
+# postgres/init/01_databases.sql, and every database came back empty.
+#
+# The prompt is a suggestion; it must never be the only thing standing between
+# a `rm -rf` of the warehouse and a script with no human attached. So: when
+# there is no TTY to ask, say so and take the SAFE branch. Callers that pass
+# --wipe are making the decision explicitly and are unaffected.
 # -----------------------------------------------------------------------------
 confirm() {
     local msg=$1
+
+    # No interactive terminal: we cannot get consent, so we must not imply it.
+    if [ ! -t 0 ]; then
+        echo "" >&2
+        echo "  REFUSING: $msg" >&2
+        echo "  stdin is not a TTY, so this cannot ask you anything." >&2
+        echo "  Treating a non-interactive run as NO. Existing _conf/ is KEPT." >&2
+        echo "  (To wipe deliberately, re-run with --wipe, or answer at a real prompt.)" >&2
+        echo "" >&2
+        return 1
+    fi
+
     read -r -p "$msg [Y/n] " resp
     case "$resp" in
         [nN]*) return 1 ;;
@@ -46,7 +98,14 @@ if [ ${#EXISTING_DIRS[@]} -gt 0 ]; then
     echo "=== Existing _conf/ directories detected ==="
     for d in "${EXISTING_DIRS[@]}"; do echo "  $d"; done
     echo ""
-    if confirm "Delete all existing _conf/ directories and do a clean init?"; then
+    if [ "$WIPE_CONF" -eq 1 ]; then
+        # Explicit opt-in (--wipe): the caller has made the decision.
+        echo "  --wipe given: removing _conf/ directories..."
+        for d in "${EXISTING_DIRS[@]}"; do
+            rm -rf "$d"
+            echo "  Removed: $d"
+        done
+    elif confirm "Delete all existing _conf/ directories and do a clean init?"; then
         # Wipe selected: remove all listed dirs so the stack starts completely fresh.
         echo "  Removing _conf/ directories..."
         for d in "${EXISTING_DIRS[@]}"; do
