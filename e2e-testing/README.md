@@ -142,6 +142,23 @@ bash test-accepted-sockets.sh    # the accepted /var/run/docker.sock set (audit 
                                 # copy and asserts the check REJECTS it, so a pass
                                 # is not vacuous (t_35b04ad9 shape).
 
+bash test-superset-csrf.sh     # proves superset/superset_config.py really ENFORCES
+                                # CSRF (audit C4, t_fe20cb78). Builds the real app from
+                                # the real committed config in the real
+                                # apache/superset image and asserts on behaviour: an
+                                # AUTHENTICATED cookie session with no token is
+                                # rejected 400 "The CSRF token is missing.", a wrong
+                                # token is "invalid", the session's real signed token
+                                # is accepted, and a Bearer JWT is exempt (the
+                                # automation path). Reading the flag proves nothing on
+                                # its own, and two easy ways to get a false pass are
+                                # handled: an unauthenticated POST 401s at FAB's guard
+                                # before CSRF runs, and the session holds the RAW token
+                                # while the request needs the SIGNED one. `--negative`
+                                # flips the flag off and REQUIRES the proof to fail.
+                                # Runs against a throwaway postgres on a scratch
+                                # network: the live metadata DB is never contacted.
+
 bash repair-timeclock-break-pairs.sh [--apply] [--re-read] [--date YYYY-MM-DD]
                                 # not a test: the recovery for a live slot whose
                                 # timeclock history needs SOURCE-side repair (a
