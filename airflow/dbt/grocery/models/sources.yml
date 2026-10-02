@@ -284,6 +284,53 @@ sources:
             tests: [not_null]
           - name: location_id
             tests: [not_null]
+      # Lost-sales feed (verisim t_959cd040). A row is a sale line the shelf
+      # could not fully cover: what the shopper asked for, what the till could
+      # ring up, and the priced gap between them.
+      #
+      # NO TESTS HERE, deliberately. A `source()` test runs its query against the
+      # RAW relation directly, so it does not get the staging model's
+      # absent-relation guard (`stg_inv_stockout_events.sql` degrades to an empty
+      # set; a source test cannot, because the relation it names is the thing that
+      # is missing). Measured on the test slot 2026-10-02, whose source predates
+      # this change: 16 source-level tests ERROR with
+      # `relation "inv.stockout_events" does not exist`, and a dbt ERROR fails
+      # the build — so declaring not_null/unique/accepted_values here takes the
+      # whole `dbt test` run red on every slot that has not been wiped+reseeded,
+      # and both slots are on an image pinned before the change.
+      #
+      # The same invariants are asserted on the staging model instead
+      # (models/staging/staging.yml → stg_inv_stockout_events), where they run
+      # vacuously on such a slot and enforce fully on a reseeded one. That is the
+      # mirror of the rule the whole card turns on: a test that cannot distinguish
+      # "no data yet" from "no data" reports a false alarm.
+      #
+      # `pos_transaction_id` / `online_order_id` are additionally nullable BY
+      # DESIGN — exactly one is set when the loss rode a written sale, and NEITHER
+      # is set on a walk-away (a basket the shelf could not cover at all is not
+      # written as a sale, because pos.transaction_items carries
+      # CHECK (quantity > 0) and an empty basket is unwritable). Do not "fix" that
+      # with a not_null test, and do not read a parentless row as an orphan.
+      - name: stockout_events
+        meta:
+          # Recorded rather than tested: the staging model owns the invariants,
+          # and this note is what tells the next reader why none live here.
+          note: >
+            No source-level tests by design — the relation does not exist on a slot
+            predating t_959cd040 and a source test cannot degrade. Asserted on
+            stg_inv_stockout_events instead.
+
+      # sku_demand_daily is the replenishment input: requested = fulfilled +
+      # lost, per store-SKU-day. Same reasoning — no source-level tests, and the
+      # reconciliation is a singular test
+      # (assert_sku_demand_daily_reconcile.sql) because a per-column expectation
+      # cannot say anything about the relationship between the three.
+      - name: sku_demand_daily
+        meta:
+          note: >
+            No source-level tests by design — the relation does not exist on a slot
+            predating t_959cd040 and a source test cannot degrade. Asserted on
+            stg_inv_sku_demand_daily instead.
 
   # ---------------------------------------------------------------------------
   # raw_pricing — Promotions / weekly ads schema (weekly_ads, ad_items)

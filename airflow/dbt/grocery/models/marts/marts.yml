@@ -1163,3 +1163,91 @@ models:
 # lost. The trailing `data_tests` key that used to follow this block — the one
 # YAML's last-key-wins rule applied to mart_order_cycle_time — was this
 # entry's row-count test; it is kept on the entry it belongs to, at line ~189.
+
+# ── mart_lost_sales_safety_stock (t_959cd040) ─────────────────────────────
+# Grain: one row per (location_id, product_id, demand_date)
+#
+# Built from the DEMAND ledger and left-joined to the EVENT feed — the reverse
+# would emit one row per loss event, so two short lines on one day became two
+# rows and every healthy day went missing, which makes a fill-rate trend
+# uncomputable. See the model's own header for the full argument.
+#
+# Empty on a slot whose source predates t_959cd040: both inputs degrade to empty
+# sets there, so this table being empty is expected and is NOT a red build.
+
+- name: mart_lost_sales_safety_stock
+  description: >
+    Lost-sales and safety-stock grain: per store-SKU-day, the demand, what was
+    fulfilled, and the priced gap. Carries the walk-away count (baskets abandoned
+    on an empty shelf), the fill rate, and a stock-cover figure computed against
+    REQUESTED rather than fulfilled units — the correction
+    mart_inventory_turnover.days_of_supply cannot make.
+  columns:
+  - name: location_id
+    tests: [not_null]
+  - name: product_id
+    tests: [not_null]
+  - name: demand_date
+    tests: [not_null]
+  - name: location_name
+    tests: [not_null]
+  - name: requested_units
+    tests: [not_null]
+  - name: fulfilled_units
+    tests: [not_null]
+  - name: lost_units
+    tests: [not_null]
+  - name: lost_value
+    tests: [not_null]
+  - name: fill_rate
+    description: >
+      fulfilled / requested. Null (not 0) on a day with no demand — "100% of
+      nothing" is not a fill rate, and averaging a 0 in would understate the
+      store's trend.
+  - name: stockout_status
+    description: >
+      NO_STOCK_ROW (a data gap, kept distinct from "fine"), OK, SOLD_OUT,
+      BELOW_REORDER_AT_DEMAND, COVERED_BUT_SHORT.
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - NO_STOCK_ROW
+        - OK
+        - SOLD_OUT
+        - BELOW_REORDER_AT_DEMAND
+        - COVERED_BUT_SHORT
+  - name: walk_away_count
+    description: >
+      Short lines with NO parent sale — the shopper gave up rather than
+      substituting. Never orphans (see
+      assert_stockout_events_walk_aways_are_unparented.sql).
+  - name: days_of_demand_cover
+    description: >
+      on-hand / requested units for the day. The demand-based counterpart to
+      mart_inventory_turnover.days_of_supply, which divides by fulfilled units
+      and therefore reads long for exactly the SKUs that cannot fill.
+  - name: short_above_reorder_point
+    description: >
+      True when the SKU lost demand while still at or above its reorder point —
+      i.e. reorder_point is set too low for its demand. This is the measurement
+      the t_959cd040 change finally makes possible.
+  - name: ledger_vs_event_unit_gap
+    description: >
+      The demand ledger's lost units minus the event feed's, per store-SKU-day.
+      Reported side by side rather than reconciled by the join so a divergence
+      is visible on the row instead of being dropped by whichever side lost.
+  - name: lost_margin_estimate
+    description: "lost_units * unit_cost. Lost MARGIN, not lost revenue — the revenue was never booked."
+  data_tests:
+  - dbt_expectations.expect_column_values_to_be_between:
+      column_name: requested_units
+      min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      column_name: lost_units
+      min_value: 0
+  # The mart's own split, restated at the mart so a change to either staging
+  # model's casting cannot make this table quietly stop reconciling.
+  - dbt_expectations.expect_column_values_to_be_between:
+      column_name: ledger_vs_event_unit_gap
+      min_value: -0.001

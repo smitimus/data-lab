@@ -43,7 +43,7 @@ For a full historical backfill, pass DAG params:
   {"start_dt": "2026-01-01T00:00:00", "end_dt": "2026-03-22T23:59:59"}
 Incremental tables will use those bounds instead of the watermark.
 
-Tables: 32 across 9 schemas.
+Tables: 34 across 9 schemas.
 
 Schedule: None — trigger manually or via Airflow API.
 """
@@ -256,6 +256,8 @@ FETCH_RETRY_BACKOFF = 2.0  # seconds; exponential per attempt, capped at 30s
 # when this run read — the one residue the mechanism cannot heal.
 INCREMENTAL_LOOKBACK_DAYS: dict[str, int] = {
     "timeclock_events": 365,
+    "inv_stockout_events": 365,
+    "inv_sku_demand_daily": 365,
 }
 
 # The source relation's INSERT clock for every table registered above, as a
@@ -266,6 +268,19 @@ INCREMENTAL_LOOKBACK_DAYS: dict[str, int] = {
 # guarded at all, so it is a configuration error and fails at DAG parse time.
 BACKDATING_SOURCE_CLOCKS: dict[str, str] = {
     "timeclock_events": "created_at",
+    # `created_at` is DEFAULT NOW() on both lost-sales tables (generator
+    # schema.sql), which is what this guard wants to read — but NEITHER route
+    # serves it. `/grocery/inventory/stockout-events` returns stockout_id,
+    # channel, the parents, quantities, prices, event_dt and scenario_tag;
+    # `/grocery/inventory/sku-demand-daily` returns the six measures, line_count
+    # and last_updated. So the guard reads the insert clock off the SOURCE table
+    # (which has the column) while the window is set by the route's business
+    # clock. That is exactly the timeclock_events arrangement, and it is a
+    # verisim-side gap: serving `created_at` on both routes is the durable fix
+    # (carded from t_a965bdb0's offer) and would let both tables move off the
+    # 365-day reach. Until then the reach is what makes a late write land.
+    "inv_stockout_events": "created_at",
+    "inv_sku_demand_daily": "last_updated",
 }
 
 _missing_clocks = sorted(t for t in INCREMENTAL_LOOKBACK_DAYS
@@ -309,6 +324,12 @@ INGEST_LOCK_POLL_S = 5  # seconds between pg_try_advisory_lock attempts
 #
 # strategy "full"        — TRUNCATE + reload all rows (no time filter)
 # strategy "incremental" — fetch rows since MAX(watermark_col) in raw table
+#
+# `pk_col` is a column name, or a TUPLE of column names for the one table whose
+# source key is composite (`inv_sku_demand_daily`). It names the key the raw
+# table is created with and the `ON CONFLICT` target the upsert uses, so it must
+# be the source's real key — see `_pk_cols` for why a single-column stand-in on
+# a composite key is silent corruption rather than a loud failure.
 # ---------------------------------------------------------------------------
 
 TABLE_CONFIGS = [
@@ -698,6 +719,51 @@ TABLE_CONFIGS = [
      "raw_inv", "shrinkage_events", "shrinkage_id",
      "incremental", "recorded_at", "start_dt", "end_dt"),
 
+    # ── Lost sales / stockout ledger (t_959cd040) ────────────────────────────
+    # The generator stopped booking revenue for items the shelf did not have
+    # and writes what it could NOT sell here instead. One row per sale line the
+    # shelf could not fully cover.
+    #
+    # `event_dt` is a BUSINESS clock and it BACKDATES: a realtime tick writes it
+    # at the simulated instant, and a backfill hour writes it for the hour it is
+    # generating, so the source holds rows below today's watermark that arrive
+    # after the previous run read past them. That is precisely the shape
+    # `timeclock_events` is registered for, so this entry carries the
+    # INCREMENTAL_LOOKBACK_DAYS registration and `_assert_no_stranded_rows`
+    # guards the residue. Watermarking on `created_at` (DEFAULT NOW(), the
+    # insert clock) would be the durable fix — and it is NOT available here:
+    # the route serves `stockout_id, channel, ..., event_dt, scenario_tag` and
+    # no `created_at`, exactly the verisim-side gap that keeps timeclock on its
+    # reach. See BACKDATING_SOURCE_CLOCKS.
+    ("inv_stockout_events", "/grocery/inventory/stockout-events",
+     "raw_inv", "stockout_events", "stockout_id",
+     "incremental", "event_dt", "start_dt", "end_dt"),
+
+    # The per store-SKU-day demand ledger: requested / fulfilled / lost units and
+    # the lost value, one row per (location, product, day). This is what a
+    # safety-stock or stock-cover model reads.
+    #
+    # COMPOSITE KEY. The source PK is `(location_id, product_id, demand_date)`
+    # (generator schema.sql) and the route serves no surrogate to stand in for
+    # it, so `pk_col` is the tuple and the loader keys the raw table on all
+    # three. Naming one of them alone would be silent corruption, not a loud
+    # failure: `ON CONFLICT (product_id)` would make every store-SKU-day UPDATE
+    # the row that landed first for that product, keeping one row per product
+    # and dropping the store and day dimensions with no error anywhere. See
+    # `_pk_cols`.
+    #
+    # `demand_date` backdates for the same reason `event_dt` does — a backfill
+    # hour writes the day it is generating — and the generator ACCUMULATES into
+    # this row (`ON CONFLICT ... DO UPDATE SET requested_units = requested_units
+    # + EXCLUDED.requested_units`). That accumulator is why the reach matters
+    # here in a second way: a row whose same-day increment arrived after the
+    # window closed is not merely late, it is a row whose totals are wrong by
+    # exactly that increment, forever, because a later window re-reads it only
+    # if the day is still inside the reach.
+    ("inv_sku_demand_daily", "/grocery/inventory/sku-demand-daily",
+     "raw_inv", "sku_demand_daily", ("location_id", "product_id", "demand_date"),
+     "incremental", "demand_date", "start_date", "end_date"),
+
     # ── Pricing ──────────────────────────────────────────────────────────────
     ("pricing_weekly_ads", "/grocery/pricing/weekly-ads",
      "raw_pricing", "weekly_ads", "ad_id",
@@ -756,6 +822,8 @@ SOURCE_RELATIONS = {
     "inv_receipts":                   "inv.receipts",
     "inv_receipt_items":              "inv.receipt_items",
     "inv_shrinkage_events":           "inv.shrinkage_events",
+    "inv_stockout_events":            "inv.stockout_events",
+    "inv_sku_demand_daily":           "inv.sku_demand_daily",
     "pricing_weekly_ads":             "pricing.weekly_ads",
     "pricing_ad_items":               "pricing.ad_items",
 }
@@ -901,6 +969,24 @@ REFERENCING_ROUTES = [
     ("inv_stock_levels",                "hr_locations"),
     ("inv_receipts",                    "hr_locations"),
     ("inv_shrinkage_events",            "hr_locations"),
+    # Lost-sales ledger (t_959cd040). Read order mirrors the FK edges the dbt
+    # suite asserts, and the parentage is asymmetric on purpose:
+    #   * a stockout row's product_id / location_id are NOT NULL FKs to
+    #     pos.products and hr.locations;
+    #   * its pos_transaction_id / online_order_id are OPTIONAL — exactly one is
+    #     set on a parented row and NEITHER is set on a walk-away (a basket the
+    #     shelf could not cover at all is not written as a sale, because
+    #     pos.transaction_items carries CHECK (quantity > 0)). The dbt suite
+    #     therefore tests those two columns with `relationships` guarded to the
+    #     rows where they are not null, and this ordering is what makes even that
+    #     weaker assertion true: a parented stockout's sale is always already in
+    #     raw when the stockout route reads.
+    ("inv_stockout_events",             "pos_transactions"),
+    ("inv_stockout_events",             "online_orders"),
+    ("inv_stockout_events",             "pos_products"),
+    ("inv_stockout_events",             "hr_locations"),
+    ("inv_sku_demand_daily",            "pos_products"),
+    ("inv_sku_demand_daily",            "hr_locations"),
 ]
 
 _routes = {c[0] for c in TABLE_CONFIGS}
@@ -1636,10 +1722,53 @@ def _ensure_schema(conn, schema: str) -> None:
         cur.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
 
 
-def _ensure_table(conn, schema: str, table: str, pk_col: str, sample_row: dict) -> None:
+def _pk_cols(pk_col) -> list:
+    """The primary-key columns of a table, from its registry entry.
+
+    `pk_col` is a string for every table that has a surrogate key. It is a TUPLE
+    for the one table whose source key is composite: `inv.sku_demand_daily` is
+    keyed `(location_id, product_id, demand_date)` in the generator's schema.sql
+    and the API route serves no surrogate to stand in for it.
+
+    Supporting a tuple here rather than inlining a second loader is deliberate.
+    The failure a single-column stand-in would cause is silent and expensive: name
+    one of the three columns as the key and `ON CONFLICT (x)` makes every row of
+    a store-SKU-day UPDATE the row of whichever row landed first for it, so the
+    table keeps one row per key column and the day/other-column distinctions are
+    lost with no error anywhere. Nothing downstream would notice — the model
+    still builds, the row count is plausible — until a stock-cover number is
+    wrong for reasons no test names.
+    """
+    if isinstance(pk_col, str):
+        return [pk_col]
+    if isinstance(pk_col, (tuple, list)) and pk_col:
+        return list(pk_col)
+    raise ValueError(f"pk_col must be a column name or a non-empty tuple of names, got {pk_col!r}")
+
+
+def _row_key(row: dict, pk_col) -> str:
+    """One row's primary key as a single string, for the landed-row reconciliation.
+
+    The reconciliation counts DISTINCT keys, because an unstable page order
+    returns duplicates in place of the rows it skipped (`_fetch_pages`). For a
+    composite key the components are joined with a separator that cannot occur
+    inside a UUID or a `YYYY-MM-DD` date, so two different keys cannot collide
+    into one — `|U+241F` is deliberate: a collision here would show up as "the
+    API advertised N rows, N distinct keys landed" while the table is missing
+    rows, which is precisely the silent-loss shape this check exists to catch.
+    """
+    keys = _pk_cols(pk_col)
+    if len(keys) == 1:
+        return str(row.get(keys[0]))
+    return "\u241f".join(str(row.get(k)) for k in keys)
+
+
+def _ensure_table(conn, schema: str, table: str, pk_col, sample_row: dict) -> None:
     """Create schema and table from a sample API row if they don't exist."""
     cols = [c for c in sample_row.keys() if not c.startswith("_sdc")]
     col_defs = ", ".join(f'"{c}" TEXT' for c in cols)
+    keys = _pk_cols(pk_col)
+    key_sql = ", ".join(f'"{c}"' for c in keys)
     _ensure_schema(conn, schema)
     with conn.cursor() as cur:
         cur.execute(f"""
@@ -1648,14 +1777,14 @@ def _ensure_table(conn, schema: str, table: str, pk_col: str, sample_row: dict) 
                 "_sdc_extracted_at" TEXT,
                 "_sdc_batched_at"   TEXT,
                 "_sdc_deleted_at"   TEXT,
-                PRIMARY KEY ("{pk_col}")
+                PRIMARY KEY ({key_sql})
             )
         """)
     conn.commit()
 
 
 def _upsert_rows(conn, schema: str, table: str, rows: list,
-                 pk_col: str, raw_cols: list, extracted_at: str) -> int:
+                 pk_col, raw_cols: list, extracted_at: str) -> int:
     """Upsert rows into raw table; sets _sdc metadata columns. Returns count."""
     if not rows:
         return 0
@@ -1675,16 +1804,19 @@ def _upsert_rows(conn, schema: str, table: str, rows: list,
         )
     all_cols = insert_cols + ["_sdc_extracted_at", "_sdc_batched_at", "_sdc_deleted_at"]
 
+    key_cols = _pk_cols(pk_col)
+    key_set = set(key_cols)
     col_sql = ", ".join(f'"{c}"' for c in all_cols)
     val_sql = ", ".join(["%s"] * len(all_cols))
     upd_sql = ", ".join(
         f'"{c}" = EXCLUDED."{c}"'
         for c in all_cols
-        if c != pk_col
+        if c not in key_set
     )
+    key_sql = ", ".join(f'"{c}"' for c in key_cols)
     sql = (
         f'INSERT INTO "{schema}"."{table}" ({col_sql}) VALUES ({val_sql}) '
-        f'ON CONFLICT ("{pk_col}") DO UPDATE SET {upd_sql}'
+        f'ON CONFLICT ({key_sql}) DO UPDATE SET {upd_sql}'
     )
 
     records = [
@@ -1741,7 +1873,7 @@ def _stranded_rows(candidates: list, present: set) -> list:
 
 
 def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: str,
-                             conn, raw_schema: str, raw_table: str, pk_col: str,
+                             conn, raw_schema: str, raw_table: str, pk_col,
                              watermark_col: str, window_start: str,
                              window_end: str) -> None:
     """Fail the load when a source row sits below the reach it just read.
@@ -1778,12 +1910,19 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
     both layers while raw was two rows short of the source. The unit a loss shows
     up in is a row, so the check counts rows.
     """
+    # The watermark column is a TIMESTAMPTZ on timeclock.events and stockout_events
+    # but a DATE on sku_demand_daily (`demand_date`), and comparing a DATE against
+    # `%s::timestamptz` is a Postgres error rather than a comparison. Cast both
+    # sides to timestamptz on the way into the comparison instead, which is
+    # correct for both: a DATE at midnight cast to timestamptz is still that day,
+    # and the reach is measured in days anyway.
+    wm = f"{watermark_col}::timestamptz"
     src = _source_conn()
     try:
         with src.cursor() as cur:
             cur.execute(
                 f"SELECT COUNT(*) FROM {source_relation} "
-                f"WHERE {watermark_col} < %s::timestamptz "
+                f"WHERE {wm} < %s::timestamptz "
                 f"  AND {insert_clock} < %s::timestamptz",
                 [window_start, window_end],
             )
@@ -1794,18 +1933,29 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
                 log.info("[%s] reach guard ok — no %s row below the window start %s",
                          task_id, source_relation, window_start)
                 return
+            # One key expression for the source row and for the raw row, so the
+            # two sides are joined on the same thing. Composite keys are joined
+            # with the same separator `_row_key` uses, so the guard names a loss
+            # with a key an operator can paste into a WHERE clause.
+            key_expr = " || '\u241f' || ".join(
+                f"{c}::text" for c in _pk_cols(pk_col))
             cur.execute(
-                f"SELECT {watermark_col}::text, {insert_clock}::text, {pk_col}::text "
+                f"SELECT {wm}::text, {insert_clock}::text, {key_expr} "
                 f"FROM {source_relation} "
-                f"WHERE {watermark_col} < %s::timestamptz "
+                f"WHERE {wm} < %s::timestamptz "
                 f"  AND {insert_clock} < %s::timestamptz "
-                f"ORDER BY {watermark_col} DESC LIMIT %s",
+                f"ORDER BY {wm} DESC LIMIT %s",
                 [window_start, window_end, STRANDED_REPORT_MAX],
             )
             candidates = cur.fetchall()
     finally:
         src.close()
 
+    # The same key expression the source side selected, applied to raw — the two
+    # sides have to be built from the SAME expression or the comparison is between
+    # two different strings and `present` is empty for every candidate, which the
+    # guard would then report as the source being short on a table that is fine.
+    raw_key_expr = " || '\u241f' || ".join(f'"{c}"::text' for c in _pk_cols(pk_col))
     with conn.cursor() as cur:
         cur.execute(
             f'SELECT COUNT(*) FROM "{raw_schema}"."{raw_table}" '
@@ -1814,8 +1964,8 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
         )
         raw_below = cur.fetchone()[0]
         cur.execute(
-            f'SELECT "{pk_col}"::text FROM "{raw_schema}"."{raw_table}" '
-            f'WHERE "{pk_col}"::text = ANY(%s)',
+            f'SELECT {raw_key_expr} FROM "{raw_schema}"."{raw_table}" '
+            f'WHERE {raw_key_expr} = ANY(%s)',
             [[c[2] for c in candidates]],
         )
         present = {r[0] for r in cur.fetchall()}
@@ -1827,8 +1977,9 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
                  "present in raw", task_id, source_below, window_start)
         return
 
-    detail = "; ".join(f"{pk_col}={pk} at {wm} (written {clock})"
-                       for wm, clock, pk in missing[:5])
+    key_names = "/".join(_pk_cols(pk_col))
+    detail = "; ".join(f"{key_names}={key} at {mark} (written {clock})"
+                       for mark, clock, key in missing[:5])
     raise RuntimeError(
         f"[{task_id}] the source is {shortfall} row(s) SHORT of raw below this "
         f"load's reach ({len(missing)} of the newest {len(candidates)} missing): "
@@ -2016,13 +2167,19 @@ def ingest_table(
         table_exists = bool(raw_cols)
         log.info("[%s] raw table columns: %s", task_id, raw_cols)
 
-        # If the table exists but pk_col is absent (e.g. created by a different tool
-        # with a different schema), drop it so _ensure_table recreates it correctly.
-        if table_exists and pk_col not in raw_cols:
+        # If the table exists but the key column(s) are absent (e.g. created by a
+        # different tool with a different schema), drop it so _ensure_table
+        # recreates it correctly. Checked per component: a composite key needs
+        # every column present, and a missing one would otherwise reach
+        # `ON CONFLICT (a, b, c)` and fail with a Postgres error naming a
+        # column the operator has never heard of.
+        missing_keys = [c for c in _pk_cols(pk_col) if c not in raw_cols]
+        if table_exists and missing_keys:
             with conn.cursor() as cur:
                 cur.execute(f'DROP TABLE "{raw_schema}"."{raw_table}" CASCADE')
             conn.commit()
-            log.info("[%s] dropped %s.%s (pk_col missing — wrong schema)", task_id, raw_schema, raw_table)
+            log.info("[%s] dropped %s.%s (pk column(s) missing — wrong schema): %s",
+                     task_id, raw_schema, raw_table, ", ".join(missing_keys))
             raw_cols = []
             table_exists = False
 
@@ -2247,7 +2404,7 @@ def ingest_table(
                     conn, raw_schema, raw_table, api_cols, raw_cols, task_id
                 )
             if seen_pks is not None:
-                seen_pks.update(str(r.get(pk_col)) for r in page)
+                seen_pks.update(_row_key(r, pk_col) for r in page)
                 if len(seen_pks) > DISTINCT_TRACK_MAX:
                     log.warning(
                         "[%s] more than %d distinct keys — stopping the landed-row "
@@ -2525,7 +2682,7 @@ default_args = {"retries": 1}
 with build_dag(
     dag_id="grocery_ingest_api",
     description=(
-        "API-based ingestion grocery source → EDW raw (32 tables, 9 schemas). "
+        "API-based ingestion grocery source → EDW raw (34 tables, 9 schemas). "
         "Alternative to Meltano tap-postgres. Pass {start_dt, end_dt} params "
         "for incremental backfill override."
     ),

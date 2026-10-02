@@ -12,7 +12,7 @@ Task flow:
 
 Schedule: None — trigger manually or via grocery_complete_pipeline.
 
-Models: 32 staging views + 42 mart tables (dbt-resolved, not listed here).
+Models: 34 staging views + 42 mart tables (dbt-resolved, not listed here).
 """
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ STAGING_SELECT = "staging"   # the layer is built by ONE dbt invocation — see 
 
 with build_dag(
     dag_id="grocery_dbt",
-    description="dbt transform grocery raw → staging → marts (32 staging, 42 mart models, dbt-resolved deps)",
+    description="dbt transform grocery raw → staging → marts (34 staging, 42 mart models, dbt-resolved deps)",
     default_args=default_args,
     start_date=datetime(2026, 1, 1),
     schedule=None,

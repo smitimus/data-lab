@@ -750,6 +750,170 @@ models:
           column_name: shrinkage_type
           value_set: ['damaged', 'expired', 'spoilage', 'theft']
 
+  # ── Lost sales (t_959cd040) ────────────────────────────────────────────────
+  #
+  # Both models below DEGRADE TO AN EMPTY SET on a slot whose source predates
+  # t_959cd040, and that is the default state of both slots as of this commit.
+  # Every test in this block therefore PASSES VACUOUSLY on such a slot (no rows
+  # → no failing rows). That is the intended reading and it is why these tests
+  # are not proof the feed is loaded — a vacuous pass here means "nothing to
+  # assert", and the evidence that the feed is actually present is the row
+  # count in the `dbt test` output plus the table itself. The alternative —
+  # failing the build on an empty table — would block the whole estate on a
+  # redeploy that is a verisim-side deploy decision, not a data-lab one.
+  #
+  # The `relationships` tests below are the mirror of the read-order edges
+  # REFERENCING_ROUTES declares for these two routes: the FK is only assertable
+  # because the parent route is read AFTER the child (test_load_order 1b/1c
+  # fails if either side drifts).
+
+  - name: stg_inv_stockout_events
+    description: >
+      One row per sale line the shelf could not fully cover. requested_quantity
+      is what the shopper asked for, fulfilled_quantity what the till could ring
+      up, and lost_quantity / lost_value the gap priced at the price of record.
+      A row with no parent_id is a WALK-AWAY: the shelf could not cover any of
+      the basket, so no sale was written (the source's transaction_items carries
+      CHECK (quantity > 0)). Walk-aways are legitimate, not orphans.
+    columns:
+      - name: stockout_id
+        description: "Surrogate key (UUID) assigned by the source."
+        tests: [unique, not_null]
+      - name: product_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_pos_products')
+              field: product_id
+      - name: location_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_locations')
+              field: location_id
+      - name: channel
+        description: "Which channel the line was sold through."
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['pos', 'online']
+      # pos_transaction_id and online_order_id are nullable BY DESIGN — see the
+      # source-level note in sources.yml and the walk-away test. Neither gets a
+      # not_null. Their `relationships` tests are what the read-order edges
+      # justify: a non-null parent id MUST resolve.
+      #
+      # severity: error on both, deliberately. The walk-away case is already
+      # excluded from these edges by the parentless test, so a failing row here
+      # is a genuinely unresolvable parent — which is the defect class that made
+      # 56,036 unresolvable deal_ids sit in the EDW reading as "a source gap"
+      # when it was our own active-only mirror (t_27c2dcf7). A soft edge here
+      # would let that class back in.
+      - name: pos_transaction_id
+        description: "The POS sale this loss rode; null on a walk-away and on an online line."
+        tests:
+          - relationships:
+              to: ref('stg_pos_transactions')
+              field: transaction_id
+      - name: online_order_id
+        description: "The online order this loss rode; null on a walk-away and on a POS line."
+        tests:
+          - relationships:
+              to: ref('stg_online_orders')
+              field: order_id
+      - name: has_sale_parent
+        description: >
+          False on a walk-away (no sale was written). The invariant that a row is
+          NOT both parented and unparented is a singular test — a boolean column
+          cannot carry a cross-row "exactly one of two" assertion.
+      - name: requested_quantity
+        description: "What the shopper asked for, as at the till."
+        tests: [not_null]
+      - name: fulfilled_quantity
+        description: "What was rung up — exactly the quantity on the parented sale line."
+        tests: [not_null]
+      - name: lost_quantity
+        description: "requested_quantity - fulfilled_quantity. Positive by construction."
+        # `data_tests`, not `tests` — dbt rejects a column that declares BOTH
+        # ("Invalid test config: cannot have both 'tests' and 'data_tests'
+        # defined"), so this column's not_null has to live under the same key as
+        # its expectation rather than under the older spelling the rest of this
+        # file uses.
+        data_tests:
+          - not_null
+          # A stockout with no loss is not a stockout. This is the source table's
+          # own CHECK (`lost_quantity > 0`), restated here because a source-level
+          # expectation cannot be declared — see the long note in sources.yml for
+          # why this invariant lives on the staging model instead.
+          #
+          # It matters beyond tidiness: every reconciliation test here is
+          # vacuously satisfiable, so a row with zero loss would let
+          # assert_stockout_events_reconcile.sql pass while the feed carried
+          # nothing. min_value is exclusive of 0 and the column is NUMERIC(8,3),
+          # so the smallest passing value is 0.001.
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0.001
+      - name: event_dt
+        tests: [not_null]
+
+  - name: stg_inv_sku_demand_daily
+    description: >
+      One row per (location_id, product_id, demand_date): requested, fulfilled
+      and lost units for that store-SKU-day, with the lost value and the number
+      of lines. The replenishment input — it is what finally gives
+      restock_threshold_pct something to act on. The source ACCUMULATES into
+      this row, so a day's figures are settled only once every tick for that day
+      has flushed; last_updated is carried for exactly that reason.
+    columns:
+      - name: location_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_locations')
+              field: location_id
+      - name: product_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_pos_products')
+              field: product_id
+      - name: demand_date
+        tests: [not_null]
+      - name: requested_units
+        tests: [not_null]
+      - name: fulfilled_units
+        tests: [not_null]
+      - name: lost_units
+        tests: [not_null]
+      - name: lost_value
+        tests: [not_null]
+    data_tests:
+      # The grain is the source's composite key, so uniqueness is over the
+      # triple and not over any single column. This is the dbt-side mirror of
+      # the raw table's PRIMARY KEY (location_id, product_id, demand_date):
+      # if the ingest's ON CONFLICT target were ever narrowed to one column,
+      # this test is what would name it.
+      #
+      # dbt_expectations, not dbt_utils: packages.yml carries
+      # calogica/dbt_expectations and calogica/dbt_date and nothing else, so a
+      # dbt_utils reference would not resolve on either slot. The argument is
+      # `column_list`, read from the installed package's own macro signature
+      # (dbt_expectations/macros/schema_tests/multi-column/
+      # expect_compound_columns_to_be_unique.sql declares
+      # `test expect_compound_columns_to_be_unique(model, column_list, ...)`).
+      # Guessing this name is not safe: `columns` and `combination_of_columns`
+      # both look right and both fail at COMPILE time with "takes no keyword
+      # argument", which is only caught by a real `dbt build` — a YAML parse and
+      # a documentation check both pass over it. (The `columns` inside the macro
+      # body is a local variable, not the argument, which is what makes the
+      # wrong name so plausible.)
+      - dbt_expectations.expect_compound_columns_to_be_unique:
+          arguments:
+            column_list:
+              - location_id
+              - product_id
+              - demand_date
+
   # ── Pricing ───────────────────────────────────────────────────────────────
 
   - name: stg_pricing_weekly_ads

@@ -276,12 +276,20 @@ class _ScriptedConn:
         self.answers = list(answers)
         self.queries = []
         self.closed = False
+        self.rolled_back = False
 
     def cursor(self):
         return _ScriptedCursor(self)
 
     def close(self):
         self.closed = True
+
+    def rollback(self):
+        # The reach guard rolls back after an unreadable relation so a failed
+        # statement cannot leave every later query on this connection in
+        # InFailedSqlTransaction; the stub records it so a check can prove the
+        # rollback happened rather than assuming it.
+        self.rolled_back = True
 
     def set_session(self, **kwargs):
         pass
@@ -391,8 +399,11 @@ def drive(mod, task_id, watermark, params=None, raw_cols=None, log_capture=None,
     mod._acquire_table_lock = lambda *a, **k: None
     mod._ensure_schema = lambda *a, **k: None
     # A populated table: the column list is what decides whether the watermark
-    # branch (below) or the transition fallback is taken.
-    cols = raw_cols if raw_cols is not None else [pk_col, watermark_col]
+    # branch (below) or the transition fallback is taken. For a COMPOSITE key
+    # the synthetic list has to spell out every component — `[pk_col, …]` would
+    # put a tuple in the column list and the table would then read as missing
+    # its own key, which is exactly the "wrong schema, drop it" branch.
+    cols = raw_cols if raw_cols is not None else list(mod._pk_cols(pk_col)) + [watermark_col]
     mod._raw_columns = lambda *a, **k: list(cols)
     mod._get_watermark = lambda *a, **k: watermark
     mod._route_query_params = lambda path: set(ROUTE_PARAMS)
@@ -481,16 +492,45 @@ def main():
           str(getattr(gia, "AS_OF_ROUTES", None)))
 
     # ------------------------------------------------------------------
-    # 2. the bounded reach-back: registered for the one table that needs it
+    # 2. the bounded reach-back: registered for exactly the tables that need it
     # ------------------------------------------------------------------
     # t_64da90fb. The registry was empty while every table with a backdating
-    # watermark sat on its route's insert clock. `timeclock_events` is the one
-    # route left whose watermark is a backdating date column with no insert clock
-    # on the route, so it is the one entry — an entry for a table that HAS an
-    # exact clock would silently re-widen a window that is now precise (1f
-    # guards the created_at side of exactly that).
-    check("2a the reach-back is registered for exactly timeclock_events",
-          set(lookback) == {"timeclock_events"}, str(lookback))
+    # watermark sat on its route's insert clock.
+    #
+    # t_959cd040 added two more, and the shape of the requirement is what
+    # matters rather than the size of the set: a table qualifies when its
+    # watermark is a BACKDATING business clock the source writes below itself and
+    # whose route serves no insert clock to switch to. `timeclock_events`
+    # (event_dt), `inv_stockout_events` (event_dt) and `inv_sku_demand_daily`
+    # (demand_date) all qualify, for the same reason each time: the generator
+    # writes the row for the instant it is generating, which for a backfill hour
+    # is in the past, and neither route serves `created_at` for the window to
+    # anchor on instead.
+    #
+    # So this pins the RULE, not a literal member list, because the literal form
+    # fails the moment a fourth table legitimately qualifies — and a test that
+    # must be edited to record a correct change is a test that will be edited to
+    # accommodate an incorrect one. What it still forbids is a registration on a
+    # table that HAS an insert clock: that would silently re-widen a window that
+    # is already exact, which is what 1f checks and what each entry's own
+    # comment in TABLE_CONFIGS has to justify.
+    BACKDATING_BUSINESS_CLOCKS = {
+        # task_id              watermark column   start param  end param
+        "timeclock_events":   ("event_dt",        "start_dt",  "end_dt"),
+        "inv_stockout_events": ("event_dt",       "start_dt",  "end_dt"),
+        "inv_sku_demand_daily": ("demand_date",   "start_date", "end_date"),
+    }
+    check("2a the reach-back is registered for exactly the backdating business "
+          "clocks, each with its route's own bound names",
+          all(configs.get(t, (None,) * 9)[5:9] == ("incremental",) + triple
+              for t, triple in BACKDATING_BUSINESS_CLOCKS.items())
+          and set(lookback) == set(BACKDATING_BUSINESS_CLOCKS),
+          f"registered={sorted(lookback)} expected={sorted(BACKDATING_BUSINESS_CLOCKS)}")
+    # ...and no table outside that set snuck in undeclared: a new entry needs a
+    # triple here and a justification in TABLE_CONFIGS, not just a dict key.
+    check("2a' every registered reach has a triple here justifying it",
+          set(lookback) <= set(BACKDATING_BUSINESS_CLOCKS),
+          str(sorted(set(lookback) - set(BACKDATING_BUSINESS_CLOCKS))))
     cfg = configs.get("timeclock_events", (None,) * 9)
     check("2b the registered table is the backdating one (watermark event_dt, "
           "date-column bounds, no insert clock of its own)",
@@ -671,6 +711,20 @@ def main():
     # source that has outgrown the reach is the one case no future window heals.
     # `_assert_no_stranded_rows` fails the load on it rather than hiding it; this
     # check is the configuration's side of the same fact.
+    #
+    # ROLLBACK ON AN UNREADABLE RELATION, deliberately. A source predating a
+    # registered table is the normal state, not a defect: `schema.sql` only runs
+    # on an empty database, so a slot reaches a new relation only via a
+    # wipe+reseed or a fresh deploy, and both slots are on an image pinned before
+    # `inv.stockout_events` / `inv.sku_demand_daily` existed. Without the
+    # rollback the failed statement leaves the transaction in
+    # InFailedSqlTransaction and EVERY LATER 4e reports the same error — so a
+    # slot missing one table reported `timeclock_events` as failing too, which is
+    # both false and the fastest way to make someone distrust the check.
+    #
+    # Such a relation is reported as SKIPPED, distinct from a pass: it means
+    # "nothing to measure", and the honest reading is that this slot has not been
+    # regenerated since the table was added.
     for task_id, days in sorted(lookback.items()):
         if conn is None:
             check(f"4e {task_id}'s reach covers the source's whole span", False, db_err)
@@ -681,13 +735,26 @@ def main():
             with conn.cursor() as cur:
                 cur.execute(f"SELECT min({wm_col}), max({wm_col}) FROM {rel}")
                 lo, hi = cur.fetchone()
-            span_days = (hi - lo).total_seconds() / 86400.0
-            check(f"4e {task_id}'s reach ({days}d) covers the source's whole "
-                  f"{wm_col} span ({lo} → {hi} = {span_days:.1f}d)",
-                  days >= span_days, f"reach={days}d span={span_days:.1f}d")
         except Exception as exc:  # noqa: BLE001
+            conn.rollback()
+            # An UndefinedTable is recognised by its SQLSTATE class name rather
+            # than by `psycopg2.errors.UndefinedTable`: this module imports
+            # psycopg2 lazily inside the block that opens `conn`, so the errors
+            # namespace may not be bound at this point, and the class name is
+            # the same thing the exception already carries in `type(exc).__name__`
+            # on every psycopg2 version the worker has.
+            if type(exc).__name__ == "UndefinedTable":
+                print(f"SKIP 4e {task_id}'s reach vs the source's {wm_col} span — "
+                      f"{rel} does not exist on this source (the slot predates the "
+                      f"table; nothing to measure)")
+                continue
             check(f"4e {task_id}'s reach covers the source's whole span", False,
                   f"{type(exc).__name__}: {exc}")
+            continue
+        span_days = (hi - lo).total_seconds() / 86400.0
+        check(f"4e {task_id}'s reach ({days}d) covers the source's whole "
+              f"{wm_col} span ({lo} → {hi} = {span_days:.1f}d)",
+              days >= span_days, f"reach={days}d span={span_days:.1f}d")
 
     # ------------------------------------------------------------------
     # 5. as-of behaviour (t_5a16129f) — a route whose rows mutate is bounded by
@@ -875,6 +942,103 @@ def main():
     drive(gia, "pos_price_history", wm, capture=cap)
     check("7k a table with no registration does not run it",
           not cap.get("guard_calls"), str(cap.get("guard_calls")))
+
+    # ------------------------------------------------------------------
+    # 8. the composite key (t_959cd040) — inv.sku_demand_daily
+    # ------------------------------------------------------------------
+    # One source table in this registry has no surrogate key: sku_demand_daily is
+    # keyed (location_id, product_id, demand_date) and the route serves no id to
+    # stand in for it. `_pk_cols`/`_row_key` are the whole of the support, and
+    # the failure a single-column stand-in would cause is SILENT — ON CONFLICT
+    # (product_id) makes every store-SKU-day update whichever row landed first
+    # for that product, so the table keeps one row per product and the store and
+    # day dimensions are gone with nothing anywhere reporting an error. These
+    # pin the properties that make that impossible.
+    COMPOSITE = ("location_id", "product_id", "demand_date")
+
+    def raises(fn, *args):
+        try:
+            fn(*args)
+        except Exception:  # noqa: BLE001 — any refusal is the point
+            return True
+        return False
+
+    check("8a _pk_cols passes a string key through as a one-element list "
+          "(back-compat for the other 33 tables)",
+          gia._pk_cols("stockout_id") == ["stockout_id"])
+    check("8b _pk_cols takes a composite key apart in order",
+          gia._pk_cols(COMPOSITE) == list(COMPOSITE))
+    check("8c _pk_cols refuses an empty or malformed key rather than defaulting — "
+          "a silent default would build a table with no key at all",
+          raises(gia._pk_cols, ()) and raises(gia._pk_cols, None)
+          and raises(gia._pk_cols, ()))
+
+    # Distinctness of the joined key is what the landed-row reconciliation
+    # depends on. A separator that could occur inside a component would make two
+    # different store-SKU-days read as one key, and the run would then report
+    # "N advertised, N distinct landed" while the table is short — the precise
+    # silent-loss shape `_fetch_pages` and `_assert_complete` exist to catch.
+    r_a = dict(zip(COMPOSITE, ("L1", "P1", "2026-10-01")))
+    r_b = dict(zip(COMPOSITE, ("L1", "P1", "2026-10-02")))
+    r_c = dict(zip(COMPOSITE, ("L1P1", "2026-10-01", "x")))
+    keys = [gia._row_key(r, COMPOSITE) for r in (r_a, r_b, r_c)]
+    check("8d a composite key renders distinctly per component",
+          len(set(keys)) == 3, str(keys))
+    check("8e the same values in a different column order are DIFFERENT keys — "
+          "the components are positional, so this is what catches a key "
+          "expression assembled in the wrong order",
+          gia._row_key(r_a, COMPOSITE) != gia._row_key(r_a, tuple(reversed(COMPOSITE))))
+    check("8f a single-column key still renders as the bare value (the 33 other "
+          "tables' reconciliation is unchanged)",
+          gia._row_key({"stockout_id": "abc"}, "stockout_id") == "abc")
+    check("8g a None component is still rendered, so an unset key cannot alias "
+          "another unset key across rows",
+          gia._row_key({"location_id": None, "product_id": None,
+                         "demand_date": None}, COMPOSITE)
+          == gia._row_key({"location_id": None, "product_id": None,
+                           "demand_date": None}, COMPOSITE)
+          and "\u241f" in gia._row_key({"location_id": None, "product_id": None,
+                                        "demand_date": None}, COMPOSITE))
+
+    # The registry entry itself: a tuple, on the three columns the source's
+    # schema.sql declares, and not a string. A string here is the silent
+    # corruption, so it is worth a check that reads the entry rather than
+    # trusting the comment beside it.
+    check("8h sku_demand_daily is registered on the composite key, not one column",
+          tuple(configs["inv_sku_demand_daily"][4]) == COMPOSITE,
+          str(configs["inv_sku_demand_daily"][4]))
+    check("8i stockout_events stays on its surrogate key",
+          configs["inv_stockout_events"][4] == "stockout_id")
+    check("8j exactly one table needs the composite path — every other pk_col is "
+          "a string, so the branch is not silently taken somewhere else",
+          [c[0] for c in gia.TABLE_CONFIGS if not isinstance(c[4], str)]
+          == ["inv_sku_demand_daily"],
+          str([c[0] for c in gia.TABLE_CONFIGS if not isinstance(c[4], str)]))
+
+    # And the guard has to be driven with the tuple without raising: 7d-7h drove
+    # it with a string key, so the composite branch of the same function is
+    # otherwise untested.
+    src = _ScriptedConn([(1,), [("2026-10-01", "2026-10-02T00:00:00+00:00",
+                                 "L1\u241fP1\u241f2026-10-01")]])
+    edw = _ScriptedConn([(1,), []])
+    saved = getattr(gia, "_source_conn")
+    setattr(gia, "_source_conn", lambda: src)
+    try:
+        gia._assert_no_stranded_rows(
+            "inv_sku_demand_daily", "inv.sku_demand_daily", "last_updated", edw,
+            "raw_inv", "sku_demand_daily", COMPOSITE, "demand_date", win_start, win_end)
+        composite_err = None
+    except Exception as exc:  # noqa: BLE001 — the caller decides
+        composite_err = f"{type(exc).__name__}: {exc}"
+    finally:
+        setattr(gia, "_source_conn", saved)
+    check("8k the reach guard runs on a composite key and a DATE watermark — "
+          "`demand_date < %s::timestamptz` is a Postgres error without the cast, "
+          "and the raw-side key must be built from the same expression as the "
+          "source side or every candidate looks absent",
+          composite_err is not None and "does not exist" not in composite_err
+          and "L1\u241fP1\u241f2026-10-01" in composite_err,
+          str(composite_err)[:300])
 
     if conn is not None:
         conn.close()

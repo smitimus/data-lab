@@ -31,11 +31,20 @@
     for the window before it does.
 #}
 
-{#- Cached per (schema, table) so a model touching several columns probes once. -#}
-{% macro _relation_column_names(schema_name, table_name) -%}
+{#- Cached per (schema, table) so a model touching several columns probes once.
+
+    `parse_time_columns` is what a model assumes at PARSE time, when there is no
+    connection to ask. It matters that this default is left alone for
+    pos.products: the two elasticity macros depend on the parse-time answer being
+    the NEW shape, so `dbt parse` (and `dbt docs generate`, which parses) sees a
+    complete model rather than one full of missing columns. A caller that has a
+    different relation passes its own column list, which has the same purpose:
+    parse-time must assume the real shape exists.
+#}
+{% macro _relation_column_names(schema_name, table_name, parse_time_columns=['reference_price', 'price_elasticity']) -%}
     {%- if not execute -%}
         {#- parse time: no connection, assume the new shape so the SQL is complete -#}
-        {{- return(['reference_price', 'price_elasticity']) -}}
+        {{- return(parse_time_columns) -}}
     {%- endif -%}
     {%- set cache_key = 'dl_colprobe__' ~ schema_name ~ '.' ~ table_name -%}
     {%- if context.get(cache_key) is none -%}
@@ -52,7 +61,33 @@
 {%- endmacro %}
 
 
-{#
+{#-
+    Does this raw relation exist at all on THIS slot?
+
+    True  -> the source table is there; `source()` it.
+    False -> the slot's source predates the change, so there is nothing to select.
+
+    A relation that is absent is a different situation from a column that is
+    absent, and the same probe answers both: `adapter.get_relation` returns None
+    for a relation that does not exist, which `_relation_column_names` already
+    turns into an empty list. This is the spelling for it, so the question a
+    model is actually asking ("is this source here?") reads as one call.
+
+    `probe_column` is the column the model tests membership of — any column the
+    relation is guaranteed to have when it exists. It exists only so the
+    parse-time branch (no connection) also answers "yes", which is what lets
+    `dbt parse` and `dbt docs generate` see the complete model.
+#}
+{% macro raw_relation_exists(schema_name, table_name, probe_column) -%}
+    {%- if probe_column in _relation_column_names(schema_name, table_name, [probe_column]) -%}
+        {{- return(true) -}}
+    {%- else -%}
+        {{- return(false) -}}
+    {%- endif -%}
+{%- endmacro %}
+
+
+{#-
     `pos.products.reference_price`, the everyday shelf price the demand curve
     pivots on.
 
