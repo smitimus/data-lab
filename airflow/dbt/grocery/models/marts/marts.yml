@@ -464,10 +464,13 @@ models:
     tests:
     - not_null
   - name: total_spend
-  data_tests:
-  - dbt_expectations.expect_table_row_count_to_be_between:
-      min_value: 1
-      max_value: 100000
+  # No row-count band here (t_05fa0b73). This model is one row per member_id
+  # over stg_pos_loyalty_members by construction -- the member list drives a
+  # LEFT join and the group by is member_id, so the count IS the member count
+  # and tracks ingest volume. A fixed ceiling on it only expires, so the
+  # invariant is asserted in tests/assert_loyalty_marts_reconcile.sql
+  # (count == member count, and zero orphan members) instead, which
+  # re-derives on growth and cannot go stale.
 - name: mart_product_performance
   description: >
     Product sales performance per product per location per day: units, gross and
@@ -2204,10 +2207,12 @@ models:
       is better'.
   - name: frequency_score
   - name: monetary_score
-  data_tests:
-  - dbt_expectations.expect_table_row_count_to_be_between:
-      min_value: 1
-      max_value: 100000
+  # No row-count band here (t_05fa0b73). Same shape as mart_loyalty_cohort: the
+  # member list from stg_pos_loyalty_members drives a LEFT join, every joined
+  # CTE is pre-aggregated to member grain, and the result is not regrouped, so
+  # the count IS the member count and tracks ingest volume. The invariant is
+  # asserted in tests/assert_loyalty_marts_reconcile.sql, which re-derives on
+  # growth and so cannot go stale.
 
 # ── mart_loyalty_engagement ───────────────────────────────────────────────
 # Grain: one 'ALL' rollup row + one row per current_tier
@@ -2252,6 +2257,9 @@ models:
 # lost. The trailing `data_tests` key that used to follow this block — the one
 # YAML's last-key-wins rule applied to mart_order_cycle_time — was this
 # entry's row-count test; it is kept on the entry it belongs to, at line ~189.
+# (t_05fa0b73: that 1..100000 band is now retired — see the entry at line ~189
+#  and tests/assert_loyalty_marts_reconcile.sql, which asserts the real
+#  invariant and re-derives on growth.)
 
 # ── mart_lost_sales_safety_stock (t_959cd040) ─────────────────────────────
 # Grain: one row per (location_id, product_id, demand_date)
