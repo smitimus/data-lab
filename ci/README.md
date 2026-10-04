@@ -12,6 +12,7 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 | Model documentation contract | `check_models_documented.py` | yes | a model `.sql` that shipped with no YAML entry (no description, no tests, no MetricFlow exposure) and the mirror case — a YAML entry whose `.sql` is gone |
 | Manifest vs DAG-docs inventory | `check_manifest_vs_dag_docs.py` | yes | a model added, removed or renamed without the DAG's documentation following; a docs table naming a model the project does not have; a frozen layer **count** or a frozen per-model **name list** reappearing in `grocery_dbt.py` |
 | The guard's own suite | `ci/tests/test_check_manifest_vs_dag_docs.py` | yes | the guard itself going vacuous — a guard never seen failing is not a guard |
+| Slot/main test-set parity | `check_slot_test_parity.py` | **not in CI — see below** | a dbt test committed on main that is **absent from the slot**, so `dbt test` on the slot never selects it |
 | `dbt build` against a throwaway postgres | `dbt-build-ci.sh` | yes | any model error, and any **error-severity** test failure |
 | Semantic layer column contract | `check_semantic_columns.py` | yes | a `dimension` / `measure` / `entity` naming a column the mart it binds to does not project — the failure that `dbt parse`, `dbt build` and `dbt docs` all report as healthy |
 | The column guard's negative control | `break_a_semantic_dimension.py` | yes | the guard itself going vacuous — a guard never seen failing is not a guard |
@@ -132,6 +133,96 @@ python3 ci/break_a_semantic_dimension.py --project . --restore
 On a slot, pass the dbt project dir directly — the tool accepts either a repo
 root or a dbt project, because a deployed tree is the project with no
 `airflow/` above it.
+
+## `check_slot_test_parity.py` — is this slot running main's TESTS?
+
+**This is a slot guard, not a PR guard, so it is NOT wired into
+`.github/workflows/data-lab-ci.yml`.** That is a deliberate placement decision
+and the reason is in the design below, not an omission. Run it from whatever
+knows which commit main is at:
+
+```bash
+python3 ci/check_slot_test_parity.py --repo /opt/data-lab --expect-main <sha>
+python3 ci/check_slot_test_parity.py --repo /opt/data-lab      # uses origin/main
+```
+
+Exit 0 = every singular test on main is on this slot's disk. Exit 1 = one or
+more are missing, each named. Exit 2 = **refused**: the check could not
+establish what main is, which is never reported as agreement.
+
+### Why it exists
+
+`airflow/dbt/grocery/tests/assert_loyalty_marts_reconcile.sql` was committed on
+main (`a3d614b`, t_05fa0b73) and was **absent from the CT107 slot tree**, so
+`dbt test` on the slot never selected it. The guard was real and inert: the mart
+layer could hold a pre-purge generation (68,576 phantom members) with every
+row-count band green, and nothing on the slot would have said so. Its six
+invariants verified 0 breaches by SQL — which is exactly why this had to be a
+finding and not a waiting row count.
+
+The drift is structural. Deploys land individual **files** and never move HEAD,
+so a slot falls behind main by a whole commit count per deploy while running a
+mix of main's older tests, freshly-landed files, and other sessions' untracked
+work. Two guards had already gone inactive this way.
+`check_manifest_matches_files.py` is the sibling idea one level down — it asks
+"does the manifest describe THIS tree?"; this asks "is THIS tree's test set
+main's?". Note the manifest guard deliberately covers only `model` and
+`snapshot` nodes (`SQL_RESOURCE_TYPES`) because a test's SQL is generated rather
+than a file on disk — so the test set is genuinely outside what it can see.
+
+### Why it REFUSES when a slot's own ref looks current
+
+The obvious implementation is `git ls-tree origin/main`. On CT107 it returns the
+wrong answer confidently:
+
+```
+HEAD        = 54a8520d
+origin/main = 54a8520d          <- the slot's own HEAD
+behind HEAD..origin/main  = 0
+```
+
+The slot cannot reach Gitea (no credentials for the push URL), so its remote
+ref never moves, so the tree cannot distinguish "I am up to date" from "I am 43
+commits behind". A ref-equal-to-HEAD comparison is not a weak check, it is a
+**vacuous** one — and vacuous-green is precisely how this defect hid. So the
+check exits 2 on that condition and says why, and `--expect-main <sha>` makes the
+caller the authority.
+
+**This is why it is not a DAG step.** The DAG cannot know the sha main is at
+today, so a `run_marts` wiring would exit 2 on every run and be switched off
+within a day — worse than no guard, because the switch-off would look like a
+considered decision. The caller has to be whoever just deployed, which is the
+slot refresh/land tooling (infra) or the operator running the e2e gate. Wiring it
+into that path is **not done here** — see "Not in scope".
+
+### What it deliberately does NOT fail on
+
+A test present on the slot but absent from main is **reported and does not
+fail**. A live slot routinely carries other sessions' untracked tests; failing
+on them would cry wolf on the normal case and the guard would be disabled.
+`--strict-extra` opts into failing on it for a checkout that should be clean.
+
+### Proof status
+
+`ci/tests/test_check_slot_test_parity.py` — 38 assertions, hermetic (no guest,
+no Gitea, no network, no dbt, no warehouse): each builds a real two-commit git
+repo in a tmpdir. Both directions are pinned, because a guard never seen
+failing is not a guard (t_9d5620f9) and one that cries wolf is a guard that
+gets disabled:
+
+* it **fails** on a test missing from the slot, and **names** it (carried by the
+  real filename from the real card, so the suite cannot stop covering its own
+  reason);
+* it stays **silent** on a healthy-but-behind slot — which is the shape that
+  keeps a guard switched on;
+* it **refuses** (rc=2) on the vacuous ref==HEAD state, on an unresolvable
+  `--expect-main`, on a non-checkout, a missing project, and a project with no
+  `tests/` dir at all;
+* it holds **no test-name or model-name inventory** — tests are discovered by
+  walking the directory, so a renamed or brand-new test cannot be missed;
+* it is **read-only**: asserted in the AST and, on a real repo, by asserting
+  HEAD, `git status` and the ref are byte-identical after a run. It runs against
+  a shared working copy; a guard that writes would destroy whoever is mid-deploy.
 
 ## Where it runs, and why not Gitea Actions
 
@@ -293,3 +384,10 @@ bash ci/dbt-build-ci.sh                       # from inside .broken — expect e
 * **The e2e harness pre-flight** (working-tree clean / HEAD pushed before an
   e2e pass counts) — that is `workspace-doctor.sh --pre-e2e`, card
   **t_1b56500e**, infra-dev's.
+* **Wiring `check_slot_test_parity.py` into the slot deploy path.** The guard
+  needs a caller that knows the sha main is at, and that is the refresh/land
+  tooling in `admin/infra` (`refresh-slot-tree.sh`, `land-branch-on-slot.sh`) —
+  not this repo, and not a DAG task. Until a caller exists it is a documented,
+  self-tested check that must be invoked by hand, which is strictly better than
+  the state it replaces (no check at all) but is **not yet a gate**. Filing that
+  as infra follow-up rather than wiring a DAG step that cannot supply a sha.
