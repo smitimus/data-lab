@@ -733,6 +733,52 @@ put `"full"` back on that entry, or drop just its raw table and run with the par
 above (an emptied table alone is not enough: the incremental fallback is the last
 365 days).
 
+## Backfill through the umbrella DAG (t_0149de31)
+
+The recipe above hand-triggers `grocery_ingest_api`, which runs the ingest alone —
+no readiness gate, no dbt. Trigger the **umbrella** instead and the window is
+forwarded to the child for you, so one API call backfills a range through the whole
+pipeline (gate → ingest → dbt → marts):
+
+```bash
+docker exec airflow-apiserver airflow dags trigger grocery_complete_pipeline \
+  --conf '{"start_dt": "2026-09-01T00:00:00-04:00", "end_dt": "2026-09-07T23:59:59-04:00"}'
+```
+
+`grocery_complete_pipeline` declares the same `start_dt`/`end_dt` params and passes
+them on in its `ingest` task's `conf` (`BACKFILL_CONF_TEMPLATE` in that DAG), so the
+window is a documented, validated trigger input — the UI renders both on the Trigger
+form — rather than an undocumented conf key.
+
+**Both bounds or neither.** The child acts only on the pair
+(`if params_conf.get("start_dt") and params_conf.get("end_dt")` in `ingest_table`),
+and the umbrella's template applies the same rule, so passing only one bound
+forwards `{}` and the run reloads off the watermarks — a **no-op that still reports
+success**, which is the worst kind of mistake to make on a backfill. It is not made
+loud: a Jinja template has no way to raise a task error on purpose (the operator's
+env exposes no `fail()`), so the discriminator is the child's log line — every
+incremental table logs `param window: <start> → <end>` when it takes the params
+branch and `watermark window: …` when it does not. Grep the ingest task's log for
+`param window` before you believe a backfill landed. `grocery_complete_pipeline`'s run
+history cannot tell you either: a forward and a no-op write the same
+`triggered_by=OPERATOR` run id (see "The run history is easy to mistake for a
+hand-run", above).
+
+A run with **no** conf is unchanged: it reloads off the watermarks, which is the
+6-hourly cadence's path. Everything above about cost and budget still applies — the
+window reaches every incremental table in the run, in whichever DAG you trigger.
+
+Implementation note worth keeping (it is a trap that fails *silently*): a forwarded
+`conf` is a template field, so the naive
+`conf={"start_dt": "{{ dag_run.conf.get('start_dt') }}"}` is wrong. Jinja `none` inside
+a dict-valued template field stringifies to the **string** `'None'` — measured on
+Airflow 3.3.0, and `render_template_as_native_obj` does not prevent it — so every
+scheduled run would hand the child `start_dt="None"`, which is truthy, and all 11
+incremental tables would die in `_parse_window("None")`. That is why the constant
+emits one JSON object as *text* (`{}` when there is no window, which is falsy and so
+skips `execute()`'s `json.loads`) instead. `airflow/dags/tests/test_backfill_conf.py`
+pins all of this — 19 assertions, run it like the other suites in `dags/tests/`.
+
 ## One invocation per dbt layer: a view swap cascades (t_b48af51f)
 
 dbt-postgres rebuilds a **view** in three statements:
