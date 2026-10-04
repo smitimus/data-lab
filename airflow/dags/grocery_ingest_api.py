@@ -1660,12 +1660,30 @@ def _assert_route_served(task_id: str, api_path: str, raw_relation: str) -> bool
     case that must keep failing. Every other status returns False and the load
     proceeds exactly as it did before this function existed.
 
-    ONE PROBE, TAKEN BEFORE ANY DESTRUCTIVE STATEMENT — the route's own first
-    request at `limit=1`, for the same ordering reason `_assert_payload_present`
-    probes before it truncates: a `full` load empties the raw table and only then
-    discovers what the source serves, so a probe after the truncate is too late.
-    A 404 is a stronger absence than a flag — there is no body at all, nothing to
-    mistake for an empty table.
+    ONE PROBE, BEFORE THE `full` BRANCH EMPTIES THE RAW TABLE — the route's own
+    first request at `limit=1`, for the same ordering reason
+    `_assert_payload_present` probes before it truncates: a `full` load empties
+    the raw table and only then discovers what the source serves, so a probe
+    after the truncate is too late to save a good table. A 404 is a stronger
+    absence than a flag — there is no body at all, nothing to mistake for an
+    empty table.
+
+    WHERE IT SITS, precisely, because "before the truncate" is a narrower claim
+    than "first". The call is after the per-table advisory lock, `_ensure_schema`
+    and the missing-pk `DROP`, and that is deliberate:
+      * the lock is session-scoped and released when the task ends either way, so
+        a skipped load takes and gives it back with no other task delayed;
+      * `_ensure_schema` may create an empty `raw_*` SCHEMA. That is a namespace,
+        not a table, and `verify_raw_vs_source` reads a relation's existence from
+        its columns, so an empty schema is indistinguishable from an absent one —
+        which is the correct reading here;
+      * the missing-pk `DROP` only fires when the table exists AND lacks its
+        configured key column, i.e. a table with the WRONG schema that the load
+        was going to recreate anyway. It cannot fire on the good table this guard
+        exists to protect.
+    Moving the call above them would buy nothing and would skip the wiring checks
+    (`AS_OF_ROUTES` / `SNAPSHOT_BOUND_ROUTES`), which must keep raising on a
+    miswiring whether or not the route happens to be absent.
 
     Statuses that are NOT an absence, and stay loud:
       * a 4xx other than 404 — THIS DAG asking wrongly (a forgotten required
