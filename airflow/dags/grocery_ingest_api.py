@@ -3007,29 +3007,166 @@ def _assert_api_is_this_source() -> None:
     )
 
 
-def _reconcile(rows: list, src: dict) -> tuple:
+def _reconcile(rows: list, src: dict, keys: dict | None = None) -> tuple:
     """Pure decision half of the invariant: classify reconciled rows.
 
     rows: [(task_id, raw_schema, raw_table, relation, raw_count_or_None)]
     src:  {source relation: source row count}
+    keys: {source relation: (raw_only_keys, src_only_keys, raw_distinct,
+           src_distinct)} for the tables whose PRIMARY KEYS were compared — the
+           optional third channel that catches generation skew (see
+           `_skew_message`). A relation absent from it simply gets no key
+           verdict, which is what keeps this function testable without a source.
 
-    Returns (excess, missing) where excess is
+    Returns (excess, missing, skew) where excess is
     [(task_id, raw relation, source relation, raw_count, source_count)] for every
-    raw table holding MORE rows than its source, and missing lists source
-    relations that could not be read (a broken mapping, not a data problem).
+    raw table holding MORE rows than its source, missing lists source
+    relations that could not be read (a broken mapping, not a data problem), and
+    skew lists tables whose counts agreed but whose KEYS did not.
     Kept separate from the querying so the rule itself is unit-testable.
     """
-    excess, missing = [], []
+    excess, missing, skew = [], [], []
     for task_id, raw_schema, raw_table, relation, raw_n in rows:
         if src.get(relation) is None:
             missing.append(relation)
             continue
-        if raw_n is None or raw_n <= src[relation]:
+        if raw_n is not None and raw_n > src[relation]:
+            excess.append(
+                (task_id, f"{raw_schema}.{raw_table}", relation, raw_n, src[relation])
+            )
+        # A tolerated shortfall still gets its keys compared: the gate that admits
+        # a table to the key check is |delta| <= tolerance, which a shortfall
+        # inside tolerance satisfies. Only the excess case skips it.
+        if keys and relation in keys:
+            raw_only, src_only, raw_distinct, src_distinct = keys[relation]
+            # ONLY raw_only can fail the run. src_only is the source having
+            # grown since this load read its window, which is the normal state of
+            # a live source and is exactly the shortfall the count check has
+            # always tolerated — failing on it would make the guard fail every
+            # run (measured on the test slot, 2026-10-04: all 12 key-differing
+            # tables had raw_only EMPTY and src_only holding the rows the source
+            # wrote during the run). raw_only is the one that cannot be argued
+            # away: a primary key this stack holds that the source has never had
+            # is a row from a different generation of the source.
+            if raw_only:
+                skew.append(
+                    (task_id, f"{raw_schema}.{raw_table}", relation,
+                     raw_distinct, src_distinct, raw_only, src_only)
+                )
+    return excess, missing, skew
+
+
+KEY_SKEW_NAME_MAX = 3  # offending keys named per table in the failure message
+# The gate for the primary-key comparison (t_fff49913), as a fraction of the
+# source count. A table is admitted when |raw - source| <= this fraction, which
+# is exactly the shape a COUNT-ONLY check declares "reconciled" and cannot
+# otherwise see. Measured on the test slot 2026-10-04: every honest table sat at
+# a delta of 0-160 rows on sources of 4-7380 (largest honest ratio 0.35% on
+# sku_demand_daily), so 2% + the 50-row floor separates the honest from the
+# reseeded without a tuning knob per table.
+#
+# Deliberately NOT a fraction of the RAW count: the interesting failures are the
+# ones where raw and source are the same SIZE, and a raw-relative fraction would
+# behave identically there while being wrong for the tables that do differ.
+KEY_SKEW_TOLERANCE_FRACTION = 0.02
+KEY_SKEW_TOLERANCE_FLOOR = 50  # rows of slack, so a tiny source cannot gate on a single row
+
+
+def _key_expr(cols: list) -> str:
+    """One key expression usable on BOTH sides of the comparison.
+
+    `::text` on every component is load-bearing, not cosmetic. The source's key
+    columns are `uuid` and `date` (measured on dev 2026-10-04: 36 uuid columns, 1
+    date, across all 41 registered relations) while every raw column is TEXT,
+    because the raw tables are created from the API's JSON payload. Comparing the
+    raw TEXT against a source `uuid` with `=` is a type error, so both sides must
+    be rendered the same way. Postgres renders `uuid::text` lowercase-canonical
+    and `date::text` as YYYY-MM-DD, which is the spelling the API serialised the
+    uuid as — so the text forms are directly comparable.
+
+    The component separator is U+241F, the same one `_row_key` uses and for the
+    same reason: it cannot occur inside a uuid or a date, so a composite key
+    cannot collapse two different keys into one string.
+    """
+    return " || '\u241f' || ".join(f'"{c}"::text' for c in cols)
+
+
+def _compare_keys(edw, src, rows: list, src_counts: dict) -> dict:
+    """Primary-key containment for every table whose counts already agree.
+
+    Returns {relation: (raw_only_keys, src_only_keys, raw_distinct,
+    src_distinct)} — and only for tables where the two sides actually DIFFER, so
+    an absent relation means either "keys matched" or "not key-checked"; the
+    caller reads absence as "no verdict", which is what keeps this an
+    enhancement to the count check rather than a second thing that fails alone.
+
+    Why only raw_only can fail the run: `src_only` is the source having grown
+    since this load closed its window, which is the normal state of a live source
+    and the same tolerated shortfall the count check has always allowed. Measured
+    on the test slot 2026-10-04, all 12 tables whose key sets differed had
+    raw_only EMPTY and src_only holding 1-243 rows written during the run — so
+    treating src_only as a failure would fail every single run. `raw_only` is the
+    unambiguous direction: a primary key this stack holds that the source has
+    never had.
+
+    A table that fails to be read on either side, or that the tolerance gate
+    excludes, is simply absent.
+    """
+    out = {}
+    src_cur = src.cursor()
+    edw_cur = edw.cursor()
+    for task_id, raw_schema, raw_table, relation, raw_n in rows:
+        source_n = src_counts.get(relation)
+        if raw_n is None or source_n is None:
             continue
-        excess.append(
-            (task_id, f"{raw_schema}.{raw_table}", relation, raw_n, src[relation])
+        limit = max(int(source_n * KEY_SKEW_TOLERANCE_FRACTION), KEY_SKEW_TOLERANCE_FLOOR)
+        if abs(raw_n - source_n) > limit:
+            continue
+        cfg = next((c for c in TABLE_CONFIGS if c[0] == task_id), None)
+        if cfg is None:
+            continue
+        expr = _key_expr(_pk_cols(cfg[4]))
+        try:
+            src_cur.execute(f"SELECT {expr} FROM {relation}")
+            src_keys = {r[0] for r in src_cur.fetchall()}
+            edw_cur.execute(f'SELECT {expr} FROM "{raw_schema}"."{raw_table}"')
+            raw_keys = {r[0] for r in edw_cur.fetchall()}
+        except psycopg2.Error as exc:
+            # Either side failing leaves its transaction aborted; roll both back
+            # so the counts already gathered stay usable and this table is
+            # reported as unchecked rather than crashing the invariant.
+            src.rollback()
+            edw.rollback()
+            reason = str(exc).strip().splitlines()[0]
+            log.warning("[verify] key comparison skipped for %s — %s", relation, reason)
+            continue
+        if raw_keys == src_keys:
+            continue
+        out[relation] = (
+            raw_keys - src_keys, src_keys - raw_keys,
+            len(raw_keys), len(src_keys),
         )
-    return excess, missing
+    src_cur.close()
+    edw_cur.close()
+    return out
+
+
+def _skew_message(skew: list, rows_checked: int) -> str:
+    """The message for a table holding primary keys the source does not have."""
+    detail = "; ".join(
+        f"{raw_rel} holds {len(raw_only)} row(s) keyed {sorted(raw_only)[:KEY_SKEW_NAME_MAX]} "
+        f"that {rel} does not have (its {src_distinct} key(s) otherwise match)"
+        for _, raw_rel, rel, raw_distinct, src_distinct, raw_only, src_only in skew
+    )
+    return (
+        f"raw tables hold rows the source does not have, at a matching row COUNT "
+        f"({len(skew)} of {rows_checked} table(s)): {detail}. A primary key this "
+        f"stack holds that the source has never had cannot be explained by the "
+        f"source growing mid-run — it means the raw layer is a different generation "
+        f"of the source (a reseed or a reload underneath it), so every downstream "
+        f"model built on those tables straddles two sources. The fix is a full "
+        f"reload, not a rerun: see airflow/README.md (\"Forcing a full reload\")."
+    )
 
 
 def _excess_message(excess: list, rows_checked: int) -> str:
@@ -3047,25 +3184,96 @@ def _excess_message(excess: list, rows_checked: int) -> str:
     )
 
 
+def _missing_message(missing: list, src_errors: dict, rows_checked: int) -> str:
+    detail = "; ".join(
+        f"{rel} ({src_errors.get(rel, 'not returned by the source')})"
+        for rel in sorted(set(missing))
+    )
+    return (
+        f"reconciliation contract broken — {len(set(missing))} of {rows_checked} source "
+        f"relation(s) unreadable at {VERISIM_DB['host']}:{VERISIM_DB['port']}: {detail}. "
+        f"The source's schema is behind this DAG's table registry "
+        f"(SOURCE_RELATIONS), or a mapping is wrong."
+    )
+
+
+def _combined_message(excess: list, skew: list, missing: list, src_errors: dict,
+                      rows_checked: int) -> str:
+    """ONE failure that reports every channel at once (t_fff49913).
+
+    The task used to raise `missing` first and return, so while any registry
+    relation was unreadable the excess branch never ran. The live run
+    manual__tc_wm_20261004T111537Z failed naming 6 `inv.*` relations while
+    holding five excess tables it never mentioned — 70545 vs 7205 on
+    price_history, 1225500 vs 86028 on transactions, and three more at 15x-56x.
+    The counts were in the `[verify]` log table one line above the raise; an
+    operator was shown one problem and shielded from five.
+
+    Order within the message is the triage order, not the detection order: skew
+    first (the raw layer is quietly wrong and everything downstream inherits
+    it), then excess (the raw layer holds rows the source has never had), then
+    the contract break (a wiring problem that also BLINDS the two checks above,
+    so it is last and says so).
+    """
+    parts = []
+    if skew:
+        parts.append(_skew_message(skew, rows_checked))
+    if excess:
+        parts.append(_excess_message(excess, rows_checked))
+    if missing:
+        parts.append(_missing_message(missing, src_errors, rows_checked))
+        parts.append(
+            "NOTE: the unreadable relation(s) above also blind the count and key "
+            "comparisons for every other table, so the counts they did report are "
+            "the whole picture only for the relations that DID answer."
+        )
+    return " | ".join(parts)
+
+
 def verify_raw_vs_source(**context) -> None:
-    """Fail the ingest when a raw table holds MORE rows than its source relation.
+    """Fail the ingest when a raw table disagrees with its source relation.
 
-    The rule is one-sided on purpose. The source is live: it only ever grows
-    while a run is in flight, so the source count read *after* the load is
-    always >= the count that was available to fetch, and a faithful load can
-    never exceed it. Re-reading a page cannot inflate a raw table either — the
-    upsert is keyed on the primary key. An excess therefore means exactly one
-    of:
+    THREE channels, all reported in one failure (t_fff49913):
 
-      * the ingest read a different Verisim instance than the one this stack
-        owns (t_05b48b69 — 1,136,360 foreign rows against a 98,112-row source),
-      * the raw table was loaded from a source that was reloaded underneath it,
-      * a future change broke the upsert back into a blind append.
+    1. EXCESS — the raw table holds MORE rows than its source. The rule is
+       one-sided on purpose. The source is live: it only ever grows while a run
+       is in flight, so the source count read *after* the load is always >= the
+       count that was available to fetch, and a faithful load can never exceed
+       it. Re-reading a page cannot inflate a raw table either — the upsert is
+       keyed on the primary key. An excess therefore means exactly one of:
 
-    Shortfalls are logged but not failed: a load interrupted by a live source is
-    not an invariant violation, and two promo routes used to serve a subset of
-    their relation by design (SOURCE_PARTIAL, empty since t_27c2dcf7 and
-    t_8f7268ae). Partial loads are otherwise fatal in _assert_complete, which
+    1. EXCESS — the raw table holds MORE rows than its source. The rule is
+       one-sided on purpose. The source is live: it only ever grows while a run
+       is in flight, so the source count read *after* the load is always >= the
+       count that was available to fetch, and a faithful load can never exceed
+       it. Re-reading a page cannot inflate a raw table either — the upsert is
+       keyed on the primary key. An excess therefore means exactly one of:
+
+         * the ingest read a different Verisim instance than the one this stack
+           owns (t_05b48b69 — 1,136,360 foreign rows against a 98,112-row source),
+         * the raw table was loaded from a source that was reloaded underneath it,
+         * a future change broke the upsert back into a blind append.
+
+    2. SKEW — the counts AGREE and the rows do not. A count-only check declares
+       this "reconciled" forever, and it is the state that let a whole EDW layer
+       straddle two source generations: raw_pos.products held 495 rows against a
+       495-row source and shared not one primary key. Only a key comparison sees
+       it, so when the counts land within KEY_SKEW_TOLERANCE_FRACTION the keys
+       are compared too.
+
+    3. MISSING — a registry relation the source cannot be read from. A wiring
+       or image problem, not a data problem, and it BLINDS channels 1 and 2 for
+       every table whose relation would have answered.
+
+    All three were previously raised one at a time with `missing` first, so a
+    contract break hid every excess and every skew behind it (t_fff49913,
+    run manual__tc_wm_20261004T111537Z: 6 unreadable inv.* relations reported,
+    five excess tables at 9.8x-56xx never mentioned).
+
+    Shortfalls in COUNT are logged but not failed: a load interrupted by a live
+    source is not an invariant violation, and two promo routes used to serve a
+    subset of their relation by design (SOURCE_PARTIAL, empty since t_27c2dcf7
+    and t_8f7268ae). Partial loads are otherwise fatal in _assert_complete, which
     compares rows written against the API's own total — but note that is inert
     for a route returning a bare list rather than a {data, total} envelope,
     which both promo routes do.
@@ -3090,6 +3298,18 @@ def verify_raw_vs_source(**context) -> None:
                 rows.append((task_id, raw_schema, raw_table, relation, raw_n))
 
         src, src_errors = _source_counts([r[3] for r in rows])
+
+        # The key comparison needs BOTH sides open: raw keys from the EDW,
+        # source keys from the source DB. A read-only source connection is the
+        # same one the reach guard uses (see `_source_conn`).
+        log.info("[verify] comparing primary keys for every table whose counts agree "
+                 "(tolerance %.1f%% or %d rows)",
+                 KEY_SKEW_TOLERANCE_FRACTION * 100, KEY_SKEW_TOLERANCE_FLOOR)
+        src_conn = _source_conn()
+        try:
+            key_diffs = _compare_keys(edw, src_conn, rows, src)
+        finally:
+            src_conn.close()
     finally:
         edw.close()
 
@@ -3107,25 +3327,23 @@ def verify_raw_vs_source(**context) -> None:
         log.info("[verify]   %-32s %-34s %10d %10d %+9d%s",
                  task_id, relation, raw_n, source_n, raw_n - source_n, note)
 
-    excess, missing = _reconcile(rows, src)
+    excess, missing, skew = _reconcile(rows, src, key_diffs)
 
-    if missing:
-        detail = "; ".join(
-            f"{rel} ({src_errors.get(rel, 'not returned by the source')})"
-            for rel in sorted(set(missing))
-        )
+    for _tid, raw_rel, rel, raw_d, src_d, raw_only, src_only in skew:
+        log.error("[verify] SKEW %s vs %s — counts agree (%d/%d) but %d raw primary "
+                  "key(s) are not in the source: %s",
+                  raw_rel, rel, raw_d, src_d, len(raw_only),
+                  sorted(raw_only)[:KEY_SKEW_NAME_MAX])
+
+    if excess or missing or skew:
         raise RuntimeError(
-            f"reconciliation contract broken — {len(set(missing))} of {len(rows)} source "
-            f"relation(s) unreadable at {VERISIM_DB['host']}:{VERISIM_DB['port']}: {detail}. "
-            f"The source's schema is behind this DAG's table registry "
-            f"(SOURCE_RELATIONS), or a mapping is wrong."
+            _combined_message(excess, skew, missing, src_errors, len(rows))
         )
 
-    if excess:
-        raise RuntimeError(_excess_message(excess, len(rows)))
-
-    log.info("[verify] ok — no raw table exceeds its source relation (%d tables checked)",
-             len(rows))
+    log.info("[verify] ok — every raw table holds no row the source lacks, at or "
+             "below its source row count (%d tables checked, primary keys compared "
+             "within %.0f%% / %d rows)",
+             len(rows), KEY_SKEW_TOLERANCE_FRACTION * 100, KEY_SKEW_TOLERANCE_FLOOR)
 
 
 # ---------------------------------------------------------------------------
