@@ -53,8 +53,19 @@ semantic_models:
       time_granularity: day
   - name: location_name
     type: categorical
+  # `product_id` is the key; `product_name` is a LABEL, not a key. The source
+  # builds name as brand||' '||subcategory (verisim pos.py:178) with no
+  # uniqueness constraint, so 495 products carry only 494 distinct names --
+  # grouping by it merges two real products and misattributes revenue. Group on
+  # product_id; read product_name for display only. See t_2db31576.
+  - name: product_id
+    type: categorical
+    description: >-
+      the product KEY. Group on this, not product_name: the label is not unique and merges two real products. See t_2db31576.
   - name: product_name
     type: categorical
+    description: >-
+      display label, NOT a key. The source builds name as brand||' '||subcategory (verisim pos.py:178) and holds no uniqueness constraint on it, so 495 products carry only 494 distinct names. Group on product_id; read this for display only. See t_2db31576.
   - name: department_name
     type: categorical
   - name: category
