@@ -115,6 +115,29 @@ jobs:
       - name: Manifest-vs-docs guard self-test (blocking)
         run: python ci/tests/test_check_manifest_vs_dag_docs.py
 
+      # The stale-manifest guard's self-test (t_d6becfa5). Same shape and the
+      # same reason: it is the negative controls that make the guard worth
+      # having — a fixture carrying the retired correlated subquery verbatim,
+      # asserted to be caught, plus the cry-wolf cases (trailing newline, a
+      # disabled model, a package model) asserted to stay silent. It also
+      # imports the DAG under lint_dags.py's stubs to read the CONSTRUCTED
+      # run_marts bash_command, so this case fails if the guard is ever
+      # unwired from the task.
+      - name: Stale-manifest guard self-test (blocking)
+        run: python ci/tests/test_check_manifest_matches_files.py
+
+      # The guard itself, against the repo's own dbt project. Blocking, and
+      # deliberately NOT `--no-parse`: it is the PR-level statement that a
+      # freshly parsed manifest describes the committed tree, which is the same
+      # invariant run_marts asserts at run time (CT107, 2026-10-04: run_marts
+      # hung 30 minutes executing a node body that existed in no commit).
+      # Ordering matters — this runs after the parse above, so the manifest it
+      # reads is the parsed one.
+      - name: Manifest describes the model files (blocking)
+        run: |
+          python airflow/dags/tools/check_manifest_matches_files.py \
+            --project airflow/dbt/grocery
+
       # BLOCKING. The repo-level lint that keeps the shell harnesses honest.
       - name: shellcheck the CI + e2e harnesses
         run: |

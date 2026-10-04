@@ -120,6 +120,55 @@ ghcr.io/gethomepage/homepage@sha256:643bd0be730d40f69d58028a55d1a896739333e88157
 # still resolving to the exact published manifest. Pulling either registry returns
 # the identical digest — the same evidence of no-rebuild the 261001 relocation used.
 #
+# --- 261004 (t_fd9e66a9): THE NAMESPACE IS `admin/`, NOT `smiti/` — WHY --------
+# t_180c6596 asked which spelling the slots should pin, `admin/` here or `smiti/`
+# on Docker Hub, and wanted one pinned (or both made resolvable) "so a future
+# digest is unambiguous". The second option was tested rather than assumed, and it
+# does not exist on this instance:
+#
+#   GET /api/v1/users/smiti          -> 404 "user redirect does not exist [name: smiti]"
+#   GET /api/v1/users/admin          -> 200  (login admin, type User, id 1)
+#   GET /api/v1/users/admin/orgs     -> 401 without a token
+#   GET /api/v1/admin/{users,orgs}   -> 401 without a token
+#
+# So `smiti` is not an owner here in any form — and because Gitea stores orgs in
+# the same table this endpoint reads, the 404 rules out an ORG of that name too.
+# `smiti/` is a Docker Hub namespace. Verisim-dev measured the other half on this
+# instance: a push to gitea.afastbox.com/smiti/verisim-grocery dies at "cannot
+# start upload (HTTP 404)", because Gitea does not auto-create an owner namespace
+# on first push — the path must already exist. (`admin/users` -> "exactly one
+# account, no orgs" is their measurement; it needs a token. The two probes above
+# are mine and are the part this entry rests on.)
+#
+# Which leaves the pin below correct AS WRITTEN, and makes the DIGEST the only
+# cross-registry identity. Re-measured today with e2e-testing/lib/registry-digest.sh,
+# one digest against three registries:
+#
+#   gitea.afastbox.com/admin/verisim-grocery@sha256:b1589f84…  OK  (200)
+#   registry-1.docker.io/smiti/verisim-grocery@sha256:b1589f84…  OK  (200)
+#   gitea.afastbox.com/smiti/verisim-grocery@sha256:b1589f84…    404 — no such path
+#
+# Rows 1 and 2 are the point: an OCI index copies byte-for-byte, so `admin/` and
+# `smiti/` are two addresses for ONE manifest, and the digest is what both resolve
+# to — which is why the 261001 relocation kept 39f53c44… unchanged and why the
+# re-mirror above kept b1589f84… unchanged. Row 3 is the failure this entry makes
+# legible: a namespace typo and a never-mirrored side are both just a 404, and the
+# remedy is completely different (re-point the pin vs push the bytes).
+#
+# This is a note and NOT a new check, because the rule is already enforced: check D
+# of verify-image-pins.sh fails any digest absent from this file, and check E
+# (--online) resolves the exact ref the compose file names — a path that does not
+# exist returns 404 and reports UNREACHABLE. An `admin/` <-> `smiti/` mismatch
+# cannot pass silently. What a reader lacked is WHY `admin/` is the spelling here,
+# and why the two spellings are not a contradiction waiting to be reconciled.
+#
+# Do not "fix" this by renaming the namespace: every existing pin is invalidated,
+# and every digest a rollback might target would need re-mirroring, for no gain
+# while the instance has exactly one image owner. Widening who can publish is a
+# CREDENTIAL decision, not a namespace one — an org's Packages unit can be
+# delegated to a non-owner team, a plain user's cannot (t_62b06c60) — and it is the
+# operator's call, still blocked on that card.
+#
 # --- 261004 (PM): RE-PINNED AGAIN — the rule above was followed for the pin and
 # ---              missed for the NEXT release, four hours later -------------------
 # The line above says "Publish new verisim releases there too (t_6543a6fe) or

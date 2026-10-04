@@ -110,9 +110,31 @@ fi
 expect "…and --require-digest promotes them to failures" fail "$(run "$d" --require-digest)"
 rm -rf "$d"
 
-# --- 10. a stack with no image: line at all must not pass silently -----------
+# --- 10. a stack with no image: line at all must not pass silently ----------
+# Both images of a stack must be removed, and the LOCK edit has to follow the same
+# shape. `sed '/minio/d'` was the whole edit when this case was written, and it
+# stopped being enough the moment minio pinned a SECOND image (admin/mc, added by
+# t_03f13a8f): `/minio/d` matches only the minio line, so the admin/mc lock entry
+# survived while its compose file did not — and check D's reverse direction
+# correctly reported the record as stale, failing this case on a green tree.
+# The checker was right and the fixture was wrong. Grep the LOCK for the images of
+# the stacks being removed, by digest key, so adding a third pinned image to any
+# stack cannot silently break this case again.
 d="$(fresh)"; rm -f "$d/dockhand/compose.yaml" "$d/minio/compose.yaml"
-sed -i '/dockhand/d' "$d/docs/image-pins.lock"; sed -i '/minio/d' "$d/docs/image-pins.lock"
+# Drop every lock line naming an image of a removed stack: the compose files that
+# were just deleted list exactly those refs. Fixed-string matching (`grep -F`), so
+# nothing in a registry path or a digest is ever read as a pattern — the regex
+# address forms (`\# re@#d`, `\|re@d`) either drop every line or abort on the `@`.
+grep -hE '^[[:space:]]*image:' "$SRC"/dockhand/compose.yaml "$SRC"/minio/compose.yaml \
+  | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//' \
+  | grep -E '@sha256:' | sed -E 's#/@sha256:.*#@#' > /tmp/removed-keys.$$
+if [ ! -s /tmp/removed-keys.$$ ]; then
+  FAIL=$((FAIL+1)); printf '  %sBAD%s  could not derive the removed images from the compose files\n' "$RED" "$OFF"
+else
+  grep -v -F -f /tmp/removed-keys.$$ "$d/docs/image-pins.lock" > "$d/docs/image-pins.lock.new" \
+    && mv "$d/docs/image-pins.lock.new" "$d/docs/image-pins.lock"
+  rm -f /tmp/removed-keys.$$
+fi
 code="$(run "$d")"
 if [ "$code" = 0 ] && [ "$(grep -c 'image: lines found' /tmp/pinout.$$)" = 1 ] \
    && [ "$(grep -oE 'image: lines found: [0-9]+' /tmp/pinout.$$ | grep -oE '[0-9]+')" -gt 0 ]; then
