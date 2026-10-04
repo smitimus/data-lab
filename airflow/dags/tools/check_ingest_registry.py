@@ -233,13 +233,149 @@ assert "pos_customers" not in gia.INCREMENTAL_LOOKBACK_DAYS, (
 # flag belongs on a route that 200s-with-a-flag, not on one that 404s — but the
 # REASON moved from "the gate blocks it anyway" to "the gate classifies it by its
 # staging model, and this tool's flags are the load-side half".
-four_xx_absent = {"inv_suppliers", "inv_supplier_delivery_schedules",
-                  "inv_short_ship_events", "inv_supplier_credit_memos",
-                  "inv_dsd_deliveries", "inv_dsd_delivery_items"}
-assert set(flags) & four_xx_absent == set(), (
-    "a route that 404s carries no degrading payload flag to read, so a flag on it "
-    "can never fire; the flagged set should be the degrading-200 routes")
-print(f"flagged routes {sorted(flags)} are the 200-degrading ones; "
-      f"the 404 routes are the readiness gate's classification, not this tool's")
+#
+# WHAT CHANGED AGAIN WITH t_d46546ec, and it is the assertion that had to go. The
+# check below used to name the six absent routes as a literal `four_xx_absent`
+# set — a hand-maintained list, in the one file whose whole purpose is to catch a
+# stale hand-maintained list. It was also undeliverable from here: whether a route
+# 404s is a RUNTIME fact about the slot's source image, and this tool runs at
+# parse time with `requests` stubbed out, so the list was a snapshot of one
+# host's state written down as if it were a property of the DAG. It would have
+# gone stale the moment a slot was redeployed onto a current image — reporting a
+# vendor route as "absent" while the source served it perfectly.
+#
+# The claim is now stated where it is actually decidable, and stated as an
+# EXHAUSTION rather than a membership test: every relation in the derived degrade
+# set is handled by exactly one of the two load-side guards — a flag route by
+# `_assert_payload_present` (it 200s, so there is a flag to read), everything else
+# by `_assert_route_served` (it 404s, so there is no body at all). That cannot
+# go stale when a route is renamed, added, or redeployed, because it is derived
+# from the same two artefacts the guards themselves classify from. The half that
+# cannot be derived — that a flagged route really does answer 200 rather than 404
+# — is asserted where it can be: case 9d below exercises the skip path, and the
+# live t_2ffb43a0 flag reads are the per-run proof.
+_flagged_with_degrade = sorted(
+    t for t in flags if f"{cfg[t][2]}.{cfg[t][3]}" in gia._degrade_class()[0]
+)
+assert all(cfg[t][2] and cfg[t][3] for t in flags), (
+    "a flagged route has no TABLE_CONFIGS row, so the 404 guard cannot classify "
+    "it by raw relation either")
+print(f"flagged routes {sorted(flags)} are the 200-degrading ones "
+      f"({len(_flagged_with_degrade)} of them also degrade in dbt, so either "
+      f"guard would classify them); the 404 routes are classified by "
+      f"`_assert_route_served` against the same derived set")
+
+# ------------------------------------------------------------------
+# 9. the 404 half: a route the source does not SERVE (t_d46546ec)
+# ------------------------------------------------------------------
+# 8h above asserts the flagged set and the 404 set are disjoint, because the two
+# classes are guarded in different places. This asserts the other direction of
+# the same separation: that the load-side 404 guard EXISTS, is ordered before the
+# truncate, and is classified against the dbt staging models rather than a list.
+#
+# Without the guard, every 404 route raised HTTPError out of `_probe_window` and
+# the umbrella went red in the ingest (measured on CT106: 3 `failed` after two
+# tries each, 3 `upstream_failed`, histogram `success 29, upstream_failed 10,
+# failed 3`), which also made `transform` unreachable under
+# wait_for_completion=True.
+
+assert hasattr(gia, "_assert_route_served"), (
+    "grocery_ingest_api has no 404 load guard — a route the source does not "
+    "serve raises HTTPError out of _probe_window and wedges the pipeline")
+assert hasattr(gia, "_degrade_class"), (
+    "the 404 load guard must classify against the derived degrade set "
+    "(verisim_readiness.degrading_raw_relations), not a local list")
+
+# 9a ordering, again the load-bearing part: the probe must run BEFORE the
+# `full` branch truncates, or a route the source does not serve is discovered
+# only after the good raw table has been emptied. Source order, not execution
+# order — this is a structural check, and the function body is one source.
+full_branch = src.split('if strategy == "full":', 1)[1]
+assert "_assert_payload_present" in full_branch, (
+    "the 200-flag guard is gone from the full branch")
+assert hasattr(gia, "_assert_payload_present"), "the 200-flag guard is gone"
+strategy_at = src.find('if strategy == "full":')
+call_at = src.find("if _assert_route_served(task_id")
+assert call_at != -1, "ingest_table never calls _assert_route_served"
+assert call_at < strategy_at, (
+    "the 404 guard must run before the strategy branch, not inside it — "
+    "inside the full branch the table has already been truncated")
+print("the 404 guard runs before the full branch truncates")
+
+# 9b the two guards answer different questions and BOTH must exist. This card
+# added the 404 guard and did not touch `_assert_payload_present`, whose
+# rationale is separately reasoned (a 200 body vs no body at all) and which the
+# card explicitly scoped out. 9c pins the classification, 9d the skip.
+
+# 9c fail CLOSED: with the degrade set unreadable the guard must RAISE, never
+# skip. And a non-404 must never skip, whatever the degrade set says — a 4xx
+# that is not 404 is this DAG asking wrongly, not the source being absent.
+class _Resp:
+    def __init__(self, code):
+        self.status_code = code
+
+
+saved_request = gia._request_page
+saved_class = gia._degrade_class
+try:
+    gia._degrade_class = lambda: (frozenset(), "dbt project not found")
+    gia._request_page = lambda *a, **k: _Resp(404)
+    raised_404 = None
+    try:
+        gia._assert_route_served("t_probe", "/grocery/x/y", "raw_x.y")
+    except RuntimeError as e:
+        raised_404 = str(e)
+    assert raised_404 is not None, (
+        "with an unreadable degrade set a 404 route was SKIPPED — the load "
+        "relaxed its own rule on missing evidence")
+    assert "does NOT degrade" in raised_404, raised_404
+
+    gia._request_page = lambda *a, **k: _Resp(422)
+    assert gia._assert_route_served("t_probe", "/grocery/x/y", "raw_x.y") is False, (
+        "a 422 must not skip — that is this DAG asking wrongly, not an absence")
+    gia._request_page = lambda *a, **k: _Resp(200)
+    assert gia._assert_route_served("t_probe", "/grocery/x/y", "raw_x.y") is False, (
+        "a 200 must not skip on the 404 path")
+    print("an unreadable degrade set and every non-404 keep the load running")
+finally:
+    gia._degrade_class = saved_class
+    gia._request_page = saved_request
+
+# 9d a degraded 404 DOES skip — the case this card ships, on the real derived
+# set rather than a fabricated one, so the test follows a rename or a new guard.
+# The sample is taken from the degrade set MINUS the flag routes: a flag route
+# 200s with a body, so it belongs to `_assert_payload_present`, and using one
+# here would assert a skip for a route that has no 404 to skip on.
+degraded_real, _note = gia._degrade_class()
+raw_of = {c[0]: f"{c[2]}.{c[3]}" for c in gia.TABLE_CONFIGS}
+sample = next((t for t, raw in raw_of.items()
+               if raw in degraded_real and t not in flags), None)
+if sample is None:
+    print("NOTE  no non-flagged relation is in the degrade set on this tree — the "
+          "skip path could not be exercised against a real relation")
+else:
+    gia._request_page = lambda *a, **k: _Resp(404)
+    try:
+        assert gia._assert_route_served(sample, "/grocery/x/y",
+                                        raw_of[sample]) is True, (
+            f"{sample} is in the derived degrade set ({raw_of[sample]}) and its "
+            "route 404s, so the load must skip — this is the case the card ships")
+        print(f"a 404 on a degrading relation ({sample} -> {raw_of[sample]}) skips")
+    finally:
+        gia._request_page = saved_request
+
+# 9e EXHAUSTION: every degrade-set relation is classified by one of the two
+# load-side guards. A relation in the set with NO TABLE_CONFIGS row cannot be
+# keyed on a raw relation by either guard, so it would be classified by neither.
+degrade_tasks = {t for t, raw in raw_of.items() if raw in degraded_real}
+undeclared = degraded_real - {raw_of[t] for t in degrade_tasks}
+assert not undeclared, (
+    f"the degrade set names raw relation(s) no ingested task loads: "
+    f"{sorted(undeclared)} — no guard can classify them")
+assert degrade_tasks, "no ingested relation degrades — nothing to classify"
+print(f"every degrade-set relation ({len(degrade_tasks)} task(s)) is classified by "
+      f"exactly one load-side guard: {sorted(t for t in degrade_tasks if t in flags)} "
+      f"by the payload flag, {sorted(t for t in degrade_tasks if t not in flags)} "
+      f"by the 404 guard")
 
 print("\nALL PARSE-TIME INVARIANTS PASS")

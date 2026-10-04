@@ -39,6 +39,40 @@ The DAG ends with `verify_raw_vs_source`, an invariant that compares every raw
 table's row count against its source relation and fails the run when the EDW
 holds more rows than the source. See SOURCE_RELATIONS for the mapping.
 
+Absent routes — the rule this DAG applies when the source does not serve one
+(t_d46546ec)
+-------------------------------------------------------------------------------
+A route can be missing from the source in two different ways, and this DAG
+treats them differently on purpose:
+
+* **200 with a flag** (`DEGRADING_PAYLOAD_FLAGS`: `/grocery/pos/customers`,
+  `/grocery/inventory/stockout-events`, `/grocery/inventory/sku-demand-daily`).
+  The source TELLS us the relation is absent. The load **refuses** — a `full`
+  load truncates before it fetches, so honouring an empty body would wipe a good
+  raw table and leave a populated-looking empty relation behind.
+* **404, route not registered.** There is no body at all. If the relation's dbt
+  staging model is written to survive its absence (`raw_relation_exists()` in
+  `models/staging/*.sql`), the load **SKIPS**: no `raw_*` table is created, the
+  staging model builds as a typed empty set, and the dependent marts emit ZERO
+  rows. If the staging model does NOT degrade, the load still **fails** — that
+  absence would break `dbt parse` for the whole staging layer, since
+  `dbt run --select staging` is one invocation.
+
+So the classification is derived, never listed here: `_assert_route_served`
+reuses `verisim_readiness.degrading_raw_relations()`, the same set the readiness
+sensor classifies with, so the gate and the load cannot disagree about one
+relation. A hand-maintained list is what t_17927141 exists to prevent. When the
+set cannot be derived (unreadable dbt project) it is EMPTY and every 404 route
+keeps failing — the load never relaxes its own rule on missing evidence.
+
+Nothing about a skip is silent. The task logs a WARNING naming the relation, and
+`verify_raw_vs_source` reports the slot as DEGRADED with each relation named —
+while still failing on excess or skew, so a stale-image slot cannot hide a real
+reconciliation failure. `dbt source freshness` independently goes red on the
+absent relations. The durable fix is the source serving them (Verisim
+t_bed5eab3); this rule makes a stale slot degraded-but-working rather than
+wedged.
+
 For a full historical backfill, pass DAG params:
   {"start_dt": "2026-01-01T00:00:00", "end_dt": "2026-03-22T23:59:59"}
 Incremental tables will use those bounds instead of the watermark.
@@ -1523,6 +1557,166 @@ def _request_page(url: str, p: dict, timeout_s: int, path: str) -> requests.Resp
 
 
 # ---------------------------------------------------------------------------
+# Absent routes — a 404 the load SKIPS instead of failing (t_d46546ec)
+# ---------------------------------------------------------------------------
+#
+# THE ASYMMETRY THIS CLOSES. `DEGRADING_PAYLOAD_FLAGS` above covers exactly the
+# routes that answer 200 with a flag; there was no equivalent for a route that
+# does not serve the path at all. So the DAG had a guard for "the source TOLD us
+# the relation is absent" and none for "the source DOES NOT SERVE this route",
+# and every 404 route failed its load with an HTTPError from `_probe_window`.
+# Measured on CT106, six of them (t_57b1a1ab's vendor relations): three `failed`
+# after two tries each and three `upstream_failed`, and the run's histogram was
+# `success 29, upstream_failed 10, failed 3`.
+#
+# WHY THE FLAG GUARD'S RATIONALE DOES NOT TRANSFER — this is the design question,
+# so it is worth stating rather than pattern-matching on "degrading route".
+# `_assert_payload_present` REFUSES because a `full` load TRUNCATEs first: the
+# payload carries rows for a relation that exists, so honouring an empty body
+# would wipe a good raw table and leave a populated-looking empty relation. A 404
+# is stronger than that — there is no body at all, no rows, nothing to truncate
+# INTO — so the "would wipe a good table" argument does not carry. What a 404
+# does cost is the raw table itself: no table is created, and every dependent
+# staging model degrades to a typed empty set. That is precisely the state a slot
+# pinned to an older source image is already in, so the skip is not a new hazard
+# — it is the honest description of one.
+#
+# WHY IT MUST BE CLASSIFIED AGAINST THE dbt STAGING MODELS AND NOT JUST SKIPPED.
+# Skipping is only correct when something downstream is BUILT to survive the
+# absence. `raw_relation_exists()` in models/staging/*.sql is that declaration:
+# the model compiles to a typed empty set, so `dbt parse` and
+# `dbt run --select staging` still succeed. A 404 whose staging model does NOT
+# degrade takes the whole staging layer down (`dbt run --select staging` is ONE
+# invocation), so that route must keep FAILING — this is the same split
+# `verisim_readiness.evaluate_readiness` makes on the sensor side, and it reads
+# the SAME derived set rather than a second hand-kept list.
+#
+# THE SET IS REUSED, NOT RE-DERIVED AND NOT LISTED. `verisim_readiness
+# .degrading_raw_relations()` returns `(frozenset, reason)` keyed on the raw
+# relation name (`raw_inv.suppliers`) — both sides already publish that key — and
+# derives it on every call from two artefacts: the `raw_relation_exists(...)`
+# guards in the dbt tree, and this module's own `DEGRADING_PAYLOAD_FLAGS`. A
+# hand-maintained list of the six is exactly what t_17927141 exists to prevent:
+# it went stale once already and turned a five-table drift into an outage.
+#
+# Coupling note (the card asked for this to be flagged if it felt too tight): the
+# ingest does not otherwise read the dbt tree. The alternative was to have the
+# SENSOR hand its verdict to the load — an XCom from `wait_for_verisim_readiness`
+# carrying the classification. That was rejected: the ingest DAG can be triggered
+# directly (it is `schedule=None`, and every recovery recipe and manual reload
+# triggers the child), so a run can legitimately have no sensor verdict to read,
+# and a load that skipped only when a *different* task had spoken would fail open
+# on exactly the paths that need it. Importing the classifier costs one dbt
+# directory walk, cached in-process, and fails CLOSED — see `_degrade_class()`.
+#
+# WHAT THIS IS NOT. It is not a substitute for the source serving these routes.
+# The durable fix is the Verisim merge (t_bed5eab3); until a slot is redeployed
+# onto an image that has them, these marts hold zero rows, which is the safe
+# direction: a vendor mart over an absent short-ship feed must not report a 100%
+# fill rate for every vendor in the estate.
+#
+# WHY THERE IS NO RUN-SCOPED "SKIPPED" REGISTRY HERE. An earlier draft of this
+# section kept a module-level dict of the routes skipped in this process, for
+# `verify_raw_vs_source` to read. It was removed on purpose: that task runs with
+# trigger_rule="all_done" in a DIFFERENT task and, in practice, a different
+# worker process, so the dict would usually be empty exactly when it mattered —
+# a registry that reports "no skips" on a slot with six would be worse than none,
+# because it reads as evidence. The absence is instead re-derived where it is
+# reported, from the same two sources that classify it in the first place: the
+# source DB (a relation that cannot be counted) crossed with the derived degrade
+# set. That is a statement about the slot, not about one task's memory.
+
+
+def _degrade_class() -> tuple[frozenset[str], str | None]:
+    """The set of raw relations whose staging model survives their absence.
+
+    Delegates to `verisim_readiness.degrading_raw_relations()` rather than
+    re-deriving it, so the sensor and the load cannot classify one relation two
+    ways. Import is lazy and failure-tolerant on purpose: this module is
+    imported at DAG-parse time by two DAGs, and a hard import error here would
+    remove them from the Airflow UI entirely.
+
+    On failure this returns an EMPTY set plus the reason — FAIL CLOSED. A load
+    that skips a route it cannot classify would leave `raw_*` missing and every
+    dependent mart empty on a slot where the staging model might not degrade,
+    which is the failure this whole rule exists to avoid. With an empty set every
+    404 route keeps failing exactly as it did before t_d46546ec.
+    """
+    try:
+        from verisim_readiness import degrading_raw_relations
+    except Exception as exc:                                         # noqa: BLE001
+        return frozenset(), f"{type(exc).__name__}: {exc}"
+    try:
+        return degrading_raw_relations()
+    except Exception as exc:                                         # noqa: BLE001
+        return frozenset(), f"{type(exc).__name__}: {exc}"
+
+
+def _assert_route_served(task_id: str, api_path: str, raw_relation: str) -> bool:
+    """Should this load be SKIPPED because the source does not serve the route?
+
+    Returns True only for an HTTP 404 on a relation whose dbt staging model is
+    written to survive its absence (`raw_relation_exists`), and raises for the
+    case that must keep failing. Every other status returns False and the load
+    proceeds exactly as it did before this function existed.
+
+    ONE PROBE, TAKEN BEFORE ANY DESTRUCTIVE STATEMENT — the route's own first
+    request at `limit=1`, for the same ordering reason `_assert_payload_present`
+    probes before it truncates: a `full` load empties the raw table and only then
+    discovers what the source serves, so a probe after the truncate is too late.
+    A 404 is a stronger absence than a flag — there is no body at all, nothing to
+    mistake for an empty table.
+
+    Statuses that are NOT an absence, and stay loud:
+      * a 4xx other than 404 — THIS DAG asking wrongly (a forgotten required
+        parameter, say). That is a defect here, and silently skipping it would
+        turn a routing bug into six empty marts.
+      * a 5xx or an unreachable host — transport trouble. The load's own first
+        page fails with the real error, which is the honest report.
+    """
+    try:
+        resp = _request_page(f"{VERISIM_API_URL}{api_path}",
+                             {"limit": 1, "offset": 0}, 60, api_path)
+    except Exception as exc:                                         # noqa: BLE001
+        log.info("[%s] could not probe %s (%s) — leaving the decision to the "
+                 "load's own first request", task_id, api_path, exc)
+        return False
+    if resp.status_code != 404:
+        return False
+    degrade_set, degrade_note = _degrade_class()
+    if raw_relation not in degrade_set:
+        # Not classified: keep failing. This is the half of the rule that must
+        # NOT be relaxed — there the absence breaks `dbt parse` for the whole
+        # staging layer, and a silently skipped load would move that failure
+        # from a named relation at the sensor to an opaque missing-parent error
+        # deep inside dbt.
+        raise RuntimeError(
+            f"[{task_id}] {api_path} answers HTTP 404 — this source image does not "
+            f"serve the route, and there is no {raw_relation} raw table. Its "
+            f"dbt staging model does NOT degrade (it is not in the derived "
+            f"degrade set{': ' + degrade_note if degrade_note else ''}), so "
+            f"skipping this load would take the whole staging layer down — "
+            f"`dbt run --select staging` is one invocation. Refusing to load: "
+            f"redeploy this slot onto a current verisim image and wipe+reseed "
+            f"the data dir (schema.sql only runs on an empty database), then "
+            f"re-run. If this relation's staging model SHOULD degrade, add a "
+            f"raw_relation_exists() guard to it — the classification is derived "
+            f"from the dbt tree, not listed here."
+        )
+    log.warning(
+        "[%s] SKIPPING: %s answers HTTP 404 and %s degrades in dbt "
+        "(raw_relation_exists), so no raw_* table is created and its staging "
+        "model builds as a typed empty set. This slot's source predates the "
+        "relation — redeploy onto a current verisim image and wipe+reseed the "
+        "data dir to load it. The marts over this relation will hold ZERO rows, "
+        "which is the safe direction; they must not be read as an empty vendor "
+        "book. verify_raw_vs_source reports this slot as DEGRADED, naming it.",
+        task_id, api_path, raw_relation,
+    )
+    return True
+
+
+# ---------------------------------------------------------------------------
 # Degrading payloads — routes that answer 200 with an EMPTY body and a flag
 # ---------------------------------------------------------------------------
 #
@@ -2654,6 +2848,38 @@ def ingest_table(
         start = None
         end = None
 
+        # Before the truncate and before the window is computed, for the same
+        # ordering reason as `_assert_payload_present`: a route the source does
+        # not serve at all must be recognised BEFORE anything destructive, and
+        # an incremental route's window would otherwise return "nothing in this
+        # range" — indistinguishable from an absent relation — and report
+        # success. Unlike that guard, which refuses on an empty 200 body, this
+        # one may SKIP, but only for a relation whose staging model is written
+        # to survive the absence (derived, never listed). See the section above.
+        if _assert_route_served(task_id, api_path, f"{raw_schema}.{raw_table}"):
+            skipped_at = datetime.now(timezone.utc).isoformat()
+            log.info("[%s] load skipped — the source does not serve %s and %s.%s "
+                     "degrades in dbt. Returning a zero-row result carrying this "
+                     "task's own read instant as the cut, so any route that "
+                     "references it (REFERENCING_ROUTES) still has an instant to "
+                     "window against instead of falling back to its own start.",
+                     task_id, api_path, raw_schema, raw_table)
+            return {
+                "task_id": task_id,
+                "rows": 0,
+                # The `cut` contract: a referencing route takes the LATEST of its
+                # children's read ends as its window end. A skipped route read
+                # NOTHING, so it has no coverage to report — but it also read no
+                # row that could be a missing parent, and an incremental route
+                # downstream would otherwise be told to run to the moment this
+                # task started. Returning its own start is the honest "this route
+                # covers nothing, treat it as having read nothing at all": every
+                # other route's window still ends at a real read instant.
+                "cut": skipped_at,
+                "skipped_absent": True,
+                "raw_relation": f"{raw_schema}.{raw_table}",
+            }
+
         if strategy == "full":
             # BEFORE the truncate, not on the first page. The damage this check
             # exists to prevent is the truncate itself: a `full` load empties the
@@ -3354,6 +3580,36 @@ def verify_raw_vs_source(**context) -> None:
 
     excess, missing, skew = _reconcile(rows, src, key_diffs)
 
+    # Split the `missing` channel: a relation that is unreadable because THIS
+    # SLOT'S SOURCE PREDATES IT, and whose staging model is written to survive the
+    # absence, is a DEGRADED fact about the source — the same class the readiness
+    # gate classifies (t_d46546ec) — not a wiring defect. Measured on CT106: all
+    # six of t_57b1a1ab's vendor relations are `to_regclass`-ABSENT in the source
+    # DB, so they land in `missing` even on a perfectly healthy ingest, and the
+    # old code raised on them, which kept `grocery_complete_pipeline`'s
+    # `ingest` task red and made `transform` (triggered with wait_for_completion)
+    # unreachable — the marts could never build. Before t_8a8b798e the gate
+    # blocked on the same six, so this channel was never exercised with them in it.
+    #
+    # They are NOT silently dropped: every one is named in the verdict and in the
+    # `ok` line, and the degraded-but-green verdict is only reachable while the
+    # OTHER two channels are clean — a degraded slot that also holds an excess or
+    # a skew still fails, loudly, with both. So the failure modes this invariant
+    # exists to catch (a split-horizon source, a reseed under the raw layer) keep
+    # failing on a stale-image slot exactly as before.
+    #
+    # Keyed raw-relation -> source-relation, because the degrade set is keyed on
+    # the RAW name and `missing` holds SOURCE names; they are different string
+    # spaces (`raw_inv.suppliers` vs `inv.suppliers`) and matching one against the
+    # other would classify nothing.
+    degraded_rels = {
+        f"{raw_schema}.{raw_table}": relation
+        for task_id, raw_schema, raw_table, relation, _raw_n in rows
+        if relation in missing and f"{raw_schema}.{raw_table}" in _degrade_class()[0]
+    }
+    degraded_sources = set(degraded_rels.values())
+    missing = [rel for rel in missing if rel not in degraded_sources]
+
     for _tid, raw_rel, rel, raw_d, src_d, raw_only, src_only in skew:
         log.error("[verify] SKEW %s vs %s — counts agree (%d/%d) but %d raw primary "
                   "key(s) are not in the source: %s",
@@ -3365,10 +3621,31 @@ def verify_raw_vs_source(**context) -> None:
             _combined_message(excess, skew, missing, src_errors, len(rows))
         )
 
+    if degraded_rels:
+        # Loud, and not a failure. An operator reading a green DAG needs to know
+        # six marts are holding zero rows because the source does not have the
+        # relations at all — not because there are no vendors in the estate.
+        log.warning(
+            "[verify] DEGRADED: %d of %d source relation(s) do not exist on this "
+            "slot's source and their staging models degrade to typed empty sets, "
+            "so their loads were skipped and no raw_* table was created: %s. "
+            "Every mart over these relations holds ZERO rows — read that as "
+            "'this source image predates the relation', never as an empty "
+            "business (an absent short-ship feed is not a 100%% fill rate). Fix: "
+            "redeploy onto a current verisim image and wipe+reseed the data dir. "
+            "This is reported, not tolerated: a slot on a stale image is visibly "
+            "degraded rather than silently empty.",
+            len(degraded_rels), len(rows),
+            "; ".join(f"{raw} <- {rel}" for raw, rel in sorted(degraded_rels.items())),
+        )
+
     log.info("[verify] ok — every raw table holds no row the source lacks, at or "
              "below its source row count (%d tables checked, primary keys compared "
-             "within %.0f%% / %d rows)",
-             len(rows), KEY_SKEW_TOLERANCE_FRACTION * 100, KEY_SKEW_TOLERANCE_FLOOR)
+             "within %.0f%% / %d rows%s)",
+             len(rows), KEY_SKEW_TOLERANCE_FRACTION * 100,
+             KEY_SKEW_TOLERANCE_FLOOR,
+             f", {len(degraded_rels)} degraded (source predates them)"
+             if degraded_rels else "")
 
 
 # ---------------------------------------------------------------------------
