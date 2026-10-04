@@ -1252,6 +1252,156 @@ models:
       column_name: ledger_vs_event_unit_gap
       min_value: -0.001
 
+# ── mart_vendor_performance (t_57b1a1ab) ───────────────────────────────────
+# Grain: one row per supplier_id.
+#
+# THE PAYOFF of t_57b1a1ab. Before it a vendor was a display string and a short
+# pick was silently excluded from every receipt, so "how well does this vendor
+# fill, against what it promised" had no answer in the data. Four measures became
+# possible: fill rate per vendor, on-time delivery against the vendor's OWN
+# promise, days-to-pay / claims aging, and recoverability split by whose fault the
+# shortfall was.
+#
+# ZERO ROWS on a slot whose source predates the card, and that is the point: an
+# empty short-ship feed divided by a coalesced zero yields a fill rate of 1.0, so a
+# naive implementation would publish a 100% fill rate for every vendor in the
+# estate. Zero rows is the honest answer. `assert_vendor_performance_is_measurable`
+# enforces the rate bounds and the NO_DATA grade.
+#
+# NEVER joined to stg_inv_stockout_events — that is what the SHOP could not sell,
+# this is what the VENDOR could not deliver. See the model's header and
+# assert_vendor_and_shop_shortages_stay_separate.sql.
+
+- name: mart_vendor_performance
+  description: >
+    One row per vendor: fill rate, on-time delivery measured against the vendor's
+    own promised lead time, the money short-shipped, the credit-memo lifecycle
+    (claimed / paid / outstanding / unrecovered), days-to-pay, and DSD delivery
+    reliability including missed drops. Carries the short-shorthand mix split by
+    whose fault it was, so "is this vendor's unrecovered money ours" is answerable
+    per vendor.
+  columns:
+  - name: supplier_id
+    description: "Surrogate key (UUID) from inv.suppliers."
+    tests: [unique, not_null]
+  - name: supplier_name
+    tests: [not_null]
+  - name: fulfillment_model
+    description: "'warehouse' (their truck to our dock) or 'dsd' (their truck to our shelf)."
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - warehouse
+        - dsd
+  - name: promised_lead_time_days
+    description: >
+      What this vendor PROMISES, carried verbatim from stg_inv_suppliers. Compare
+      against avg_lead_time_slippage_days, which is measured from the per-event
+      realised figure. Before t_57b1a1ab the promise and the reality were the same
+      number by construction.
+    tests: [not_null]
+  - name: expected_short_ship_rate
+    description: "The vendor's own configured short rate — the benchmark a realised short_rate is read against."
+    tests: [not_null]
+  - name: product_count
+    description: "Products this vendor supplies, counted from stg_inv_products (not the route's request-time tally)."
+    tests: [not_null]
+  - name: fill_rate
+    description: >
+      units_picked / units_requested over this vendor's short-ship lines. NULL when
+      the vendor has no short-ship rows — deliberately NULL, not 0 and not 1: a
+      coalesced 0/0 would report a perfect vendor for a feed that does not exist.
+  - name: short_rate
+    description: "units_short / units_requested. Read against expected_short_ship_rate, not in isolation."
+  - name: short_line_count
+    description: "How many lines this vendor short-shipped. Null when there is no feed."
+  - name: units_requested
+    description: "Units the vendor was asked for across its short-shipped lines."
+  - name: units_picked
+    description: "Units it actually shipped on those lines."
+  - name: units_short
+    description: "The shortfall in units. From the VENDOR feed only — never summed with stockout_events."
+  - name: on_time_rate
+    description: >
+      Share of this vendor's short-ship events where realised lead time met or beat
+      the per-event promise. NULL with no feed.
+  - name: avg_lead_time_slippage_days
+    description: >
+      Mean of (realized - promised) over the vendor's events, SIGNED. Negative means
+      early. Pairs with max_/min_lead_time_slippage_days because a mean near zero
+      can hide an erratic vendor, which is the one a buyer needs to see.
+  - name: max_lead_time_slippage_days
+    description: "The vendor's worst single slippage."
+  - name: min_lead_time_slippage_days
+    description: "The vendor's best single slippage (negative = early)."
+  - name: short_value
+    description: "Dollars short-shipped."
+  - name: recoverable_value_from_shorts
+    description: "Of the short value, the part this vendor's terms allow us to claim."
+  - name: credit_memo_count
+    tests: [not_null]
+  - name: credit_amount_claimed
+    description: "Total claimed across all memos, whatever their status."
+    tests: [not_null]
+  - name: paid_amount
+    description: "Cash actually received. Distinct from recoverable_value — a memo can be recoverable and still unpaid, which is the finding."
+    tests: [not_null]
+  - name: outstanding_amount
+    description: "Filed or open and not yet resolved. The most actionable number on the row."
+    tests: [not_null]
+  - name: unrecovered_amount
+    description: >
+      Rejected, expired or written off. Kept separate from outstanding because
+      "we wrote it off" and "they refused" are different management problems.
+    tests: [not_null]
+  - name: avg_days_to_pay
+    description: >
+      Mean days from claim filed to claim paid, over claims that ACTUALLY resolved.
+      AVG ignores NULLs and days_to_resolve is NULL unless both stamps exist, so an
+      unresolved claim cannot flatter this number.
+  - name: avg_days_to_submit
+    description: "Mean days the STORE took to file, measured against the vendor's claim window."
+  - name: value_theirs_at_fault
+    description: "Claim value on short_reasons that are the vendor's fault (warehouse shortage, out of stock, delivery missed)."
+    tests: [not_null]
+  - name: value_ours_at_fault
+    description: "Claim value on short_reasons that are ours or unarguable (quality reject, weather/carrier delay)."
+    tests: [not_null]
+  - name: dsd_delivery_count
+    tests: [not_null]
+  - name: dsd_missed_drop_lines
+    description: "DSD lines that arrived with quantity_delivered = 0 — a missed drop, not a missing row."
+    tests: [not_null]
+  - name: dsd_on_schedule_rate
+    description: >
+      Share of this vendor's DSD drops landing on a weekday its schedule visits.
+      Both sides use the Monday=0 convention; never Postgres's Sunday=0 extract(dow),
+      which would report every delivery as off-schedule.
+  - name: performance_grade
+    description: >
+      A / B / C / D from the measures on this row, or NO_DATA when there is no
+      short-ship feed to grade from. Every band's threshold is in the model's CASE,
+      and the underlying numbers are all present to check it against. A vendor with
+      no evidence is never graded A.
+    tests:
+    - not_null
+    - accepted_values:
+        values: [NO_DATA, A, B, C, D]
+  - name: recovery_rate
+    description: >
+      paid_amount / recoverable_value — how much of the claimable money came back.
+      NULL when there was nothing to recover.
+  - name: money_outstanding
+    description: "outstanding_amount, surfaced under its own name because it is the number a buyer acts on."
+    tests: [not_null]
+  - name: source_relation_available
+    description: >
+      False when stg_inv_suppliers itself came from its degradation branch, i.e.
+      this slot's source predates t_57b1a1ab. On such a slot this table holds ZERO
+      rows, so this reads as a fact on a populated table rather than a vendor
+      judgement.
+
 - name: mart_labor_cost_as_of
   # Grain: one row per (employee_id, scheduled_date) — deliberately IDENTICAL to
   # mart_employee_cost's grain, so the two are directly comparable row for row and

@@ -673,6 +673,33 @@ models:
           - relationships:
               to: ref('stg_pos_products')
               field: product_id
+      # t_57b1a1ab: the vendor became a real FK. NO not_null and NO relationships
+      # test, both deliberately:
+      #   * NULL is legitimate — a product not sourced from a known vendor. A
+      #     not_null test would report that as a defect when it is a fact.
+      #   * a `relationships` test against stg_inv_suppliers would be VACUOUS AND
+      #     MISLEADING on a pre-card slot, because stg_inv_suppliers is empty
+      #     there while stg_inv_products has hundreds of rows whose supplier_id is
+      #     a typed NULL from the probe. It would pass without checking anything,
+      #     and the same test on a post-card slot would be the only thing proving
+      #     the FK resolves. assert_inv_product_supplier_resolves.sql asserts the
+      #     same thing as a singular test that is vacuous on zero rows and states
+      #     its own precondition — the dbt-side mirror of verisim SEMA-27.
+      - name: supplier_id
+        description: >
+          The vendor that supplies this product (verisim t_57b1a1ab). New real FK
+          to inv.suppliers. NULL legitimately on a product with no known vendor,
+          and NULL on every row of a slot whose source predates the card, where
+          supplier_id_available is false — the API does not serve the column, so
+          the raw relation does not have it. JOIN THIS, not supplier_name.
+      - name: supplier_name
+        description: >
+          The denormalised display copy, KEPT for every existing reader. The
+          source writes it from the vendor row in the same statement as
+          supplier_id, so the two can never disagree (verisim SEMA-27); that is
+          asserted by assert_inv_product_supplier_name_matches.sql.
+      - name: supplier_id_available
+        description: "False when supplier_id came from the degradation branch rather than the source. Not business data; nothing filters on it."
 
   - name: stg_inv_stock_levels
     columns:
@@ -703,6 +730,32 @@ models:
               field: location_id
               config:
                 severity: warn
+      # t_57b1a1ab: the vendor became a real FK on receipts too. Same two
+      # deliberate omissions as stg_inv_products.supplier_id — NULL is a legitimate
+      # state (a receipt that did not come from a known vendor, which for a
+      # warehouse load carrying our own stock is the NORMAL case), and the API does
+      # not serve the column on a pre-card slot, so a `relationships` test here
+      # would be vacuous there and load-bearing here.
+      - name: supplier_id
+        description: >
+          The vendor this receipt came from (verisim t_57b1a1ab). New real FK to
+          inv.suppliers; NULL legitimately for a receipt with no known vendor, and
+          NULL on every row of a slot whose source predates the card, where
+          supplier_id_available is false. JOIN THIS, not supplier_name.
+      - name: supplier_name
+        description: >
+          The denormalised display copy, KEPT for every existing reader, written
+          from the vendor row in the same INSERT as supplier_id so the two can
+          never disagree (verisim SEMA-27). A receipt carrying a supplier_name but
+          a NULL supplier_id is therefore a real inconsistency worth asserting —
+          see assert_inv_receipt_supplier_name_matches.sql.
+      - name: supplier_id_available
+        description: "False when supplier_id came from the degradation branch rather than the source. Not business data; nothing filters on it."
+      - name: line_items
+        description: >
+          The route's COUNT of the receipt's own loaded lines — NOT a column of
+          inv.receipts. Kept because it was always here; 0 on a receipt whose
+          lines have not been ingested is a fact about the load, not the receipt.
 
   - name: stg_inv_receipt_items
     columns:
@@ -913,6 +966,416 @@ models:
               - location_id
               - product_id
               - demand_date
+
+  # ===========================================================================
+  # Vendor layer (verisim t_57b1a1ab)
+  #
+  # These six models DEGRADE TO ZERO ROWS on a slot whose source image predates
+  # the card, and every test below is written so that it is VACUOUS there rather
+  # than failing. That is deliberate and it is the whole discipline of this
+  # block: a test that cannot distinguish "no data yet" from "no data" reports a
+  # false alarm and takes the staging suite red on every slot that has not been
+  # redeployed onto a post-t_57b1a1ab image and wiped+reseeded. Measured
+  # 2026-10-04: dev 106 AND test 107 are both such slots — all seven new routes
+  # answer HTTP 404, and test 107's raw_inv holds 5 relations, none of them vendor.
+  #
+  # Source-level tests are therefore NOT declared in sources.yml (a `source()` test
+  # cannot degrade — it queries the raw relation directly and raises
+  # `relation "..." does not exist`). The invariants live here, on the model.
+  #
+  # WHAT AN EMPTY VENDOR LAYER MUST NOT BE READ AS: not "no vendor ever
+  # short-shipped". An empty short-ship feed divided into a fill rate is a 100%
+  # fill rate — a perfect vendor book invented out of an absent table. That is why
+  # mart_vendor_performance emits no rows at all in that situation.
+  # ===========================================================================
+
+  - name: stg_inv_suppliers
+    description: >
+      One row per vendor. lead_time_mean_days is the PROMISE and
+      lead_time_stddev_days the spread the generator draws around it, so
+      stg_inv_short_ship_events.realized_lead_time_days is a real measurement
+      rather than the same number restated. short_ship_rate is this vendor's own
+      expected short rate — before t_57b1a1ab every vendor shorted at a flat 5%
+      of every line, which made a fill-rate comparison across vendors meaningless.
+      Degrades to an empty set on a slot predating the card.
+    columns:
+      - name: supplier_id
+        description: "Surrogate key (UUID) assigned by the source."
+        tests: [unique, not_null]
+      - name: supplier_name
+        tests: [unique, not_null]
+      - name: supplier_code
+        description: "Short vendor code, unique at the source."
+        tests: [unique, not_null]
+      - name: fulfillment_model
+        description: "'warehouse' (their truck to our dock) or 'dsd' (their truck to our shelf)."
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['warehouse', 'dsd']
+      - name: lead_time_mean_days
+        description: "The promised lead time. Kept NUMERIC — the source is NUMERIC(4,1) and rounding it to an int here would make the slippage comparison off by half a day."
+        tests: [not_null]
+      - name: lead_time_stddev_days
+        description: "Spread around the promise. Zero would make the realised lead time a second static column — the defect this table exists to remove."
+        tests: [not_null]
+      - name: short_ship_rate
+        description: "This vendor's own expected share of units a short-ship fails to fill, 0..1."
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+                max_value: 1
+      - name: credit_eligible
+        description: >
+          Whether this vendor's terms permit a credit claim at all. A produce
+          vendor typically credits; a dairy vendor typically does not, so a
+          non-credit-eligible vendor never produces a memo — that is a property
+          of the terms, NOT a gap in the memo feed.
+        tests: [not_null]
+      - name: credit_window_days
+        description: "Days the store has to file a claim before it lapses."
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 1
+      - name: is_active
+        tests: [not_null]
+      # product_count / short_ship_count are display counts the ROUTE computes via
+      # correlated subqueries — they are not columns of inv.suppliers, so they get
+      # no not_null here. A mart needing the real per-vendor product count counts
+      # stg_inv_products itself rather than trusting a request-time tally.
+
+  - name: stg_inv_supplier_delivery_schedules
+    description: >
+      One row per (supplier_id, location_id, delivery_weekday) — when a DSD
+      vendor visits a store. This is the commitment a DSD delivery's on-time rate
+      is measured against; without it "on time" would have to be invented.
+      Degrades to an empty set on a slot predating the card.
+    columns:
+      - name: schedule_id
+        tests: [unique, not_null]
+      - name: supplier_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_inv_suppliers')
+              field: supplier_id
+      - name: location_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_locations')
+              field: location_id
+      - name: delivery_weekday
+        description: >
+          0..6 with MONDAY = 0, matching Python's datetime.weekday(). NOT
+          Postgres's extract(dow), which is Sunday = 0 and shifts every other day
+          by one. Comparing the two silently inverts every on-time assertion, and
+          "zero on-time deliveries" then reads as a vendor failure instead of an
+          off-by-one. The singular test
+          assert_dsd_delivery_lands_on_scheduled_weekday.sql pins this convention.
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+                max_value: 6
+      - name: delivery_window_start
+        tests: [not_null]
+      - name: delivery_window_end
+        tests: [not_null]
+    data_tests:
+      # The source's own UNIQUE constraint, mirrored as the staging grain. If the
+      # ingest's ON CONFLICT target were ever narrowed to one column, this is what
+      # would name it.
+      - dbt_expectations.expect_compound_columns_to_be_unique:
+          arguments:
+            column_list:
+              - supplier_id
+              - location_id
+              - delivery_weekday
+
+  - name: stg_inv_short_ship_events
+    description: >
+      ONE ROW PER LINE A VENDOR COULD NOT FILL. NOT to be joined to
+      stg_inv_stockout_events: that table is what the SHOP could not sell because
+      the shelf was empty (our fault, our remedy), this one is what the VENDOR
+      could not deliver (their fault, their remedy). A mart that treats them as
+      one fact measures vendor fill rate against shelf availability and blames the
+      vendor for our own stockouts. Before t_57b1a1ab these rows existed nowhere:
+      receive_delivered_loads builds receipts with WHERE pick_status = 'picked',
+      so a line the warehouse could not fill left no trace at all.
+      Degrades to an empty set on a slot predating the card.
+    columns:
+      - name: short_ship_id
+        tests: [unique, not_null]
+      - name: supplier_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_inv_suppliers')
+              field: supplier_id
+      - name: product_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_pos_products')
+              field: product_id
+      - name: location_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_locations')
+              field: location_id
+      - name: fulfillment_id
+        description: "The warehouse fulfillment order this line rode."
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_fulfillment_orders')
+              field: fulfillment_id
+      - name: fulfillment_item_id
+        description: "The fulfillment line this shortfall came from."
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_fulfillment_items')
+              field: item_id
+      - name: detected_source
+        description: >
+          'receiving' = found at OUR dock (warehouse vendor); 'dsd_delivery' = the
+          vendor's own truck at our shelf. Kept as a dimension because the two
+          have different claim windows and different aging.
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['receiving', 'dsd_delivery']
+      - name: quantity_requested
+        tests: [not_null]
+      - name: quantity_picked
+        tests: [not_null]
+      - name: quantity_short
+        description: "requested - picked. A row with no shortfall is not a short-ship; the source CHECKs it > 0 and assert_short_ship_quantities_balance.sql restates it."
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0.001
+      - name: unit_cost
+        tests: [not_null]
+      - name: short_value
+        tests: [not_null]
+      - name: promised_lead_time_days
+        description: >
+          What the vendor promised for this line. Recorded PER EVENT because
+          inv.products.lead_time_days was one static integer per product — before
+          this card the promise and the reality were the same number by
+          construction, so no on-time measurement was possible.
+        tests: [not_null]
+      - name: realized_lead_time_days
+        description: "What it actually took. The generator draws this around the vendor's lead_time_mean_days, so the difference is a real signed measurement."
+        tests: [not_null]
+      - name: lead_time_slippage_days
+        description: "realized - promised. Negative = the vendor was fast, positive = late."
+        tests: [not_null]
+      - name: is_creditable
+        description: "Whether the vendor's terms allow a claim on this shortfall. False is a TERMS fact, not a missing memo."
+        tests: [not_null]
+      - name: event_dt
+        tests: [not_null]
+      # quantity_balance_gap, recoverable_value, source_relation_available and
+      # _extract_source are derived. quantity_balance_gap mirrors the source CHECK
+      # and is asserted by assert_short_ship_quantities_balance.sql rather than by
+      # a per-column test — a column-level expectation cannot say that three
+      # columns are one fact in three places.
+
+  - name: stg_inv_supplier_credit_memos
+    description: >
+      ONE ROW PER CLAIM against a vendor. memo_status runs open -> submitted ->
+      paid | rejected, plus expired (the vendor's claim window closed before
+      anyone filed) and written_off (the store decided the paperwork was not worth
+      it). Before t_57b1a1ab a vendor who never paid was indistinguishable from a
+      vendor who was never owed. AN UNRESOLVED CLAIM IS A FINDING, NOT A MISSING
+      VALUE: resolved_dt stays NULL and is never coalesced to a sentinel, because
+      a fake resolution date would put an expired memo into "resolved" and make
+      avg_days_to_pay a lie. Degrades to an empty set on a slot predating the card.
+    columns:
+      - name: credit_memo_id
+        tests: [unique, not_null]
+      - name: credit_memo_number
+        tests: [unique, not_null]
+      - name: short_ship_id
+        description: "The shortfall this claims. UNIQUE at the source — at most one memo per short line."
+        data_tests:
+          - not_null
+          - unique
+          - relationships:
+              to: ref('stg_inv_short_ship_events')
+              field: short_ship_id
+      - name: supplier_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_inv_suppliers')
+              field: supplier_id
+      - name: product_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_pos_products')
+              field: product_id
+      - name: location_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_locations')
+              field: location_id
+      - name: credit_quantity
+        description: "Must equal the short-ship's quantity_short — SEMA-19, asserted by assert_credit_memo_matches_short_ship.sql because a per-column test cannot compare two tables."
+        tests: [not_null]
+      - name: credit_amount
+        description: "Must equal the short-ship's short_value — SEMA-19, same test."
+        tests: [not_null]
+      - name: short_reason
+        description: >
+          Why the vendor shorted. The mix is what makes a vendor RECOVERABLE:
+          warehouse_shortage / out_of_stock / delivery_missed are theirs and
+          usually credited; quality_reject is ours and usually written off;
+          weather_carrier_delay sits in between and is counted as not recoverable
+          rather than guessed either way (see stg_inv_supplier_credit_memos.sql).
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['warehouse_shortage', 'out_of_stock', 'quality_reject',
+                       'weather_carrier_delay', 'delivery_missed']
+      - name: memo_status
+        description: "The lifecycle position. A real dimension, not a flag: 'how long did this vendor take to pay, and did it ever' is the question this feed exists to answer."
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['open', 'submitted', 'paid', 'rejected', 'expired',
+                       'written_off']
+      - name: claim_deadline
+        description: "Last day the claim could be filed. A memo past it cannot be submitted — that is how 'expired' arises."
+        tests: [not_null]
+      # submitted_dt / resolved_dt are NULLABLE BY DESIGN — an open memo has
+      # neither, and that is correct. Do NOT add not_null, and do not read a NULL
+      # as a missing value. The timeline constraints (SEMA-20/21) live in
+      # assert_credit_memo_timeline_is_coherent.sql because they are RELATIONS
+      # between columns, which no per-column expectation can state.
+
+  - name: stg_inv_dsd_deliveries
+    description: >
+      One row per Direct Store Delivery drop — the vendor's own truck at our
+      shelf. Deliberately NOT an inv.receipts row: a DSD pallet never rides one of
+      our transport.loads and never crosses a receiving dock, so modelling it as a
+      receipt would count the same goods twice. Before t_57b1a1ab the perishable
+      half of the catalogue arrived by a mechanism no table described.
+      Degrades to an empty set on a slot predating the card.
+    columns:
+      - name: dsd_delivery_id
+        tests: [unique, not_null]
+      - name: schedule_id
+        description: "The schedule this drop answers to."
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_inv_supplier_delivery_schedules')
+              field: schedule_id
+      - name: supplier_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_inv_suppliers')
+              field: supplier_id
+      - name: location_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_locations')
+              field: location_id
+      - name: delivery_date
+        tests: [unique, not_null]
+      - name: delivered_at
+        tests: [not_null]
+      - name: delivered_date
+        description: "delivered_at cast to a date, so a mart has one clock to group by."
+        tests: [not_null]
+      - name: delivery_weekday_iso
+        description: >
+          delivered_at's weekday, Monday = 0 — the SAME convention as
+          stg_inv_supplier_delivery_schedules.delivery_weekday. Not extract(dow).
+          SEMA-26 is asserted against this column specifically so the convention
+          is pinned in one place.
+        data_tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+                max_value: 6
+      - name: total_units
+        description: "Must reconcile with its items' quantity_delivered — SEMA-24, assert_dsd_delivery_reconciles_with_items.sql."
+        tests: [not_null]
+      - name: total_value
+        description: "Must reconcile with its items' line_total — SEMA-24, same test."
+        tests: [not_null]
+      - name: line_count
+        description: "Must equal the number of items — SEMA-24, same test."
+        tests: [not_null]
+      # scheduled_window is NULLABLE: the generator does not always set it, and a
+      # NULL means "no window recorded", not "arrived outside every window". No
+      # not_null, deliberately.
+
+  - name: stg_inv_dsd_delivery_items
+    description: >
+      One row per DSD line. quantity_delivered = 0 IS A MISSED DROP, NOT A
+      MISSING ROW — that is the whole point of the table: a line that arrives
+      empty is the record that makes the shortfall visible, which is why the
+      source column is CHECK (>= 0) rather than (> 0). A not_null test is right; a
+      "greater than zero" test would be WRONG. Do not read a zero as missing data.
+      Degrades to an empty set on a slot predating the card.
+    columns:
+      - name: dsd_item_id
+        tests: [unique, not_null]
+      - name: dsd_delivery_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_inv_dsd_deliveries')
+              field: dsd_delivery_id
+      - name: product_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_pos_products')
+              field: product_id
+      - name: supplier_id
+        description: >
+          Denormalised from the parent delivery by the ROUTE's join — not a column
+          of inv.dsd_delivery_items. Carried so lines aggregate without a second
+          join; assert_dsd_delivery_items_parent_matches.sql proves the copy
+          agrees with the parent rather than trusting it.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_inv_suppliers')
+              field: supplier_id
+      - name: location_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_locations')
+              field: location_id
+      - name: quantity_delivered
+        description: "NOT NULL, and explicitly allowed to be ZERO — a zero is a missed drop. is_missed_drop makes that legible."
+        tests: [not_null]
+      - name: unit_cost
+        tests: [not_null]
+      - name: line_total
+        description: "quantity * unit_cost, computed by the source. line_total_gap carries the difference."
+        tests: [not_null]
 
   # ── Pricing ───────────────────────────────────────────────────────────────
 

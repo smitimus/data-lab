@@ -258,6 +258,36 @@ INCREMENTAL_LOOKBACK_DAYS: dict[str, int] = {
     "timeclock_events": 365,
     "inv_stockout_events": 365,
     "inv_sku_demand_daily": 365,
+    # NOTE, and this is a deliberate NON-entry (t_b332c9f7).
+    #
+    # The four vendor feeds (t_57b1a1ab) are incremental on business clocks that
+    # look exactly like the ones registered above — short_ship_events on event_dt,
+    # dsd_deliveries and dsd_delivery_items on delivery_date,
+    # supplier_credit_memos on created_at — and they are NOT registered here.
+    #
+    # The rule this dict exists to express is not "the clock backdates". It is:
+    # a table qualifies when its watermark is a backdating business clock AND its
+    # route serves NO insert clock to anchor on instead. Every one of the three
+    # registered tables qualifies for that second reason, and it is the load-bearing
+    # one — the source writes the row for the instant it is generating, which for a
+    # backfill hour is in the past, so the business watermark lands below itself.
+    #
+    # All four vendor routes DO serve `created_at`:
+    #   short-ship-events    -> ..., se.event_dt, se.scenario_tag, se.created_at
+    #   supplier-credit-memos -> ..., m.created_at, m.updated_at
+    #   dsd-deliveries       -> ..., d.line_count, d.created_at
+    #   dsd-delivery-items   -> ..., i.line_total, i.created_at
+    # So each one watermarks on the insert clock already (see TABLE_CONFIGS), a
+    # reach would silently RE-WIDEN a window that is exact — which is precisely
+    # what test 1f fails on — and BACKDATING_SOURCE_CLOCKS needs no entry either,
+    # because that guard exists for tables with a reach and reads the clock off the
+    # SOURCE relation.
+    #
+    # Registering these four would have been the easy mistake: it looks like
+    # diligence, it makes the late-write story sound complete, and it costs a
+    # 365-day re-read of every vendor feed on every run to buy a guarantee the
+    # watermark already gives. tests/test_incremental_watermarks.py 2a/2a' hold
+    # this line.
 }
 
 # The source relation's INSERT clock for every table registered above, as a
@@ -281,6 +311,16 @@ BACKDATING_SOURCE_CLOCKS: dict[str, str] = {
     # 365-day reach. Until then the reach is what makes a late write land.
     "inv_stockout_events": "created_at",
     "inv_sku_demand_daily": "last_updated",
+    # NO ENTRY FOR THE FOUR VENDOR FEEDS, and the reason is the same one that
+    # keeps them out of INCREMENTAL_LOOKBACK_DAYS: this dict exists to tell
+    # `_assert_no_stranded_rows` which INSERT clock to read for a table that HAS a
+    # reach, and none of them has one. All four routes serve `created_at` anyway,
+    # and they watermark on it, so there is nothing for this guard to do.
+    #
+    # Worth noting as the one thing that IS better here than on the two lost-sales
+    # routes above: those need this dict precisely because their windows are
+    # anchored on a business clock the routes do not serve, so the clock has to be
+    # read off the SOURCE relation. These four read theirs off their own payload.
 }
 
 _missing_clocks = sorted(t for t in INCREMENTAL_LOOKBACK_DAYS
@@ -764,6 +804,107 @@ TABLE_CONFIGS = [
      "raw_inv", "sku_demand_daily", ("location_id", "product_id", "demand_date"),
      "incremental", "demand_date", "start_date", "end_date"),
 
+    # ── Vendor tables (verisim t_57b1a1ab) ───────────────────────────────────
+    # Six new relations plus a supplier_id FK on inv.products / inv.receipts.
+    # These are the first inv tables where the VENDOR is the subject: before this
+    # card a short pick was silently dropped from every receipt
+    # (`transport.receive_delivered_loads` selects `WHERE fi.pick_status =
+    # 'picked'`), so a vendor who could not fill a line left no trace at all and
+    # the vendor was a display string. These six routes are what make
+    # mart_vendor_performance buildable.
+    #
+    # `inv.suppliers` is a whole-table route: vendor terms are state, not events.
+    # A `full` load is also the only correct strategy here — an incremental load on
+    # any clock would never re-read a vendor whose credit_window_days was
+    # renegotiated, and a stale terms row silently under- or over-states every
+    # claim deadline derived from it. The route caps at limit=2000, which is far
+    # above any plausible vendor count, so a full load is one request.
+    ("inv_suppliers", "/grocery/inventory/suppliers",
+     "raw_inv", "suppliers", "supplier_id",
+     "full", None, None, None),
+
+    # vendor x store x weekday. Also state, not events: a schedule row exists
+    # whether or not this week's delivery has happened yet, so `full` again —
+    # watermarking it on a delivery clock would drop the schedule for a
+    # vendor-store pair that has not been visited yet, and SEMA-26 (a delivery
+    # lands on a weekday its schedule visits) would then have nothing to check
+    # against. The route has NO date filter at all, only supplier_id/location_id.
+    ("inv_supplier_delivery_schedules",
+     "/grocery/inventory/supplier-delivery-schedules",
+     "raw_inv", "supplier_delivery_schedules", "schedule_id",
+     "full", None, None, None),
+
+    # Inbound-shortage feed: one row per line a VENDOR could not fill. An EVENT
+    # feed, so incremental — and watermarked on the INSERT clock (`created_at`),
+    # not on `event_dt`, even though `event_dt` is the business clock and the route
+    # filters on it.
+    #
+    # That is not a compromise, it is the correct choice, and the difference from
+    # inv_stockout_events is worth stating because the two rows look identical from
+    # outside. `event_dt` backdates: a realtime tick writes it at the simulated
+    # instant and a backfill hour writes it for the hour being generated, so the
+    # source holds rows below today's watermark that arrive after the previous run
+    # read past them. The stockout route does NOT serve `created_at`, so that table
+    # has to anchor on the business clock and buy a 365-day reach to cover the gap
+    # (INCREMENTAL_LOOKBACK_DAYS). This route DOES serve `created_at`, so it
+    # anchors on the insert clock, the window is exact, and there is no reach at
+    # all. tests/test_incremental_watermarks.py 1f/2a hold that distinction.
+    #
+    # The window params are `start_dt`/`end_dt` because that is what the route's
+    # filter is called — it filters on event_dt — so the params name the filter,
+    # while the watermark column says which clock bounds the walk.
+    ("inv_short_ship_events", "/grocery/inventory/short-ship-events",
+     "raw_inv", "short_ship_events", "short_ship_id",
+     "incremental", "created_at", "start_dt", "end_dt"),
+
+    # Credit claims. Events, incremental on the INSERT clock.
+    #
+    # ON THE CLOCK, which is the one real decision in this entry. The route's own
+    # `start_date` / `end_date` filters read `m.created_at::date` — there is no
+    # business timestamp on a memo other than claim_deadline, which is a DEADLINE
+    # and not the day the claim arose. So created_at is both what the route accepts
+    # and the right anchor, and the two agree.
+    #
+    # THE RESIDUAL, stated rather than papered over. A memo's STATUS MUTATES long
+    # after insert: open -> submitted -> paid / rejected, and the generator re-writes
+    # a memo as it ages towards expiry. An insert-clock watermark therefore fetches
+    # each memo ONCE, on the run that saw it born, and never learns that the vendor
+    # paid it — so `memo_status` in raw can lag the source and every claims-aging
+    # figure in mart_vendor_performance is then a report on claims AS FILED rather
+    # than as they stand. The durable fix is watermarking on the served
+    # `updated_at` (the column exists at the source and the route serves it), which
+    # is exactly the AS_OF_ROUTES shape `online_orders` already declares for its
+    # status clock. That is a follow-up, deliberately not taken here: adding this
+    # route to AS_OF_ROUTES needs the `updated_after`/`updated_before` bound params,
+    # which the route does not accept today.
+    ("inv_supplier_credit_memos", "/grocery/inventory/supplier-credit-memos",
+     "raw_inv", "supplier_credit_memos", "credit_memo_id",
+     "incremental", "created_at", "start_date", "end_date"),
+
+    # DSD drops and their lines. Events, incremental on the INSERT clock. The
+    # route's own start_date/end_date filters read the BUSINESS `delivery_date`,
+    # which is why the bound params are named `start_date`/`end_date` while the
+    # watermark is `created_at` — the params name the filter, the watermark says
+    # which clock bounds the walk. No reach is registered: the route serves the
+    # insert clock, so the window is exact.
+    ("inv_dsd_deliveries", "/grocery/inventory/dsd-deliveries",
+     "raw_inv", "dsd_deliveries", "dsd_delivery_id",
+     "incremental", "created_at", "start_date", "end_date"),
+
+    # DSD LINES. Composite key at the SOURCE? No — dsd_item_id is the primary key
+    # and UNIQUE (dsd_delivery_id, product_id) is a separate constraint. So a
+    # single-column `dsd_item_id` is correct here and is NOT the silent-corruption
+    # case that inv_sku_demand_daily is. Narrowing it to the pair would be wrong in
+    # the other direction: two rows sharing a (delivery, product) cannot exist.
+    #
+    # The route's date filter reads the PARENT's `d.delivery_date`, joined in, so
+    # this route is windowed on the same business filter as its parent. Combined
+    # with the declared read order (items after deliveries), that is what keeps a
+    # line from arriving without the delivery it belongs to.
+    ("inv_dsd_delivery_items", "/grocery/inventory/dsd-delivery-items",
+     "raw_inv", "dsd_delivery_items", "dsd_item_id",
+     "incremental", "created_at", "start_date", "end_date"),
+
     # ── Pricing ──────────────────────────────────────────────────────────────
     ("pricing_weekly_ads", "/grocery/pricing/weekly-ads",
      "raw_pricing", "weekly_ads", "ad_id",
@@ -824,6 +965,12 @@ SOURCE_RELATIONS = {
     "inv_shrinkage_events":           "inv.shrinkage_events",
     "inv_stockout_events":            "inv.stockout_events",
     "inv_sku_demand_daily":           "inv.sku_demand_daily",
+    "inv_suppliers":                  "inv.suppliers",
+    "inv_supplier_delivery_schedules": "inv.supplier_delivery_schedules",
+    "inv_short_ship_events":          "inv.short_ship_events",
+    "inv_supplier_credit_memos":      "inv.supplier_credit_memos",
+    "inv_dsd_deliveries":             "inv.dsd_deliveries",
+    "inv_dsd_delivery_items":         "inv.dsd_delivery_items",
     "pricing_weekly_ads":             "pricing.weekly_ads",
     "pricing_ad_items":               "pricing.ad_items",
 }
@@ -987,6 +1134,51 @@ REFERENCING_ROUTES = [
     ("inv_stockout_events",             "hr_locations"),
     ("inv_sku_demand_daily",            "pos_products"),
     ("inv_sku_demand_daily",            "hr_locations"),
+    # Vendor tables (t_57b1a1ab). These edges are the ingest-side mirror of the
+    # dbt `relationships` tests declared in staging.yml: a route that references
+    # another route's table must read AFTER it, or the referenced row is not yet
+    # in raw and the FK assertion fails on data that is simply late.
+    #
+    # The parentage mirrors the source's own FKs, and they are not symmetric:
+    #   * inv.suppliers is a ROOT — it references nothing, so it reads first and
+    #     everything else reads after it. This is the edge that matters most: all
+    #     five other vendor tables carry a NOT NULL supplier_id, so if suppliers
+    #     reads after them, five tasks land orphan rows in the same run.
+    #   * short_ship_events / credit_memos / dsd_deliveries all carry NOT NULL
+    #     product_id and location_id, like every other inv table above.
+    #   * dsd_delivery_items carries a NOT NULL dsd_delivery_id pointing at a
+    #     delivery, so it reads after inv_dsd_deliveries.
+    #   * short_ship_events carries NOT NULL fulfillment_id / fulfillment_item_id,
+    #     so it reads after the fulfillment pair.
+    #   * dsd_deliveries carries a NOT NULL schedule_id, so it reads after
+    #     inv_supplier_delivery_schedules.
+    #   * credit_memos carries a NOT NULL short_ship_id, so it reads after
+    #     inv_short_ship_events.
+    #
+    # NOT declared here: anything pointing at inv.suppliers FROM products or
+    # receipts. Those two routes do not serve supplier_id at all (see
+    # stg_inv_products.sql / stg_inv_receipts.sql), so there is nothing to order.
+    ("inv_short_ship_events",           "inv_suppliers"),
+    ("inv_short_ship_events",           "pos_products"),
+    ("inv_short_ship_events",           "hr_locations"),
+    ("inv_short_ship_events",           "fulfillment_orders"),
+    ("inv_short_ship_events",           "fulfillment_items"),
+    # The schedule is a leaf — it references suppliers and locations and nothing
+    # else — so it reads as soon as both are in raw and long before any delivery
+    # that depends on it.
+    ("inv_supplier_delivery_schedules", "inv_suppliers"),
+    ("inv_supplier_delivery_schedules", "hr_locations"),
+    ("inv_supplier_credit_memos",       "inv_suppliers"),
+    ("inv_supplier_credit_memos",       "inv_short_ship_events"),
+    ("inv_supplier_credit_memos",       "pos_products"),
+    ("inv_supplier_credit_memos",       "hr_locations"),
+    ("inv_dsd_deliveries",              "inv_suppliers"),
+    ("inv_dsd_deliveries",              "inv_supplier_delivery_schedules"),
+    ("inv_dsd_deliveries",              "hr_locations"),
+    ("inv_dsd_delivery_items",          "inv_dsd_deliveries"),
+    ("inv_dsd_delivery_items",          "inv_suppliers"),
+    ("inv_dsd_delivery_items",          "pos_products"),
+    ("inv_dsd_delivery_items",          "hr_locations"),
 ]
 
 _routes = {c[0] for c in TABLE_CONFIGS}
@@ -2679,10 +2871,19 @@ for cfg in TABLE_CONFIGS:
 
 default_args = {"retries": 1}
 
+# DERIVED, never typed by hand (t_b332c9f7). The description used to say "34
+# tables, 9 schemas" as a literal, and it was already wrong the moment a card
+# added a route — a DAG description that undercounts its own tasks is worse than
+# no description, because it reads as a checked fact. Both numbers now come from
+# TABLE_CONFIGS, so adding a route updates the sentence in the same commit.
+_TABLE_COUNT = len(TABLE_CONFIGS)
+_SCHEMA_COUNT = len({c[2] for c in TABLE_CONFIGS})
+
 with build_dag(
     dag_id="grocery_ingest_api",
     description=(
-        "API-based ingestion grocery source → EDW raw (34 tables, 9 schemas). "
+        f"API-based ingestion grocery source → EDW raw "
+        f"({_TABLE_COUNT} tables, {_SCHEMA_COUNT} schemas). "
         "Alternative to Meltano tap-postgres. Pass {start_dt, end_dt} params "
         "for incremental backfill override."
     ),

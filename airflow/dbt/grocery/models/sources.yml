@@ -332,6 +332,115 @@ sources:
             predating t_959cd040 and a source test cannot degrade. Asserted on
             stg_inv_sku_demand_daily instead.
 
+      # -----------------------------------------------------------------------
+      # Vendor tables (verisim t_57b1a1ab). Six new relations plus a `supplier_id`
+      # FK on inv.products and inv.receipts.
+      #
+      # NO TESTS HERE, for the SAME reason as stockout_events / sku_demand_daily
+      # above, and it is worth restating because it is the rule that decides this
+      # whole block. A `source()` test runs its query against the RAW relation
+      # directly, so it gets none of the staging model's absent-relation guard: the
+      # model degrades to a typed empty set and still compiles, while a source
+      # test on a relation that does not exist raises `relation "inv.suppliers"
+      # does not exist` — and a dbt ERROR fails the whole `dbt test` run.
+      # Measured on dev 106 and test 107 on 2026-10-04, BOTH on images predating
+      # t_57b1a1ab: all seven new routes answer HTTP 404 `{"detail":"Not Found"}`
+      # — the route does not exist at all, so there is not even an
+      # `available: false` to read. Declaring not_null / unique / accepted_values
+      # / relationships here would therefore take the whole staging test suite
+      # red on every slot that has not been redeployed onto a post-t_57b1a1ab
+      # image and wiped+reseeded.
+      #
+      # Every invariant for these six is asserted on the STAGING model instead
+      # (models/staging/staging.yml → stg_inv_suppliers etc.), where a missing
+      # relation yields zero rows and the test is vacuously satisfied. The
+      # cross-table ones are singular tests, because a per-column expectation
+      # cannot state a relationship between two tables:
+      #   SEMA-19 → assert_credit_memo_matches_short_ship.sql
+      #   SEMA-20/21 → assert_credit_memo_timeline_is_coherent.sql
+      #   SEMA-24 → assert_dsd_delivery_reconciles_with_items.sql
+      #   SEMA-26 → assert_dsd_delivery_lands_on_scheduled_weekday.sql
+      #   SEMA-27 → assert_inv_product_supplier_name_matches.sql
+      #
+      # WHAT AN ABSENT RELATION MUST NOT BE READ AS — same trap as the stockout
+      # block above: these relations only exist on a data dir bootstrapped from
+      # the post-t_57b1a1ab schema.sql, and `schema.sql` only ever runs on an
+      # empty database. Empty here means "this slot's source predates the card",
+      # NOT "no vendor ever short-shipped". A freshness or reconciliation check
+      # that read an empty feed as a clean vendor book would report a perfect
+      # 100% fill rate for every vendor in the estate.
+      # -----------------------------------------------------------------------
+
+      # One row per vendor. `lead_time_mean_days` is the PROMISE and
+      # `lead_time_stddev_days` the spread the generator draws around it, so
+      # `inv.short_ship_events.realized_lead_time_days` is a real measurement
+      # instead of the same number restated. `short_ship_rate` is the VENDOR's
+      # own expected short rate — before this card every vendor shorted at a flat
+      # 5% of every line, which made a fill-rate comparison across vendors
+      # meaningless.
+      - name: suppliers
+        meta:
+          note: >
+            No source-level tests by design — the relation does not exist on a slot
+            predating t_57b1a1ab and a source test cannot degrade. Asserted on
+            stg_inv_suppliers instead.
+
+      # vendor x store x weekday (UNIQUE on all three): when a DSD vendor visits.
+      # `delivery_weekday` is 0..6 with Monday = 0, matching Python's
+      # `datetime.weekday()` — NOT Postgres's `extract(dow)`, which is Sunday = 0.
+      # Getting that off by one silently inverts every on-time assertion.
+      - name: supplier_delivery_schedules
+        meta:
+          note: >
+            No source-level tests by design — the relation does not exist on a slot
+            predating t_57b1a1ab and a source test cannot degrade. Asserted on
+            stg_inv_supplier_delivery_schedules instead.
+
+      # ONE ROW PER SHORT LINE: the vendor could not fill this line of this order.
+      # The counterpart to inv.stockout_events, which is what the SHOP could not
+      # sell. Different owner, different remedy, different clock — the two must
+      # never be joined (see the trap note atop mart_vendor_performance.sql).
+      # The source carries CHECK (quantity_short = quantity_requested -
+      # quantity_picked), and `is_creditable` says whether the vendor's terms
+      # permit a claim at all.
+      - name: short_ship_events
+        meta:
+          note: >
+            No source-level tests by design — the relation does not exist on a slot
+            predating t_57b1a1ab and a source test cannot degrade. Asserted on
+            stg_inv_short_ship_events instead.
+
+      # ONE ROW PER CLAIM, lifecycle open -> submitted -> paid/rejected/expired/
+      # written_off. `short_ship_id` is UNIQUE, so at most one memo per short
+      # line. An unresolved claim is a real finding, not a missing value.
+      - name: supplier_credit_memos
+        meta:
+          note: >
+            No source-level tests by design — the relation does not exist on a slot
+            predating t_57b1a1ab and a source test cannot degrade. Asserted on
+            stg_inv_supplier_credit_memos instead.
+
+      # One row per DSD drop — the vendor's own truck at the store. Deliberately
+      # NOT an inv.receipts row: a DSD pallet never rides a transport.loads and
+      # never crosses a receiving dock, so modelling it as a receipt would count
+      # the same goods twice.
+      - name: dsd_deliveries
+        meta:
+          note: >
+            No source-level tests by design — the relation does not exist on a slot
+            predating t_57b1a1ab and a source test cannot degrade. Asserted on
+            stg_inv_dsd_deliveries instead.
+
+      # One row per DSD line. `quantity_delivered = 0` is a MISSED DROP, not a
+      # missing row — that is why the source column is CHECK (>= 0) rather than
+      # (> 0). Do not "fix" it with a positive-value test.
+      - name: dsd_delivery_items
+        meta:
+          note: >
+            No source-level tests by design — the relation does not exist on a slot
+            predating t_57b1a1ab and a source test cannot degrade. Asserted on
+            stg_inv_dsd_delivery_items instead.
+
   # ---------------------------------------------------------------------------
   # raw_pricing — Promotions / weekly ads schema (weekly_ads, ad_items)
   # ---------------------------------------------------------------------------
