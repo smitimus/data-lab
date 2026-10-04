@@ -129,7 +129,7 @@ dbt test --select marts
 dbt test --select snapshots
 ```
 
-dbt project: `/opt/data-lab/airflow/dbt/grocery/` (34 staging models, 44 mart models, 22 custom tests)
+dbt project: `/opt/data-lab/airflow/dbt/grocery/` (40 staging models, 47 mart models, 33 custom tests)
 
 ## PostgreSQL Access
 
@@ -145,7 +145,7 @@ docker exec verisim-grocery psql -U verisim -d grocery -c "SELECT ..."
 
 ## Source Tables Contract (verisim → dbt)
 
-The dbt staging layer expects these 29 source tables from Verisim's generator:
+The dbt staging layer expects these 40 source tables from Verisim's generator:
 
 | Source Schema | Table | dbt Staging Model | Notes |
 |--------------|-------|-------------------|-------|
@@ -163,22 +163,48 @@ The dbt staging layer expects these 29 source tables from Verisim's generator:
 | pos | transaction_items | stg_pos_transaction_items | Line items |
 | pos | returns | stg_pos_returns | Customer returns (refund ≤ txn total; 1 per txn) |
 | pos | return_items | stg_pos_return_items | Return line detail (qty ≤ sold qty) |
+| online | orders | stg_online_orders | E-commerce order header (pickup + delivery); `completed_dt` ONLY for `status='completed'` |
+| online | order_items | stg_online_order_items | Online order lines |
+| online | order_events | stg_online_order_events | Append-only online lifecycle event stream |
 | ordering | store_orders | stg_ordering_store_orders | Store replenishment orders |
 | ordering | store_order_items | stg_ordering_store_order_items | Order line items |
 | fulfillment | orders | stg_fulfillment_orders | Warehouse fulfillment |
-| fulfillment | order_items | stg_fulfillment_items | Fulfillment line items |
+| fulfillment | items | stg_fulfillment_items | Fulfillment line items |
 | transport | trucks | stg_transport_trucks | Delivery truck fleet |
 | transport | loads | stg_transport_loads | Truck dispatch records |
 | transport | load_items | stg_transport_load_items | Load contents |
 | inv | stock_levels | stg_inv_stock_levels | Inventory counts |
+| inv | stockout_events | stg_inv_stockout_events | Recorded stockouts + channel (composite key) |
+| inv | sku_demand_daily | stg_inv_sku_demand_daily | Demand per SKU/day — **composite key** (`location_id`+`product_id`+`demand_date`) |
 | inv | shrinkage_events | stg_inv_shrinkage_events | Loss/shrinkage |
 | inv | receipts | stg_inv_receipts | Warehouse receipts |
 | inv | receipt_items | stg_inv_receipt_items | Receipt line items |
 | inv | products | stg_inv_products | Extended product data |
+| inv | suppliers | stg_inv_suppliers | Supplier master (verisim t_57b1a1ab) |
+| inv | supplier_delivery_schedules | stg_inv_supplier_delivery_schedules | Supplier delivery schedule |
+| inv | short_ship_events | stg_inv_short_ship_events | Short-ship events vs schedule |
+| inv | supplier_credit_memos | stg_inv_supplier_credit_memos | Supplier credit memos |
+| inv | dsd_deliveries | stg_inv_dsd_deliveries | Direct-store-delivery headers |
+| inv | dsd_delivery_items | stg_inv_dsd_delivery_items | Direct-store-delivery lines |
 | pricing | weekly_ads | stg_pricing_weekly_ads | Ad circulars |
 | pricing | ad_items | stg_pricing_ad_items | Ad line items |
 | timeclock | events | stg_timeclock_events | Clock in/out, breaks |
 
+**Three of the 40 are composite-keyed or otherwise not a plain 1:1 mirror**, so a
+`primary key` assumption written against this table is wrong for them:
+`inv.sku_demand_daily` (location_id+product_id+demand_date, and the generator
+`ON CONFLICT ... DO UPDATE` **accumulates** into the row, so its totals are only
+correct while the day is inside the ingest reach), `inv.stockout_events`, and
+`pos.returns` (1 per transaction).
+
+**The count is derived, not maintained.** 40 = the `source()` blocks in
+`airflow/dbt/grocery/models/sources.yml`, which was cross-checked against
+`grocery_ingest_api.TABLE_CONFIGS` (the registry the ingest DAG loads from and
+the readiness sensor probes) and `SOURCE_RELATIONS`: all three list the same 40,
+and every one has exactly one staging model. The layer-size numbers in this file
+are checked by `airflow/dags/tests/test_manifest_vs_docs.py`, but THIS table's
+row count is not machine-checked — a row added here without a `sources.yml`
+entry is invisible to that guard.
 **If a Verisim schema changes** (new column, renamed table), update the matching staging model in `/opt/data-lab/airflow/dbt/grocery/models/staging/` and the source definitions in `sources.yml`.
 
 ## Grocery Data Model — Non-Obvious Business Logic
@@ -189,6 +215,36 @@ These details come from the Verisim generator but are essential for dbt model wo
 - **Line item total**: `line_total = (unit_price - discount) * quantity` — discount is per-unit
 - **Timeclock events**: 4 types — `clock_in`, `clock_out`, `break_start`, `break_end`
 - **`mart_loyalty_cohort.total_spend`**: nullable for members who signed up but never purchased
+- **Online order total**: `total = subtotal + service_fee + tax`, with no coupon or
+  deal discount column on the source at all (measured 2026-10-04: 500,679 rows,
+  0 violations). The service fee is a flat **5.99, untaxed** — charged on
+  `delivery` only, never on `pickup` (`assert_online_orders_reconcile` holds all
+  of this)
+- **Online order status is terminal-or-in-flight, never a funnel**: `stg_online_orders.status`
+  cannot express how far an order progressed, so every funnel figure comes from
+  `stg_online_order_events`. See `mart_online_channel_daily`'s `orders_*` columns.
+
+### Online revenue is NOT in `mart_daily_revenue`, and `sum(total)` is not revenue
+
+The two things most likely to produce a wrong number from this stack, both
+measured on CT107 2026-10-04 (t_93880d32):
+
+1. `mart_daily_revenue` is **POS-only** — it aggregates `stg_pos_transactions` and
+   selects `pos_revenue as total_revenue`, so those are the same column
+   (`sum` delta $0.00). Online orders are a separate source schema. Online
+   COMPLETED revenue is **$360,080,310.09** against **$210,418,615.25** of POS
+   revenue, so treating that mart as company revenue understates by ~63%. A
+   company figure sums `mart_daily_revenue.total_revenue` and
+   `mart_online_channel_daily.completed_revenue`.
+2. **A cancelled or no-show online order still carries a full `total`** (29,840 of
+   them, $23.2M). `total` is the value an order was PLACED at, not money earned,
+   so `sum(total)` over all online orders overstates revenue by ~6.4%. Use
+   `completed_revenue`; `placed_order_value` is demand.
+
+Online revenue is also **gross**: `pos.returns` matches 0 of 116,276 rows against
+`online.orders`, and `inv.shrinkage_events` carries no order reference at all, so
+there is no return offset and no per-channel shrink rate to compute. Full note,
+with the queries, in `reporting/DATA_DICTIONARY.md`.
 
 ## Superset Quirks
 
@@ -223,13 +279,13 @@ curl -s -X POST http://localhost:8088/api/v1/dashboard/import/ \
 verisim-grocery source DB (port 5499)
   │
   │ Airflow: grocery_ingest_api DAG
-  │ (29 source tables → raw_* schemas via API)
+  │ (40 source tables → raw_* schemas via API)
   ▼
 raw_hr, raw_pos, raw_timeclock, raw_ordering,
-raw_fulfillment, raw_transport, raw_inv, raw_pricing
+raw_fulfillment, raw_transport, raw_inv, raw_pricing, raw_online
   │
   │ dbt run --select staging
-  │ (34 SQL views, one per source table)
+  │ (40 SQL views, one per source table)
   ▼
 staging (stg_*) — cleaned, typed, renamed columns
   │
@@ -248,15 +304,15 @@ mart (mart_*) — revenue, labor, inventory, loyalty, products, etc.
   └── dbt Docs (catalog + lineage + tests)
 ```
 
-### Staging Layer (34 models)
+### Staging Layer (40 models)
 - Raw → staging is **light** cleanup: column rename, type cast, COALESCE nulls
 - Materialized as views (no storage cost)
 - One view per source table (1:1 mapping)
 
-### Mart Layer (44 tables)
+### Mart Layer (47 tables)
 - Materialized as tables (refreshed on each run)
 - Domain-based: daily_revenue, department_performance, loyalty_cohort, etc.
-- 7 custom data quality tests (freshness, uniqueness, referential integrity)
+- 33 custom data quality tests (freshness, uniqueness, referential integrity)
 
 ### Snapshot Layer (3 SCD2 tables)
 - Materialized as tables in the `snapshot` schema, updated IN PLACE — never truncated
