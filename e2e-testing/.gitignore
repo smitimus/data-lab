@@ -6,3 +6,6 @@ __pycache__/
 # test-full-cycle-guard.sh scratch (stubbed docker shim + per-case logs)
 stub/
 logs/
+# test-verisim-reset-cycle.sh scratch, same shape (t_48de0c91)
+stub-reset/
+logs-reset/

@@ -25,6 +25,44 @@ fresh-wipe test including this script's data checks. Run it only when
 explicitly requested; see the Hermes skill `e2e-testing` for the run protocol
 and pass-invalidation rules.
 
+## The reset cycle — fresh SOURCE data on an already-built slot (t_48de0c91)
+
+`full-cycle.sh` proves a platform built from nothing. `verisim-reset-cycle.sh` proves
+the other direction: an **already-populated** EDW (secrets, Superset, marts all in
+place) whose *source data* was destroyed and regenerated underneath it.
+
+```bash
+bash verisim-reset-cycle.sh            # reset → backfill → drop raw → rebuild → reconcile
+bash verisim-reset-cycle.sh --probe    # can this image do it at all? (changes nothing)
+```
+
+It drives Verisim's `POST /grocery/generator/reset?confirm=WIPE_AND_RESEED`, waits
+for the backfill via the **same readiness gate the pipeline uses**
+(`verisim_readiness.check`, not a second weaker wait), drops the raw layer, re-runs
+`grocery_complete_pipeline`, and re-asserts the reconciliation tests on data that did
+not exist before the cycle started.
+
+**Why the raw layer is dropped, not merely re-ingested.** After a reset the source
+regenerates 30 days of history under *fresh* primary keys. `full` ingest tables are
+TRUNCATEd and reload fine; `incremental` ones upsert over `MAX(watermark)..now`, and
+their watermark is the *pre-reset* maximum — at the end of the old history. So the
+window is `[pre-reset max, now]`, it fetches almost nothing, and every row the reset
+destroyed survives in the EDW. Nothing catches it: `verify_raw_vs_source` is
+excess-only and compares counts, and a pre-reset EDW and a post-reset source are the
+same magnitude. So the platform can hold the entire old dataset with every gate green.
+The drop is the documented repair (`airflow/README.md`, "Recovering from an excess").
+
+**Requires an image that serves the route.** These routes landed on verisim branch
+`t_e1a82c0c-api-gaps` and are not on every published image. Phase 0 probes and
+**refuses with exit 3 having changed nothing**, rather than silently skipping — a
+"reset cycle" that quietly did not reset would certify a rebuild of the data that was
+already there.
+
+Exit codes: `0` clean · `1` a phase failed · `2` bad usage · `3` image not capable
+(nothing changed) · `5` refused, a load was in flight (nothing changed).
+`test-verisim-reset-cycle.sh` is the offline guard test for the control flow — it
+stubs `docker` and asserts the destructive phases cannot run ungated.
+
 bash test-full-cycle-guard.sh  # offline tests for the at-rest guard, the raw-layer
                                 # recovery window and the mart verdict (stub docker for
                                 # the guard + the EDW measurements; the control case

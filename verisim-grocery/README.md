@@ -60,10 +60,23 @@ On first start, the generator auto-backfills 30 days of transaction history, the
   ```bash
   curl http://localhost:8010/grocery/generator/status
   ```
-- **Force backfill reset:**
+- **Force backfill reset** — clears generated data for a date range and re-backfills it:
   ```bash
   curl -X POST http://localhost:8010/grocery/generator/start \
     -H "Content-Type: application/json" \
     -d '{"mode":"backfill","force":true}'
   ```
+  **`force=true` was broken and is now fixed** (verisim t_e1a82c0c): `_clear_date_range`
+  deleted `pos.transactions` and `online.orders` without deleting `inv.stockout_events`,
+  which FKs both, so the call aborted on the constraint as soon as any stockout row
+  existed. Nothing in this repo calls it — the only mention of `force` here is this
+  line — so no data-lab task silently failed on it.
+
+  For a full re-seed, prefer `e2e-testing/verisim-reset-cycle.sh`, which drives the
+  dedicated reset route and then rebuilds the EDW to match. A generator-side reset
+  invalidates the raw layer: `full` tables self-heal on re-ingest, but `incremental`
+  ones do not (their watermark predates the regenerated history), so the raw schemas
+  must be dropped and rebuilt — see that script and `airflow/README.md`,
+  "Recovering from an excess".
+
 - Meltano reads from this postgres (port 5499) — the shared EDW postgres (port 5432) is a separate container

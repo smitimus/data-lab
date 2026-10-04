@@ -137,6 +137,34 @@ if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 import apply_retention  # noqa: E402  (path set above)
 
+# Response format: JSON, deliberately — this loader does not use the CSV export
+# (verisim t_e1a82c0c added `?format=csv` as middleware on every data route).
+#
+# Recorded as a decision rather than left implicit, because the CSV export is
+# genuinely better for some workloads and someone will reasonably propose it. It
+# does not fit this loader, for three reasons that are all load-bearing:
+#
+#   1. This loader's correctness argument rests on the JSON `total`. It probes the
+#      window twice (before and after the fetch), reconciles distinct primary keys
+#      against `min(before, after)`, and fails the task on a shortfall — which is
+#      how the 271 lost online.order_events rows were caught even though the API
+#      kept reporting a matching count. CSV moves pagination into response headers
+#      (`X-Total`, `X-Limit`, `X-Offset`, `X-Rows-Exported`), so every one of those
+#      checks would have to be rewritten against headers rather than the body.
+#   2. The `total` is what lets `_fetch_all` size its window split before issuing
+#      a request (`ceil(total / limit)` sub-windows). A CSV page carries no count
+#      in-band, so sizing would cost an extra round trip per split.
+#   3. It buys nothing here. The export is for ad-hoc analysis and for bulk-loading
+#      a file-reading warehouse. This loader streams pages into Postgres with a
+#      PK upsert and a schema-drift gate that needs the per-row column set of a
+#      JSON object — a CSV row is a string, so `_detect_schema_drift` and
+#      `_coerce` would both have to be rebuilt around it.
+#
+# Measured against the image these routes are not on yet (sha256:39f53c44):
+# `?format=csv` returned the JSON envelope unchanged, so switching would have been
+# a silent no-op that looked like it worked. Revisit if a file-based bulk path is
+# ever wanted — that is a different loader, not a flag on this one.
+
 # ---------------------------------------------------------------------------
 # Source address — the Verisim instance that belongs to THIS stack
 # ---------------------------------------------------------------------------
