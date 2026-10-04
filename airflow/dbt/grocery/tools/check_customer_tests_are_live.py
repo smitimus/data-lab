@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Negative control for the five t_40202f8f customer tests.
+
+A guard that cannot be shown to fail is not a guard. This runs each
+`assert_customer_*` against a purpose-built EDW state where the finding it
+exists to catch is actually present, and requires it to return rows.
+
+THE STATE IT BUILDS. CT107 has no `pos.customers` (its source predates verisim
+t_2ffb43a0), so on the real slot every one of these tests is vacuous — which is
+correct behaviour but proves nothing about whether they can fail. To make them
+fire without a data-dir re-bootstrap, the control points the tests at synthetic
+relations in a scratch schema by swapping the `ref()` target: each test is
+re-written in-memory so `stg_pos_customers` becomes `ctl_customers` and
+`stg_pos_loyalty_members` becomes `ctl_members`, which the control populates
+with the defect. Nothing in the repo is modified.
+
+Run inside an airflow container that can reach the EDW (psycopg2 is already a
+dependency of the ingest DAG):
+
+    docker cp airflow/dbt/grocery/tools/check_customer_tests_are_live.py <slot>:/tmp/
+    docker exec airflow-worker python3 /tmp/check_customer_tests_are_live.py
+
+Exit 0 = every test returned rows for the defect it exists to catch. Exit 1 = at
+least one returned nothing, which means that guard is decorative.
+
+It creates and drops its own `ctl_customers` / `ctl_members` / `ctl_households`
+relations and touches nothing else in the warehouse. The five test sources are
+read from `TESTS_DIR`, which defaults to the dbt `tests/` directory relative to
+this file — so run it from the repo, or override `TESTS_DIR`.
+"""
+import os
+import pathlib
+import sys
+
+import psycopg2
+
+# The five test sources, found relative to this file rather than hard-coded to a
+# scratch path, so the control runs from the repo as committed. Overridable
+# because the container copy at /tmp/ has no repo around it.
+TESTS_DIR = pathlib.Path(os.environ.get("TESTS_DIR", "")) if os.environ.get(
+    "TESTS_DIR") else pathlib.Path(__file__).resolve().parents[1] / "tests"
+
+EDW = dict(host="postgres", port=5432, user="postgres", password="postgres",
+           dbname="grocery")
+
+TESTS = {
+    # test name -> (source staging columns it selects, seed rows for the defect)
+    "assert_customer_households_resolve": "card names a household that is not "
+                                          "in the dimension (HARD-29)",
+    "assert_customer_household_size_is_not_card_count": "household_size (2) "
+                                                        "below its card count (5) (SEMA-14)",
+    "assert_customer_dimension_is_not_silently_empty": "dimension EMPTY while "
+                                                       "cards carry households (failed load)",
+    "assert_customer_rollup_reconciles": "the rollup disagrees with the cards",
+    "assert_customer_household_grain_is_honest": "a household keyed on NULL "
+                                                 "(the anonymous-shopper mega-household)",
+}
+
+# The two relations each test reads, rewritten to the control's scratch tables.
+REFS = {
+    "stg_pos_customers": "ctl_customers",
+    "stg_pos_loyalty_members": "ctl_members",
+    "int_customer_household": "ctl_households",
+}
+
+
+def rewrite(sql: str) -> str:
+    """Point every `ref()` at the control's scratch relations."""
+    for real, ctl in REFS.items():
+        sql = sql.replace("{{ ref('%s') }}" % real, "ctl_%s" % ctl[4:])
+        sql = sql.replace('{{ ref("%s") }}' % real, "ctl_%s" % ctl[4:])
+    # `int_customer_household` is referenced by name only in the grain test; the
+    # control supplies its own relation for it.
+    return sql
+
+
+DDL_MEMBERS = """
+drop table if exists ctl_members;
+create table ctl_members (
+    member_id text primary key,
+    customer_id text,
+    customer_id_available boolean,
+    signup_date date,
+    tier text,
+    points_balance integer,
+    first_name text,
+    last_name text,
+    email text,
+    full_name text,
+    _extracted_at text
+);
+"""
+
+DDL_CUSTOMERS = """
+drop table if exists ctl_customers;
+create table ctl_customers (
+    customer_id text primary key,
+    age_band text,
+    household_size integer,
+    segment text,
+    loyalty_member_count bigint,
+    first_signup_date date,
+    source_relation_available boolean,
+    _extract_source text,
+    _extracted_at text
+);
+"""
+
+DDL_HOUSEHOLDS = """
+drop table if exists ctl_households;
+create table ctl_households (
+    -- NOT a primary key, and that is deliberate: `customer_id` being NULL is
+    -- the very defect assert_customer_household_grain_is_honest exists to
+    -- catch (the anonymous-shopper mega-household), so a PK here would reject
+    -- the defect before the test could see it. The first version of this
+    -- control did exactly that and failed with
+    -- `null value in column "customer_id" violates not-null constraint`.
+    customer_id text,
+    age_band text,
+    household_size integer,
+    segment text,
+    loyalty_member_count bigint,
+    first_signup_date date,
+    first_purchase_date date,
+    last_purchase_date date,
+    transaction_count bigint,
+    active_days bigint,
+    lifetime_spend numeric,
+    avg_transaction_value numeric,
+    has_attributed_activity boolean,
+    recency_days integer,
+    dimension_present boolean
+);
+"""
+
+
+def seed(conn, defect: str):
+    """Populate the scratch relations with the state that must FAIL."""
+    cur = conn.cursor()
+    cur.execute(DDL_MEMBERS)
+    cur.execute(DDL_CUSTOMERS)
+    cur.execute(DDL_HOUSEHOLDS)
+
+    if defect == "card without a household":
+        # HARD-29: a card whose customer_id is NOT in the dimension. `hh-real`
+        # exists; `hh-ghost` does not. `hh-real` is needed because the branch
+        # that also fires (`card_without_household_while_dimension_is_populated`)
+        # requires the dimension to be populated — with an empty dimension the
+        # whole test is vacuous by design, which is the FIRST version's mistake.
+        cur.execute("""
+            insert into ctl_customers values
+              ('hh-real', '35_44', 4, 'family_stock_up', 1, date '2026-01-01',
+               true, 'pos.customers', '2026-10-04')
+        """)
+        cur.execute("""
+            insert into ctl_members values
+              ('m1', 'hh-real', true, date '2026-01-01', 'gold', 10, 'A', 'B',
+               'a@b.c', 'A B', '2026-10-04'),
+              ('m2', 'hh-ghost', true, date '2026-02-01', 'gold', 10, 'C', 'D',
+               'c@d.e', 'C D', '2026-10-04')
+        """)
+    elif defect == "dimension empty":
+        # The failed-load shape: cards attribute to households, the dimension
+        # holds NONE of them. Branch 1 of
+        # assert_customer_dimension_is_not_silently_empty fires on this.
+        cur.execute("""
+            insert into ctl_members values
+              ('m1', 'hh-real', true, date '2026-01-01', 'gold', 10, 'A', 'B',
+               'a@b.c', 'A B', '2026-10-04'),
+              ('m2', 'hh-ghost', true, date '2026-02-01', 'gold', 10, 'C', 'D',
+               'c@d.e', 'C D', '2026-10-04')
+        """)
+    elif defect == "household_size_is_not_card_count":
+        # SEMA-14: 2 people, 5 cards.
+        cur.execute("""
+            insert into ctl_customers values
+              ('hh-big', '45_54', 2, 'value_seeker', 5, date '2026-01-01',
+               true, 'pos.customers', '2026-10-04')
+        """)
+        cur.execute("""
+            insert into ctl_members values
+              ('m1', 'hh-big', true, date '2026-01-01', 'gold', 10, 'A', 'B',
+               'a@b.c', 'A B', '2026-10-04'),
+              ('m2', 'hh-big', true, date '2026-01-01', 'gold', 10, 'C', 'D',
+               'c@d.e', 'C D', '2026-10-04'),
+              ('m3', 'hh-big', true, date '2026-01-01', 'gold', 10, 'E', 'F',
+               'e@f.g', 'E F', '2026-10-04'),
+              ('m4', 'hh-big', true, date '2026-01-01', 'gold', 10, 'G', 'H',
+               'g@h.i', 'G H', '2026-10-04'),
+              ('m5', 'hh-big', true, date '2026-01-01', 'gold', 10, 'I', 'J',
+               'i@j.k', 'I J', '2026-10-04')
+        """)
+    elif defect == "rollup disagrees":
+        cur.execute("""
+            insert into ctl_customers values
+              ('hh-1', '25_34', 3, 'convenience', 7, date '2026-06-01',
+               true, 'pos.customers', '2026-10-04')
+        """)
+        cur.execute("""
+            insert into ctl_members values
+              ('m1', 'hh-1', true, date '2026-01-01', 'gold', 10, 'A', 'B',
+               'a@b.c', 'A B', '2026-10-04'),
+              ('m2', 'hh-1', true, date '2026-05-01', 'gold', 10, 'C', 'D',
+               'c@d.e', 'C D', '2026-10-04')
+        """)
+    elif defect == "household keyed on NULL":
+        cur.execute("""
+            insert into ctl_households values
+              (null, '25_34', 4, 'value_seeker', 3, date '2026-01-01',
+               date '2026-02-01', date '2026-09-01', 40, 12, 1234.56, 30.86,
+               true, 3, true),
+              ('hh-ok', '45_54', 2, 'value_seeker', 1, date '2026-01-01',
+               date '2026-02-01', date '2026-09-01', 3, 2, 90.00, 30.00,
+               true, 3, true)
+        """)
+    conn.commit()
+
+
+def main() -> int:
+    failures = []
+    if not TESTS_DIR.is_dir():
+        print(f"FAIL TESTS_DIR does not exist: {TESTS_DIR} — set it to the dbt "
+              f"tests/ directory")
+        return 1
+    conn = psycopg2.connect(**EDW)
+    try:
+        for name, what in TESTS.items():
+            defect = {
+                "assert_customer_households_resolve": "card without a household",
+                "assert_customer_household_size_is_not_card_count":
+                    "household_size_is_not_card_count",
+                "assert_customer_dimension_is_not_silently_empty": "dimension empty",
+                "assert_customer_rollup_reconciles": "rollup disagrees",
+                "assert_customer_household_grain_is_honest":
+                    "household keyed on NULL",
+            }[name]
+            seed(conn, defect)
+            sql = rewrite((TESTS_DIR / f"{name}.sql").read_text())
+            try:
+                cur = conn.cursor()
+                cur.execute(sql)
+                rows = cur.fetchall()
+            except Exception as exc:                       # noqa: BLE001
+                conn.rollback()
+                failures.append(f"{name}: raised {exc}")
+                print(f"FAIL {name}: raised {exc}")
+                continue
+            finally:
+                # The seed's DDL + inserts are one transaction; keep the
+                # connection usable after a failure so one bad case does not
+                # abort the rest of the control.
+                conn.rollback()
+            if rows:
+                print(f"OK   {name}: returned {len(rows)} row(s) for "
+                      f"{what}")
+                for r in rows[:3]:
+                    print(f"       {r[0]}  {r[-1]}")
+            else:
+                failures.append(f"{name}: returned 0 rows for {what} — "
+                                f"the guard is decorative")
+                print(f"FAIL {name}: returned 0 rows for {what}")
+    finally:
+        cur = conn.cursor()
+        for t in ("ctl_members", "ctl_customers", "ctl_households"):
+            cur.execute(f"drop table if exists {t}")
+        conn.commit()
+        conn.close()
+
+    print()
+    if failures:
+        for f in failures:
+            print("FAIL " + f)
+        return 1
+    print(f"all {len(TESTS)} customer tests are live "
+          f"(each returned rows for its defect)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

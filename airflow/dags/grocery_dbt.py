@@ -16,7 +16,13 @@ Schedule: None — trigger manually or via grocery_complete_pipeline.
 
 Layer sizes and the model inventory below are GENERATED from the dbt manifest
 (`dbt_inventory.py`), not written by hand — see the "no hardcoded model list"
-note below.
+note below. That change (t_15daab4a) landed on main while this card was in
+flight, so the hand-written layer-count line that the customer dimension would
+otherwise have needed to bump is gone rather than corrected: the dimension's
+staging model and intermediate model are counted from the manifest and need no
+claim here. Quoting the old line is deliberately avoided — this file's structural
+guard treats any hand-typed count appearing next to the generated one as the
+defect it removed.
 """
 from __future__ import annotations
 

@@ -18,7 +18,69 @@ python3 airflow/dags/tools/check_ingest_registry.py
 |---|---|
 | `check_project_yaml.py` | YAML that does not parse; a column declaring BOTH `tests` and `data_tests` (dbt rejects it at parse, and a YAML parse cannot see it); a source-level test on a relation that does not exist on the slot; the lost-sales invariants missing from the staging model |
 | `check_project_shape.py` | A model file with no YAML entry, a YAML entry with no model file, a `ref()` to an undeclared model, a `dbt_utils` test reference (not in `packages.yml`), and the empty-set fallback of a guarded staging model exposing post-`renamed` column names instead of the raw ones |
-| `check_ingest_registry.py` | The ingest registry's parse-time invariants: a task missing from `SOURCE_RELATIONS`, a `REFERENCING_ROUTES` edge naming an undeclared route, a reach registration without a source insert clock, a composite `pk_col` whose keys do not render distinctly, a window whose bound names do not match the route's own |
+| `check_ingest_registry.py` | The ingest registry's parse-time invariants: a task missing from `SOURCE_RELATIONS`, a `REFERENCING_ROUTES` edge naming an undeclared route, a reach registration without a source insert clock, a composite `pk_col` whose keys do not render distinctly, a window whose bound names do not match the route's own, and — since t_40202f8f — the customer dimension's read order, its payload flag, and the ordering of that flag's check against the `full` branch's TRUNCATE |
+
+### Ingest-side controls for the customer dimension (t_40202f8f)
+
+The payload-flag guard is the ingest's half of the card, and it has the same
+problem as the dbt tests: on a slot whose source predates the card there is no
+absence to refuse, so only one branch is ever exercised.
+
+```bash
+# live, against the real source API: the flag is read, a present relation does
+# not raise, a flagless route does not raise, an unflagged route costs no
+# request, and a False flag refuses with the supported fix named
+docker cp airflow/dbt/grocery/tools/check_payload_flag_is_live.py <slot>:/tmp/
+docker exec airflow-worker python3 /tmp/check_payload_flag_is_live.py
+
+# run ONE ingest task's real load path without the scheduler — same code the DAG
+# runs, including the flag probe, paging and reconciliation. Does NOT hold the
+# DAG-level single-writer lock, so never while a grocery_ingest_api run is live.
+docker cp airflow/dbt/grocery/tools/ingest_one_table.py <slot>:/tmp/
+docker exec airflow-worker python3 /tmp/ingest_one_table.py pos_customers
+```
+
+The second one is how the 4,127-row load was measured on CT107:
+`reconciliation ok — 4127 distinct rows landed vs 4127 advertised`.
+
+### dbt-side controls (t_40202f8f)
+
+Two more, because the customer tests are **vacuous by design** on a slot whose
+source predates the card — `pos.customers` only exists on a data dir bootstrapped
+from a post-card image. A vacuous test proves nothing, so each needs a control
+that shows it can fail. (CT106 still predates the card; CT107 gained the
+dimension mid-session on 2026-10-04, which is how the real-branch defects below
+were found at all.)
+
+```bash
+# static: the degraded branch spells every column `renamed` forwards, and the
+# probe model's two branches both define customer_id with a TYPED null
+python3 airflow/dbt/grocery/tools/check_customer_branch_shape.py
+
+# live (needs the EDW): builds the defect each test exists to catch in scratch
+# `ctl_*` relations, re-points `ref()` at them, and requires a non-empty result
+docker cp airflow/dbt/grocery/tools/check_customer_tests_are_live.py <slot>:/tmp/
+docker exec airflow-worker python3 /tmp/check_customer_tests_are_live.py
+```
+
+Both drop and recreate their own `ctl_*` tables and touch nothing else in the
+warehouse.
+
+One more, and it exists because of a build this card actually broke:
+
+```bash
+python3 airflow/dbt/grocery/tools/check_inlist_comment_hazards.py
+```
+
+A `--` comment inside a parenthesised region is emitted into the compiled SQL.
+That is harmless until the comment contains both a backtick-quoted phrase and an
+apostrophe: dbt renders the apostrophe as a quote, the backtick string closes
+early, and the rest of the comment leaks in as a fragment — measured on CT107,
+where `-- check_project_yaml.py's note ...` compiled to a line beginning `#` and
+the build failed with `syntax error at or near "and"`. **A pre-card slot never
+compiles the affected branch**, so the whole class is invisible until the source
+gains the dimension. Prose in this repo uses apostrophes freely above CTEs, which
+is safe; only comments between selected columns are at risk.
 
 **Why these exist rather than relying on `dbt build`:** every defect they catch
 was invisible to a YAML parse and to the documentation contract, and three of

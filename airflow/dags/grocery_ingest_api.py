@@ -450,6 +450,43 @@ TABLE_CONFIGS = [
      "raw_pos", "combo_deals", "deal_id",
      "full", None, None, None),
 
+    # The customer / household master dimension (verisim t_2ffb43a0). One row per
+    # HOUSEHOLD, linked from pos.loyalty_members.customer_id — three hops from a
+    # transaction, and deliberately no transactions.customer_id (verisim
+    # cross_schema_relationship_map.md §3a).
+    #
+    # `full`, like every other state/master route here: household attributes are
+    # STATE, not events. A household_size renegotiated or a segment re-drawn would
+    # never be re-read by an incremental load, and a stale segment silently
+    # mis-buckets every household under it. The route caps at limit=5000, so a
+    # full load pages.
+    #
+    # READ ORDER MATTERS and is declared in REFERENCING_ROUTES. `child >> parent`
+    # in the DAG body means the CHILD reads first, so the declared edge
+    # `("pos_loyalty_members", "pos_customers")` reads as: the loyalty-cards
+    # route reads BEFORE this one. That is the correct orientation and it is
+    # backwards from the intuitive one — pos.customers is the root the cards
+    # reference, so it reads AFTER them, and the parent's window (a full load, so
+    # the whole table) then necessarily contains every customer_id its children
+    # could have picked up. Read the other way round and the cards land
+    # customer_ids against a dimension that has not been read yet, which trips
+    # every household assertion in staging on data that is merely late.
+    #
+    # THE ABSENCE IS NOT A 404, and that is what makes this entry different from
+    # the six vendor routes of t_57b1a1ab. Those are unregistered and answer 404,
+    # so the readiness sensor blocks the whole ingest and the failure is loud.
+    # This route IS registered and answers HTTP 200 with
+    #   {"data": [], "total": 0, "customers_dimension_present": false}
+    # — verisim `_has_customers_table` probes the catalog so a rolling deploy
+    # keeps serving the other tables. So an empty body here is a VALID PAYLOAD and
+    # must never be loaded as "zero customers": `_assert_payload_present` reads
+    # the flag BEFORE this load truncates, because accepting it would wipe a good
+    # dimension and leave the warehouse holding an empty relation named like a
+    # populated one.
+    ("pos_customers", "/grocery/pos/customers",
+     "raw_pos", "customers", "customer_id",
+     "full", None, None, None),
+
     ("pos_loyalty_members", "/grocery/pos/loyalty-members",
      "raw_pos", "loyalty_members", "member_id",
      "full", None, None, None),
@@ -941,6 +978,7 @@ SOURCE_RELATIONS = {
     "pos_price_history":              "pos.price_history",
     "pos_coupons":                    "pos.coupons",
     "pos_combo_deals":                "pos.combo_deals",
+    "pos_customers":                  "pos.customers",
     "pos_loyalty_members":            "pos.loyalty_members",
     "pos_loyalty_point_transactions": "pos.loyalty_point_transactions",
     "pos_transactions":               "pos.transactions",
@@ -1075,6 +1113,25 @@ REFERENCING_ROUTES = [
     ("pos_transaction_items",           "pos_combo_deals"),
     ("pos_products",                    "pos_departments"),
     ("pos_loyalty_point_transactions",  "pos_loyalty_members"),
+    # The customer dimension (verisim t_2ffb43a0). pos.customers references
+    # nothing, so it is a ROOT; the cards reference it, and `child >> parent` in
+    # the DAG body means the child reads first — so the cards read BEFORE it.
+    # This is the same orientation as the inv.suppliers vendor root below, and the
+    # same reason it is load-bearing: read the other way round and
+    # pos.loyalty_members lands customer_ids against a dimension that has not been
+    # read yet, which trips every household assertion in staging on data that is
+    # merely late.
+    #
+    # The dbt side of this edge is asserted by assert_customer_households_resolve
+    # .sql (HARD-29 / SEMA-15) rather than by a `relationships` test, because a
+    # relationships test here is vacuous and misleading on a pre-card slot: the
+    # dimension is empty and every card's customer_id is a typed NULL from the
+    # compile-time probe, so it would pass without checking anything. That also
+    # means test_load_order.py, which derives its edges from the staging.yml
+    # `relationships` tests, does NOT see this edge — it is declared here as the
+    # counterpart of a singular test, and 1c ("no edge the dbt suite does not
+    # assert") is satisfied because that singular test IS the assertion.
+    ("pos_loyalty_members",             "pos_customers"),
     # ── Online ──────────────────────────────────────────────────────────────
     ("online_order_items",              "online_orders"),
     ("online_order_events",             "online_orders"),
@@ -1370,6 +1427,129 @@ def _request_page(url: str, p: dict, timeout_s: int, path: str) -> requests.Resp
     raise RuntimeError(
         f"{path}: API request failed after {FETCH_RETRIES} attempts "
         f"(offset={p.get('offset')}) — last error: {last_err}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Degrading payloads — routes that answer 200 with an EMPTY body and a flag
+# ---------------------------------------------------------------------------
+#
+# Some verisim routes do not answer 404 when the relation behind them is absent.
+# They answer HTTP 200, `{"data": [], "total": 0}` and a boolean saying WHY the
+# body is empty — deliberately, so that a rolling deploy keeps serving every other
+# table while one slot is still on an older image:
+#
+#   * /grocery/pos/customers            → customers_dimension_present
+#     (verisim t_2ffb43a0, `base/api/main.py::_has_customers_table`)
+#   * /grocery/inventory/stockout-events → available   (t_959cd040)
+#   * /grocery/inventory/sku-demand-daily → available   (t_959cd040)
+#
+# WHY THIS NEEDS A GUARD RATHER THAN THE OBVIOUS HANDLING. Every other route in
+# this DAG is allowed to serve zero rows, and an empty page is a legitimate load
+# outcome: nothing is created, the task succeeds, and a downstream relation that
+# does not exist yet fails to parse nowhere. These routes are different in exactly
+# one respect — the empty body is NOT a statement that the table is empty, it is a
+# statement that the table is not THERE. Loading it as data is the one move that
+# converts a missing dimension into a populated-looking empty one:
+#
+#   * a `full` load TRUNCATEs the raw table before it fetches, so a
+#     `customers_dimension_present: false` payload would wipe a good dimension and
+#     leave the mart building on an empty one — a working slot destroyed by a
+#     source that had merely gone backwards;
+#   * `_ensure_table` creates the raw table from the FIRST PAGE, so an empty first
+#     page either creates nothing (staging then fails to parse) or, with a
+#     half-degraded source, creates it from a page that has no household rows in
+#     it.
+#
+# Either way the EDW ends up holding a relation named `customers` that is empty,
+# and every downstream reader — a freshness check, a row-count band, a segment
+# report — reads it as "this source has no households", which is a confident
+# answer to a question nobody asked. So the load REFUSES instead, and says what to
+# do about it.
+#
+# It refuses rather than skipping, and that is a choice worth stating. A `full`
+# load that skips leaves a stale raw table that every consumer reads as current;
+# failing the task makes the pipeline red and the reason legible, which is the
+# same trade the six vendor routes of t_57b1a1ab make by 404-ing. The difference
+# here is that this failure is CORRECT on a slot whose source predates the card —
+# the dimension genuinely is not there — so the message names the supported fix
+# (redeploy onto a current image and wipe+reseed the data dir) rather than leaving
+# the operator to discover it.
+#
+# The flag is read from the ENVELOPE, so it is one extra `limit=1` request per
+# table per run. That is not free and not worth caching across runs: the answer
+# flips the moment someone re-bootstraps the data dir, and a cached "absent" would
+# keep refusing a slot that is now perfectly healthy. The probe is taken with the
+# same parameters the load uses, so a filtered probe cannot disagree with an
+# unfiltered load.
+DEGRADING_PAYLOAD_FLAGS = {
+    "pos_customers": "customers_dimension_present",
+    "inv_stockout_events": "available",
+    "inv_sku_demand_daily": "available",
+}
+
+
+def _probe_payload_flag(path: str, flag: str, params: dict) -> bool | None:
+    """Is the relation behind `path` actually there? One `limit=1` request.
+
+    Returns True/False from the flag, or None when the route does not carry it —
+    which callers treat as "not a degrading route", not as "absent". A route that
+    does not send the flag is exactly as healthy as it was before this check
+    existed, so the None branch must never refuse.
+
+    `limit=1` rather than 0 because every route here validates `limit` against a
+    lower bound of 1 (`Query(500, le=5000)`), so 0 is a 422 and a transport error
+    would be indistinguishable from a refusal.
+    """
+    try:
+        resp = _request_page(f"{VERISIM_API_URL}{path}",
+                             {**params, "limit": 1, "offset": 0}, 60, path)
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception as exc:                                         # noqa: BLE001
+        # Transport trouble is NOT an absence. `_request_page` already retried
+        # and raised, so by here the source is unreachable rather than degraded —
+        # and the load below will fail on its own first page with that same error,
+        # which is the honest report. Returning None here keeps this probe from
+        # turning a network blip into a "your data dir is stale" message.
+        log.info("[%s] could not read the %s flag (%s) — leaving the decision to "
+                 "the load's own first page", path, flag, exc)
+        return None
+    if not isinstance(payload, dict) or flag not in payload:
+        return None
+    return payload[flag] is True
+
+
+def _assert_payload_present(task_id: str, path: str) -> None:
+    """Refuse a load whose source says the relation behind the route is absent.
+
+    Called from the `full` branch BEFORE its truncate, which is the only place
+    the ordering matters: a `full` load empties the raw table and only then
+    discovers what the source will serve, so a probe taken after the fetch is
+    already too late.
+
+    Every route not in DEGRADING_PAYLOAD_FLAGS returns immediately without a
+    request, so the cost is three `limit=1` calls per run.
+    """
+    flag = DEGRADING_PAYLOAD_FLAGS.get(task_id)
+    if flag is None:
+        return
+    absent = _probe_payload_flag(path, flag, {})
+    if absent is not False:
+        return
+    raise RuntimeError(
+        f"[{task_id}] {path} served an empty page with {flag}=false: this data dir "
+        f"does not carry the relation behind this route, so the empty body is a "
+        f"statement that the table is ABSENT, not that it is empty. Refusing to "
+        f"load it — a `full` load truncates first, so accepting it would wipe a "
+        f"good raw table and leave the warehouse holding an empty relation named "
+        f"like a populated one, and every freshness check and segment report "
+        f"downstream would read that as a real answer. On the source side a "
+        f"schema.sql change only reaches a FRESH bootstrap: redeploy this slot "
+        f"onto a current verisim image and wipe+reseed the data dir, then re-run. "
+        f"Until then the dbt staging models degrade to typed empty sets "
+        f"(stg_pos_customers via raw_relation_exists()), so `dbt run` and `dbt "
+        f"test` still work — it is only the ingest that cannot complete."
     )
 
 
@@ -2383,6 +2563,14 @@ def ingest_table(
         end = None
 
         if strategy == "full":
+            # BEFORE the truncate, not on the first page. The damage this check
+            # exists to prevent is the truncate itself: a `full` load empties the
+            # raw table and only then discovers what the source will serve, so
+            # probing after the fetch is already too late — the good dimension is
+            # gone and the load has nothing to put back. One `limit=1` request on
+            # the three degrading routes buys the ordering; every other route
+            # skips it entirely (DEGRADING_PAYLOAD_FLAGS has no entry).
+            _assert_payload_present(task_id, api_path)
             if table_exists:
                 with conn.cursor() as cur:
                     cur.execute(f'TRUNCATE "{raw_schema}"."{raw_table}"')
@@ -2403,6 +2591,15 @@ def ingest_table(
                 fetch_params = {}
 
         else:  # incremental
+            # An incremental route never truncates, so the damage this check
+            # prevents is smaller here — no good rows are destroyed — but it is
+            # the same wrong reading: a window that returns nothing because the
+            # RELATION is absent looks identical to a window with no rows in it,
+            # and the load reports success. So it refuses here too, before the
+            # window is built. Both of the two incremental routes in
+            # DEGRADING_PAYLOAD_FLAGS are the t_959cd040 feeds, which is why
+            # their staging models have always had to degrade.
+            _assert_payload_present(task_id, api_path)
             if params_conf.get("start_dt") and params_conf.get("end_dt"):
                 start = params_conf["start_dt"]
                 end = params_conf["end_dt"]

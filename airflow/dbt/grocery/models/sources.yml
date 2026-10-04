@@ -37,8 +37,8 @@ sources:
 
   # ---------------------------------------------------------------------------
   # raw_pos — POS schema (departments, products, price_history, coupons,
-  #           combo_deals, loyalty_members, transactions, transaction_items,
-  #           returns, return_items)
+  #           combo_deals, customers, loyalty_members, transactions,
+  #           transaction_items, returns, return_items)
   # ---------------------------------------------------------------------------
   - name: raw_pos
     schema: raw_pos
@@ -68,6 +68,50 @@ sources:
         columns:
           - name: deal_id
             tests: [unique, not_null]
+      # The customer / household master dimension (verisim t_2ffb43a0). One row
+      # per HOUSEHOLD — `pos.loyalty_members` is a *card* and a household holds
+      # several of them, which is why the link is `loyalty_members.customer_id`
+      # (nullable, NOT unique) and not a column on the transactions table.
+      #
+      # NO SOURCE-LEVEL TESTS HERE, for the same reason as the `inv` vendor block
+      # below and in a stronger form. A `source()` test queries the RAW relation
+      # directly, so it gets none of the staging model's absent-relation guard: the
+      # model degrades to a typed empty set and still compiles, while a source test
+      # raises `relation "pos.customers" does not exist` and a dbt ERROR fails the
+      # whole `dbt test` invocation.
+      #
+      # Measured 2026-10-04 on dev 106 and test 107, BOTH on images predating
+      # t_2ffb43a0: neither has `pos.customers` nor `loyalty_members.customer_id`
+      # (test 107 holds 1,139,473 raw_pos transactions and 68,576 loyalty members
+      # with no customer_id column). The route is REGISTERED and answers HTTP 200
+      # `{"data": [], "total": 0, "customers_dimension_present": false}` — not a
+      # 404 like the six vendor routes — so this relation is reached only via a
+      # wipe+reseed or a fresh deploy.
+      #
+      # WHAT AN ABSENT RELATION MUST NOT BE READ AS: this slot's source predates
+      # the card, NOT "no shopper belongs to a household". A segment-penetration
+      # report over an empty dimension reads as six segments at zero penetration,
+      # which is a perfect answer to the wrong question. Every invariant lives on
+      # the STAGING model (stg_pos_customers), where a missing relation yields zero
+      # rows and the test is vacuous — and int_customer__household refuses to
+      # publish a cohort off it. See the dbt AGENTS.md contract row.
+      - name: customers
+        meta:
+          # Recorded rather than tested: the staging model owns the invariants,
+          # and this note is what tells the next reader why none live here.
+          note: >
+            No source-level tests by design — the relation does not exist on a slot
+            predating t_2ffb43a0 and a source test cannot degrade. Asserted on
+            stg_pos_customers instead.
+
+      # One row per loyalty CARD. `customer_id` (new in t_2ffb43a0) is the
+      # household this card belongs to: nullable (a walk-in never signed up; a card
+      # predating the dimension is NULL until its backfill lands) and NOT unique
+      # (two adults, a card each). The declared columns below are UNCHANGED — the
+      # existing ones all still hold — but `customer_id` is deliberately NOT listed
+      # here: it does not exist on the raw relation on a pre-card slot, and a
+      # source-level test cannot degrade for exactly the reason the `customers`
+      # block above records. It is asserted on stg_pos_loyalty_members instead.
       - name: loyalty_members
         columns:
           - name: member_id

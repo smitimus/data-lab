@@ -389,9 +389,104 @@ models:
           min_value: 100000
           max_value: 50000000
 
+  - name: stg_pos_customers
+    description: >
+      The customer / household master dimension, one row per HOUSEHOLD
+      (verisim t_2ffb43a0). Grain is the household, not the loyalty card:
+      pos.loyalty_members is a *card* and a household holds several of them.
+
+      This is the conformed dimension the customer-grain marts need. Before
+      t_2ffb43a0 nothing in the feed carried age, household size or segment, so
+      segment penetration, household-size-vs-basket-size and a household-resolved
+      RFM cohort were not inconvenient — they were unanswerable.
+
+      `loyalty_member_count` and `first_signup_date` are COMPUTED by a LEFT JOIN
+      from the cards, not columns of pos.customers and not passed through from the
+      API's rollup: a stored copy goes stale the moment a second card joins the
+      household. Do not "fix" that by trusting the route's convenience field.
+
+      Degrades to an empty set on a slot predating the card — see the model.
+    config:
+      meta:
+        grain: one row per pos.customers.customer_id (a household)
+    columns:
+      - name: customer_id
+        description: >
+          The household key (UUID at the source, TEXT here to match every other
+          id in this layer). Stable across generator restarts: it is uuid5-derived
+          from the household's earliest loyalty member_id, so a re-seed
+          reproduces the same household identity.
+        tests: [unique, not_null]
+      - name: age_band
+        description: >
+          Source CHECK constraint, carried here as a data test. The bands are the
+          source's six buckets, not deciles.
+        tests:
+          - not_null
+          - accepted_values:
+              values:
+                - under_25
+                - "25_34"
+                - "35_44"
+                - "45_54"
+                - "55_64"
+                - "65_plus"
+      - name: household_size
+        description: >
+          PEOPLE in the household, not loyalty cards. The source CHECKs it to
+          1..12. It is legitimately LARGER than loyalty_member_count — the
+          children and students in a household never signed up — so a test
+          demanding the reverse (or equality) is wrong, and the two-direction
+          relationship is asserted by
+          assert_customer_household_size_is_not_card_count.sql.
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 1
+                max_value: 12
+      - name: segment
+        description: >
+          The household's segment. Attributes are drawn CONDITIONALLY on the
+          segment (verisim models/customers.py), so a family_stock_up household
+          skews 35_44 and 4-6 people — three independent draws would make the
+          dimension decoration.
+        tests:
+          - not_null
+          - accepted_values:
+              values:
+                - value_seeker
+                - family_stock_up
+                - convenience
+                - health_conscious
+                - premium_enthusiast
+                - budget_constrained
+      - name: loyalty_member_count
+        description: >
+          How many loyalty CARDS the household holds — COMPUTED by the LEFT JOIN
+          from stg_pos_loyalty_members, deliberately not a column of
+          pos.customers (a stored copy goes stale the moment a second card joins).
+          Coalesced to 0 rather than NULL so the household-size comparison is not
+          made vacuous. The source guarantees >= 1 (a household is FORMED from
+          cards); a 0 here means the card row has not been ingested yet, not that
+          the household is card-less.
+      - name: first_signup_date
+        description: >
+          When the household first appeared in the loyalty programme — min() over
+          its cards, so a household whose second card signed up a year later still
+          entered when its FIRST card did. NULL only while no card has landed.
+      - name: source_relation_available
+        description: >
+          FALSE when this row came from the degradation branch, i.e. the raw
+          relation does not exist because this slot's source predates t_2ffb43a0.
+          NOT business data and nothing should filter on it — it exists so a
+          populated mart can say which inputs were live when it was built. On a
+          pre-card slot this model is EMPTY, so the flag is visible only on a
+          post-card one; int_customer_household carries it as dimension_present.
+
   - name: stg_pos_loyalty_members
     description: >
-      Loyalty members: one row per member, with tier and points balance.
+      Loyalty CARDS: one row per member, with tier and points balance.
 
       Normalises raw_pos.loyalty_members. `points_balance` here is a POINT-IN-TIME
       balance and is NOT a reliable historical figure on its own — it moves on every
@@ -401,7 +496,7 @@ models:
       only) rather than tracking a number the ledger already reproduces exactly.
     config:
       meta:
-        grain: one row per pos.loyalty_members.member_id
+        grain: one row per pos.loyalty_members.member_id (a loyalty CARD)
     columns:
       - name: member_id
         description: >
@@ -411,6 +506,38 @@ models:
         tests: [unique, not_null]
       - name: email
         tests: [unique, not_null]
+      # t_2ffb43a0: the household this card belongs to.
+      #
+      # NO not_null and NO relationships test, both deliberately:
+      #   * NULL is legitimate — a walk-in who never signed up, or a card whose
+      #     household backfill has not landed. A not_null test would report that
+      #     as a defect when it is a fact.
+      #   * NOT unique, by design: a household holds several cards (two adults, a
+      #     card each). Do not "fix" this with a unique test.
+      #   * a `relationships` test against stg_pos_customers would be VACUOUS AND
+      #     MISLEADING on a pre-card slot: stg_pos_customers is EMPTY there
+      #     while stg_pos_loyalty_members holds 68,576 rows whose customer_id is a
+      #     typed NULL from the compile-time probe, so it would pass without
+      #     checking anything. On a post-card slot the same test is the only thing
+      #     proving the FK resolves — so it is asserted by
+      #     assert_customer_households_resolve.sql, a singular test that is
+      #     vacuous on zero rows and states its own precondition. That is the
+      #     dbt-side mirror of verisim HARD-29 / SEMA-15.
+      - name: customer_id
+        description: >
+          The HOUSEHOLD this card belongs to (verisim t_2ffb43a0) — the join key to
+          stg_pos_customers, and the second hop of the chain that reaches the
+          customer dimension from a transaction. Nullable (a walk-in never signed
+          up; a card predating the dimension is NULL until its backfill lands) and
+          NOT unique (a household holds several cards). NULL on every row of a slot
+          whose source predates the card, where customer_id_available is false.
+      - name: customer_id_available
+        description: >
+          False when customer_id came from the degradation branch rather than the
+          source. NOT business data; nothing filters on it. It exists because a
+          NULL customer_id means two opposite things — "this card belongs to no
+          household" (available = true) and "this slot has no customer dimension"
+          (available = false) — and nothing else in the row tells them apart.
 
   - name: stg_pos_returns
     description: >

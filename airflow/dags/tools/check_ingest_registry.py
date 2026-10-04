@@ -135,4 +135,101 @@ print("_row_key distinct-key collision check OK")
 assert gia._row_key({"id": "abc"}, "id") == "abc"
 print("_row_key single-column back-compat OK")
 
+# ---------------------------------------------------------------------------
+# 8. the customer dimension (verisim t_2ffb43a0)
+# ---------------------------------------------------------------------------
+# pos.customers is a ROOT the loyalty cards reference, and the direction is the
+# thing this card's read order gets wrong. `child >> parent` in the DAG body
+# means the child reads FIRST, so the declared edge ("pos_loyalty_members",
+# "pos_customers") means the cards read BEFORE the dimension. Asserted from both
+# ends rather than trusting the comment next to the edge, because the intuitive
+# reading of "root" is the opposite of what the wiring does.
+
+kids = {c for c, _p in gia.REFERENCING_ROUTES}
+parents = {p for _c, p in gia.REFERENCING_ROUTES}
+
+# 8a the dimension references nothing, so it is never a child
+assert "pos_customers" not in kids, (
+    f"pos_customers appears as a child in {[e for e in gia.REFERENCING_ROUTES if e[0] == 'pos_customers']}"
+    f" — it references no other route's table, so nothing may be read after it")
+
+# 8b ...and the cards read before it, which is the edge that makes the
+#     household assertions assertable
+customer_edges = [e for e in gia.REFERENCING_ROUTES if "pos_customers" in e]
+assert customer_edges == [("pos_loyalty_members", "pos_customers")], (
+    f"expected exactly the cards->customers edge, got {customer_edges}")
+
+# 8c the route is a whole-table load with no window: household attributes are
+#     STATE, so an incremental load would never re-read a re-drawn segment
+_t, path, _rs, _rt, pk, strategy, wm, sp, ep = cfg["pos_customers"]
+assert strategy == "full" and (wm, sp, ep) == (None, None, None), (
+    f"pos_customers must be a windowless full load, got {strategy} {(wm, sp, ep)}")
+assert path == "/grocery/pos/customers", path
+assert gia._pk_cols(pk) == ["customer_id"], pk
+print(f"pos_customers: {path} -> full load, pk={gia._pk_cols(pk)}, "
+      f"read after its cards")
+
+# 8d the route is FLAGGED, and the flag name is the one verisim actually sends.
+#     Unflagged, a `full` load truncates the raw table and then loads an empty
+#     body — so a slot whose source predates the card silently loses a good
+#     dimension and every downstream reader sees an empty one as a real answer.
+flags = gia.DEGRADING_PAYLOAD_FLAGS
+assert flags.get("pos_customers") == "customers_dimension_present", (
+    f"pos_customers must read the customers_dimension_present flag, "
+    f"got {flags.get('pos_customers')!r}")
+
+# 8e a flag with no configured route is dead config that will silently stop
+#     protecting the day someone renames a route
+for tid in flags:
+    assert tid in cfg, f"DEGRADING_PAYLOAD_FLAGS names unknown route {tid}"
+
+# 8f the guard must run BEFORE the truncate. Ordering, not presence, is the
+#     whole point: `full` empties the table first and discovers what the source
+#     serves afterwards, by which time the damage is done.
+import inspect
+src = inspect.getsource(gia.ingest_table)
+full_branch = src.split('if strategy == "full":', 1)[1]
+truncate_at = full_branch.find("TRUNCATE")
+guard_at = full_branch.find("_assert_payload_present")
+assert guard_at != -1, "the full branch does not call _assert_payload_present"
+assert guard_at < truncate_at, (
+    "_assert_payload_present runs AFTER the truncate — the guard is too late, "
+    "the good dimension is already gone")
+print("the full branch reads the payload flag before it truncates")
+
+# 8g ...and it is also called on the incremental branch, where the window it
+#     computes would otherwise return nothing and report success
+inc_branch = src.split("else:  # incremental", 1)[1]
+assert "_assert_payload_present" in inc_branch, (
+    "the incremental branch does not call _assert_payload_present — a window "
+    "over an absent relation looks exactly like an empty window")
+print("the incremental branch reads the payload flag too")
+
+# 8h the two guards answer DIFFERENT questions, and a route may legitimately
+#     carry both — the two t_959cd040 routes do. The degradation guard asks
+#     "does this relation exist at all"; the reach guard asks "can a row be
+#     backdated below my watermark". A row set can be absent AND backdating, and
+#     the two fixes are independent.
+#
+#     What is NOT legitimate is `pos_customers` carrying a reach: it is a `full`
+#     load, so INCREMENTAL_LOOKBACK_DAYS would have no watermark to reach back
+#     from and `_assert_no_stranded_rows` would never fire. 8c already pins the
+#     strategy; this states the consequence, because registering a reach for a
+#     full load is the config mistake that silently disables a guard.
+assert "pos_customers" not in gia.INCREMENTAL_LOOKBACK_DAYS, (
+    "pos_customers is a full load — a reach registration would have no "
+    "watermark to reach back from and would silently do nothing")
+# ...and the reverse: a flagged route must not be the one the readiness sensor
+# already blocks on. pos_customers answers 200 (it degrades, it does not 404),
+# so it is the ONLY flagged route that is not gated upstream by a 404 — which is
+# precisely why it needs the in-load guard instead of relying on the sensor.
+four_xx_absent = {"inv_suppliers", "inv_supplier_delivery_schedules",
+                  "inv_short_ship_events", "inv_supplier_credit_memos",
+                  "inv_dsd_deliveries", "inv_dsd_delivery_items"}
+assert set(flags) & four_xx_absent == set(), (
+    "a route that 404s is already blocked by verisim_readiness and needs no "
+    "in-load payload guard; the flagged set should be the degrading-200 routes")
+print(f"flagged routes {sorted(flags)} are the 200-degrading ones; "
+      f"the 404 routes stay the sensor's job")
+
 print("\nALL PARSE-TIME INVARIANTS PASS")
