@@ -77,9 +77,11 @@ with uniqueness only on `sku` (`:78`) and `upc` (`:79`).
 
 ## 3. What it costs a name-keyed consumer
 
-`mart_promotion_effectiveness` is the only mart on the current generation
-(495/495 ids resolve to `raw_pos.products`), so it is the honest place to
-measure the damage:
+`mart_promotion_effectiveness` is a clean place to measure the damage: at the
+time of measurement it was the only product mart on the current generation
+(see §6b for why that mattered, and for the fact that the other five have since
+been rebuilt — the figures below are unchanged by that, and the merge is now
+reproducible on `mart_product_performance` as well).
 
 | grouping | rows for `Fisher, Ham` |
 |---|---|
@@ -177,15 +179,41 @@ resolves it. This is name-dimension rot of exactly the kind this card is about,
 and it is the only such phantom: all 24 other declared dimensions across the 5
 semantic models exist on their mart.
 
-**(b) Five stale marts.** `mart_product_performance`,
-`mart_product_price_elasticity`, `mart_inventory_summary`,
-`mart_inventory_turnover` and `mart_shrink_analysis` all carry a *previous
-generation's* catalogue — 0 of their 495/495/495/495/225 product ids resolve to
-the current `raw_pos.products`. Same class as
-`assert_intermediate_layer_is_not_stale.sql`: `t_2f682d25` truncated and
-reloaded CT107's raw layer and the marts were never rebuilt. This is why the
-name-keyed merge had to be demonstrated on `mart_promotion_effectiveness` —
-it is the only one of the seven product marts that is current.
+**(b) Stale marts — measured mid-audit, then REBUILT under me.** When first
+measured, `mart_product_performance`, `mart_product_price_elasticity`,
+`mart_inventory_summary`, `mart_inventory_turnover` and `mart_shrink_analysis`
+all carried a *previous generation's* catalogue: **0** of their 495/495/495/495/225
+product ids resolved to the current `raw_pos.products`, and only 2 of
+`mart_product_performance`'s 495 names existed in the current catalogue (a
+mart-only name was `Adams, Cereal`). Same class as
+`assert_intermediate_layer_is_not_stale.sql` — `t_2f682d25` had truncated and
+reloaded CT107's raw layer and the marts had not been rebuilt.
+
+That is why §3 measures the collision on `mart_promotion_effectiveness`: it was
+then the only one of the seven product marts that was current. Reporting on
+`mart_product_performance` returned **0 rows** for `'Fisher, Ham'`, which reads
+as "no collision" and was in fact "stale catalogue" — the exact trap that made
+the right choice of mart non-obvious.
+
+**By the final verification pass another card had rebuilt all five.** The same
+query now returns `current_ids = 495` of 495 for every product mart, and
+`mart_product_performance` has 39,009 rows where the stale build had 64,362.
+The staleness finding was true when measured and is false now; recorded here
+rather than deleted because the *class* of defect is still unfixed and the
+section is the argument for it. Two things survive the rebuild:
+
+- the rebuild did **not** dedupe — `raw_pos.products` still holds 495 rows and
+  494 distinct names, and `mart_product_performance` still reports
+  `distinct_product_id = 495` against `distinct_product_name = 494`;
+- with the mart now current, the merge is demonstrable there too, independently
+  of `mart_promotion_effectiveness`: grouping `Fisher, Ham` by `product_id`
+  gives **2** rows (`3493.770` and `11636.450` net revenue, 889 and 900 units),
+  by `product_name` gives **1**.
+
+Whether a mart-layer staleness guard exists is still open —
+`assert_intermediate_layer_is_not_stale.sql` covers the intermediate layer only,
+and source freshness (`warn_after: 24h`) cannot see a mart that was never
+rebuilt at all.
 
 ## 7. What this card deliberately does not do
 
