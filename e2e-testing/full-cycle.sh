@@ -690,6 +690,22 @@ phase_verify() {
   [ "$md_rc" -eq 0 ] && pass "dataset metadata matches the EDW" \
     || fail "dataset metadata stale (gate exit $md_rc)"
 
+  # 8a-iii: the dbt documentation floor. An undocumented model is not a broken
+  # model — `dbt parse`, the DAG and the mart gate all stay green on a project
+  # where every mart has no description and no grain, which is exactly the
+  # state this stack shipped in (8 of 86 described, 0 grains, 0 exposures as of
+  # t_88d6a5cd). The dbt-docs catalog on :8082 rendered a bare column dump with
+  # lineage that stopped at the mart layer and nothing said so. This gate reads
+  # target/manifest.json and requires a description, a grain and a described
+  # column per model, plus exposures that agree with reporting/registry.yml.
+  local dg_out dg_rc
+  dg_out="$(bash "$DATALAB/superset/verify_docs.sh" --project "$DATALAB/airflow/dbt/grocery" 2>&1)"; dg_rc=$?
+  printf '%s\n' "$dg_out" >> "$LOG_DIR/verify_seed.out"
+  printf '%s\n' "  --- dbt documentation floor ---"
+  printf '%s\n' "$dg_out" | grep -E "^(models:|exposures:|OK:|DOCS GATE|  [a-z].*\()" | sed 's/^/  /'
+  [ "$dg_rc" -eq 0 ] && pass "dbt models documented (descriptions, grains, exposures)" \
+    || fail "dbt documentation floor not met (gate exit $dg_rc)"
+
   # 8b: data actually flowed through (raw loaded, mart layer populated).
   # The numbers come from measure_edw, taken before the guard decided the
   # platform was at rest — raw_* is loaded by ingest COPY/INSERT, which IS

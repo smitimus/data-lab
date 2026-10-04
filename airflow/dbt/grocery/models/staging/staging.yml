@@ -5,12 +5,26 @@ models:
   # ── HR ────────────────────────────────────────────────────────────────────
 
   - name: stg_locations
+    description: >
+      Store and warehouse master: one row per location.
+
+      Normalises raw_hr.locations with no reshaping — the layer contract for a
+      master this small is 'pin the columns, rename nothing'. `location_type` is
+      the column that separates a selling store from a fulfilment warehouse, and
+      it is the filter to apply before comparing store-level revenue or labor:
+      warehouses carry POS rows of zero, not missing rows.
+    config:
+      meta:
+        grain: one row per hr.locations.location_id
     columns:
       - name: location_id
         tests: [unique, not_null]
       - name: location_name
         tests: [not_null]
       - name: location_type
+        description: >
+          store or warehouse. The filter to apply before comparing store-level
+          figures: a warehouse carries POS rows of zero, not missing rows.
         tests: [not_null]
     data_tests:
       - dbt_expectations.expect_table_row_count_to_be_between:
@@ -21,8 +35,27 @@ models:
           value_set: ['store', 'warehouse']
 
   - name: stg_employees
+    description: >
+      Employee master: one row per employee, with their current department, job
+      title, hourly rate and status.
+
+      Normalises raw_hr.employees. IMPORTANT: this is the CURRENT attribute set —
+      the SCD2 history that lets you price a past day at the rate that applied then
+      is snap_employees (t_0c0e5528), not this view. Joining historical labor to
+      this model alone prices every past day at today's rate, which is exactly the
+      restatement mart_labor_cost_as_of exists to correct.
+
+      `department` is the free-text HR name (bakery, deli, produce, ...), not the
+      POS department_id UUID, so it does not join to the POS marts without the
+      mapping mart_labor_cost_by_department documents.
+    config:
+      meta:
+        grain: one row per hr.employees.employee_id
     columns:
       - name: employee_id
+        description: >
+          The grain: one row per employee, CURRENT attributes. For the attributes that
+          applied on a past date, use the snap_employees SCD2 history, not this view.
         tests: [unique, not_null]
       - name: location_id
         tests:
@@ -44,8 +77,28 @@ models:
           value_set: ['active', 'terminated']
 
   - name: stg_hr_schedules
+    description: >
+      Shift schedules: one row per scheduled shift, with its planned window and
+      status.
+
+      Normalises raw_hr.schedules. `status` is the source's own roster state
+      (scheduled, completed, called_out, no_show) and is NOT the same as the
+      attendance verdict mart_employee_hours_vs_schedule reaches by comparing this
+      schedule against the timeclock — a shift marked completed here can still
+      reconcile to a SHORT day once the clock is read.
+
+      A schedule can exist for a date after an employee was terminated. Those rows
+      are real and are what a labor restatement has to explain rather than discard
+      (47 such rows measured on the test slot).
+    config:
+      meta:
+        grain: one row per hr.schedules.schedule_id
     columns:
       - name: schedule_id
+        description: >
+          One rostered shift. A schedule can exist for a date after the employee was
+          terminated: those rows are real and are what a labor restatement has to
+          explain rather than discard (47 measured on the test slot).
         tests: [unique, not_null]
       - name: employee_id
         tests:
@@ -74,13 +127,45 @@ models:
   # ── POS ───────────────────────────────────────────────────────────────────
 
   - name: stg_pos_departments
+    description: >
+      POS department master: one row per department, in the source's UUID-keyed
+      hierarchy.
+
+      Normalises raw_pos.departments. These ids are the POS department key used
+      throughout mart_department_performance and mart_inventory_valuation. They do
+      NOT correspond one-to-one with the HR free-text department names in
+      stg_employees — the bridge is explicit and lives in
+      mart_labor_cost_by_department.
+    config:
+      meta:
+        grain: one row per pos.departments.department_id
     columns:
       - name: department_id
+        description: >
+          The POS department key (UUID) used by every department-grain mart. It does
+          NOT correspond 1:1 with the free-text HR department names in stg_employees —
+          the bridge is in mart_labor_cost_by_department.
         tests: [unique, not_null]
       - name: department_name
         tests: [not_null]
 
   - name: stg_pos_products
+    description: >
+      Product catalog: one row per SKU, with its department, prices, cost and
+      configured price elasticity.
+
+      Normalises raw_pos.products, and this model is the AUTHORITATIVE product to
+      department mapping for the whole project (data-lab#5). Staging models join
+      department from here rather than from transaction lines, which is why
+      shrinkage and inventory valuation attribute correctly.
+
+      `reference_price` and `unit_price_elasticity` are resolved through compile-time
+      macros that probe the raw relation, because a slot on an older image omits the
+      key entirely. Both are therefore never null — see the per-column descriptions
+      for what each fallback means.
+    config:
+      meta:
+        grain: one row per pos.products.product_id
     columns:
       - name: product_id
         tests: [unique, not_null]
@@ -122,6 +207,26 @@ models:
           max_value: 5000
 
   - name: stg_pos_transactions
+    description: >
+      POS transaction headers: one row per transaction, with its totals, payment
+      method, loyalty attachment and the promotion savings it carried.
+
+      Normalises raw_pos.transactions. `total` is the authoritative transaction
+      total that every revenue figure in the project ultimately sums to —
+      mart_daily_revenue's total_revenue is the sum of this column, not a
+      recomputation.
+
+      `scenario_tag` is worth knowing about because it confounds any naive
+      price/volume analysis: the source generates normal and rush_hour volume
+      regimes roughly 2x apart, and it was precisely that regime difference which
+      made the old month-over-month elasticity estimator return a mean of +67.2
+      (see int_price_elasticity_panel for the full argument).
+
+      `hour_of_day` and `day_of_week` are DERIVED here from the transaction
+      timestamp, and they are what mart_hourly_sales_pattern groups on.
+    config:
+      meta:
+        grain: one row per pos.transactions.transaction_id
     columns:
       - name: transaction_id
         tests: [unique, not_null]
@@ -144,6 +249,10 @@ models:
               config:
                 severity: warn
       - name: total
+        description: >
+          The authoritative transaction total that every revenue figure in the project
+          sums to. mart_daily_revenue's total_revenue is the sum of THIS column, not a
+          recomputation.
         tests: [not_null]
     data_tests:
       # Floor = the smallest a fresh seed's 30-day backfill can legitimately be,
@@ -179,6 +288,28 @@ models:
             severity: warn
 
   - name: stg_pos_transaction_items
+    description: >
+      POS transaction line items: one row per item on a transaction, with product,
+      quantity, unit price and line total.
+
+      Normalises raw_pos.transaction_items. This is the FINEST POS grain in the
+      stack and the source of every product-, category- and department-level sales
+      figure; the header table alone cannot answer those questions.
+
+      `coupon_id` and `deal_id` were hardcoded NULL until t_f0bdffaf, when the
+      promotion windows upstream began agreeing with the usage. The ids were always
+      present and FK-valid on the API payload — surfacing them turned a vacuous
+      date assertion into a real one. Per-item promotion attribution is now
+      possible from this model, which is why mart_promotion_redemption does its own
+      item-level join rather than reusing int_pos_sales_enriched's proportional
+      allocation.
+
+      `department_id` on this table is NOT the authoritative department for a
+      product — the catalog in stg_pos_products is (data-lab#5). Shrinkage and
+      inventory attribution join through the catalog for that reason.
+    config:
+      meta:
+        grain: one row per pos.transaction_items.item_id
     columns:
       - name: item_id
         tests: [unique, not_null]
@@ -259,13 +390,42 @@ models:
           max_value: 50000000
 
   - name: stg_pos_loyalty_members
+    description: >
+      Loyalty members: one row per member, with tier and points balance.
+
+      Normalises raw_pos.loyalty_members. `points_balance` here is a POINT-IN-TIME
+      balance and is NOT a reliable historical figure on its own — it moves on every
+      earning event (measured ~7.65 ledger rows per member over 12 days). The
+      reproducible history is the ledger, stg_pos_loyalty_point_transactions, which
+      this project deliberately snapshots as snap_pos_loyalty_members (tracking tier
+      only) rather than tracking a number the ledger already reproduces exactly.
+    config:
+      meta:
+        grain: one row per pos.loyalty_members.member_id
     columns:
       - name: member_id
+        description: >
+          One member, current tier and point-in-time balance. The tier's history is
+          snap_pos_loyalty_members (SCD2, tracking tier ONLY); the balance's history
+          is the points ledger.
         tests: [unique, not_null]
       - name: email
         tests: [unique, not_null]
 
   - name: stg_pos_returns
+    description: >
+      POS returns: one row per return, with its reason and refund total.
+
+      Normalises raw_pos.returns. A return references the original transaction_id,
+      which is why returns can be netted against the day's revenue rather than
+      tracked as an unrelated sale.
+
+      `return_reason` is the source's enumerated reason (defective, wrong_item,
+      changed_mind, damaged_in_transit, price_found_lower, other) and is the
+      operational read on why merchandise comes back.
+    config:
+      meta:
+        grain: one row per pos.returns.return_id
     columns:
       - name: return_id
         tests: [unique, not_null]
@@ -282,6 +442,10 @@ models:
               to: ref('stg_locations')
               field: location_id
       - name: return_reason
+        description: >
+          The source's enumerated reason (defective, wrong_item, changed_mind,
+          damaged_in_transit, price_found_lower, other) — the operational read on why
+          merchandise comes back.
         tests:
           - not_null
       - name: refund_amount
@@ -296,6 +460,15 @@ models:
           value_set: ['original_payment', 'cash', 'store_credit']
 
   - name: stg_pos_return_items
+    description: >
+      Return lines: one row per product on a return, with the refunded quantity and
+      amount.
+
+      Normalises raw_pos.return_items. References the original transaction_item_id, so
+      a return can be tied to the exact sale line it reverses.
+    config:
+      meta:
+        grain: one row per pos.return_items.return_item_id
     columns:
       - name: return_item_id
         tests: [unique, not_null]
@@ -312,11 +485,29 @@ models:
               to: ref('stg_pos_transaction_items')
               field: item_id
       - name: quantity
+        description: >
+          Units returned on this line, referenced back to the original
+          transaction_item_id so a return can be tied to the exact sale line it
+          reverses.
         tests: [not_null]
       - name: refund_amount
         tests: [not_null]
 
   - name: stg_online_orders
+    description: >
+      Online orders: one row per web order, with fulfilment type, status, payment
+      method and total.
+
+      Normalises raw_online.orders. `fulfillment_type` (pickup or delivery) is the
+      column that decides which downstream path an order takes — an online order is
+      not a POS transaction and never appears in mart_daily_revenue, so online
+      volume has to be read from the online/ordering models instead.
+
+      `placed_dt` is the timestamp the order was placed, distinct from any fulfilment
+      timestamp downstream.
+    config:
+      meta:
+        grain: one row per online.orders.order_id
     columns:
       - name: order_id
         tests: [unique, not_null]
@@ -327,6 +518,10 @@ models:
               to: ref('stg_locations')
               field: location_id
       - name: fulfillment_type
+        description: >
+          pickup or delivery. Decides which downstream path the order takes. An online
+          order is NOT a POS transaction and never appears in mart_daily_revenue, so
+          online volume must be read from the online models.
         tests: [not_null]
       - name: status
         tests: [not_null]
@@ -347,6 +542,15 @@ models:
           value_set: ['credit', 'debit', 'mobile_pay']
 
   - name: stg_online_order_items
+    description: >
+      Online order lines: one row per product on a web order.
+
+      Normalises raw_online.order_items. Reconciles to its header via
+      tests/assert_online_orders_reconcile.sql — an order whose lines do not match
+      its total is a real defect class here, not a rounding artefact.
+    config:
+      meta:
+        grain: one row per online.order_items.item_id
     columns:
       - name: item_id
         tests: [unique, not_null]
@@ -365,6 +569,10 @@ models:
               config:
                 severity: warn
       - name: quantity
+        description: >
+          Units of this product on the web order. Reconciles to the header's total via
+          tests/assert_online_orders_reconcile.sql — a mismatch is a real defect, not
+          rounding.
         tests: [not_null]
 
   # Error-severity on purpose. `grocery_ingest_api` reads
@@ -378,8 +586,20 @@ models:
   # round failed a fresh seed with 10 events at 20:04:13.717 whose orders the
   # window had already closed over.
   - name: stg_online_order_events
+    description: >
+      Online order status events: one row per state change over an order's life.
+
+      Normalises raw_online.order_events. This is the EVENT stream behind the
+      online order lifecycle; the order's current state is a rollup of these, not a
+      column on the order itself.
+    config:
+      meta:
+        grain: one row per online.order_events.event_id
     columns:
       - name: event_id
+        description: >
+          One state change over an order's life. An EVENT stream — the order's current
+          state is a rollup of these, not a column on the order itself.
         tests: [unique, not_null]
       - name: order_id
         tests:
@@ -389,8 +609,26 @@ models:
               field: order_id
 
   - name: stg_pos_loyalty_point_transactions
+    description: >
+      Points ledger: one row per earn or redeem event, with its amount and the POS
+      transaction it belongs to.
+
+      Normalises raw_pos.loyalty_point_transactions. This is the EVENT log the
+      loyalty marts aggregate, and the only per-member activity signal that exists —
+      a member's signup_date is a single attribute, not a series, which is why
+      int_loyalty_enriched derives activity_date from this table.
+
+      Reconciles against stg_pos_loyalty_members.points_balance via
+      tests/assert_loyalty_points_balance.sql.
+    config:
+      meta:
+        grain: one row per pos.loyalty_point_transactions.pt_id
     columns:
       - name: pt_id
+        description: >
+          One earn-or-redeem event. This is the EVENT log the loyalty marts aggregate
+          and the only per-member activity signal that exists — reconcilable against
+          stg_pos_loyalty_members.points_balance.
         tests: [unique, not_null]
       - name: member_id
         tests:
@@ -412,8 +650,24 @@ models:
                 severity: warn
 
   - name: stg_pos_price_history
+    description: >
+      Product price history: one row per recorded price change.
+
+      Normalises raw_pos.price_history. Useful for audit of what a price WAS, but
+      it is not the basis for mart_product_price_elasticity's x-axis: that mart uses
+      the REALISED units-weighted price from int_pos_sales_enriched, because the
+      two disagreed on 0.52% of product-days and the realised price is what the
+      till actually charged.
+    config:
+      meta:
+        grain: one row per pos.price_history.price_history_id
     columns:
       - name: price_history_id
+        description: >
+          One recorded price change. Useful for audit, but NOT the basis for
+          mart_product_price_elasticity's x-axis: that mart uses the REALISED
+          units-weighted price instead, because the two disagreed on 0.52% of
+          product-days and the realised price is what the till actually charged.
         tests:
           # Soft: staging join on product_name fans out duplicate rows
           # (33555 distinct ids in 33690 rows). Known modeling edge, non-blocking.
@@ -425,6 +679,17 @@ models:
         tests: [not_null]
 
   - name: stg_pos_coupons
+    description: >
+      Coupon definitions: one row per coupon, with its discount and validity window.
+
+      Normalises raw_pos.coupons. NOTE: this source is an `active_only` slice
+      (SOURCE_PARTIAL) — retired coupons are NOT present here. That asymmetry is
+      why `is_active` in mart_promotion_redemption is always true for a coupon row
+      while a combo_deal row can report false: the flag is meaningless for coupons
+      because the table cannot contain one.
+    config:
+      meta:
+        grain: one row per pos.coupons.coupon_id
     columns:
       - name: coupon_id
         tests: [unique, not_null]
@@ -445,6 +710,9 @@ models:
       the route with `active_only=false` (t_27c2dcf7) so transaction_items can
       resolve the deals they were discounted by. The grain is one row per deal,
       not one row per *active* deal — filter `is_active` for the latter.
+    config:
+      meta:
+        grain: one row per pos.combo_deals.deal_id
     columns:
       - name: deal_id
         tests: [unique, not_null]
@@ -472,6 +740,23 @@ models:
   # ── Timeclock ─────────────────────────────────────────────────────────────
 
   - name: stg_timeclock_events
+    description: >
+      Raw clock events — one row per punch: clock in, clock out, break start, break
+      end.
+
+      Normalises raw_timeclock.events and is deliberately the least processed model
+      in the project: it is an EVENT stream, not an attendance summary. Pairing
+      these events into shifts is done downstream (mart_attendance_summary pivots
+      first-in/last-out per employee-day), because the pairing rules — and what to
+      do with an unpaired event — are a business decision that does not belong in
+      the staging layer.
+
+      `event_type` is the column that governs everything downstream: only
+      clock_in/clock_out and break_start/break_end are interpreted, and anything
+      else is ignored rather than guessed at.
+    config:
+      meta:
+        grain: one row per timeclock.events.event_id
     columns:
       - name: event_id
         tests: [unique, not_null]
@@ -492,6 +777,11 @@ models:
               config:
                 severity: warn
       - name: event_type
+        description: >
+          clock_in, clock_out, break_start or break_end. Governs everything downstream
+          — only these four are interpreted, and anything else is ignored rather than
+          guessed at. This model is deliberately an EVENT stream, not an attendance
+          summary.
         tests:
           - not_null
           - accepted_values:
@@ -502,8 +792,27 @@ models:
   # ── Ordering ──────────────────────────────────────────────────────────────
 
   - name: stg_ordering_store_orders
+    description: >
+      Store orders (the supply chain's inbound order): one row per store order, with
+      its store, warehouse and status.
+
+      Normalises raw_ordering.store_orders. This is the spine of the fulfillment
+      pipeline: int_fulfillment_enriched keys on store_order_id and every
+      supply-chain mart inherits that grain. An order still in progress is left-
+      joined all the way through, so it appears with NULLs for stages it has not
+      reached.
+
+      Note this is a DIFFERENT order from an online order or a POS transaction:
+      three order populations exist in this project and they must not be conflated.
+    config:
+      meta:
+        grain: one row per ordering.store_orders.order_id
     columns:
       - name: order_id
+        description: >
+          The spine of the fulfillment pipeline: one store order, possibly several
+          fulfillments and loads downstream. A DIFFERENT order population from an
+          online order or a POS transaction — the three must not be conflated.
         tests: [unique, not_null]
       - name: store_location_id
         tests:
@@ -523,6 +832,16 @@ models:
         tests: [not_null]
 
   - name: stg_ordering_store_order_items
+    description: >
+      Store order lines: one row per product on a store order.
+
+      Normalises raw_ordering.store_order_items. The requested quantities here are
+      what the store ASKED for, and every fill-rate figure in
+      mart_supply_chain_kpis is measured against this column rather than against
+      what was picked — that difference is the shortfall the mart exists to show.
+    config:
+      meta:
+        grain: one row per ordering.store_order_items.item_id
     columns:
       - name: item_id
         tests: [unique, not_null]
@@ -539,13 +858,33 @@ models:
               to: ref('stg_pos_products')
               field: product_id
       - name: quantity_requested
+        description: >
+          What the store ASKED for. Every fill rate in mart_supply_chain_kpis is
+          measured against this rather than against what was picked — that difference
+          is the shortfall.
         tests: [not_null]
 
   # ── Fulfillment ───────────────────────────────────────────────────────────
 
   - name: stg_fulfillment_orders
+    description: >
+      Fulfillment orders: one row per warehouse fulfillment of a store order.
+
+      Normalises raw_fulfillment.orders. One store order can have several
+      fulfillments, so this grain is NOT the store order — mart_order_cycle_time and
+      the funnel mart collapse it back to one row per store_order_id.
+
+      `completed_at` vs `started_at` is the warehouse cycle time, and is asserted
+      completed_at > started_at by a dbt_expectations test.
+    config:
+      meta:
+        grain: one row per fulfillment.orders.fulfillment_id
     columns:
       - name: fulfillment_id
+        description: >
+          One warehouse handling of a store order. NOT the store order: one order can
+          have several fulfillments, which is why the cycle-time mart collapses back
+          to one row per store_order_id.
         tests: [unique, not_null]
       - name: store_order_id
         tests:
@@ -566,8 +905,25 @@ models:
           or_equal: true
 
   - name: stg_fulfillment_items
+    description: >
+      Fulfillment lines: one row per product picked within a fulfillment.
+
+      Normalises raw_fulfillment.items, and is the per-line basis for pick accuracy:
+      `quantity_picked` against `quantity_requested` is what
+      mart_fulfillment_pick_accuracy aggregates into a fully-picked-versus-shorted
+      verdict.
+
+      `pick_status` is picked or short. A short line is the atomic fact behind every
+      short-pick figure in the project.
+    config:
+      meta:
+        grain: one row per fulfillment.items.item_id
     columns:
       - name: item_id
+        description: >
+          One picked line within a fulfillment. The grain here is the LINE, not the
+          order — pick accuracy is the requested-vs-picked comparison summed over
+          these.
         tests: [unique, not_null]
       - name: fulfillment_id
         tests:
@@ -593,8 +949,21 @@ models:
   # ── Transport ─────────────────────────────────────────────────────────────
 
   - name: stg_transport_trucks
+    description: >
+      Truck master: one row per truck, with its plate and type.
+
+      Normalises raw_transport.trucks. Small and stable; it exists to give loads a
+      named vehicle (mart_fleet_utilization is one row per truck for that reason)
+      rather than a bare truck_id.
+    config:
+      meta:
+        grain: one row per transport.trucks.truck_id
     columns:
       - name: truck_id
+        description: >
+          One truck. Small and stable; it exists so a load has a named vehicle
+          (mart_fleet_utilization is one row per truck for that reason) rather than a
+          bare id.
         tests: [unique, not_null]
       - name: license_plate
         tests: [unique, not_null]
@@ -604,8 +973,25 @@ models:
           max_value: 50
 
   - name: stg_transport_loads
+    description: >
+      Transport loads: one row per load, with its truck, driver, origin warehouse
+      and destination store.
+
+      Normalises raw_transport.loads. Grain is one row per load — the load is the
+      unit that actually moves goods, and every transport mart rolls up from here.
+
+      Verisim carries NO fuel, distance or cost columns on this table. Any cost
+      figure downstream is therefore either a dbt-configured rate
+      (transport_cost_per_mile) or a labor proxy, never a sourced cost.
+    config:
+      meta:
+        grain: one row per transport.loads.load_id
     columns:
       - name: load_id
+        description: >
+          The grain: one load, the unit that actually moves goods. Every transport
+          mart rolls up from here. Note Verisim carries NO fuel, distance or cost
+          columns on this table.
         tests: [unique, not_null]
       - name: truck_id
         tests:
@@ -633,6 +1019,19 @@ models:
               field: location_id
 
   - name: stg_transport_load_items
+    description: >
+      Transport load contents: one row per fulfillment carried on a load.
+
+      Normalises raw_transport.load_items. This is the join between the transport and
+      fulfillment domains — it is how a load becomes connected to the store orders
+      it carries, and therefore how delivery can be attributed downstream.
+
+      Carries both load_id and store_order_id (plus fulfillment_id and item_id), so
+      one order on two loads produces two rows here — the fan-out is real and
+      int_transport_enriched collapses it to one row per load.
+    config:
+      meta:
+        grain: one row per transport.load_items.item_id
     columns:
       - name: item_id
         tests: [unique, not_null]
@@ -653,6 +1052,10 @@ models:
               config:
                 severity: warn
       - name: store_order_id
+        description: >
+          Carried alongside load_id and fulfillment_id, so one order on two loads
+          produces two rows here. The fan-out is real and int_transport_enriched
+          collapses it to one row per load.
         tests:
           - not_null
           - relationships:
@@ -664,8 +1067,25 @@ models:
   # ── Inventory ─────────────────────────────────────────────────────────────
 
   - name: stg_inv_products
+    description: >
+      Inventory-side product records, including the inventory product key.
+
+      Normalises raw_inv.products, which carries BOTH `inv_product_id` and
+      `product_id`. The inventory tables key on inv_product_id while every sales and
+      catalog table keys on product_id, so this model is the join that reconciles
+      the two id spaces — stg_inv_products.product_id maps one to the other.
+
+      Do not assume inv_product_id and product_id are equal: they are different keys
+      that happen to be 1:1 here.
+    config:
+      meta:
+        grain: one row per inv.products.inv_product_id
     columns:
       - name: inv_product_id
+        description: >
+          The inventory-side key. Inventory tables key on this while sales and catalog
+          tables key on product_id; this model is the join that reconciles the two id
+          spaces.
         tests: [unique, not_null]
       - name: product_id
         tests:
@@ -702,8 +1122,26 @@ models:
         description: "False when supplier_id came from the degradation branch rather than the source. Not business data; nothing filters on it."
 
   - name: stg_inv_stock_levels
+    description: >
+      Current stock on hand: one row per stock record (product per location).
+
+      Normalises raw_inv.stock_levels. IMPORTANT: quantity_on_hand is MUTATED IN
+      PLACE by the source — Verisim has no inventory_adjustments ledger — so this is
+      a current state with no history. That is precisely why
+      int_inventory_daily_snapshot reconstructs a daily series from real event
+      tables and labels its residual `unexplained_variance` rather than pretending
+      to an adjustment history that does not exist.
+
+      `last_updated` is the point-in-time marker that model booksets against.
+    config:
+      meta:
+        grain: one row per inv.stock_levels.stock_id
     columns:
       - name: stock_id
+        description: >
+          One stock record (a product at a location). quantity_on_hand is MUTATED IN
+          PLACE by the source with no adjustment ledger, so this is a current state
+          with no history.
         tests: [unique, not_null]
       - name: product_id
         tests:
@@ -719,8 +1157,20 @@ models:
               field: location_id
 
   - name: stg_inv_receipts
+    description: >
+      Receipt headers: one row per goods receipt into a location.
+
+      Normalises raw_inv.receipts. The header carries the receipt's identity,
+      location and date; the quantities live in stg_inv_receipt_items, so a receipt
+      with no matching items is a real possibility rather than a data error.
+    config:
+      meta:
+        grain: one row per inv.receipts.receipt_id
     columns:
       - name: receipt_id
+        description: >
+          One goods receipt into a location. The header carries identity, location and
+          date; the quantities are in stg_inv_receipt_items.
         tests: [unique, not_null]
       - name: location_id
         tests:
@@ -758,8 +1208,21 @@ models:
           lines have not been ingested is a fact about the load, not the receipt.
 
   - name: stg_inv_receipt_items
+    description: >
+      Receipt lines: one row per product on a receipt, with the quantity received.
+
+      Normalises raw_inv.receipt_items. This is the receipts component of
+      int_inventory_daily_snapshot, which sums quantity by received_date to explain
+      day-over-day movement in on-hand stock.
+    config:
+      meta:
+        grain: one row per inv.receipt_items.receipt_item_id
     columns:
       - name: receipt_item_id
+        description: >
+          One product line on a receipt. Receipt QUANTITIES live here rather than on
+          the header, so a receipt with no matching items is a real possibility, not a
+          data error.
         tests: [unique, not_null]
       - name: receipt_id
         tests:
@@ -779,8 +1242,30 @@ models:
                 severity: warn
 
   - name: stg_inv_shrinkage_events
+    description: >
+      Shrinkage events: one row per recorded loss, with cause, quantity and an
+      estimated cost.
+
+      Normalises raw_inv.shrinkage_events. The quantity and value are the SOURCE'S
+      ESTIMATE at the time of the event, not a revaluation at current unit cost — a
+      later cost change does not restate past shrink, and neither mart_shrink
+      table back-fills it.
+
+      `reason` is renamed to `shrinkage_type` downstream; the four causes are
+      damaged, expired, spoilage and theft.
+
+      Carries product_id directly, which is what lets int_shrinkage_attributed join
+      the catalog for correct department attribution instead of guessing from
+      transaction lines.
+    config:
+      meta:
+        grain: one row per inv.shrinkage_events.event_id
     columns:
       - name: event_id
+        description: >
+          One recorded loss. Carries product_id directly, which is what lets
+          int_shrinkage_attributed join the catalog for correct department attribution
+          instead of guessing from transaction lines.
         tests: [unique, not_null]
       - name: product_id
         tests:
@@ -828,6 +1313,9 @@ models:
       A row with no parent_id is a WALK-AWAY: the shelf could not cover any of
       the basket, so no sale was written (the source's transaction_items carries
       CHECK (quantity > 0)). Walk-aways are legitimate, not orphans.
+    config:
+      meta:
+        grain: one row per stockout_id
     columns:
       - name: stockout_id
         description: "Surrogate key (UUID) assigned by the source."
@@ -917,6 +1405,9 @@ models:
       restock_threshold_pct something to act on. The source ACCUMULATES into
       this row, so a day's figures are settled only once every tick for that day
       has flushed; last_updated is carried for exactly that reason.
+    config:
+      meta:
+        grain: one row per (location_id, product_id, demand_date)
     columns:
       - name: location_id
         tests:
@@ -931,6 +1422,10 @@ models:
               to: ref('stg_pos_products')
               field: product_id
       - name: demand_date
+        description: >
+          The day. The source ACCUMULATES into this row, so a day's figures are
+          settled only once every tick for it has flushed — last_updated is carried
+          for exactly that reason.
         tests: [not_null]
       - name: requested_units
         tests: [not_null]
@@ -998,6 +1493,9 @@ models:
       expected short rate — before t_57b1a1ab every vendor shorted at a flat 5%
       of every line, which made a fill-rate comparison across vendors meaningless.
       Degrades to an empty set on a slot predating the card.
+    config:
+      meta:
+        grain: one row per supplier
     columns:
       - name: supplier_id
         description: "Surrogate key (UUID) assigned by the source."
@@ -1054,6 +1552,9 @@ models:
       vendor visits a store. This is the commitment a DSD delivery's on-time rate
       is measured against; without it "on time" would have to be invented.
       Degrades to an empty set on a slot predating the card.
+    config:
+      meta:
+        grain: one row per (supplier_id, location_id, delivery_weekday)
     columns:
       - name: schedule_id
         tests: [unique, not_null]
@@ -1109,6 +1610,9 @@ models:
       receive_delivered_loads builds receipts with WHERE pick_status = 'picked',
       so a line the warehouse could not fill left no trace at all.
       Degrades to an empty set on a slot predating the card.
+    config:
+      meta:
+        grain: one row per short_ship_id
     columns:
       - name: short_ship_id
         tests: [unique, not_null]
@@ -1202,6 +1706,9 @@ models:
       VALUE: resolved_dt stays NULL and is never coalesced to a sentinel, because
       a fake resolution date would put an expired memo into "resolved" and make
       avg_days_to_pay a lie. Degrades to an empty set on a slot predating the card.
+    config:
+      meta:
+        grain: one row per credit_memo_id
     columns:
       - name: credit_memo_id
         tests: [unique, not_null]
@@ -1275,6 +1782,9 @@ models:
       receipt would count the same goods twice. Before t_57b1a1ab the perishable
       half of the catalogue arrived by a mechanism no table described.
       Degrades to an empty set on a slot predating the card.
+    config:
+      meta:
+        grain: one row per dsd_delivery_id
     columns:
       - name: dsd_delivery_id
         tests: [unique, not_null]
@@ -1336,6 +1846,9 @@ models:
       source column is CHECK (>= 0) rather than (> 0). A not_null test is right; a
       "greater than zero" test would be WRONG. Do not read a zero as missing data.
       Degrades to an empty set on a slot predating the card.
+    config:
+      meta:
+        grain: one row per dsd_item_id
     columns:
       - name: dsd_item_id
         tests: [unique, not_null]
@@ -1380,15 +1893,38 @@ models:
   # ── Pricing ───────────────────────────────────────────────────────────────
 
   - name: stg_pricing_weekly_ads
+    description: >
+      Weekly ad headers: one row per ad flight, with its date window.
+
+      Normalises raw_pricing.weekly_ads. The ad WINDOW (start_date to end_date) is
+      what makes this table load-bearing: it is how a sale is known to have been on
+      promotion, which is the whole basis of mart_promotion_effectiveness's
+      is_ad_item dummy.
+    config:
+      meta:
+        grain: one row per pricing.weekly_ads.ad_id
     columns:
       - name: ad_id
         tests: [unique, not_null]
       - name: start_date
+        description: >
+          Start of the ad flight. The ad WINDOW is what makes this load-bearing: it is
+          how a sale is known to have been on promotion, which is the basis of
+          mart_promotion_effectiveness's is_ad_item dummy.
         tests: [not_null]
       - name: end_date
         tests: [not_null]
 
   - name: stg_pricing_ad_items
+    description: >
+      Ad line items: one row per product in an ad, with its promoted price.
+
+      Normalises raw_pricing.ad_items. Joins an ad to the products it featured and
+      at what price — the product-level half of the promotion question that
+      stg_pricing_weekly_ads answers at the flight level.
+    config:
+      meta:
+        grain: one row per pricing.ad_items.ad_item_id
     columns:
       - name: ad_item_id
         tests: [unique, not_null]
@@ -1405,4 +1941,7 @@ models:
               to: ref('stg_pos_products')
               field: product_id
       - name: promoted_price
+        description: >
+          The price the product was advertised at. The product-level half of the
+          promotion question that stg_pricing_weekly_ads answers at the flight level.
         tests: [not_null]

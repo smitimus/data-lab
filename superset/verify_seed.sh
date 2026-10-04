@@ -71,5 +71,19 @@ else
 fi
 echo
 
+# [4d] The dbt documentation floor (t_88d6a5cd). An undocumented model is not a
+# broken model: `dbt parse`, the DAG and the mart gate all stay green on a
+# project where every mart has no description and no grain, which is the state
+# this stack shipped in (8 of 86 described, 0 grains, 0 exposures). The dbt-docs
+# catalog rendered a bare column dump with lineage that stopped at the mart
+# layer, and nothing said so. This gate reads target/manifest.json and requires
+# a description, a grain and a described column per model, plus exposures that
+# agree with reporting/registry.yml.
+echo "=== [4d] dbt documentation floor (descriptions, grains, exposures) ==="
+bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/verify_docs.sh"
+DOCS_RC=$?
+[ "$DOCS_RC" -eq 0 ] || MD_RC=$DOCS_RC
+echo
+
 echo "=== charts per dashboard (expect: 1>=8, 2>=8, 3>=14, 4>=6, 5>=10, 6>=7, 7>=6, 8>=8, 9=8, 10>=8, 11>=9) ==="
 exit "$MD_RC"

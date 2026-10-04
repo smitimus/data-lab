@@ -1,9 +1,73 @@
-# Metrics file
+# Mart models: documentation + tests.
+#
+# WHY THIS FILE DOCUMENTS ITS MODELS. Until 2026-10-04 this file was tests
+# only, and the dbt Docs catalog on :8082 rendered the mart layer as a bare
+# column dump: 78 of the project's 86 models carried no description and none
+# carried a grain, so every mart in the catalog showed its columns with the one
+# thing a reader most needs — what one row IS — left to be inferred. Nothing
+# reported this as a defect, which is why it survived: `dbt parse` succeeded,
+# the DAG succeeded, the mart gate passed. A model with no description is not a
+# broken model; it is an undocumented one, and no gate in the stack looked.
+#
+# It does now. `e2e-testing/lib/docs_gate.py` reads target/manifest.json and
+# fails when a model has no `description`, no `config.meta.grain`, or no
+# described column — so the floor is a property of the project rather than a
+# review habit. `superset/verify_seed.sh` and `full-cycle.sh` run it alongside
+# the dataset-metadata gate.
+#
+# The shape here follows snapshots/snapshots.yml, which was documented first
+# (t_0c0e5528) and set the precedent: a `description:` that says what a reader
+# cannot infer from the column list, and a `config.meta.grain:` for the field
+# that must never be guessed at.
+#
+# TWO STRUCTURAL NOTES.
+#   * This is ONE flat `models:` block holding all 44 `mart_*` models AND the 8
+#     `int_*` intermediates. The intermediates are here rather than in their own
+#     file because every one of them is documented for the same reason a mart
+#     is — its grain is load-bearing and its column list is misleading without
+#     the caveats (int_pos_sales_enriched allocates promo savings
+#     proportionally; int_inventory_daily_snapshot's unexplained_variance is a
+#     residual, not a ledger; int_loyalty_enriched is an EVENT grain).
+#   * `description:` and `config.meta.grain:` must never contain Jinja. dbt
+#     renders properties files, so a `ref()` there is not a string and `dbt
+#     parse` dies with "found unhashable key". Name upstream models as bare
+#     strings instead — which costs nothing, since a snapshot already selects
+#     from its upstream and the real dependency edge lives there.
+#
+# Consumer-facing lineage lives in models/exposures.yml, which mirrors
+# reporting/registry.yml.
 
 version: 2
 models:
 - name: mart_daily_revenue
+  description: >
+    The revenue spine of the project: one row per store per day, carrying the POS
+    transaction count and revenue alongside the loyalty and discount splits. Most
+    revenue figures elsewhere are ultimately a rollup of this table, so a change
+    to how it counts revenue moves the whole stack's topline.
+
+    Note that `total_revenue` is `pos_revenue` — the sum of the POS transaction
+    totals. The loyalty and discount columns are components of that figure, not
+    additions to it: adding them to `total_revenue` double-counts.
+  config:
+    meta:
+      grain: one row per (transaction_date, location_id)
   columns:
+  - name: total_revenue
+    description: >
+      POS revenue for the day — the sum of `pos_revenue`, NOT
+      pos_revenue + loyalty + discounts. The other columns decompose this
+      figure; they are not added to it.
+  - name: pos_avg_transaction
+    description: >
+      pos_revenue / pos_transaction_count. NULL when the store rang up no
+      transactions that day (0/0 is reported as NULL, not 0) — a closed-day
+      average is not 0.
+  - name: location_type
+    description: >
+      `store` or `warehouse`. Warehouses carry no POS transactions, so a
+      warehouse row here is expected to have zero revenue rather than a
+      missing one; filter on this before comparing store performance.
   - name: transaction_date
     tests:
     - not_null
@@ -27,6 +91,21 @@ models:
       column_name: total_revenue
       min_value: 0
 - name: mart_department_performance
+  description: >
+    Revenue and units sold per POS department, per location, per day — the
+    department-grain revenue view that pairs with mart_department_labor.
+
+    `gross_revenue` is before discounts and `net_revenue` after them, so the gap
+    between the two IS the discount given in that department. Units are COUNTED,
+    not revenue-weighted: a department selling one unit of an expensive item and
+    a department selling fifty cheap ones both report fifty units.
+
+    Keyed on the POS `department_id` UUID. To combine with the HR-side labor
+    marts, which key on a free-text department name, use
+    mart_labor_cost_by_department — it carries the mapping.
+  config:
+    meta:
+      grain: one row per (transaction_date, location_id, department_id)
   columns:
   - name: transaction_date
     tests:
@@ -40,15 +119,24 @@ models:
         config:
           severity: warn
   - name: gross_revenue
+    description: >
+      Revenue before discounts. gross_revenue - net_revenue IS the discount given
+      in that department that day.
     tests:
     - not_null
   - name: net_revenue
+    description: >
+      Revenue after discounts. This is the figure that reconciles against
+      mart_daily_revenue, not gross_revenue.
     tests:
     - not_null
   - name: transaction_count
     tests:
     - not_null
   - name: units_sold
+    description: >
+      Units COUNTED, not revenue-weighted: a department selling one unit of an
+      expensive item and one selling fifty cheap ones both report fifty.
     tests:
     - not_null
   data_tests:
@@ -56,6 +144,22 @@ models:
       min_value: 10
       max_value: 10000
 - name: mart_department_labor
+  description: >
+    Department-level labor per location per day: scheduled shifts and hours,
+    actual hours worked, attendance rates and the labor cost of each.
+
+    `department` here is the FREE-TEXT department name carried by HR schedules
+    (bakery, deli, produce, ...), NOT the POS department_id UUID. The two do not
+    join, which is why mart_labor_cost_by_department documents the grain
+    mismatch explicitly and resolves it with a name mapping. Any mart that
+    combines this table with POS department revenue has to bridge those two.
+
+    `hours_utilization_pct` is actual_hours / scheduled_hours for the day:
+    above 100% means the department worked more than it rostered, which is
+    expected on overtime but also the signal to look for in a mis-rostered week.
+  config:
+    meta:
+      grain: one row per (report_date, location_id, department)
   columns:
   - name: report_date
     tests:
@@ -64,6 +168,9 @@ models:
     tests:
     - not_null
   - name: department
+    description: >
+      HR free-text department name. Does NOT join to POS department_id — see
+      mart_labor_cost_by_department for the bridge.
     tests:
     - not_null
   - name: total_shifts
@@ -101,6 +208,20 @@ models:
     diverge the moment a product is reassigned to a different department in the
     catalog. Tracked for the #5 fix to be applied here; do not read a match today
     as evidence the join is right.
+
+    Shrinkage expressed as a share of revenue: shrink value and shrink percentage
+    of department revenue, per day per location per department.
+    This JOINS two different grains on purpose — mart_department_performance's
+    revenue against the shrinkage events — so the shrink_pct figure is a genuine
+    ratio of two aligned department-days, not a per-row quotient of mismatched
+    totals. Where a department had shrinkage but no revenue (or the reverse), the
+    outer join yields NULL in the missing side and the percentage is NULL rather
+    than 0 or infinite.
+    For shrink attributed by CAUSE and category use mart_shrinkage_analysis; this
+    mart deliberately carries only the department-level value against revenue.
+  config:
+    meta:
+      grain: one row per (report_date, location_id, department_id)
   columns:
   - name: report_date
     description: Calendar day of the loss (named report_date, not event_date, because this mart is joined to a revenue mart)
@@ -110,6 +231,10 @@ models:
     tests:
     - not_null
   - name: department_id
+    description: >
+      POS department from the CATALOG join (data-lab#5). Revenue and shrink are
+      aligned on the department-day, so shrink_pct is a true ratio — except where
+      the outer join leaves one side NULL.
     tests:
     - not_null:
         config:
@@ -118,6 +243,29 @@ models:
     tests:
     - not_null
 - name: mart_employee_cost
+  description: >
+    Labor cost per employee per day: what the rostered shift was scheduled to
+    cost against what was actually worked, with store revenue alongside for the
+    cost-per-revenue ratio.
+
+    KNOWN AND DELIBERATE: this prices EVERY historical day at the employee's
+    CURRENT hourly_rate, because it joins stg_employees on employee_id alone. A
+    raise or a transfer therefore rewrites the cost of weeks that already
+    happened — measured on the test slot, 2,082 employee-day rows spanning
+    2026-08-24 to 2026-10-11 joined to 145 employees whose attributes change over
+    time. That is a restatement of history, not a bug in the join.
+
+    Use mart_labor_cost_as_of when you need the rate that actually applied on
+    each day; it joins the SCD2 employee history on the half-open validity
+    interval. `has_asof_rate` / `rate_source` on that mart tell you which rows
+    could be restated at all.
+
+    Basis for cost is shift duration times hourly_rate for the SCHEDULED day, so
+    a no-show day still carries scheduled cost — which is what makes it
+    comparable to what was budgeted.
+  config:
+    meta:
+      grain: one row per (employee_id, scheduled_date)
   columns:
   - name: scheduled_date
     tests:
@@ -132,9 +280,28 @@ models:
     tests:
     - not_null
   - name: scheduled_labor_cost
+    description: >
+      scheduled_hours * hourly_rate — what the rostered shift was budgeted to
+      cost. A NO-SHOW DAY STILL CARRIES SCHEDULED COST, which is what makes the
+      figure comparable to a budget.
     tests:
     - not_null
 - name: mart_employee_productivity
+  description: >
+    Employee productivity per employee per day: POS transactions processed and
+    the revenue those transactions drove.
+
+    Hours on the floor are ESTIMATED from timeclock clock_in/clock_out pairs, not
+    rostered. An employee with no complete clock pair has no hours estimate, so
+    their transactions count but any per-hour figure is NULL — divide by hours
+    only where hours is present.
+
+    Revenue here is revenue PROCESSED by that employee's till, which is not the
+    same as revenue attributed to them by basket: a cashier rings up a whole
+    basket, including items other people chose.
+  config:
+    meta:
+      grain: one row per (employee_id, sale_date)
   columns:
   - name: sale_date
     tests:
@@ -149,9 +316,27 @@ models:
     tests:
     - not_null
   - name: total_revenue_processed
+    description: >
+      Revenue rung up on THIS employee's till, which is not basket-attributed
+      revenue: a cashier processes a whole basket including items others chose.
     tests:
     - not_null
 - name: mart_inventory_summary
+  description: >
+    Current stock position per product per location, with the last receipt seen
+    for each.
+
+    This is a CURRENT-STATE view (one row per product per location, latest stock),
+    not a history — for the daily series use int_inventory_daily_snapshot. The
+    receipt columns are the last receipt as of now, so a location with no receipt
+    has NULL receipt fields, which means 'never received', not 'received zero'.
+
+    `quantity_available` is what the shelf could actually sell and
+    `quantity_on_hand` what the books say; the difference is stock the system
+    believes is committed elsewhere. mart_lost_sales_safety_stock prices that gap.
+  config:
+    meta:
+      grain: one row per (product_id, location_id)
   columns:
   - name: stock_id
     tests:
@@ -167,6 +352,10 @@ models:
     tests:
     - not_null
   - name: quantity_available
+    description: >
+      What the shelf could actually sell, as opposed to quantity_on_hand (what the
+      books say). The difference is stock committed elsewhere;
+      mart_lost_sales_safety_stock prices that gap.
     tests:
     - not_null
   data_tests:
@@ -177,6 +366,19 @@ models:
       column_name: quantity_on_hand
       min_value: 0
 - name: mart_labor_efficiency
+  description: >
+    Labor scheduling versus actuals per department and location: attendance,
+    no-shows and call-outs.
+
+    Schedule-side only. It answers whether the ROSTER was met, not what the work
+    cost or what the employees produced — use mart_labor_cost_by_department for
+    cost and mart_employee_productivity for output.
+
+    `department` is again the free-text HR name, so this does not join to POS
+    department_id without the mapping mart_labor_cost_by_department documents.
+  config:
+    meta:
+      grain: one row per (scheduled_date, location_id, department)
   columns:
   - name: scheduled_date
     tests:
@@ -185,12 +387,29 @@ models:
     tests:
     - not_null
   - name: department
+    description: >
+      HR free-text department name; does not join to POS department_id without the
+      mapping in mart_labor_cost_by_department.
     tests:
     - not_null
   - name: shifts_scheduled
     tests:
     - not_null
 - name: mart_location_performance
+  description: >
+    All-time performance rollup, one row per location — the store leaderboard /
+    comparison view.
+
+    Grain is one row per store ACROSS ALL TIME, so this mart cannot be trended or
+    compared between periods: it answers 'how has this store done', never 'how
+    was this month'. For any time series use mart_daily_revenue.
+
+    `days_with_sales` is the span from first to last sale, which is the honest
+    denominator for per-day averages — averaging over a fixed 30 days would
+    understate a store that opened partway through the window.
+  config:
+    meta:
+      grain: one row per location_id
   columns:
   - name: location_id
     tests:
@@ -203,18 +422,45 @@ models:
     tests:
     - not_null
   - name: days_with_sales
+    description: >
+      Span from first to last sale. The honest denominator for per-day averages —
+      averaging over a fixed 30 days would understate a store that opened partway
+      through.
     tests:
     - not_null
 - name: mart_loyalty_cohort
+  description: >
+    Loyalty programme membership snapshot: one row per member, with tier,
+    accumulated points and tier-upgrade activity.
+
+    Grain is one row per member_id (a primary key), so this is a CURRENT
+    membership view — not a per-event or per-month series. The points history
+    that produced points_balance lives in the ledger
+    (stg_pos_loyalty_point_transactions) and its event-grain join is
+    int_loyalty_enriched.
+
+    Tier here is the member's tier AS OF the latest snapshot; it moved over time,
+    and the SCD2 history is snap_pos_loyalty_members.
+  config:
+    meta:
+      grain: one row per member_id
   columns:
   - name: member_id
     tests:
     - unique
     - not_null
   - name: loyalty_tier
+    description: >
+      Tier AS OF the latest snapshot — it moved over time, and the SCD2 history is
+      snap_pos_loyalty_members.
     tests:
     - not_null
   - name: points_balance
+    description: >
+      Point-in-time balance. NOT a reliable historical figure on its own: it moves
+      on every earning event (~7.65 ledger rows per member over 12 days). The
+      reproducible history is the ledger; snap_pos_loyalty_members tracks TIER
+      only for exactly that reason.
     tests:
     - not_null
   - name: total_spend
@@ -223,6 +469,19 @@ models:
       min_value: 1
       max_value: 100000
 - name: mart_product_performance
+  description: >
+    Product sales performance per product per location per day: units, gross and
+    net revenue.
+
+    The finest POS revenue grain in the project — one row per SKU per store per
+    day. For a category rollup use mart_category_sales_performance, which is
+    many orders of magnitude smaller.
+
+    `gross_revenue` is pre-discount and `net_revenue` post-discount, so their
+    difference is the discount actually given on that product-day.
+  config:
+    meta:
+      grain: one row per (transaction_date, location_id, product_id)
   columns:
   - name: transaction_date
     tests:
@@ -231,6 +490,10 @@ models:
     tests:
     - not_null
   - name: product_id
+    description: >
+      Half the grain: (transaction_date, location_id, product_id). The finest POS
+      revenue grain in the project — for a category rollup use
+      mart_category_sales_performance, which is orders of magnitude smaller.
     tests:
     - not_null
   - name: units_sold
@@ -253,8 +516,31 @@ models:
       column_name: units_sold
       min_value: 0
 - name: int_pos_sales_enriched
+  description: >
+    The single POS source for downstream sales marts: one row per transaction
+    item, joined to product, location, loyalty member and transaction-level
+    promotion flags.
+
+    PROMOTION ATTRIBUTION IS AN ALLOCATION, NOT A JOIN. The source reports
+    coupon_savings and deal_savings only as transaction-level dollar amounts, and
+    the items carry a promotion ID but no per-item saving. So the transaction's
+    combined savings are allocated across its items PROPORTIONALLY TO EACH ITEM'S
+    SHARE OF line_total — which makes the allocation recoverable: summing
+    allocated_promo_savings over a transaction's items returns that transaction's
+    coupon_savings + deal_savings exactly.
+
+    That is a deliberate choice over per-item attribution, which became possible
+    when stg_pos_transaction_items gained coupon_id / deal_id (data-lab#26,
+    t_f0bdffaf) and which mart_promotion_redemption now does directly. If you
+    need true per-promotion attribution, read that mart; if you need the
+    transaction total to reconcile exactly, this one is the right source.
+  config:
+    meta:
+      grain: one row per transaction_items.item_id
   columns:
   - name: item_id
+    description: >
+      The grain: one row per transaction_items.item_id.
     tests:
     - unique
     - not_null
@@ -278,6 +564,19 @@ models:
       min_value: 1000
       max_value: 5000000
 - name: mart_category_sales_performance
+  description: >
+    Sales performance sliced by product category rather than department: revenue,
+    units and basket size per category per store per day. Sourced from
+    int_pos_sales_enriched, so it inherits that model's transaction-level
+    promotion allocation.
+
+    This is the CATEGORY view. Where a category is not the same thing as a
+    department, prefer mart_department_performance for department reporting —
+    POS departments are a UUID-keyed hierarchy and product categories are a
+    flat attribute of the product, so the two do not reconcile to each other.
+  config:
+    meta:
+      grain: one row per (transaction_date, location_id, category)
   columns:
   - name: transaction_date
     tests:
@@ -289,12 +588,21 @@ models:
     tests:
     - not_null
   - name: category_revenue
+    description: >
+      Revenue attributed to this category for the day, after the
+      transaction-level promotion savings that int_pos_sales_enriched
+      allocates by line share. Sums back to mart_daily_revenue's pos_revenue
+      across categories.
     tests:
     - not_null
   - name: category_units
     tests:
     - not_null
   - name: avg_basket_size
+    description: >
+      category_revenue / category_units — average revenue PER UNIT sold, not
+      per transaction and not per basket. Despite the name this is a unit
+      price, so a category sold in bulk reads as a larger "basket".
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 100
@@ -314,6 +622,9 @@ models:
     identify a slope (fewer than 5 dates, or price variation below
     `min_price_variation_sxx`); `is_reliable` additionally requires the t
     statistic to clear 2.
+  config:
+    meta:
+      grain: one row per (product_id, sale_month)
   columns:
   - name: product_id
     tests:
@@ -365,6 +676,9 @@ models:
     retired combo deals, so the grain is "every promotion", not "every promotion
     currently offered" — filter `is_active` for the latter. A retired deal is
     here precisely because its redemptions survived its retirement.
+  config:
+    meta:
+      grain: one row per promotion (coupon_id or deal_id)
   columns:
   - name: promotion_id
     tests:
@@ -402,6 +716,9 @@ models:
     `promo_lift_naive_pct` for audit and is never tested.
     The lift is NULL (not 0) when a product has fewer than 3 off-ad days to
     compare against; `is_reliable` additionally requires |t| >= 2.
+  config:
+    meta:
+      grain: one row per (ad_week_start, ad_week_end, ad_name, product_id, is_ad_item, discount_pct, promoted_price)
   columns:
   - name: ad_week_start
     tests:
@@ -482,6 +799,20 @@ models:
     mart_supply_chain_summary (one row per ORDER, pipeline-stage detail) and
     mart_supply_chain_kpis (one row per day/warehouse/store, rates) are
     different grains with disjoint columns and are not consolidatable.
+
+    Shrinkage by product, location and cause, aggregated daily.
+    This is the PRODUCT-grain shrink rollup and it predates
+    mart_shrinkage_analysis, which is the department/category/cause view built on
+    int_shrinkage_attributed's corrected attribution. Where the two disagree on a
+    number, mart_shrinkage_analysis is the one whose product-to-department
+    mapping comes from the product catalog rather than from transaction lines.
+    `shrinkage_type` is the source's cause (damaged, expired, spoilage, theft),
+    aliased from `reason` in staging.
+    Value is the source's ESTIMATED cost, not a revaluation at current unit cost
+    — a cost change does not retroactively restate past shrink.
+  config:
+    meta:
+      grain: one row per (event_date, location_id, product_id, shrinkage_type)
   columns:
   - name: event_date
     tests:
@@ -493,9 +824,15 @@ models:
     tests:
     - not_null
   - name: shrinkage_type
+    description: >
+      The source's cause (damaged, expired, spoilage, theft), renamed from
+      `reason` in staging.
     tests:
     - not_null
   - name: total_value_lost
+    description: >
+      The SOURCE'S ESTIMATED cost at the time of the event, not a revaluation at
+      current unit cost. A later cost change does not restate past shrink.
     tests:
     - not_null
   data_tests:
@@ -510,6 +847,23 @@ models:
       - spoilage
       - theft
 - name: int_inventory_daily_snapshot
+  description: >
+    Daily inventory position per product, location and date, built from real
+    event tables — no fabricated adjustment source.
+
+    Components: quantity_on_hand is the point-in-time latest stock level as of the
+    snapshot date; receipts, shrinkage and sales_units are that day's events;
+    `unexplained_variance` is the residual after netting those three against the
+    prior day's on-hand.
+
+    HONESTY NOTE: `unexplained_variance` is a RESIDUAL, not a causal adjustment
+    ledger. Verisim has no inventory_adjustments table — quantity_on_hand is
+    mutated in place — so anything the residual contains is unmodelled movement,
+    NOT identified shrinkage. Read it as 'the books moved and we cannot say why',
+    never as a loss figure.
+  config:
+    meta:
+      grain: one row per (product_id, location_id, snapshot_date)
   columns:
   - name: product_id
     tests:
@@ -518,6 +872,10 @@ models:
     tests:
     - not_null
   - name: snapshot_date
+    description: >
+      The day this row describes. The series is reconstructed from real event
+      tables because the source has no inventory_adjustments ledger — so a day can
+      carry an `unexplained_variance` rather than a clean reconciliation.
     tests:
     - not_null
   - name: quantity_on_hand
@@ -528,8 +886,26 @@ models:
       min_value: 100
       max_value: 1000000
 - name: int_shrinkage_attributed
+  description: >
+    Shrinkage events with product attributed to department and category — one row
+    per event.
+
+    The attribution is the corrected one (data-lab#5): product to department and
+    category comes from the stg_pos_products CATALOG, not from
+    transaction_items.department_id. stg_inv_shrinkage_events carries product_id,
+    so the join is direct and needs no transaction line.
+
+    This is the event-grain substrate behind mart_shrinkage_analysis and
+    mart_department_shrinkage.
+  config:
+    meta:
+      grain: one row per shrinkage event (event_id)
   columns:
   - name: event_id
+    description: >
+      The grain: one row per shrinkage event. Carries product_id directly, which
+      is what lets the catalog join give correct department attribution
+      (data-lab#5) with no transaction line.
     tests:
     - unique
     - not_null
@@ -550,14 +926,38 @@ models:
       min_value: 1
       max_value: 300000
 - name: mart_inventory_valuation
+  description: >
+    On-hand inventory valued AT COST, rolled up per location per department.
+
+    Valuation is quantity_on_hand * unit_cost — a cost basis, not retail, and not
+    what the stock would fetch if it all sold. It will not tie to the revenue
+    marts because those are retail-priced.
+
+    Product to department mapping is sourced from the stg_pos_products CATALOG
+    (data-lab#5), not from transaction_items.department_id — the corrected
+    attribution, so a department's inventory value is the value of the products
+    the catalog says it stocks. The grain is a store-level rollup per
+    department: department is stored, not stocked, so this cannot be split below
+    the store.
+  config:
+    meta:
+      grain: one row per (location_id, department_id)
   columns:
   - name: location_id
     tests:
     - not_null
   - name: department_id
+    description: >
+      POS department from the stg_pos_products CATALOG (data-lab#5), not from
+      transaction lines. The grain is a STORE-level rollup per department, so this
+      cannot be split below the store.
     tests:
     - not_null
   - name: value_on_hand_cost
+    description: >
+      quantity_on_hand * unit_cost — a COST basis, not retail, and not what the
+      stock would fetch if it all sold. It will not tie to the revenue marts,
+      which are retail-priced.
     tests:
     - not_null
   data_tests:
@@ -582,6 +982,17 @@ models:
     duplicate of mart_shrink_analysis / mart_department_shrinkage — see the
     lineage note on mart_shrink_analysis (t_87ca4183): all three report the same
     $201,791,686.80 and differ only by grain.
+
+    Shrinkage by department, category and cause, with the corrected product
+    attribution.
+    Product to department/category mapping is sourced from the stg_pos_products
+    CATALOG (data-lab#5), NOT from transaction_items.department_id. That is the
+    corrected attribution and the reason to prefer this mart over
+    mart_shrink_analysis for department reporting.
+    Source: int_shrinkage_attributed (data-lab#27).
+  config:
+    meta:
+      grain: one row per (event_date, location_id, department_id, category, shrinkage_type)
   columns:
   - name: event_date
     tests:
@@ -590,6 +1001,10 @@ models:
     tests:
     - not_null
   - name: department_id
+    description: >
+      From the stg_pos_products CATALOG (data-lab#5), NOT
+      transaction_items.department_id — that correction is why this mart is
+      preferred over mart_shrink_analysis for department reporting.
     tests:
     - not_null
   - name: category
@@ -599,6 +1014,9 @@ models:
     tests:
     - not_null
   - name: total_value_lost
+    description: >
+      Sum of the source's estimated_value_lost for the
+      department-category-cause-day.
     tests:
     - not_null
   data_tests:
@@ -613,6 +1031,22 @@ models:
       - spoilage
       - theft
 - name: mart_inventory_turnover
+  description: >
+    Inventory turnover and stock aging per product per location, with cost and
+    margin context added (data-lab#27).
+
+    `stock_aging_category` is the operative column: it buckets each SKU by how
+    long it has sat, and DEAD_STOCK / OUT_OF_STOCK / REORDER_NEEDED /
+    NO_RECEIPT_HISTORY are not a single ordered scale — NO_RECEIPT_HISTORY is an
+    absence of evidence, not a finding of slow movement, so it should not be
+    averaged into an aging score.
+
+    `gross_margin_proxy` is units_sold_30d * (unit_price - unit_cost): a 30-day
+    proxy, NOT the margin actually booked, and it ignores shrinkage, discounts
+    and allocation. `margin_pct` is (unit_price - unit_cost) / unit_price.
+  config:
+    meta:
+      grain: one row per (product_id, location_id)
   columns:
   - name: product_id
     tests:
@@ -633,6 +1067,10 @@ models:
     tests:
     - not_null
   - name: stock_aging_category
+    description: >
+      Aging bucket per SKU. NOT A SINGLE ORDERED SCALE — NO_RECEIPT_HISTORY is an
+      absence of evidence, not a finding of slow movement, so it must not be
+      averaged into an aging score alongside the real buckets.
     tests:
     - not_null
     - accepted_values:
@@ -646,7 +1084,12 @@ models:
   - name: unit_cost
   - name: unit_price
   - name: margin_pct
+    description: >
+      (unit_price - unit_cost) / unit_price.
   - name: gross_margin_proxy
+    description: >
+      units_sold_30d * (unit_price - unit_cost). A 30-DAY PROXY, not booked
+      margin: it ignores shrinkage, discounts and allocation.
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 100
@@ -665,8 +1108,25 @@ models:
 
     Supersedes mart_supply_chain_kpis for nothing, and vice versa: consolidating
     would lose either the stage detail or the rates (t_87ca4183).
+
+    Supply chain pipeline summary across store order, fulfillment, transport and
+    receipt, one row per store order.
+    LEFT JOINED throughout, on purpose: an order still in progress still appears,
+    with NULLs for the stages it has not reached. The consequence is that stage
+    counts must exclude NULLs rather than counting them as failures — an order
+    that has not shipped is not an order that failed to ship. This is the single
+    biggest reading trap in the mart.
+    For the rate-based view use mart_supply_chain_kpis; this is the per-order
+    pipeline state.
+  config:
+    meta:
+      grain: one row per store_order_id
   columns:
   - name: order_id
+    description: >
+      One row per store order, LEFT-JOINED through every stage. An order still in
+      progress appears with NULLs for stages it has not reached, so stage counts
+      must exclude NULLs rather than read them as failures.
     tests:
     - unique
     - not_null
@@ -684,8 +1144,31 @@ models:
       min_value: 10
       max_value: 10000
 - name: mart_hourly_sales_pattern
+  description: >
+    Sales by hour of day and day of week per store — a staffing-planning view
+    showing when each location is busiest.
+
+    Grain is (hour_of_day, day_of_week, location_id) ACROSS ALL TIME, not per
+    date: this is the average shape of a week, which is what makes it useful for
+    rostering. Each row aggregates every matching transaction in the history, so
+    row counts here are much smaller than in a daily mart and are not a count of
+    days.
+
+    `hour_of_day` and `day_of_week` come from stg_pos_transactions' own
+    derivation of the transaction timestamp, so a late-evening sale lands in the
+    hour it was rung up, not the hour the day closed.
+
+    `revenue_rank` ranks hours within the store — useful for picking the peak
+    without sorting, but it is a rank, not a share.
+  config:
+    meta:
+      grain: one row per (hour_of_day, day_of_week, location_id)
   columns:
   - name: hour_of_day
+    description: >
+      Derived in stg_pos_transactions from the transaction timestamp, so a
+      late-evening sale lands in the hour it was rung up, not the hour the day
+      closed.
     tests:
     - not_null
   - name: day_of_week
@@ -704,6 +1187,9 @@ models:
     tests:
     - not_null
   - name: revenue_rank
+    description: >
+      Rank of this hour within the store. A RANK, not a share — use it to find the
+      peak without sorting, never to compute a percentage.
     tests:
     - not_null
   data_tests:
@@ -711,8 +1197,25 @@ models:
       min_value: 24
       max_value: 10000
 - name: mart_delivery_performance
+  description: >
+    Delivery performance aggregated to the WEEK per warehouse: orders delivered,
+    cycle time and loading efficiency.
+
+    Grain is WEEKLY, not daily. Do not join this back to a daily mart on a date
+    column — the date here is `report_week_start`, a Monday, so a daily figure
+    joined to it either matches one day of the week or duplicates seven.
+
+    Delivered vs fulfilled are tracked separately: an order can be fulfilled at
+    the warehouse and still be short against what was requested. Delivery counts
+    only orders that reached the store.
+  config:
+    meta:
+      grain: one row per (report_week_start, warehouse_location_id)
   columns:
   - name: report_week_start
+    description: >
+      A MONDAY. This mart is WEEKLY — joining it to a daily mart on a date column
+      matches one day of the week or duplicates seven.
     tests:
     - not_null
   - name: warehouse_location_id
@@ -732,8 +1235,28 @@ models:
       min_value: 1
       max_value: 52
 - name: mart_store_weekly_summary
+  description: >
+    Weekly consolidated store KPI snapshot: revenue, transactions, labor cost,
+    shrink, inventory alerts and order activity in one row per store per week.
+
+    Grain is (report_week_start, location_id) — WEEKLY, and the week boundaries
+    are generated from the distinct transaction dates in the data rather than from
+    a calendar table, so the first and last weeks can be partial. A partial
+    boundary week is not comparable to a full one without saying so.
+
+    This is a rollup OF other marts, not an independent calculation: revenue comes
+    from mart_daily_revenue, labor from the labor marts, shrink from the shrink
+    marts. It exists to be one place for a weekly ops read, and it inherits every
+    caveat of the marts it rolls up.
+  config:
+    meta:
+      grain: one row per (report_week_start, location_id)
   columns:
   - name: week_start
+    description: >
+      Week boundary derived from the DISTINCT TRANSACTION DATES in the data, not a
+      calendar table, so the first and last weeks can be PARTIAL. Compare like
+      with like.
     tests:
     - not_null
   - name: location_id
@@ -759,6 +1282,20 @@ models:
       min_value: 1
       max_value: 500
 - name: mart_transport_load_summary
+  description: >
+    Per-load transport summary: truck, driver, route, transit time and status.
+
+    The load-grain view — one row per individual load, where
+    mart_transport_daily_metrics is per warehouse-day and mart_route_efficiency
+    is per route.
+
+    `status` includes scheduled, in_transit, delivered and cancelled. A cancelled
+    or scheduled load has no transit time, so cost and duration figures on such a
+    row are NULL rather than 0 — a load that never ran did not cost zero, it is
+    not costed at all.
+  config:
+    meta:
+      grain: one row per load_id
   columns:
   - name: load_id
     tests:
@@ -780,6 +1317,10 @@ models:
     tests:
     - not_null
   - name: status
+    description: >
+      scheduled, in_transit, delivered or cancelled. A cancelled or scheduled load
+      has NO transit time, so its duration and cost figures are NULL rather than 0
+      — a load that never ran did not cost zero, it is not costed at all.
     tests:
     - not_null
   data_tests:
@@ -791,6 +1332,24 @@ models:
       - delivered
       - cancelled
 - name: mart_fleet_utilization
+  description: >
+    Fleet utilization per truck: total loads, transit hours, on-time rate and the
+    estimated labor cost.
+
+    Grain is ONE ROW PER TRUCK for all time — not per truck per day. To trend
+    utilization over time use mart_transport_daily_metrics, which is the daily
+    grain; this mart is the all-time rollup for a truck-level scorecard.
+
+    COST CAVEAT (data-lab#30): `estimated_labor_cost` is a LABOR-ONLY proxy
+    (driver hourly_rate * hours_in_transit). Verisim carries no fuel, distance or
+    cost columns, so cost-per-mile is intentionally omitted here. For a cost
+    figure that includes distance, use mart_fleet_cost.
+
+    `utilization_status` buckets each truck from its load count; it is a
+    classification, not a measured rate.
+  config:
+    meta:
+      grain: one row per truck_id
   columns:
   - name: truck_id
     tests:
@@ -804,6 +1363,9 @@ models:
     tests:
     - not_null
   - name: utilization_status
+    description: >
+      A bucket derived from the truck's load count — a classification, not a
+      measured rate.
     tests:
     - not_null
     - accepted_values:
@@ -816,8 +1378,26 @@ models:
       min_value: 1
       max_value: 50
 - name: mart_transport_daily_metrics
+  description: >
+    Daily transport operations per warehouse: loads run, loads completed and the
+    estimated labor cost.
+
+    The DAILY grain counterpart to mart_fleet_utilization's all-time one. Grain is
+    (load_date, warehouse_location_id).
+
+    COST CAVEAT (data-lab#30): `estimated_labor_cost` is LABOR-ONLY (driver
+    hourly_rate * hours_in_transit). Verisim carries no fuel, distance or cost
+    columns, so there is no fuel component in any cost figure in this project.
+    For distance-based cost use mart_route_efficiency.
+  config:
+    meta:
+      grain: one row per (load_date, warehouse_location_id)
   columns:
   - name: load_date
+    description: >
+      The day, at (load_date, warehouse_location_id) grain. The DAILY counterpart
+      to mart_fleet_utilization's all-time one — use that for a truck scorecard,
+      this for a trend.
     tests:
     - not_null
   - name: warehouse_location_id
@@ -839,6 +1419,24 @@ models:
       min_value: 1
       max_value: 10000
 - name: mart_attendance_summary
+  description: >
+    Daily attendance per employee, pivoted from the raw timeclock event stream:
+    first clock-in, last clock-out, total clocked hours, break time and net hours
+    worked for each employee-day.
+
+    `net_hours_worked` is NET OF BREAKS — total clocked time minus the sum of
+    the day's complete break pairs — which is the figure the labor marts cost and
+    the one a timesheet is expected to reconcile to. A day with an unmatched
+    break event contributes no break deduction, because a break with no pair to
+    close it cannot be netted without inventing an end time.
+
+    The pivot takes the FIRST clock_in and the LAST clock_out of the day, so a
+    split shift or a forgotten second clock-out reads as one continuous shift.
+    Pairs are only formed from clock_in/clock_out and break_start/break_end event
+    types; anything else in the stream is ignored.
+  config:
+    meta:
+      grain: one row per (employee_id, event_date)
   columns:
   - name: employee_id
     tests:
@@ -850,14 +1448,35 @@ models:
     tests:
     - not_null
   - name: clock_in_at
+    description: >
+      First clock_in of the day (the pivot takes the earliest). A split shift
+      reads as one continuous shift.
   - name: clock_out_at
+    description: >
+      Last clock_out of the day (the pivot takes the latest).
   - name: total_clocked_hours
   - name: net_hours_worked
+    description: >
+      Clocked time NET OF BREAKS — total clocked minus the sum of the day's
+      complete break pairs. This is the figure labor cost uses and the one a
+      timesheet should reconcile to.
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
       max_value: 100000
 - name: mart_daily_attendance_stats
+  description: >
+    Store-level rollup of daily attendance: how many employees were present and
+    how many net hours they contributed, per location per day. Aggregated from
+    mart_attendance_summary, so an employee who worked at two locations on one day
+    counts once in each — this is a per-location view, not a headcount of
+    distinct people.
+
+    `employees_present` counts employee-day rows with any worked time; it is not
+    a distinct headcount across the date range.
+  config:
+    meta:
+      grain: one row per (event_date, location_id)
   columns:
   - name: event_date
     tests:
@@ -866,6 +1485,9 @@ models:
     tests:
     - not_null
   - name: employees_present
+    description: >
+      Employee-DAY rows with any worked time. NOT a distinct headcount: an
+      employee who worked at two locations on one day counts once in each.
     tests:
     - not_null
   - name: total_net_hours
@@ -876,6 +1498,22 @@ models:
       min_value: 1
       max_value: 10000
 - name: mart_employee_hours_vs_schedule
+  description: >
+    Hours worked against hours scheduled, per employee per day — the cross-org
+    join between HR schedules and the timeclock, and the table to look at when
+    worked and rostered hours disagree.
+
+    `attendance_status` is the reconciled verdict for the day and is the column to
+    group on: ATTENDED, PARTIAL, SHORT, NO_SHOW and UNSCHEDULED are all
+    possible, and they mean different things for cost. UNSCHEDULED is timeclocked
+    work with no matching roster row — real worked time the schedule does not
+    account for.
+
+    Full timeclock-vs-roster detail including the rate restatement lives in
+    mart_labor_cost_as_of; this mart is the hours view.
+  config:
+    meta:
+      grain: one row per (employee_id, report_date)
   columns:
   - name: report_date
     tests:
@@ -890,6 +1528,10 @@ models:
   - name: scheduled_hours
   - name: net_hours_worked
   - name: attendance_status
+    description: >
+      The reconciled verdict for the day: ATTENDED, PARTIAL, SHORT, NO_SHOW or
+      UNSCHEDULED. UNSCHEDULED is timeclocked work with no matching roster row —
+      real hours the schedule does not account for. Group on this column.
     tests:
     - not_null
     - accepted_values:
@@ -902,6 +1544,21 @@ models:
         - UNKNOWN
   - name: hours_attainment_pct
 - name: mart_fulfillment_operations
+  description: >
+    Picker performance and order status per fulfillment: requested versus picked
+    quantities, cycle time and where each order stands.
+
+    Grain is one row per FULFILLMENT — the warehouse's handling of a store order,
+    which may be several line items. The shortfall this table exists to show is
+    total_qty_requested minus total_qty_picked; mart_fulfillment_pick_accuracy
+    takes the same difference per order and labels it.
+
+    `fulfillment_status` is the source's own state, so an order still being
+    picked shows partial quantities — a fulfillment in progress is not a
+    completed one with a shortfall.
+  config:
+    meta:
+      grain: one row per fulfillment_id
   columns:
   - name: fulfillment_id
     tests:
@@ -914,6 +1571,9 @@ models:
     tests:
     - not_null
   - name: fulfillment_status
+    description: >
+      The source's own state, so an order still being picked shows PARTIAL
+      quantities — in progress is not a completed order with a shortfall.
     tests:
     - not_null
   - name: total_qty_requested
@@ -923,6 +1583,19 @@ models:
     tests:
     - not_null
 - name: mart_fulfillment_pick_accuracy
+  description: >
+    Pick accuracy per order: how often an order is picked exactly as requested
+    versus short.
+
+    The measured quantity is what the warehouse actually picked, compared against
+    what the order asked for — a purely per-line comparison with no revenue or
+    customer impact applied.
+
+    Read beside mart_fulfillment_operations, which carries the same quantities
+    with status and timing; this mart is the accuracy verdict on its own.
+  config:
+    meta:
+      grain: one row per fulfillment_id
   columns:
   - name: fulfillment_id
     tests:
@@ -932,6 +1605,10 @@ models:
     tests:
     - not_null
   - name: total_qty_requested
+    description: >
+      What the order asked for. The shortfall is total_qty_requested minus
+      total_qty_picked — this mart is that difference labelled, with no revenue or
+      customer impact applied.
     tests:
     - not_null
   - name: total_qty_picked
@@ -945,8 +1622,28 @@ models:
       min_value: 1
       max_value: 10000
 - name: mart_daily_fulfillment_summary
+  description: >
+    Daily warehouse fulfillment operations: orders, line items and picked
+    quantities per warehouse per day, aggregated from stg_fulfillment_orders and
+    stg_fulfillment_items.
+
+    The quantities are REQUESTED vs PICKED, which is the whole point of the
+    comparison: a warehouse that picks exactly what was requested is at 100%
+    fill, and the gap between the two columns IS the shortfall this mart exists
+    to expose. Short-picking is measured per order (with
+    mart_fulfillment_pick_accuracy) as well as in aggregate here.
+
+    `warehouse_location_id` is a LOCATION that happens to be a warehouse, not a
+    dedicated warehouse key — join to stg_locations and filter location_type if
+    you need to be sure.
+  config:
+    meta:
+      grain: one row per (report_date, warehouse_location_id)
   columns:
   - name: report_date
+    description: >
+      The day. Aggregated from fulfillment orders and their line items, so the
+      requested-versus-picked gap here is the day's shortfall in aggregate.
     tests:
     - not_null
   - name: warehouse_location_id
@@ -965,6 +1662,21 @@ models:
       min_value: 1
       max_value: 10000
 - name: mart_order_fulfillment_funnel
+  description: >
+    End-to-end order lifecycle across store order, fulfillment and delivery, one
+    row per store order.
+
+    `pipeline_stage` is the single column to group by for funnel counts — it names
+    the furthest stage the order has reached, so an order counted as 'delivered'
+    passed through every earlier stage rather than skipping it. `order_status` is
+    the store order's own status and is NOT the same thing: an order can be
+    completed at the warehouse and still be awaiting delivery.
+
+    `days_*` columns are in DAYS (the same intervals int_fulfillment_enriched
+    carries in hours) — see mart_order_cycle_time for the hours-based view.
+  config:
+    meta:
+      grain: one row per store_order_id
   columns:
   - name: order_id
     tests:
@@ -977,9 +1689,16 @@ models:
     tests:
     - not_null
   - name: order_status
+    description: >
+      The store order's OWN status, which is NOT the same thing as pipeline_stage:
+      an order can be completed at the warehouse and still be awaiting delivery.
     tests:
     - not_null
   - name: pipeline_stage
+    description: >
+      The furthest stage the order has REACHED, so an order counted as delivered
+      passed through every earlier stage rather than skipping it. This is the
+      column to group on for funnel counts.
     tests:
     - not_null
   - name: days_order_to_fulfill
@@ -987,8 +1706,28 @@ models:
   - name: on_time
   - name: days_late
 - name: int_hr_labor_enriched
+  description: >
+    HR/labor enrichment: schedules joined to timeclock-derived attendance and
+    employee attributes, with the compliance flags derived.
+
+    The flags here are the definitions behind mart_attendance_compliance, so they
+    are worth stating exactly: late arrival is clock_in more than 5 minutes after
+    shift_start; overtime is net_hours over 1.25x scheduled_hours, and only when
+    both are present; break compliance requires a complete break pair AND at least
+    0.5h of net break.
+
+    `net_hours_worked` is NET OF BREAKS — clocked time minus the sum of complete
+    break pairs. An unpaired break event deducts nothing rather than being
+    guessed at.
+  config:
+    meta:
+      grain: one row per (employee_id, scheduled_date, location_id)
   columns:
   - name: employee_id
+    description: >
+      Half the grain: (employee_id, scheduled_date, location_id). An employee
+      scheduled at two locations on one day has a row for each — so employee-level
+      cost from this model must aggregate with that in mind.
     tests:
     - not_null
   - name: scheduled_date
@@ -1003,6 +1742,24 @@ models:
       min_value: 1
       max_value: 100000
 - name: mart_labor_cost_by_department
+  description: >
+    Labor cost against a revenue proxy, per department, per store, per day.
+
+    THE GRAIN MISMATCH IS THE POINT OF THIS MART (data-lab#28): HR schedules
+    carry free-text department names (bakery, deli, produce, ...) while POS
+    carries department_id UUIDs with a hierarchy. The two do not join. This mart
+    bridges them with an explicit name mapping so the comparison is possible at
+    all — and the mapping is a DECLARED correspondence, so a store that stocks
+    a department its HR roster does not name simply has no labor row for it.
+    Never join mart_department_labor to mart_department_performance directly on
+    the department column; it silently returns nothing.
+
+    Revenue is a PROXY (net_revenue from the department's POS sales), not an
+    attributed revenue figure for the labor — a department's revenue belongs to
+    the store's whole sales, not to the people who rang them up.
+  config:
+    meta:
+      grain: one row per (report_date, location_id, department)
   columns:
   - name: report_date
     tests:
@@ -1011,6 +1768,11 @@ models:
     tests:
     - not_null
   - name: department
+    description: >
+      Mapped department name. This model's whole purpose is the mapping between HR
+      free-text names and POS department_id UUIDs — the two do not join directly,
+      so do NOT try to join mart_department_labor to mart_department_performance
+      yourself.
     tests:
     - not_null
   - name: actual_cost
@@ -1021,6 +1783,25 @@ models:
       min_value: 1
       max_value: 10000
 - name: mart_attendance_compliance
+  description: >
+    Attendance and compliance rates per department, store and day, derived from
+    the flags in int_hr_labor_enriched.
+
+    THE DENOMINATOR IS NOT THE SAME IN EVERY RATE, and that is the whole trap in
+    this table: `no_show_rate_pct` and `late_arrival_rate_pct` are shares of
+    SCHEDULED shifts, while `overtime_rate_pct` and `break_compliance_rate_pct`
+    are shares of WORKED shifts. Comparing an attendance rate to an overtime
+    rate as if they shared a denominator will overstate both. Worked shifts are
+    those with an attendance_status of ATTENDED, PARTIAL or SHORT — a no-show
+    did not work, so it cannot fail to take a break.
+
+    All four are NULL rather than 0 when the denominator is 0 (a department with
+    no schedules that day, or no worked shifts), so a NULL here means 'not
+    measurable', not 'nothing happened'.
+    Source: int_hr_labor_enriched (data-lab#28).
+  config:
+    meta:
+      grain: one row per (report_date, location_id, department)
   columns:
   - name: report_date
     tests:
@@ -1029,6 +1810,8 @@ models:
     tests:
     - not_null
   - name: department
+    description: >
+      HR free-text department name, NOT the POS department_id UUID.
     tests:
     - not_null
   - name: scheduled_shifts
@@ -1047,11 +1830,29 @@ models:
       min_value: 0
       max_value: 100
 - name: int_fulfillment_enriched
+  description: >
+    Fulfillment enrichment: store orders joined to their items, fulfillment, pick
+    accuracy, delivery and location names — one row per store order.
+
+    This is the substrate the supply-chain marts aggregate, and it carries the
+    DERIVED durations (days_order_to_fulfill, days_order_to_delivery,
+    hours_to_approve) that mart_order_cycle_time re-exports.
+
+    ON-TIME IS DERIVED (data-lab#29): Verisim has no SLA or on-time flag, so
+    `on_time` is `arrived_at::date <= requested_delivery_dt` and is NULL until an
+    order is delivered. Do not read NULL as late.
+  config:
+    meta:
+      grain: one row per store_order_id
   columns:
   - name: order_id
     tests:
     - not_null
   - name: order_date
+    description: >
+      The date the store placed the order. The pipeline's spine date: every
+      supply-chain mart aggregates on this side of the date, not on the fulfilment
+      or delivery date.
     tests:
     - not_null
   - name: store_location_id
@@ -1079,6 +1880,20 @@ models:
     mart_order_fulfillment_funnel and mart_fulfillment_pick_accuracy), and it is
     NOT a duplicate of mart_supply_chain_summary: different grain, disjoint
     columns. Both are live on dashboard 5 (t_87ca4183).
+
+    Supply chain KPIs per warehouse, store and day: fill rate, short rate and
+    on-time rate.
+    ON-TIME IS DERIVED, NOT SOURCED (data-lab#29): Verisim carries no SLA or
+    on-time flag at all, so this mart computes on_time as
+    `arrived_at::date <= requested_delivery_dt`. That is a contract-date
+    comparison, not a measurement against a promised window, and it is NULL for
+    an order not yet delivered — which is why an in-progress day reads as a lower
+    on-time rate rather than an honest one.
+    Fill rate compares filled against requested quantity, so a partially picked
+    order contributes proportionally, not as a failure.
+  config:
+    meta:
+      grain: one row per (report_date, warehouse_location_id, store_location_id)
   columns:
   - name: report_date
     tests:
@@ -1087,6 +1902,10 @@ models:
     tests:
     - not_null
   - name: store_location_id
+    description: >
+      The DESTINATION store of the order. Grain is (report_date,
+      warehouse_location_id, store_location_id), so a store served by two
+      warehouses has a row per warehouse — aggregate deliberately.
     tests:
     - not_null
   data_tests:
@@ -1094,11 +1913,31 @@ models:
       min_value: 1
       max_value: 10000
 - name: mart_order_cycle_time
+  description: >
+    Order cycle time: order to fulfillment, fulfillment to delivery, and total
+    order to delivery, per store order.
+
+    Durations are carried from int_fulfillment_enriched (data-lab#29) in HOURS —
+    the `_hours` suffix is the unit, and the `days_` prefixed columns on the
+    funnel mart are the same intervals expressed in days. Do not mix the two
+    without converting.
+
+    An order still in progress has NULL durations rather than a partial or zero
+    one: the time to a milestone that has not happened yet is not zero, it is
+    unknown, and treating it as zero drags every average down.
+
+    Grain mirrors int_fulfillment_enriched, one row per store order.
+  config:
+    meta:
+      grain: one row per store_order_id
   columns:
   - name: order_id
     tests:
     - not_null
   - name: order_date
+    description: >
+      When the store placed the order. Every duration on this row is measured FROM
+      here, so it is the column to filter or group a cycle-time trend on.
     tests:
     - not_null
   - name: store_location_id
@@ -1125,8 +1964,26 @@ models:
 # Grain: one row per load_id
 
 - name: int_transport_enriched
+  description: >
+    Transport enrichment: one row per load, joined to truck, warehouse and
+    destination locations, and driver attributes.
+
+    Carries distance_miles and route_cost since data-lab#47 / Verisim#13, where
+    route_cost = distance_miles * cost_per_mile (the dbt var
+    transport_cost_per_mile, default 1.85). `estimated_labor_cost` is retained
+    alongside for transparency rather than replaced, so a reader can see what the
+    labor-only figure would have said.
+
+    Verisim still carries no fuel or cost columns, so there is no fuel component
+    in any transport cost in this project.
+  config:
+    meta:
+      grain: one row per load_id
   columns:
   - name: load_id
+    description: >
+      The grain: one row per load. Rollups above it (mart_transport_daily_metrics
+      per warehouse-day, mart_route_efficiency per route) are coarser on purpose.
     tests: [unique, not_null]
   - name: truck_id
     tests: [not_null]
@@ -1143,8 +2000,28 @@ models:
 # Grain: one row per route_key (warehouse_location_id -> destination_location_id)
 
 - name: mart_route_efficiency
+  description: >
+    Route efficiency per warehouse-to-store route: loads, distance, on-time rate
+    and cost.
+
+    Grain is the ROUTE (warehouse_location_id -> destination_location_id), not
+    the load — per-load detail is mart_transport_load_summary and
+    mart_transport_daily_metrics.
+
+    `cost_per_mile` here is DERIVED as sum(route_cost) / sum(distance_miles) for
+    the route — an observed blend of the configured rate across the route's
+    loads, not an input. route_cost is distance_miles * 1.85, the dbt var
+    transport_cost_per_mile. Both move when that var moves.
+
+    estimated_route_cost_labor is retained alongside for transparency; prefer
+    route_cost for totals.
+  config:
+    meta:
+      grain: one row per route_key (warehouse_location_id -> destination_location_id)
   columns:
   - name: route_key
+    description: >
+      The grain: warehouse_location_id -> destination_location_id.
     tests: [unique, not_null]
   - name: warehouse_location_id
     tests: [not_null]
@@ -1165,8 +2042,31 @@ models:
 # Grain: one row per (truck_id, driver_id)
 
 - name: mart_fleet_cost
+  description: >
+    Fleet cost per truck and driver, over the loads each pairing actually ran.
+
+    Two cost columns, and the difference matters: `route_cost` is the real
+    distance-based cost (distance_miles * cost_per_mile) and
+    `estimated_labor_cost` is retained only for transparency (driver hourly_rate
+    * hours_in_transit). Prefer route_cost for totals. Updated in data-lab#47 /
+    Verisim#13 when Verisim began carrying distance_miles; before that the mart
+    had no distance and cost could only be the labor proxy.
+
+    cost_per_mile comes from the dbt var transport_cost_per_mile (1.85 in this
+    project's config), NOT from a source column — Verisim carries no cost data.
+    Changing that var moves every figure here.
+
+    Only truck/driver pairs that ran loads appear; a truck with no loads has no
+    row rather than a zero row.
+  config:
+    meta:
+      grain: one row per (truck_id, driver_id) that ran loads
   columns:
   - name: truck_id
+    description: >
+      Half the grain: one row per (truck_id, driver_id) PAIRING that ran loads. A
+      truck driven by two people has two rows, so truck-level totals must sum
+      across drivers rather than read one row.
     tests: [not_null]
   - name: driver_id
     tests: [not_null]
@@ -1202,10 +2102,37 @@ models:
 #  entry was dead, so no test had ever run against this model.)
 
 - name: int_loyalty_enriched
+  description: >
+    Loyalty enrichment at EVENT grain: each point-earn/redeem event joined to its
+    POS transaction and its member.
+
+    activity_date comes from the point transaction's created_at, which is the only
+    reliable per-member activity signal available — a member's signup_date is a
+    single attribute, not a daily series.
+
+    The point-transaction join is an INNER join on purpose (t_56298217): it was a
+    left join and emitted one all-NULL row for every member with no point event
+    (1,684 of 54,044 rows on the 2026-09-21 dev slot) — rows with no
+    activity_date, contradicting the event grain. That defect was invisible
+    because this model's schema entry was the block whose duplicate `data_tests`
+    key marts.yml silently dropped, so no test ran against it. Both consumers
+    depend on the event grain being honest.
+  config:
+    meta:
+      grain: one row per (member_id, activity_date, pt_id) — an event grain
   columns:
   - name: member_id
+    description: >
+      EVENT grain (member_id, activity_date, pt_id). The point-transaction join is
+      an INNER join on purpose (t_56298217): as a left join it emitted one
+      all-NULL row for every member with no point event (1,684 of 54,044 rows on
+      2026-09-21) — rows with no activity_date, contradicting the event grain.
     tests: [not_null]
   - name: activity_date
+    description: >
+      Derived from the point transaction's created_at — the only reliable
+      per-member activity signal. A member's signup_date is a single attribute,
+      not a daily series.
     tests: [not_null]
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
@@ -1216,15 +2143,44 @@ models:
 # Grain: one row per member_id
 
 - name: mart_loyalty_rfm
+  description: >
+    RFM segmentation, one row per member: recency, frequency and monetary scores
+    collapsed into a segment label.
+
+    Recency is days since the member's most recent point event (LOWER is better,
+    the opposite of the other two). Frequency counts distinct POS transactions,
+    monetary sums transaction totals. Each is scored 1-5 against the cutoffs in
+    the model body, then collapsed:
+    Champions (R>=4, F>=4, M>=4), Loyal (R>=4, F>=3), At Risk (R>=3, F<=2),
+    Hibernating (R<=2), New (F=1, R>=4), Regular (everything else). The
+    segmentation is a LABEL assigned by these rules — changing a cutoff re-labels
+    every member without any underlying transaction changing, so segment counts
+    moving between runs is not by itself evidence that the programme changed.
+
+    Monetary is per-member POS spend, which is a different population from the
+    points ledger the tier is derived from.
+  config:
+    meta:
+      grain: one row per member_id
   columns:
   - name: member_id
     tests: [unique, not_null]
   - name: rfm_segment
+    description: >
+      Champions (R>=4,F>=4,M>=4), Loyal (R>=4,F>=3), At Risk (R>=3,F<=2),
+      Hibernating (R<=2), New (F=1,R>=4), Regular (rest). Changing a cutoff
+      RE-LABELS every member without any underlying transaction changing, so
+      segment counts moving between runs is not by itself evidence the programme
+      changed.
     tests:
     - not_null
     - accepted_values:
         values: ['Champions', 'Loyal', 'At Risk', 'Hibernating', 'New', 'Regular']
   - name: recency_score
+    description: >
+      1-5, where LOWER RECENCY days is BETTER — the opposite direction to the
+      other two scores. Read it with the cutoffs in the model body, not as 'higher
+      is better'.
   - name: frequency_score
   - name: monetary_score
   data_tests:
@@ -1236,8 +2192,30 @@ models:
 # Grain: one 'ALL' rollup row + one row per current_tier
 
 - name: mart_loyalty_engagement
+  description: >
+    Programme-wide loyalty engagement: active rate, redemption rate, points
+    liability and tier migration.
+
+    Grain is one row per current_tier PLUS an 'ALL' rollup row produced by the
+    union — so an unfiltered SUM over this table double-counts the programme by
+    adding the ALL row to the tier rows. Filter `current_tier <> 'ALL'` before
+    aggregating, or take the ALL row alone. This is the single most likely way to
+    misread this mart.
+
+    Definitions (data-lab#31): `redemption_rate` is total points REDEEMED divided
+    by total points EARNED, programme-wide — it is not a per-member rate and does
+    not mean 'share of members who redeemed'. `active_rate` is the share of
+    members with activity in the last 90 days.
+  config:
+    meta:
+      grain: one row per current_tier, plus one 'ALL' rollup row
   columns:
   - name: current_tier
+    description: >
+      The tier this row summarises. INCLUDES an 'ALL' ROLLUP row produced by the
+      union, so an unfiltered SUM double-counts the programme. Filter current_tier
+      <> 'ALL' before aggregating, or take the ALL row alone — this is the easiest
+      way to misread this mart.
     tests: [not_null]
   - name: points_liability
   data_tests:
@@ -1272,6 +2250,9 @@ models:
     on an empty shelf), the fill rate, and a stock-cover figure computed against
     REQUESTED rather than fulfilled units — the correction
     mart_inventory_turnover.days_of_supply cannot make.
+  config:
+    meta:
+      grain: one row per (location_id, product_id, demand_date)
   columns:
   - name: location_id
     tests: [not_null]
@@ -1370,6 +2351,9 @@ models:
     reliability including missed drops. Carries the short-shorthand mix split by
     whose fault it was, so "is this vendor's unrecovered money ours" is answerable
     per vendor.
+  config:
+    meta:
+      grain: one row per supplier_id
   columns:
   - name: supplier_id
     description: "Surrogate key (UUID) from inv.suppliers."
@@ -1516,6 +2500,9 @@ models:
     snapshot holds no history before its first run (the sources are TRUNCATE +
     reloaded), so `current_only` covers all labour days that predate it — which
     is all of them on the day this is introduced, and shrinks as runs accumulate.
+  config:
+    meta:
+      grain: one row per (employee_id, scheduled_date)
   columns:
     - name: employee_id
       description: "Employee. The SCD2 side of this row's attributes comes from `snap_employees` on the half-open window `[dbt_valid_from, dbt_valid_to)`."
@@ -1591,6 +2578,9 @@ models:
   # (ready_for_pickup/picked_up vs out_for_delivery/driver_assigned/delivered) and
   # disjoint money rules (a 5.99 service fee on delivery, none on pickup), so a
   # channel-blind row would sum zeros into revenue and halve every rate.
+  config:
+    meta:
+      grain: one row per (order_date, location_id, fulfillment_type)
   description: >
     Online (e-commerce) channel volume, money and lifecycle funnel by day, store
     and channel — the home of the online revenue stream that
@@ -1746,6 +2736,9 @@ models:
   # the SAME grain as mart_online_channel_daily, so the two join row for row with no
   # fan-out or resampling. Volume lives in the daily mart; this one owns duration
   # and SLA.
+  config:
+    meta:
+      grain: one row per (order_date, location_id, fulfillment_type)
   description: >
     Online fulfillment SLA by day, store and channel: how long each channel takes
     to fulfil an order, and whether the promise it was given held.
@@ -1883,3 +2876,51 @@ models:
     # means one of them silently dropped a channel — which is the specific failure
     # this mart's per-channel promise resolution could introduce. Asserted as
     # tests/assert_online_marts_share_a_grain.sql.
+
+# ── int_price_elasticity_panel ────────────────────────────────────────────
+# This model had NO entry in any properties file before 2026-10-04, which is
+# the same class of defect as the duplicate-`data_tests` note above: dbt parsed
+# it, built it, and rendered it in the catalog, but it carried no description,
+# no grain and NO TESTS AT ALL. It is the panel mart_product_price_elasticity
+# regresses on, so it sits directly under the project's most argued-about
+# number — a silent, untested, undocumented input to it.
+
+- name: int_price_elasticity_panel
+  description: >
+    Daily price/quantity panel with the two-way fixed-effect transform that
+    mart_product_price_elasticity regresses on.
+
+    Grain is (product_id, sale_month, sale_date) — a daily panel WITHIN a month,
+    not a monthly summary, because a monthly aggregate has exactly one
+    observation per product and therefore cannot identify a slope.
+
+    WHY A PANEL REPLACED THE OLD RATIO: the previous mart measured elasticity as
+    %change in units / %change in price between consecutive months. Measured on
+    the live EDW (dev 106, 2026-09-30, 495 products over a 40-day horizon) that
+    estimator returned a mean of +67.2 with a standard deviation of 954, and 0 of
+    its 495 rows landed inside a physically sensible |e| < 5. It was never
+    measuring elasticity; it was dividing one noisy number by another. The noise
+    is structural: the source's two daily volume regimes (`scenario_tag` normal /
+    rush_hour, roughly 2x apart) drove both the numerator and the denominator.
+
+    The regression that consumes this panel has no tests of its own — the
+    identifiability guards (minimum dates, minimum price variation, t-statistic)
+    all live in mart_product_price_elasticity, and this model's job is to hand it
+    a correctly-shaped panel.
+  config:
+    meta:
+      grain: one row per (product_id, sale_month, sale_date)
+  columns:
+  - name: product_id
+    tests: [not_null]
+  - name: sale_month
+    tests: [not_null]
+  - name: sale_date
+    description: >
+      DAILY grain within a month, not a monthly summary: a monthly aggregate has
+      one observation per product and therefore cannot identify a slope.
+    tests: [not_null]
+  data_tests:
+  - dbt_expectations.expect_table_row_count_to_be_between:
+      min_value: 1
+      max_value: 5000000

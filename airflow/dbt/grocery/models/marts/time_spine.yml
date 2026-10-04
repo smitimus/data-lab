@@ -2,10 +2,30 @@ version: 2
 
 models:
   - name: metricflow_time_spine
+    description: >
+      Daily date dimension for MetricFlow: the spine that cumulative metrics and
+      time comparisons join against.
+
+      It spans a fixed start to current_date + 2 years and auto-extends on every
+      run, so no manual maintenance is needed. It exists as a MODEL rather than a
+      seed, which is why dbt used to warn it had no YAML time-spine
+      configuration — the configuration is the `metricflow.time_spine` block in
+      this same entry, and it is what satisfies that deprecation.
+
+      Not a business relation: every row is a calendar day, with no store, product
+      or transaction attached. Filtering it by any business attribute yields
+      nothing, and it should never be counted as a mart — it is a dimension, not
+      a measurement.
     config:
       meta:
+        grain: one row per calendar day
         metricflow.time_spine:
           standard_granularity_column: date_day
     columns:
       - name: date_day
+        description: >
+          The standard granularity column MetricFlow joins cumulative metrics and
+          time comparisons on — a calendar day, not an attribute of anything. This
+          is also the column `config.meta.metricflow.time_spine` above points at,
+          which is what satisfies dbt's time-spine deprecation.
         tests: [not_null, unique]

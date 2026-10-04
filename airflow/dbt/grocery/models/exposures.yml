@@ -1,0 +1,220 @@
+# Consumer-facing dbt exposures — the six Superset dashboards.
+#
+# WHY THIS FILE EXISTS. `dbt docs generate` was drawing lineage that ran from
+# the raw sources up through staging to the marts and then STOPPED, because
+# nothing in the project declared what reads those marts. The result was a
+# catalog whose graph pointed only backwards: you could see that
+# `mart_department_shrinkage` depends on `int_shrinkage_attributed`, but not
+# that a dashboard a human opens every morning reads it. That gap is exactly
+# backwards from the question that matters when you are about to change a mart
+# — "what breaks if I change this?" — and dbt's answer was "nothing I can see",
+# which is not the same as "nothing".
+#
+# These six entries close it. Each dashboard becomes a node in the lineage
+# graph with edges down to the marts it actually reads, so dbt Docs on :8082
+# renders the consumer side of the pipeline alongside the producer side.
+#
+# THEY MIRROR reporting/registry.yml — that file is the contract, this is the
+# dbt projection of it. The registry is what superset/create_missing_dashboards.py
+# reads to build the dashboards; this file is what dbt reads to draw lineage.
+# They MUST be kept in sync: a new entry in the registry needs a matching
+# exposure here, and a mart added to a dashboard's `datasets_used` needs adding
+# to that exposure's `depends_on` below. Drift here shows up as lineage that
+# quietly stops matching the dashboards people actually use.
+#
+# ON THE URL: the host is `${IP}` because this stack is deployed per-slot and a
+# hardcoded hostname would be wrong on every clone but one. dbt Docs renders
+# these as links, and the link is only correct against the slot you are looking
+# at. The PORT is not a guess — `${SUPERSET_PORT:-8088}` is what superset/compose.yaml
+# publishes and what the healthcheck curls. Only the host is per-slot.
+
+version: 2
+
+exposures:
+  - name: superset_store_pos_promotions
+    label: "Store — Sales, Promotions & Pricing"
+    type: dashboard
+    maturity: high
+    owner:
+      name: Chris Murray
+      email: smity@bridgebum.net
+    url: http://${IP}:${SUPERSET_PORT:-8088}/superset/dashboard/store_pos_promotions/
+    description: >
+      Sales, promotion and pricing analytics for the store. Answers what sold,
+      what a promotion actually moved versus baseline, how baskets are built,
+      how coupons and combo deals are redeemed, and how demand responds to
+      price. KPI cards: total_revenue, promo_lift_vs_baseline_pct,
+      avg_basket_size, coupon_redemption_rate, price_elasticity.
+
+      Reads `mart_daily_revenue` for the revenue spine, so a change to the
+      daily revenue definition moves this dashboard's headline number and every
+      card computed against it.
+    depends_on:
+      - ref('mart_daily_revenue')
+      - ref('mart_category_sales_performance')
+      - ref('mart_promotion_effectiveness')
+      - ref('mart_promotion_redemption')
+      - ref('mart_product_price_elasticity')
+
+  - name: superset_store_hr_labor
+    label: "Store — Workforce, Attendance & Labor Cost"
+    type: dashboard
+    maturity: high
+    owner:
+      name: Chris Murray
+      email: smity@bridgebum.net
+    url: http://${IP}:${SUPERSET_PORT:-8088}/superset/dashboard/store_hr_labor/
+    description: >
+      Workforce analytics: scheduled versus worked hours, attendance and
+      compliance, and labor cost expressed against store revenue. KPI cards:
+      actual_labor_cost, attendance_rate_pct, hours_utilization_pct,
+      overtime_rate, labor_cost_pct_revenue.
+
+      Depends on BOTH labor cost definitions in this project. `mart_employee_cost`
+      prices every historical day at the employee's CURRENT hourly rate, while
+      `mart_labor_cost_as_of` restates each day at the rate that actually
+      applied on that day — so a rate change shows up retroactively in this
+      dashboard's actual_labor_cost and labor_cost_pct_revenue unless the
+      as-of mart is the one in use. Read `mart_labor_cost_as_of`'s description
+      before comparing either figure across a raise date.
+    depends_on:
+      - ref('mart_labor_cost_by_department')
+      - ref('mart_attendance_compliance')
+      - ref('mart_department_labor')
+      - ref('mart_employee_cost')
+
+  - name: superset_store_inventory_shrinkage
+    label: "Store — Inventory, Stock & Shrinkage"
+    type: dashboard
+    maturity: high
+    owner:
+      name: Chris Murray
+      email: smity@bridgebum.net
+    url: http://${IP}:${SUPERSET_PORT:-8088}/superset/dashboard/store_inventory_shrinkage/
+    description: >
+      Inventory health and shrink: on-hand value at cost, value lost to
+      shrinkage, turnover and stock aging. KPI cards: value_on_hand_cost,
+      total_value_lost, estimated_annual_turnover, stock_aging_category.
+
+      Note the two shrink marts are not interchangeable: `mart_shrinkage_analysis`
+      attributes loss to department and category via the product catalog (the
+      corrected attribution), while `mart_shrink_analysis` is the older
+      product-grain rollup. If the two disagree, the corrected one is the
+      department/category view to read.
+    depends_on:
+      - ref('mart_inventory_valuation')
+      - ref('mart_shrinkage_analysis')
+      - ref('mart_inventory_turnover')
+
+  - name: superset_store_supply_chain
+    label: "Store — Supply Chain & Fulfillment"
+    type: dashboard
+    maturity: high
+    owner:
+      name: Chris Murray
+      email: smity@bridgebum.net
+    url: http://${IP}:${SUPERSET_PORT:-8088}/superset/dashboard/store_supply_chain/
+    description: >
+      Order-to-delivery analytics across the fulfillment pipeline: fill rate,
+      on-time rate, cycle time and pick accuracy. KPI cards: fill_rate_pct,
+      on_time_rate_pct, avg_cycle_time, pick_accuracy.
+
+      The on-time and cycle-time figures are DERIVED, not sourced: Verisim
+      carries no SLA or on-time flag, so these marts compute on_time as
+      `arrived_at::date <= requested_delivery_dt`. Treat a change to that
+      derivation as a change to this dashboard's SLA cards.
+
+      `mart_supply_chain_summary` was added here in t_87ca4183: the registry
+      omitted it although the live dashboard uses it (setup.py seeds it and 4 of
+      the domain's 7 charts bind it). It is the per-ORDER stage view, where
+      `mart_supply_chain_kpis` is the per-day rate view — the two are not
+      redundant and neither rolls up to the other.
+    depends_on:
+      - ref('mart_supply_chain_kpis')
+      - ref('mart_order_cycle_time')
+      - ref('mart_order_fulfillment_funnel')
+      - ref('mart_fulfillment_pick_accuracy')
+      - ref('mart_supply_chain_summary')
+
+  - name: superset_store_transport_fleet
+    label: "Store — Transport & Fleet"
+    type: dashboard
+    maturity: high
+    owner:
+      name: Chris Murray
+      email: smity@bridgebum.net
+    url: http://${IP}:${SUPERSET_PORT:-8088}/superset/dashboard/store_transport_fleet/
+    description: >
+      Fleet and transport operations: load volumes, route efficiency,
+      utilization and cost. KPI cards: on_time_rate_pct, total_loads,
+      estimated_labor_cost, completion_rate_pct.
+
+      The cost figures here are a known approximation and the dashboard's own
+      numbers should be read with it in mind: cost-per-mile is a dbt variable
+      (`transport_cost_per_mile`, 1.85 in this project's config) rather than a
+      source fact, and the labor-only estimate has no fuel component because
+      Verisim carries no fuel, distance or cost columns at all. Changing that
+      var moves every cost card on this dashboard.
+    depends_on:
+      - ref('mart_route_efficiency')
+      - ref('mart_fleet_cost')
+      - ref('mart_fleet_utilization')
+      - ref('mart_transport_daily_metrics')
+
+  - name: superset_store_loyalty_crm
+    label: "Store — Loyalty & Retention"
+    type: dashboard
+    maturity: high
+    owner:
+      name: Chris Murray
+      email: smity@bridgebum.net
+    url: http://${IP}:${SUPERSET_PORT:-8088}/superset/dashboard/store_loyalty_crm/
+    description: >
+      Loyalty programme health: member engagement, points liability, redemption
+      and tier movement. KPI cards: active_rate_pct, redemption_rate_pct,
+      points_liability, tier_upgrades.
+
+      `mart_loyalty_rfm` is the segmentation read (Champions / Loyal / At Risk /
+      Hibernating / New / Regular, with the score cutoffs documented in the
+      model), `mart_loyalty_engagement` the programme-wide rates, and
+      `mart_loyalty_cohort` the tier and points accumulation history. A change
+      to the RFM cutoffs re-labels every member without changing a single
+      underlying transaction, so segment-level numbers move silently.
+    depends_on:
+      - ref('mart_loyalty_rfm')
+      - ref('mart_loyalty_engagement')
+      - ref('mart_loyalty_cohort')
+
+  - name: superset_store_online_channel
+    label: "Store — Online Orders & Fulfillment"
+    type: dashboard
+    maturity: high
+    owner:
+      name: Chris Murray
+      email: smity@bridgebum.net
+    url: http://${IP}:${SUPERSET_PORT:-8088}/superset/dashboard/store_online_channel/
+    description: >
+      The e-commerce channel: daily order volume and money, the lifecycle funnel,
+      and fulfillment SLA by channel. KPI cards: completed_revenue, orders_placed,
+      completion_rate_pct, on_time_rate_pct.
+
+      ONLINE MONEY IS NOT IN mart_daily_revenue, and that is deliberate.
+      `mart_daily_revenue` is POS-only — its `total_revenue` IS `pos_revenue` by
+      construction — and online orders are a separate stream in a separate source
+      schema, so folding them in would silently redefine every revenue chart on
+      the POS dashboard. The two are reconciled in reporting/DATA_DICTIONARY.md
+      rather than blended.
+
+      TWO RATE CAVEATS the dashboard exists to make visible:
+      `completed_revenue` is the value of orders that actually COMPLETED, not
+      `sum(total)` over every order — a cancelled order still carries a fully
+      formed total (measured on CT107 2026-10-04: 16,496 cancelled delivery
+      orders carrying $12.7M), so an unfiltered total overstates revenue by the
+      whole cancelled book. And SLA is per-channel, not one promise: pickup has a
+      120-minute window, delivery a single promised_delivery_dt point, so the
+      mart resolves the promise per row rather than averaging one column — which
+      is also why the seed plots SLA as counts, since an unweighted mean of
+      per-store-day rates reads 83%/59% against a weighted 99.41%/98.72%.
+    depends_on:
+      - ref('mart_online_channel_daily')
+      - ref('mart_online_fulfillment')
