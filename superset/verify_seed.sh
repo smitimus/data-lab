@@ -46,5 +46,30 @@ bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/verify_dataset_metadata.sh"
 MD_RC=$?
 echo
 
+# [4c] Every seeded chart must RETURN ROWS, not merely exist.
+#
+# The checks above cannot see a chart wired to the wrong column: such a chart has
+# a datasource, a query_context and a row in `slices`, so every DB count passes,
+# and it renders as an empty tile. `verify_dashboard_charts.py` replays each
+# placed chart's own query_context through /api/v1/chart/data and fails on a
+# zero-row or errored query. It is best-effort here — it needs the superset
+# container's Python (requests) and a live instance, so a failure to RUN is
+# reported and does not turn an otherwise-passing verify red; a failure to FIND
+# DATA does.
+echo "=== [4c] chart-data gate (every placed chart returns rows) ==="
+CHART_GATE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/verify_dashboard_charts.py"
+if docker exec superset python3 -c "import requests" >/dev/null 2>&1; then
+    docker cp "$CHART_GATE" superset:/tmp/verify_dashboard_charts.py >/dev/null
+    if docker exec superset python3 /tmp/verify_dashboard_charts.py; then
+        echo "chart-data gate: OK"
+    else
+        echo "chart-data gate: FAILED — a chart renders empty or errors (see above)"
+        MD_RC=1
+    fi
+else
+    echo "chart-data gate: SKIPPED (requests unavailable in the superset container)"
+fi
+echo
+
 echo "=== charts per dashboard (expect: 1>=8, 2>=8, 3>=14, 4>=6, 5>=10, 6>=7, 7>=6, 8>=8, 9=8, 10>=8, 11>=9) ==="
 exit "$MD_RC"
