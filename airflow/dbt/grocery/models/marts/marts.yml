@@ -560,6 +560,16 @@ models:
     tests:
     - not_null
   data_tests:
+  # DO NOT WIDEN THIS BAND TO MAKE IT PASS (t_092c1d97). It was reported as a
+  # stale band sized for a smaller dataset; it is not. Measured on CT107
+  # 2026-10-04 this model has 422,936 rows when built correctly, comfortably
+  # inside 1,000-5,000,000. It was reading 6,618,370 because the intermediate
+  # layer had not been rebuilt after the raw purge and every row was an orphan
+  # of a dead generation — a band is the right test for that, because the
+  # orphan count was the signal. The real invariant (orphan rows == 0, and the
+  # count matching the rows that survive this model's INNER join to
+  # stg_pos_transactions) is asserted by
+  # tests/assert_intermediate_layer_is_not_stale.sql.
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1000
       max_value: 5000000
@@ -925,6 +935,14 @@ models:
     tests:
     - not_null
   data_tests:
+  # DO NOT WIDEN THIS BAND TO MAKE IT PASS (t_092c1d97). Reported as a stale band
+  # sized for a smaller dataset; it is not. Measured on CT107 2026-10-04 this
+  # model has 11,961 rows when built correctly, comfortably inside 1-300,000.
+  # It was reading 384,440 because the intermediate layer had not been rebuilt
+  # after the raw purge and every one of those rows was an orphan of a dead
+  # generation. The real invariant (orphan rows == 0, and the count matching
+  # stg_inv_shrinkage_events exactly, since this model LEFT-joins everything)
+  # is asserted by tests/assert_intermediate_layer_is_not_stale.sql.
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
       max_value: 300000
