@@ -45,6 +45,16 @@ Cases:
  16. a ready generator with no probes at all       -> not ready (no evidence, no pass)
  17. a bootstrapping generator skips the 32 probes -> 3 requests, not 35
  18. live probe returns a verdict                  -> informational
+ 19. the degrade set is DERIVED, not listed        -> every raw_relation_exists guard in
+                                                       models/staging/*.sql plus the
+                                                       DEGRADING_PAYLOAD_FLAGS routes
+ 20. 404 + staging model degrades                  -> ready, relation named + warning
+ 21. 404 + staging model does NOT degrade          -> not ready (t_17927141 KEPT)
+ 22. both at once (one of each)                    -> not ready, on the non-degrading one
+ 23. an unreadable dbt project                     -> degrade set EMPTY, 404 blocks again
+ 24. every ingested relation either degrades or   -> no silent third category
+     is classified blocking, and the flag routes
+     agree with the dbt guards
 """
 from __future__ import annotations
 
@@ -349,6 +359,171 @@ def main() -> int:
         r.fail("live probe", "check() must return a bool")
     else:
         print(f"INFO  live probe on this host: ready={live_ready} — {live_reason}")
+
+    # ------------------------------------------------------------------------
+    # t_8a8b798e — a 404 blocks only when the staging model does not degrade
+    # ------------------------------------------------------------------------
+
+    # 19. the degrade set is DERIVED from the dbt models and the ingest DAG, never
+    #     listed in the gate. This test re-derives it independently (its own read of
+    #     models/staging/*.sql) and compares, so a hand-list in the module would FAIL
+    #     this case the moment a guard is added or removed — the t_17927141 lesson.
+    import os
+    import re as _re
+
+    degraded, degrade_note = vr.degrading_raw_relations()
+    staging_dir = None
+    for cand in vr._DBT_PROJECT_CANDIDATES:
+        if os.path.isdir(os.path.join(cand, "models", "staging")):
+            staging_dir = os.path.join(cand, "models", "staging")
+            break
+    if staging_dir is None:
+        r.fail("degrade set is derived from the dbt models",
+               f"no dbt project under {list(vr._DBT_PROJECT_CANDIDATES)} — "
+               "the gate cannot derive its own evidence here")
+        guards: set[str] = set()
+    else:
+        guard_re = _re.compile(
+            r"raw_relation_exists\(\s*['\"]([a-z0-9_]+)['\"]\s*,\s*['\"]([a-z0-9_]+)['\"]",
+            _re.IGNORECASE,
+        )
+        guards = {
+            f"{m.group(1)}.{m.group(2)}"
+            for name in os.listdir(staging_dir) if name.endswith(".sql")
+            for m in guard_re.finditer(
+                open(os.path.join(staging_dir, name), encoding="utf-8",
+                     errors="replace").read()
+            )
+        }
+        configs, _rels = vr._ingest_registry()
+        raw_of = {c[0]: f"{c[2]}.{c[3]}" for c in configs}
+        flag_rows = {raw_of[t] for t in vr._DEGRADING_FLAG_TASKS if t in raw_of}
+        if not guards:
+            r.fail("degrade set is derived from the dbt models",
+                   "no raw_relation_exists guards found in models/staging/*.sql")
+        elif degrade_note:
+            r.fail("degrade set is derived from the dbt models",
+                   f"degrade set is incomplete: {degrade_note}")
+        elif not degraded <= (guards | flag_rows):
+            r.fail("degrade set is derived from the dbt models",
+                   f"module reports relations with no guard: "
+                   f"{sorted(degraded - (guards | flag_rows))}")
+        elif not guards <= degraded:
+            r.fail("degrade set is derived from the dbt models",
+                   f"module misses guards present in the models: "
+                   f"{sorted(guards - degraded)}")
+        elif not flag_rows <= degraded:
+            r.fail("degrade set is derived from the dbt models",
+                   f"module misses DEGRADING_PAYLOAD_FLAGS routes: "
+                   f"{sorted(flag_rows - degraded)}")
+        else:
+            r.note("degrade set is derived, not listed",
+                   f"{len(degraded)} relation(s) = {len(guards)} dbt guard(s) "
+                   f"+ {len(flag_rows)} payload-flag route(s)")
+
+    # A probe that 404s and whose staging model degrades. Taken from the real probe
+    # list so the test follows a rename instead of naming a stale relation.
+    degrading_probe = next(
+        (p for p in vr.required_probes() if p[3] in degraded), None)
+
+    # 20. the case this card exists for: 404 + a staging model that degrades is a
+    #     WARNING, and the relation is named in the verdict. Not a pass by silence.
+    if degrading_probe is None:
+        r.fail("404 + degrading staging model",
+               "no ingested relation has a degrading staging model — the "
+               "classification cannot be exercised")
+    else:
+        _path, _params, _rel, _raw, _tid = degrading_probe
+        ev = healthy_evidence()
+        ev["probes"][_path] = probe(404, None, _rel, _raw, _tid)
+        ready, reason = vr.evaluate_readiness(ev, INDUSTRY)
+        if not ready:
+            r.fail("404 + degrading staging model is a warning, not a block", reason)
+        elif _rel not in reason:
+            r.fail("the degraded 404 names its relation in the verdict", reason)
+        elif "HTTP 404" not in reason:
+            r.fail("the degraded 404 reports its status in the verdict", reason)
+        elif "ZERO rows" not in reason:
+            r.fail("the verdict says what the degradation costs downstream", reason)
+        else:
+            print(f"PASS  404 + degrading staging model is ready, named, and says "
+                  f"what it costs — {reason[:200]}…")
+
+    # 21. and the half that must NOT be relaxed: a 404 whose staging model does not
+    #     degrade still blocks, because there the absence breaks dbt parse for the
+    #     WHOLE staging layer (`dbt run --select staging` is one invocation).
+    nondegrading = next((p for p in vr.required_probes() if p[3] not in degraded), None)
+    if nondegrading is None:
+        r.fail("404 + non-degrading staging model",
+               "every ingested relation degrades — nothing left to prove the "
+               "hard-fail survived")
+    else:
+        _path, _params, _rel, _raw, _tid = nondegrading
+        ev = healthy_evidence()
+        ev["probes"][_path] = probe(404, None, _rel, _raw, _tid)
+        r.expect(False, ev, f"404 + non-degrading staging model still blocks ({_rel})",
+                 [_rel, "HTTP 404"])
+
+    # 22. both kinds in one snapshot: the non-degrading absence decides the verdict,
+    #     and the degrading one is still reported rather than dropped.
+    if degrading_probe and nondegrading:
+        ev = healthy_evidence()
+        for entry in (degrading_probe, nondegrading):
+            _path, _params, _rel, _raw, _tid = entry
+            ev["probes"][_path] = probe(404, None, _rel, _raw, _tid)
+        ready, reason = vr.evaluate_readiness(ev, INDUSTRY)
+        d_rel = degrading_probe[2]
+        n_rel = nondegrading[2]
+        if ready:
+            r.fail("mixed 404s block on the non-degrading one",
+                   f"gate passed with a non-degrading absence present: {reason}")
+        elif n_rel not in reason or d_rel not in reason:
+            r.fail("mixed 404s name BOTH relations",
+                   f"want {n_rel!r} and {d_rel!r} — got {reason}")
+        else:
+            print(f"PASS  mixed 404s block on the non-degrading one and still name "
+                  f"both — {reason[:200]}…")
+
+    # 23. FAIL CLOSED: if the dbt project cannot be read the degrade set is EMPTY and
+    #     the pre-t_8a8b798e hard-fail returns. A gate must never relax its own rule
+    #     because it lost the evidence for that rule.
+    saved_candidates, saved_source = vr._DBT_PROJECT_CANDIDATES, vr.degrade_source
+    vr._DBT_PROJECT_CANDIDATES = ("/nonexistent-dbt-project",)
+    vr.degrade_source = None
+    try:
+        empty_set, why = vr.degrading_raw_relations()
+        if empty_set:
+            r.fail("unreadable dbt project yields an empty degrade set",
+                   f"got {sorted(empty_set)}")
+        elif degrading_probe is None:
+            r.note("unreadable dbt project yields an empty degrade set",
+                   "no degrading probe to re-check on this slot")
+        else:
+            _path, _params, _rel, _raw, _tid = degrading_probe
+            ev = healthy_evidence()
+            ev["probes"][_path] = probe(404, None, _rel, _raw, _tid)
+            r.expect(False, ev,
+                     "404 blocks again when the degrade set cannot be derived", [_rel])
+    finally:
+        vr._DBT_PROJECT_CANDIDATES = saved_candidates
+        vr.degrade_source = None
+        vr.degrading_raw_relations()  # restore the real cached set for any later case
+
+    # 24. no silent third category: a relation is classified as degrading or not, and
+    #     the payload-flag routes are a SUBSET of the degrade set (they degrade), never
+    #     a widening of it — a flag must not make an unguarded relation non-blocking.
+    configs, _rels = vr._ingest_registry()
+    raw_of = {c[0]: f"{c[2]}.{c[3]}" for c in configs}
+    blocking = [c[0] for c in configs if raw_of[c[0]] not in degraded]
+    flag_outside = sorted(raw_of[t] for t in vr._DEGRADING_FLAG_TASKS
+                          if t in raw_of and raw_of[t] not in degraded)
+    if flag_outside:
+        r.fail("payload-flag routes are inside the degrade set",
+               f"flagged but not degrading: {flag_outside}")
+    else:
+        r.note("every ingested relation classifies, flags included",
+               f"{len(configs) - len(blocking)} degrade, {len(blocking)} block on "
+               f"a 404, {len(vr._DEGRADING_FLAG_TASKS)} payload-flag route(s)")
 
     print()
     if r.failures:

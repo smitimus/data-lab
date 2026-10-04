@@ -284,9 +284,33 @@ a source gap; they are correct data-lab work waiting on someone else's merge.
 The fix is Verisim's: land `wt/t_57b1a1ab-rebased` (it merges onto `origin/main`
 with **one** conflict — one `from models import` block in
 `grocery/generator/main.py`, both sides additive), publish an image, then repin.
-Until then `verisim_readiness` blocking on them is **correct behaviour**: it is the
-only thing standing between an unmerged source feature and a silently half-built
-`raw_inv`.
+
+Until then those six relations are a **warning, not a block** (t_8a8b798e).
+`verisim_readiness` used to hard-fail on any HTTP 404, and this paragraph used to
+call that correct. It is no longer: the eight staging models behind those relations
+(`stg_inv_suppliers` and friends) are written to degrade — `raw_relation_exists()`
+selects a typed empty set at compile time — precisely so an absent relation cannot
+break `dbt parse` for the whole staging layer. A gate with no tolerance contradicted
+them, and the result was that six absent vendor routes wedged the *entire* pipeline
+rather than costing six empty marts: `raw_inv` stayed empty, staging failed 30/40,
+marts 39/47, and `create_data_quality_dashboard.py` aborted by design.
+
+So a 404 is now classified against the degrade set: a relation whose staging model
+degrades is named in the verdict and the pipeline proceeds (the dependent marts
+emit **zero rows**, which is the safe direction — a vendor mart over an empty
+short-ship feed must not report a 100% fill rate); a relation whose staging model
+does *not* degrade still hard-fails the gate, because there the absence really does
+break the layer. The set is derived at runtime from `models/staging/*.sql` plus
+`grocery_ingest_api.DEGRADING_PAYLOAD_FLAGS`, never hand-listed, and it fails
+closed — an unreadable dbt project restores the old hard-fail.
+
+**What this does not fix:** the ingest itself still refuses a 404 route. Measured
+on CT107, `ingest_inv.inv_dsd_delivery_items` and `ingest_inv.inv_supplier_credit_memos`
+fail with `404 Client Error` from `_probe_window` → `raise_for_status`, and the
+other four are `upstream_failed`. So on a slot pinned to a pre-t_57b1a1ab image the
+gate now releases and the ingest then fails on those six tasks — the pipeline
+proceeds *far enough to be red in the right place*, not to green. A green cycle
+still needs the Verisim merge.
 
 To see this statically rather than waiting two hours for a stalled sensor:
 
