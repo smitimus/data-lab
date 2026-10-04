@@ -258,10 +258,54 @@ suspected were un-ingested (`pos.customers`, `inv.stockout_events`,
 for the stale-checkout trap that made them look absent.
 
 A relation registered here but not yet served by the source is the **opposite**
-state, and it is expected while slots predate a card: the six vendor feeds of
-t_57b1a1ab (`inv.suppliers` and friends) answer 404 by design, which
-`verisim_readiness` blocks on and the staging models guard with
-`raw_relation_exists()`. The checker lists them; they are not defects.
+state. It is expected while a slot predates a card — but "expected" is not the
+same as "correct", and the six vendor feeds of t_57b1a1ab
+(`inv.suppliers` and friends) are the case that proves the difference.
+
+**They are not "404 by design" — they are an unmerged Verisim branch, and the
+EDW's half of the feature shipped first.** Measured 2026-10-04:
+
+- data-lab's `grocery_ingest_api.py:886` names the provenance in its own header
+  (`# ── Vendor tables (verisim t_57b1a1ab) ──`), and data-lab merged its side
+  (`3491efd feat(data-lab): the vendor layer`).
+- All 8 commits of verisim card t_57b1a1ab live on exactly one ref —
+  `origin/wt/t_57b1a1ab-rebased` — and on nothing else. They include all six API
+  routes (`base/api/main.py`), the generator model, and its wiring into **both**
+  tick paths. The branch is 8 ahead / 7 behind `origin/main`.
+- So the six relations are real source features that `origin/main` does not yet
+  contain, and they answer 404 because the merge never happened.
+
+This matters for how the failure is read. An earlier note here described them as
+"unrelated procurement tables in data-lab's own dbt project, not verisim source
+relations" — which would have justified deleting six correct staging models and
+`mart_vendor_performance` to make the sensor green. They are neither invented nor
+a source gap; they are correct data-lab work waiting on someone else's merge.
+
+The fix is Verisim's: land `wt/t_57b1a1ab-rebased` (it merges onto `origin/main`
+with **one** conflict — one `from models import` block in
+`grocery/generator/main.py`, both sides additive), publish an image, then repin.
+Until then `verisim_readiness` blocking on them is **correct behaviour**: it is the
+only thing standing between an unmerged source feature and a silently half-built
+`raw_inv`.
+
+To see this statically rather than waiting two hours for a stalled sensor:
+
+    python3 airflow/dags/tools/check_source_contract.py <repo> origin/main \
+        <verisim>/grocery/generator/schema.sql \
+        --api <verisim>/base/api/main.py
+
+`--api` is the routes half of this contract. The `schema.sql` pass above proves a
+relation *exists*; it cannot prove it is *servable*, because verisim exposes
+relations under `@app.get` decorators and a relation can be in every `schema.sql`
+while no route exists. That is exactly the six. Same data-lab rev, only the
+verisim side differs: `origin/main` reports 6 unrouted, the merged branch reports
+0. Like the rest of the tool it exits 0 — it reports, it does not gate.
+
+Two traps in that comparison, both hit before it was right: verisim declares
+industry routes under **two** conventions (`/{industry}/hr/locations` and
+`/grocery/pos/departments`, both on `origin/main`), so the check must accept the
+union — comparing raw strings reports all 41 entries absent, and normalising to
+the parameterised form alone reports 28.
 
 `e2e-testing/full-cycle.sh --verify` re-checks the load-bearing tables from the host
 (raw must not exceed source) as part of the acceptance gate.
