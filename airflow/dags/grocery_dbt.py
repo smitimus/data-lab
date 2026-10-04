@@ -14,7 +14,9 @@ Task flow:
 
 Schedule: None — trigger manually or via grocery_complete_pipeline.
 
-Models: 40 staging views + 47 mart tables + 3 SCD2 snapshots (dbt-resolved, not listed here).
+Layer sizes and the model inventory below are GENERATED from the dbt manifest
+(`dbt_inventory.py`), not written by hand — see the "no hardcoded model list"
+note below.
 """
 from __future__ import annotations
 
@@ -26,6 +28,8 @@ from airflow.utils.task_group import TaskGroup
 
 from pipeline_dag import build_dag
 
+from dbt_inventory import InventoryError, load as load_inventory
+
 DBT = (
     "cd /opt/airflow/dbt/grocery && dbt {cmd} --profiles-dir /opt/airflow/dbt --no-use-colors"
 )
@@ -35,19 +39,50 @@ default_args = {}
 STAGING_SELECT = "staging"   # the layer is built by ONE dbt invocation — see the
                              # comment at staging.run_staging before splitting it.
 
-# There is deliberately no MART_MODELS list here, and there was never a reason
-# to add one. `run_marts` selects the whole `marts` path, so a per-model list
-# was read by nothing: it drifted out of step with the project (t_5697f5b4)
-# purely as maintenance debt, and every reader who trusted it — including the
-# module docstring and three AGENTS.md/READMEs — was reading a number that had
-# stopped describing the project. A list that no code reads is a comment that
-# lies. dbt's own node graph is the model list; `dags/tests/
-# test_manifest_vs_docs.py` checks every doc claim against it so the counts
-# cannot drift apart again.
+# There is deliberately no STAGING_MODELS / MART_MODELS list here, and there was
+# never a reason to add one. Every layer is built by a path selector — one
+# `dbt run --select staging`, one `--select marts` — so a per-model list was read
+# by nothing: it drifted out of step with the project (t_5697f5b4) purely as
+# maintenance debt, and every reader who trusted it — including this docstring
+# and three AGENTS.md/READMEs — was reading a number that had stopped describing
+# the project. A list that no code reads is a comment that lies. dbt's own node
+# graph is the model list.
+#
+# What replaced it is a READ, not a better-maintained list:
+# `dbt_inventory.py` derives both the totals and the per-layer inventory from
+# the dbt manifest, so they cannot drift — a model added to the project appears
+# in this DAG's documentation without anyone editing this file. Like
+# `pipeline_dag`, it is imported by bare module name because Airflow's DagBag
+# puts this directory on sys.path. `dags/tests/test_manifest_vs_docs.py`
+# independently checks the hand-written docs (the ones no code can generate)
+# against the same manifest.
+
+# Read once at DAG-parse time and reuse for the description, the rendered
+# inventory and the doc table. The manifest is a build artifact refreshed by the
+# dbt commands this DAG already runs, so it is correct here without shelling out
+# to `dbt parse` — a DAG must not depend on a subprocess to describe itself, and
+# re-parsing on every scheduler pass would cost seconds for documentation.
+#
+# If it cannot be read at all, the DAG still LOADS — a cosmetic concern must not
+# take the pipeline down — with the reason stated in the description, and with
+# the model table omitted rather than filled from a source nobody vouched for.
+try:
+    INVENTORY = load_inventory()
+    DESCRIPTION = INVENTORY.dag_description()
+    DOC_MD = INVENTORY.markdown()
+    INVENTORY_WARNINGS = INVENTORY.notes()
+except InventoryError as exc:
+    INVENTORY = None
+    DESCRIPTION = (
+        "dbt transform grocery raw → staging → snapshots → marts "
+        f"(model inventory UNAVAILABLE: {exc})"
+    )
+    DOC_MD = None
+    INVENTORY_WARNINGS = [str(exc)]
 
 with build_dag(
     dag_id="grocery_dbt",
-    description="dbt transform grocery raw → staging → snapshots → marts (40 staging, 47 mart models, 3 snapshots, dbt-resolved deps)",
+    description=DESCRIPTION,
     default_args=default_args,
     start_date=datetime(2026, 1, 1),
     schedule=None,
@@ -55,6 +90,7 @@ with build_dag(
     max_active_runs=1,
     max_active_tasks=4,
     tags=["grocery", "dbt"],
+    doc_md=DOC_MD,
 ) as dag:
 
     t_freshness = BashOperator(

@@ -22,6 +22,27 @@ This guard makes the drift fail instead of mislead. It derives the truth from
 the dbt **manifest** (what dbt itself would build) and asserts every doc
 claim against it.
 
+WHAT IS GUARDED, AND WHERE THE LINE IS NOW
+------------------------------------------
+The repo has two kinds of number and they are guarded differently:
+
+* **Hand-written docs** — `AGENTS.md`, `airflow/README.md`, the dbt project's
+  `AGENTS.md`. Nothing generates these, so each count in them is a frozen regex
+  claim checked against the manifest (CLAIMS, below).
+* **The DAG's own documentation** — `grocery_dbt.py`'s docstring and DAG
+  description. These are GENERATED at DAG-parse time from the manifest by
+  `airflow/dags/dbt_inventory.py` (t_15daab4a), so they contain no literal to
+  match. They are guarded STRUCTURALLY instead: the file must import the
+  generator and must not also carry a hand-typed count
+  (check_generated_claim / GENERATED_CLAIMS). The generator's own correctness —
+  that it emits the manifest's numbers — is proved by
+  `tests/test_dbt_inventory.py`.
+
+The distinction matters: before t_15daab4a both kinds were checked the same
+way, by matching digits in the file. That worked only while the numbers were
+typed, and it is what let the DAG's own two claims drift independently of the
+docs next to them.
+
 WHY THE MANIFEST AND NOT THE FILESYSTEM
 `ls models/staging/*.sql | wc -l` is what a human runs, and it is right for
 this project today — but it cannot see a model that dbt excludes (a
@@ -66,6 +87,7 @@ real number).
 from __future__ import annotations
 
 import argparse
+import ast
 import glob
 import json
 import os
@@ -258,22 +280,6 @@ CLAIMS = [
      r"├── macros/\s+# (\d+) custom macros",
      ("macros",),
      "dbt AGENTS.md: the macros tree comment"),
-
-    ("airflow/dags/grocery_dbt.py",
-     r"^Models: (\d+) staging views \+ (\d+) mart tables",
-     ("staging", "marts",),
-     "grocery_dbt.py: the module docstring"),
-
-    ("airflow/dags/grocery_dbt.py",
-     # The arrow chain is not pinned: it read "raw → staging → marts" until
-     # t_0c0e5528 inserted a snapshot layer into the real pipeline, and a
-     # literal `raw → staging → marts` in the regex then failed to match its own
-     # successor. Only the COUNTS are load-bearing here, so the pattern spans
-     # whatever arrows precede them.
-     r'description="dbt transform grocery raw →[^\"]*'
-     r'\((\d+) staging, (\d+) mart models',
-     ("staging", "marts",),
-     "grocery_dbt.py: the DAG description"),
 ]
 
 
@@ -281,6 +287,61 @@ def resolve(key: str, truth: dict) -> int:
     if key in ("custom_tests", "sources", "raw_schemas", "macros"):
         return truth[key]
     return truth["layers"][key]
+
+
+def check_generated_claim(rel: str, label: str) -> bool:
+    """Is this file's documentation number GENERATED rather than typed?
+
+    Some counts cannot be checked by reading a file: they are computed from the
+    manifest at DAG-parse time and never appear in source at all. For those the
+    claim that matters is structural — the file must REFERENCE the generated
+    value instead of carrying a literal — so that the number cannot become a
+    frozen copy again.
+
+    Checked two ways, because either alone is weak:
+      * the file imports the generator and binds the description to it, and
+      * a literal layer count of the shape `N <layer> models|views|tables` does
+        NOT appear in the file. The second is what would catch someone
+        reintroducing a hand-written count as a string literal while leaving the
+        generated one in place.
+    """
+    path = os.path.join(REPO, rel)
+    if not os.path.exists(path):
+        print(f"  reason: {path} does not exist")
+        return False
+    with open(path) as f:
+        text = f.read()
+
+    # The import must be a real AST import statement, NOT merely the string
+    # "dbt_inventory" appearing somewhere in the file. The DAG's docstring
+    # names the module in prose, so a substring check passes a file that has
+    # stopped importing it entirely — which is exactly the regression this
+    # claim has to catch (verified: a substring check was fooled by it).
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as exc:
+        print(f"  reason: {rel} does not parse: {exc}")
+        return False
+    imports_generator = any(
+        (isinstance(node, ast.Import) and
+         any(a.name == "dbt_inventory" for a in node.names)) or
+        (isinstance(node, ast.ImportFrom) and node.module == "dbt_inventory")
+        for node in ast.walk(tree)
+    )
+    if not imports_generator:
+        print(f"  reason: {rel} does not import dbt_inventory, so its "
+              "documentation numbers cannot be generated")
+        return False
+
+    frozen = re.findall(
+        r"\b(\d+)\s+(?:staging|intermediate|mart|marts|snapshot|snapshots)\s+"
+        r"(?:models|views|tables|model|view|table)\b", text)
+    if frozen:
+        print(f"  reason: {rel} still hardcodes a layer count {frozen}; "
+              "the number must come from the manifest")
+        return False
+
+    return True
 
 
 # ------------------------------------------------------------------ run ----
@@ -337,6 +398,33 @@ def main() -> int:
         print("SKIP no doc claims checked: this file is not inside the data-lab "
               "checkout (the docs it guards live in the repo).")
         return 0
+
+    # grocery_dbt.py carries NO hardcoded count any more (t_15daab4a). Its
+    # docstring and DAG description are GENERATED from the dbt manifest by
+    # `dbt_inventory.py`, so there is nothing here for a frozen regex to check:
+    # such a match would only prove the number the GENERATOR emitted equals the
+    # number the manifest holds, which is the generator's own test
+    # (tests/test_dbt_inventory.py, cases 4 and 12). The two claims that used to
+    # live here are deliberately GONE rather than rewritten — a pattern matching
+    # nothing would report "claim not found" every run and teach everyone to
+    # ignore this file.
+    #
+    # What replaces them is the structural claim: the file must derive its
+    # documentation from the manifest, and must not also carry a hand-typed
+    # count alongside it.
+    GENERATED_CLAIMS = [
+        ("airflow/dags/grocery_dbt.py",
+         "grocery_dbt.py: documentation numbers are GENERATED from the "
+         "manifest, not typed"),
+    ]
+
+    for rel, label in GENERATED_CLAIMS:
+        # check_generated_claim() returns a bool and does its own per-reason
+        # diagnostics; check() reports the verdict. Don't print in both — that
+        # double-reports every line.
+        ok = check_generated_claim(rel, label)
+        (PASS if ok else FAIL).append(label)
+        print(("PASS " if ok else "FAIL ") + label)
 
     for rel, pattern, keys, label in CLAIMS:
         path = os.path.join(REPO, rel)
