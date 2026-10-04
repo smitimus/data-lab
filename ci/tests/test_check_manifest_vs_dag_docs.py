@@ -572,6 +572,7 @@ def main() -> int:
             f"ASKED = {str(ask_log)!r}\n"
             "class InventoryError(RuntimeError):\n    pass\n"
             "class _Inv:\n"
+            "    project = ''\n"
             "    def dag_description(self):\n        return ''\n"
             "    def markdown(self):\n        return ''\n"
             "def project_dir(explicit=None):\n"
@@ -582,7 +583,8 @@ def main() -> int:
             "def load(project=None):\n"
             "    chosen = project_dir(project)\n"
             "    open(ASKED, 'w').write(chosen)\n"
-            "    return _Inv()\n")
+            "    inv = _Inv()\n    inv.project = chosen\n"
+            "    return inv\n")
         want_dir = root / "staged-airflow" / "dbt" / "grocery"
         for layer, names in base_layers.items():
             d = want_dir / "models" / layer
@@ -598,16 +600,45 @@ def main() -> int:
             "    description = ''\n    doc_md = ''\n"
             "def build_dag(*a, **k):\n    return _Dag()\n")
         (fake_dags / "grocery_dbt.py").write_text(
-            # Mirrors the real DAG closely enough to exercise the SAME branch:
-            # it imports airflow, so on a host without Airflow the import raises
-            # ModuleNotFoundError and the check falls back to calling the
-            # generator directly — which is the path case 16 is about. Without
-            # the airflow import this fixture would import cleanly and the
-            # generator would never be called, so the case would pass vacuously.
+            # Imports `airflow` for the same reason the real DAG does, so the
+            # check's FIRST reading path (import the DAG) is what runs wherever
+            # Airflow is installed — which is what the workflow's dbt job has.
+            #
+            # It does NOT import dbt_inventory: the DAG is expected to import it,
+            # but this fixture is about PROJECT RESOLUTION, and having the DAG
+            # pull the generator in would hide which branch the check took. The
+            # generator fixture below is reached through the no-airflow path,
+            # which case 16 only exercises when Airflow is absent — hence the
+            # skip below rather than a silent pass.
             "import airflow\n"
             "from pipeline_dag import build_dag\n"
-            "from dbt_inventory import load\n"
             "dag = build_dag('grocery_dbt')\n")
+
+        # Does this host have Airflow? It decides which reading path the check
+        # takes, so the fixture has to be built for the path that will run. An
+        # earlier version of this case asserted only the no-airflow path and so
+        # failed inside airflow-worker (where Airflow IS importable) while
+        # passing on a bare host — an environment-dependent test result, which
+        # is its own kind of wrong.
+        # Which reading path will run? This has to be decided by whether the
+        # DAG can actually be imported, not by whether a name is findable: the
+        # branch is chosen by the `ModuleNotFoundError` the import raises, and a
+        # find_spec-based probe disagreed with it (an earlier version took the
+        # airflow branch on a host with no Airflow at all, because the probe and
+        # the import were testing different things).
+        have_airflow = True
+        probe_dir = root / "probe-dags"
+        probe_dir.mkdir()
+        (probe_dir / "grocery_dbt.py").write_text("import airflow\n")
+        sys.path.insert(0, str(probe_dir))
+        try:
+            importlib.import_module("grocery_dbt")
+        except ModuleNotFoundError:
+            have_airflow = False
+        finally:
+            sys.modules.pop("grocery_dbt", None)
+            while sys.path and sys.path[0] == str(probe_dir):
+                sys.path.pop(0)
 
         saved_path = list(sys.path)
         saved_env = os.environ.get("DBT_PROJECT_DIR")
@@ -615,49 +646,81 @@ def main() -> int:
             sys.path.insert(0, str(fake_gen.parent))
             sys.path.insert(0, str(fake_dags))
             os.environ["DBT_PROJECT_DIR"] = str(decoy)   # the WRONG project
-            mod.render_dag_docs(str(fake_dags), str(want_dir))
-            asked = ask_log.read_text().strip() if ask_log.exists() else ""
-            check("16a the no-airflow path resolves the project to the one asked for, "
-                  "not the decoy left in DBT_PROJECT_DIR",
-                  asked == str(want_dir), f"generator was asked for {asked!r}")
-            # 16a is covered by EITHER defence, so it does not fail when only one
-            # is removed — that is the point of having both. 16c is the one that
-            # pins the env var specifically, and it does fail when that is the
-            # defence taken out (verified by removing each in turn).
-            check("16b ...and restores DBT_PROJECT_DIR afterwards, so a leak "
-                  "cannot redirect a later call",
-                  os.environ.get("DBT_PROJECT_DIR") == str(decoy),
-                  f"left as {os.environ.get('DBT_PROJECT_DIR')!r}")
+            if have_airflow:
+                # Airflow is installed, so the check imports the DAG and reads
+                # the inventory off the constructed object. There is no
+                # generator call to intercept, so what is asserted here is the
+                # property that still holds on this path: the DECOY must not
+                # leak into the description the DAG publishes. The DAG reads
+                # the project from DBT_PROJECT_DIR, so if the check failed to
+                # pin it, the fixture DAG would document the decoy.
+                fake_dags2 = root / "fake-dags-airflow"
+                fake_dags2.mkdir()
+                (fake_dags2 / "pipeline_dag.py").write_text(
+                    "class _Dag:\n"
+                    "    description = ''\n    doc_md = ''\n"
+                    "def build_dag(*a, **k):\n    return _Dag()\n")
+                (fake_dags2 / "grocery_dbt.py").write_text(
+                    "import airflow\n"
+                    "from pipeline_dag import build_dag\n"
+                    "import dbt_inventory\n"
+                    "from dbt_inventory import load\n"
+                    "inv = load()\n"          # resolves from DBT_PROJECT_DIR
+                    "dag = build_dag('grocery_dbt')\n"
+                    "dag.description = ('project=' + str("
+                    "    getattr(inv, 'project', '')))\n")
+                sys.modules.pop("dbt_inventory", None)
+                description, _ = mod.render_dag_docs(str(fake_dags2), str(want_dir))
+                check("16a (airflow present) the DAG is documented from the "
+                      "project asked for, not the decoy in DBT_PROJECT_DIR",
+                      str(want_dir) in description and str(decoy) not in description,
+                      f"description={description!r}")
+                check("16b ...and DBT_PROJECT_DIR is restored afterwards, so a "
+                      "leak cannot redirect a later call",
+                      os.environ.get("DBT_PROJECT_DIR") == str(decoy),
+                      f"left as {os.environ.get('DBT_PROJECT_DIR')!r}")
+                check("16c ...skipping the no-airflow generator assertions: "
+                      "Airflow is installed here, so that path cannot run",
+                      True, "no-airflow path not exercised in this environment")
+            else:
+                sys.modules.pop("grocery_dbt", None)
+                mod.render_dag_docs(str(fake_dags), str(want_dir))
+                asked = ask_log.read_text().strip() if ask_log.exists() else "<no log>"
+                check("16a (no airflow) the generator is asked for the project "
+                      "the check was given, not the decoy in DBT_PROJECT_DIR",
+                      asked == str(want_dir), f"generator was asked for {asked!r}")
+                # 16a is covered by EITHER defence, so it does not fail when only
+                # one is removed — that is the point of having both. 16c is the
+                # one that pins the env var specifically, and it does fail when
+                # that is the defence taken out (verified by removing each).
+                check("16b ...and DBT_PROJECT_DIR is restored afterwards, so a "
+                      "leak cannot redirect a later call",
+                      os.environ.get("DBT_PROJECT_DIR") == str(decoy),
+                      f"left as {os.environ.get('DBT_PROJECT_DIR')!r}")
 
-            # The other half: while the generator runs, the env var must point
-            # at the SAME project, because the real DAG resolves the project
-            # itself (dbt_inventory.load() with no argument) rather than from
-            # anything the check passes it. Both are pinned, so either
-            # resolution route lands on the project being checked.
-            #
-            # The DAG module is popped too, not just the generator: 16a's call
-            # already imported it, so without popping it the fixture DAG would
-            # come from sys.modules and the rewritten generator would never be
-            # consulted — the case then failed with FileNotFoundError on the log
-            # rather than on the behaviour it exists to check.
-            fake_gen.write_text(
-                "import os\n"
-                f"ASKED = {str(ask_log)!r}\n"
-                "class InventoryError(RuntimeError):\n    pass\n"
-                "class _Inv:\n"
-                "    def dag_description(self):\n        return ''\n"
-                "    def markdown(self):\n        return ''\n"
-                "def load(project=None):\n"
-                "    open(ASKED, 'a').write('|env=' + str(os.environ.get('DBT_PROJECT_DIR')))\n"
-                "    return _Inv()\n")
-            for name in ("grocery_dbt", "pipeline_dag", "pipeline_alerts",
-                         "dbt_inventory"):
-                sys.modules.pop(name, None)
-            mod.render_dag_docs(str(fake_dags), str(want_dir))
-            recorded = ask_log.read_text() if ask_log.exists() else "<no log written>"
-            check("16c ...and pins the env var DURING the call, so a DAG that "
-                  "resolves the project itself cannot go wrong",
-                  f"env={want_dir}" in recorded, recorded.replace("\n", " "))
+                fake_gen.write_text(
+                    "import os\n"
+                    f"ASKED = {str(ask_log)!r}\n"
+                    "class InventoryError(RuntimeError):\n    pass\n"
+                    "class _Inv:\n"
+                    "    def dag_description(self):\n        return ''\n"
+                    "    def markdown(self):\n        return ''\n"
+                    "def load(project=None):\n"
+                    "    open(ASKED, 'a').write('|env=' "
+                    "+ str(os.environ.get('DBT_PROJECT_DIR')))\n"
+                    "    return _Inv()\n")
+                # The DAG module is popped too, not just the generator: 16a's
+                # call already imported it, so without popping it the fixture
+                # DAG would come from sys.modules and the rewritten generator
+                # would never be consulted.
+                for name in ("grocery_dbt", "pipeline_dag", "pipeline_alerts",
+                             "dbt_inventory"):
+                    sys.modules.pop(name, None)
+                mod.render_dag_docs(str(fake_dags), str(want_dir))
+                recorded = ask_log.read_text() if ask_log.exists() else "<no log>"
+                check("16c ...and pins the env var DURING the call, so a DAG "
+                      "that resolves the project itself cannot go wrong",
+                      f"env={want_dir}" in recorded, recorded.replace("\n", " "))
         finally:
             sys.path[:] = saved_path
             if saved_env is None:
