@@ -36,6 +36,24 @@ STACKS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Track failures so we can report at the end.
 FAILURES=0
 
+# fail_stack NAME RC — apply the failure policy for one stack.
+#
+# Shared by start_or_fail and the readiness gates so a gate that times out is
+# reported the same way a stack that would not start is: exits immediately
+# unless --continue-on-error is set, in which case it counts a failure and lets
+# the remaining stacks come up. Before this existed, a timed-out gate returned
+# 1 into an unguarded call site and the script sailed on to start Airflow
+# against a database that did not exist — reporting success for a broken boot.
+fail_stack() {
+    local name=$1 rc=$2
+    if $CONTINUE_ON_ERROR; then
+        echo "WARNING: $name failed (exit $rc) — continuing" >&2
+        FAILURES=$((FAILURES + 1))
+        return 0
+    fi
+    exit "$rc"
+}
+
 # start_or_fail NAME [build] — brings up a single Docker Compose stack.
 #
 # If "build" is passed as the second argument, the local image is rebuilt
@@ -65,15 +83,66 @@ start_or_fail() {
         return 0
     fi
     local rc=$?
-    if $CONTINUE_ON_ERROR; then
-        echo "WARNING: $name failed to start (exit $rc) — continuing" >&2
-        FAILURES=$((FAILURES + 1))
-        return 0
-    fi
-    exit $rc
+    fail_stack "$name" "$rc"
 }
 
 echo "=== Starting all stacks ==="
+
+# wait_for_postgres — block until postgres is ready for the stacks that follow.
+#
+# Readiness is asserted in two stages, because they answer different questions
+# and only the second is what the dependent stacks need:
+#
+#   1. TCP accept  — the post-init server is up and listening. This rules out
+#      the entrypoint's socket-only temp server (see the note at step 3).
+#   2. the databases exist — the real precondition. Verified by querying, not
+#      by guessing a duration: postgres/init/01_databases.sql creates airflow,
+#      superset and grocery, and Airflow/Superset/dbt-docs all fail at start if
+#      their database is missing.
+#
+# A fresh initdb is the slow case (it is what the old `sleep 30` was tuned
+# for), so the ceiling is generous; on an existing volume postgres is ready in
+# about a second. The gate returns as soon as the answer is true, which is the
+# point — the common path no longer pays for the worst case.
+#
+# Bounded, never unbounded: exceeding the ceiling FAILS the stack rather than
+# proceeding to start Airflow against a database that is not there. Failing
+# loudly at the gate is the only way the "postgres did not come up" case is
+# ever distinguishable from "Airflow crashed later for some other reason".
+wait_for_postgres() {
+    local deadline=$(( $(date +%s) + ${POSTGRES_READY_TIMEOUT_S:-300} ))
+    local want="airflow superset grocery" db n waited=0
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        # Stage 1: TCP, not the socket (see the comment at step 3).
+        if docker exec postgres pg_isready -h 127.0.0.1 -p 5432 -U "${POSTGRES_USER:-postgres}" -q 2>/dev/null; then
+            # Stage 2: the databases the dependent stacks connect to. `n` is the
+            # all-present marker: it is left at 1 only if every db was found.
+            n=1
+            for db in $want; do
+                if [ "$(docker exec postgres psql -U "${POSTGRES_USER:-postgres}" -d postgres -tAc \
+                        "select count(*) from pg_database where datname = '$db'" 2>/dev/null \
+                        | tr -d ' \r\n')" != "1" ]; then
+                    n=0; break                      # missing (or unreadable) -> keep waiting
+                fi
+            done
+            if [ "$n" = "1" ]; then
+                [ "$waited" -gt 0 ] && echo "  postgres ready after ${waited}s ($want all present)"
+                return 0
+            fi
+        fi
+        waited=$((waited + 5))
+        printf '.'                            # one dot per poll, not a new line
+        sleep 5
+    done
+    printf '\n'
+    echo "ERROR: postgres did not become ready within ${POSTGRES_READY_TIMEOUT_S:-300}s." >&2
+    echo "       Dependent stacks (airflow, superset, dbt-docs) need the databases" >&2
+    echo "       that postgres/init/01_databases.sql creates on FIRST init only." >&2
+    echo "       Check: docker logs postgres | tail -30" >&2
+    echo "       If PGDATA already exists, the init scripts do NOT re-run — see" >&2
+    echo "       postgres/README.md for the in-place re-seed." >&2
+    return 1
+}
 
 # 1. Dockhand — Docker management UI.
 #    Has no dependencies on other stacks; starts first so it is available
@@ -89,12 +158,27 @@ start_or_fail homepage
 #    Everything that stores persistent relational data depends on this:
 #    Airflow (task metadata), Superset (dashboard definitions), Meltano
 #    (pipeline state), and the grocery EDW itself.
-#    The 30-second sleep gives postgres time to finish running its init
-#    SQL scripts (creates airflow, superset, grocery databases) and begin
-#    accepting connections before the dependent stacks try to connect.
+#
+#    Waited on by a readiness gate, not a fixed sleep (t_e348e37c). This
+#    position in the start order exists because the dependent stacks connect
+#    to databases that postgres's OWN init scripts create (postgres/init/
+#    01_databases.sql -> airflow, superset, grocery). "Container is running"
+#    is not that: it is true long before the databases exist.
+#
+#    The gate probes TCP, and that detail is load-bearing. The official image
+#    boots a TEMPORARY server with `-c listen_addresses=''` (entrypoint.sh:297)
+#    while it runs /docker-entrypoint-initdb.d/*, so a unix-socket
+#    `pg_isready -U postgres` answers "accepting connections" DURING init —
+#    the databases do not exist yet. That socket probe is the one AGENTS.md
+#    documents, and adopting it verbatim here would reintroduce the exact
+#    failure the fixed sleep was hiding, only faster and harder to read.
+#    listen_addresses='' means the temp server is not listening on TCP at all,
+#    so a successful TCP connect can only be the post-init server.
 start_or_fail postgres
-echo "  Waiting 30s for postgres to initialize..."
-sleep 30
+echo "  Waiting for postgres to be ready (databases + TCP accept)..."
+if ! wait_for_postgres; then
+    fail_stack "postgres readiness" 1
+fi
 
 # 4. Verisim Grocery — mock grocery data generator.
 #    All-in-one container (postgres + API + UI + generator).  Uses its own

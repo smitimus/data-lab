@@ -38,6 +38,19 @@ bash test-full-cycle-drain.sh    # offline tests for phase 6's slot drain: the d
                                 # drain functions are extracted from the script, so
                                 # this measures the shipped bytes; no state touched)
 
+bash test-start-postgres-gate.sh # offline tests for start.sh's postgres readiness gate
+                                # (t_e348e37c): that it returns immediately when postgres
+                                # is already up instead of sitting out a fixed sleep, and
+                                # that it FAILS rather than reporting ready in the three
+                                # states a socket-based pg_isready would wave through —
+                                # the entrypoint's socket-only init temp server, a server
+                                # up with the databases still absent, and a partial
+                                # init. Also pins the shared failure policy, so a timed-out
+                                # gate is counted under --continue-on-error like any other
+                                # stack failure (stub docker; the gate functions are
+                                # extracted from start.sh, so this measures the shipped
+                                # bytes; nothing is started or stopped)
+
 bash test-mart-probe.sh         # the mart row probe against a real EDW: adds one empty
                                 # mart relation and asserts the probe NAMES it instead of
                                 # dying (t_0675c2ca). Needs the stack up; creates and drops

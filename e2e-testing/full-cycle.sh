@@ -85,6 +85,32 @@ airflow_token() {
     python3 -c 'import sys,json; print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null
 }
 
+wait_http_ok() {  # wait_http_ok <url> [max_seconds] — 0 once the URL answers 2xx/3xx
+  # A readiness gate for an HTTP service: poll until the endpoint answers, with
+  # a ceiling so a service that never comes up is reported rather than waited on
+  # forever. Replaces a fixed sleep in front of a service that had not finished
+  # booting.
+  #
+  # Endpoint note (measured on test CT107, 2026-10-04, t_e348e37c): two of the
+  # health URLs AGENTS.md documents do NOT exist on the running stack and answer
+  # 404 — Airflow is /api/v2/monitor/health, not /health, and Superset is /health,
+  # not /api/v1/health. A gate built on the documented URLs would have reported a
+  # healthy stack as down and then failed the boot it was supposed to verify, so
+  # the paths below are the measured ones. 404 counts as failure here (unlike the
+  # phase-8 endpoint sweep, which tolerates it) because a 404 on a health URL is
+  # precisely the wrong-path failure being guarded against.
+  local url=$1 max=${2:-120} elapsed=0 code
+  while [ "$elapsed" -lt "$max" ]; do
+    code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "$url" 2>/dev/null)
+    case "$code" in
+      2*|3*) return 0 ;;
+    esac
+    sleep 5; elapsed=$((elapsed + 5))
+  done
+  echo "  TIMEOUT after ${max}s: $url (last http_code=${code:-none})"
+  return 1
+}
+
 wait_dag_run() {  # wait_dag_run <dag_id> <run_id> <max_minutes>
   local dag=$1 run=$2 max=$3 elapsed=0
   local tok state other rc line
@@ -113,7 +139,12 @@ wait_dag_run() {  # wait_dag_run <dag_id> <run_id> <max_minutes>
     fi
     [ "$state" = "success" ] && return 0
     [ "$state" = "failed" ] && return 1
-    sleep 30; elapsed=$((elapsed + 30))
+    # 15s, not the 30 this used to sleep (t_e348e37c). Same 40m ceiling, so the
+    # phase still cannot overrun; the shorter interval just resolves within 15s
+    # of the run finishing instead of within 30s, and each poll is one cheap
+    # authenticated GET. The RACE check rides this loop, so a competing run is
+    # also noticed twice as promptly.
+    sleep 15; elapsed=$((elapsed + 15))
   done
   echo "  TIMEOUT after ${max}m"
   return 1
@@ -503,26 +534,55 @@ phase_reseed() {
 phase_start() {
   echo "=== Phase 4: START ==="
   (cd "$DATALAB" && bash start.sh --continue-on-error) || fail "start (some stacks)"
-  # All key containers must be up
-  sleep 15
-  local missing=""
-  for c in postgres verisim-grocery airflow-apiserver airflow-worker superset; do
-    docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null | grep -q true || missing="$missing $c"
+  # start.sh now gates on postgres readiness itself (t_e348e37c), so by the time
+  # it returns postgres is accepting connections with its databases present.
+  # What is left here is the CONTAINERS that start.sh does not gate on, and it
+  # asks the same question as before — is each one running? — except that it now
+  # waits for the answer instead of sleeping 15s and hoping. The old sleep was
+  # both too short (a slow image can still be starting) and too long (it delayed
+  # a phase that had nothing to wait for).
+  local max_s=${START_MAX_S:-180} elapsed=0 c missing state
+  while [ "$elapsed" -lt "$max_s" ]; do
+    missing=""
+    for c in postgres verisim-grocery airflow-apiserver airflow-worker superset; do
+      state=$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null) || state=""
+      [ "$state" = true ] || missing="$missing $c"
+    done
+    [ -z "$missing" ] && break
+    sleep 5; elapsed=$((elapsed + 5))
   done
-  [ -n "$missing" ] && { fail "start containers missing:$missing"; return; }
+  if [ -n "$missing" ]; then
+    fail "start containers not running after ${max_s}s:$missing"
+    return
+  fi
+  # `docker inspect` on a running container proves the process is alive, not that
+  # the service inside answers. Airflow's API server in particular keeps its
+  # container up while /auth/token 503s during startup, and phase 6 cannot
+  # trigger a DAG until it answers — so gate on the real endpoint before moving
+  # on, or phase 6 fails at "airflow auth" for a boot that is merely young.
+  # See the endpoint note on the helper below for why this is
+  # /api/v2/monitor/health and not /health.
+  if ! wait_http_ok "http://localhost:8080/api/v2/monitor/health" ${AIRFLOW_READY_MAX_S:-300}; then
+    fail "start airflow API did not become healthy"
+    return
+  fi
   pass "start"
 }
 
 phase_backfill() {
   echo "=== Phase 5: VERISIM BACKFILL ==="
-  local max=15 elapsed=0
+  # Poll interval is 10s, not the 30 this used to sleep (t_e348e37c). The wait is
+  # bounded by the same 15m ceiling either way, so the shorter interval only
+  # costs a few cheap COUNT(*) probes — it makes the phase END sooner once the
+  # threshold is crossed, and makes a stalled backfill show its number sooner
+  # instead of three minutes later.
+  local max=15 elapsed=0 n
   while [ $elapsed -lt $((max * 60)) ]; do
-    local n
     n=$(docker exec verisim-grocery psql -U verisim -d grocery -tAc \
         "select count(*) from pos.transactions" 2>/dev/null || echo 0)
     echo "  source txns=$n (${elapsed}s)"
     if [ "${n:-0}" -gt 50000 ]; then pass "backfill ($n txns)"; return; fi
-    sleep 30; elapsed=$((elapsed + 30))
+    sleep 10; elapsed=$((elapsed + 10))
   done
   fail "backfill (only ${n:-0} txns after ${max}m)"
 }

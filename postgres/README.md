@@ -17,7 +17,7 @@ Shared PostgreSQL 16 database server. Hosts three databases:
 The verisim-grocery container has its **own separate postgres** on port 5499 — this shared postgres on port 5432 is the EDW only.
 
 ## Key Config Files
-- `postgres/init/` — SQL init scripts (run once on first start, create `edw` database and schemas)
+- `postgres/init/` — SQL init scripts (run once on FIRST start only, when PGDATA is empty; create the `airflow`, `superset` and `grocery` databases)
 - `postgres/compose.yaml` — creates `postgres_network` shared by all other stacks
 
 ## Usage Notes
@@ -27,4 +27,13 @@ The verisim-grocery container has its **own separate postgres** on port 5499 —
   ```
 - No `psql` installed on the host — always use `docker exec postgres psql ...`
 - The `pg` wrapper script at `~/bin/pg` is a convenience alias for interactive sessions
-- PostgreSQL must start first — `start.sh` waits 30s after `docker compose up -d` for initialization
+- PostgreSQL must be ready before the dependent stacks start — `start.sh` waits on
+  a real readiness gate (`wait_for_postgres`), not a fixed sleep: it probes TCP and
+  confirms the three databases above exist, bounded by `POSTGRES_READY_TIMEOUT_S`
+  (default 300s) and failing the stack if they never appear (t_e348e37c). Previously
+  this was documented as "start.sh waits 30s", which was both slower than necessary
+  and not actually a check.
+- **The init scripts only run on a fresh PGDATA.** If postgres comes up but a
+  database is missing, `docker logs postgres` will show init already done — the
+  fix is to create it in place (`CREATE DATABASE <name>;`) or re-seed the slot,
+  not to wait longer.

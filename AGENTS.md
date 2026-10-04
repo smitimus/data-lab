@@ -63,7 +63,8 @@ bash stop.sh    # stop in reverse order
 bash setup.sh   # first-time only: adopt stacks in Dockhand
 ```
 
-**Start order**: dockhand → homepage → postgres (wait 30s) → verisim-grocery → airflow → superset → cloudbeaver → dbt-docs
+**Start order**: dockhand → homepage → postgres (**gated on readiness**, not a
+sleep — see `wait_for_postgres` in start.sh) → verisim-grocery → airflow → superset → cloudbeaver → dbt-docs
 
 **Fresh deploy** (repo already cloned): `bash init.sh && bash start.sh` then `bash setup.sh` (first-time only: adopt stacks in Dockhand).
 
@@ -264,18 +265,42 @@ mart (mart_*) — revenue, labor, inventory, loyalty, products, etc.
 
 ## Service Health Checks
 
+Paths here were MEASURED on test CT107 (2026-10-04, t_e348e37c). Two of the
+previously documented URLs do not exist and answer 404 on a fully healthy
+stack — they were documentation that reported DOWN for a running service:
+
+| Service | URL / command | Measured |
+|---------|---------------|----------|
+| Postgres EDW | `docker exec postgres pg_isready -h 127.0.0.1 -U postgres -d grocery` | 200 |
+| Verisim source DB | `docker exec verisim-grocery pg_isready -U verisim -d grocery` | 200 |
+| Airflow webserver + scheduler | `curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/api/v2/monitor/health` | 200 (was `/health` → **404**) |
+| Superset | `curl -s -o /dev/null -w "%{http_code}" http://localhost:8088/health` | 200 (was `/api/v1/health` → **404**) |
+| dbt Docs | `curl -s -o /dev/null -w "%{http_code}" http://localhost:8082/index.html` | 200 |
+| CloudBeaver | `curl -s -o /dev/null -w "%{http_code}" http://localhost:8978` | 200 |
+
+Airflow's is the richer one: `/api/v2/monitor/health` reports the metadatabase,
+scheduler, triggerer and dag_processor separately.
+
+**Postgres needs `-h 127.0.0.1`, and this is not cosmetic.** The official image
+boots a TEMPORARY server with `-c listen_addresses=''` while it runs
+`/docker-entrypoint-initdb.d/*`, so a unix-socket `pg_isready` answers
+"accepting connections" DURING init — before `init/01_databases.sql` has
+created the airflow/superset/grocery databases. The temp server is not listening
+on TCP at all, so a TCP probe can only be answered by the post-init server.
+`start.sh`'s readiness gate depends on this; see `wait_for_postgres` there.
+
 ```bash
-# Postgres EDW
-docker exec postgres pg_isready -U postgres -d grocery
+# Postgres EDW (TCP, not the socket — see note above)
+docker exec postgres pg_isready -h 127.0.0.1 -U postgres -d grocery
 
 # Verisim source DB
 docker exec verisim-grocery pg_isready -U verisim -d grocery
 
 # Airflow webserver + scheduler
-curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/health
+curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/api/v2/monitor/health
 
 # Superset
-curl -s -o /dev/null -w "%{http_code}" http://localhost:8088/api/v1/health
+curl -s -o /dev/null -w "%{http_code}" http://localhost:8088/health
 
 # dbt Docs
 curl -s -o /dev/null -w "%{http_code}" http://localhost:8082/index.html
