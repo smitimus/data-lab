@@ -1081,6 +1081,22 @@ models:
   - name: location_name
     tests:
     - not_null
+  - name: product_name
+    description: >
+      Display LABEL, NOT A KEY. Built upstream as brand || ' ' || subcategory and
+      not unique -- 495 products carry 494 distinct names, and the two that
+      collide are two real products, not a duplicate (t_0671339e,
+      docs/product-name-is-not-a-key.md). Grouping, joining, filtering or
+      de-duplicating on this column merges them and misattributes revenue
+      between them; key on `product_id`. Functionally dependent on `product_id`
+      (one catalogue row per product_id), so it does not widen the
+      (product_id, location_id) grain.
+  - name: category
+    description: >
+      Product category from the catalogue. Functionally dependent on
+      `product_id`, so it does not widen the (product_id, location_id) grain.
+      Distinct from `stock_aging_category`, which is this model's own aging
+      bucket and not a product attribute.
   - name: quantity_on_hand
     tests:
     - not_null

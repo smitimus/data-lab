@@ -48,6 +48,25 @@ select
     sl.location_name                                        as store_name,
     sl.city,
     sl.state,
+    -- The fulfilment WAREHOUSE, distinct from the store above.
+    --
+    -- `sm_supply_chain_summary.yml` declared `warehouse` as a foreign entity
+    -- with `expr: warehouse_location_id`, a column the `orders` CTE has always
+    -- selected and the mart never projected -- so the entity resolved to a
+    -- missing column (t_d6812b2a). MetricFlow cannot resolve it at all: the
+    -- model's `warehouse` entity is what makes it joinable to warehouse-keyed
+    -- marts, and there is no other path.
+    --
+    -- Grain is unchanged and provably so: the mart is one row per store order
+    -- and this column is the order's own warehouse attribute, carried from the
+    -- SAME `orders` row the primary key `order_id` comes from. Measured on
+    -- CT107: 83 rows / 83 distinct order_id, 0 null load_id, 0 orders joining
+    -- more than one load, so nothing fans out.
+    --
+    -- Note it is a DEGENERATE grain on today's data: all 83 rows resolve to 1
+    -- distinct warehouse_location_id, so grouping by it returns one row. The
+    -- entity is still correct -- it is the column the source declares.
+    o.warehouse_location_id,
     o.order_status,
     f.fulfillment_id,
     f.fulfillment_status,
