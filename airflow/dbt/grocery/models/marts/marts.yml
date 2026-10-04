@@ -2945,3 +2945,199 @@ models:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
       max_value: 5000000
+
+# ── int_customer_household ────────────────────────────────────────────────
+# Grain: one row per customer_id (a HOUSEHOLD, not a loyalty card)
+# (t_3e11b03c. Added 2026-10-04: the model landed in t_40202f8f / 0e1b36a with NO
+# properties entry in any file, which is what `ci/check_models_documented.py`
+# reports as "1 model(s) on disk have no YAML entry" — a red CI step for every PR
+# from a gap that predates the gate. It is documented HERE rather than in an
+# intermediate/intermediate.yml because that file does not exist and marts.yml:24
+# states the convention this project follows: one flat `models:` block holding the
+# mart_* models AND the int_* intermediates, each for the same reason — its grain
+# is load-bearing and its column list is misleading without the caveats.)
+
+- name: int_customer_household
+  description: >
+    The HOUSEHOLD-grain model the customer questions hang off: one row per
+    customer_id, joining the customer dimension to the POS activity of the loyalty
+    CARDS that household holds.
+
+    Before t_40202f8f there was no customer grain anywhere in the warehouse.
+    stg_pos_transactions carries member_id, which is a card, and a household holds
+    several of them — so every "customer" number was a per-CARD number and a
+    two-adult household counted twice. That is the wrong denominator for segment
+    penetration, household size vs basket size, and an RFM cohort resolved to a
+    person rather than to a card.
+
+    WHY THE THREE-HOP JOIN AND NOT ONE. pos.transactions -> pos.loyalty_members
+    (member_id) -> pos.loyalty_members.customer_id -> pos.customers.customer_id.
+    There is deliberately NO pos.transactions.customer_id: denormalising the
+    snowflake into the fact table would re-attribute every anonymous shopper and
+    make the dimension as large as the fact table it was meant to describe.
+
+    BOTH HOPS ARE LEFT JOINS, and that is load-bearing. A transaction with no
+    member_id is an anonymous shopper (the majority) and a card with a NULL
+    customer_id belongs to no household — a walk-in who never signed up. So
+    everything an anonymous shopper spends is OUT OF SCOPE BY CONSTRUCTION, not by
+    accident, and this model is "households, with the transactions of the cards
+    they hold".
+
+    WHAT AN EMPTY RESULT MUST NOT BE READ AS. On a slot whose source predates
+    verisim t_2ffb43a0 this model holds ZERO rows — stg_pos_customers degrades to
+    an empty set and stg_pos_loyalty_members.customer_id is a typed NULL for every
+    card. A mart that coalesced that to one row per NULL customer_id would report
+    every anonymous shopper as ONE enormous household, which is the most
+    confident wrong number a customer model can produce. The zero rows are the
+    designed degradation;
+    tests/assert_customer_dimension_is_not_silently_empty.sql is what
+    distinguishes it from a failed load. dimension_present carries the same fact
+    onto every row a populated build does hold.
+  config:
+    meta:
+      grain: one row per customer_id (a household, not a loyalty card)
+  columns:
+  - name: customer_id
+    description: >
+      The grain: one row per HOUSEHOLD. Distinct from a loyalty card's member_id —
+      a household holds several of those, which is exactly why this model exists.
+      A UUID at the source, TEXT here to match every other id in this layer, and
+      uuid5-derived from the household's earliest member_id, so a re-seed
+      reproduces the same household identity. NEVER NULL by construction: the
+      dimension is the left side of the join and grouping the unmatched cards by
+      their NULL customer_id is the defect
+      assert_customer_household_grain_is_honest.sql exists to catch.
+    tests: [unique, not_null]
+  - name: age_band
+    description: >
+      The household's age band, carried from stg_pos_customers: the source's six
+      buckets (under_25, 25_34, 35_44, 45_54, 55_64, 65_plus) — NOT deciles, and
+      not an age. A reader who sorts this numerically sorts six labels, which is
+      a category ordering, not a magnitude one.
+    data_tests:
+      - not_null
+      - accepted_values:
+          values:
+            - under_25
+            - "25_34"
+            - "35_44"
+            - "45_54"
+            - "55_64"
+            - "65_plus"
+  - name: segment
+    description: >
+      The household's segment, carried from stg_pos_customers. Six values
+      (value_seeker, family_stock_up, convenience, health_conscious,
+      premium_enthusiast, budget_constrained). NOT NULL, and legitimately so even
+      for a household with no attributed transaction — a household that exists but
+      has spent nothing we can attribute still has attributes.
+  - name: household_size
+    description: >
+      PEOPLE in the household, not loyalty cards. It is legitimately LARGER than
+      loyalty_member_count — the children and students never signed up — so a test
+      demanding the reverse (or equality) is wrong. The two-direction relationship
+      is asserted by assert_customer_household_size_is_not_card_count.sql.
+    data_tests:
+      - not_null
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            min_value: 1
+            max_value: 12
+  - name: loyalty_member_count
+    description: >
+      How many loyalty CARDS the household holds, carried from the dimension so a
+      consumer does not re-derive it. It is NOT the household size; the
+      difference between the two is the point, not a defect.
+  - name: first_signup_date
+    description: >
+      Household entry into the LOYALTY PROGRAMME — min() over its cards, from the
+      dimension.
+  - name: first_purchase_date
+    description: >
+      Household entry into BUYING, i.e. the earliest transaction attributable to
+      one of its cards. Deliberately a DIFFERENT date from first_signup_date: a
+      household's first card can predate its first purchase by months, and a
+      cohort built on the wrong one of the two measures acquisition of cards
+      rather than of shoppers.
+  - name: last_purchase_date
+    description: >
+      The household's most recent attributed transaction. Also the clock the whole
+      model is measured against: the snapshot CTE reads max(last_purchase_date)
+      once, so every household's recency_days is measured against the same instant
+      rather than each against its own idea of now.
+  - name: transaction_count
+    description: >
+      Distinct attributed transactions, coalesced to 0 for a household with none.
+      Zero here means "no transaction we can attribute", which is NOT the same as
+      the household not existing — has_attributed_activity tells the two apart.
+  - name: active_days
+    description: >
+      Distinct transaction dates among the household's attributed transactions.
+      Coalesced to 0 alongside transaction_count and never NULL, so a consumer
+      dividing days by transactions gets 0 rather than a division by NULL.
+  - name: lifetime_spend
+    description: >
+      Sum of the household's attributed transaction totals. DELIBERATELY NULL, not
+      zero, when there is no attributed transaction: a 0 would be a claim about a
+      household that shopped and spent nothing. Read it with
+      has_attributed_activity, and expect NULL rather than 0 on a card-less or
+      pre-card slot.
+  - name: avg_transaction_value
+    description: >
+      lifetime_spend over transaction_count. NULL rather than 0 for the same
+      reason lifetime_spend is — an average over an empty set is not a typical
+      basket, and reporting one is the other half of the same fabrication.
+  - name: has_attributed_activity
+    description: >
+      TRUE when the household has at least one transaction we could attribute.
+      This is the flag that separates "this household exists and has spent
+      nothing measurable" from "this household does not exist" — the distinction
+      that keeps a segment's penetration honest rather than smaller than it is.
+      Derived from transaction_count being non-NULL, so it is TRUE and
+      transaction_count = 0 is not a reachable state (asserted by
+      assert_customer_household_grain_is_honest.sql).
+  - name: recency_days
+    description: >
+      Days between the household's last purchase and the model's own snapshot
+      (max last_purchase_date across the model), so it is comparable with
+      mart_loyalty_rfm's recency rather than each computed against a different
+      clock. NULL for a household with no attributed transaction.
+  - name: dimension_present
+    description: >
+      FALSE when this slot's source predates verisim t_2ffb43a0 and the customer
+      dimension is absent, i.e. stg_pos_customers.source_relation_available
+      carried under a name a consumer can read. NOT business data — nothing should
+      filter on it. It is constant per build rather than per row, which is the
+      point: a mart publishing these numbers without saying the dimension was
+      absent is the failure this model exists to prevent. On a pre-card slot the
+      model is EMPTY, so this flag is only observable on a post-card one.
+    tests:
+      - not_null
+      - accepted_values:
+          values: [true, false]
+  data_tests:
+  # A row-count band, but with min_value 0 — deliberately different from every
+  # other int_* entry, and the difference is the point. This model holds ZERO
+  # rows by design on a slot whose source predates verisim t_2ffb43a0, which is
+  # the degradation the whole model documents; a `min_value: 1` band would take
+  # the build red on exactly the slots that are behaving correctly, and the empty
+  # case is already distinguished from a failed load by
+  # tests/assert_customer_dimension_is_not_silently_empty.sql. The upper bound
+  # still applies — the dimension cannot hold more households than exist, and a
+  # runaway join fan-out is exactly the defect a band catches.
+  - dbt_expectations.expect_table_row_count_to_be_between:
+      min_value: 0
+      max_value: 1000000
+  # The grain a second time, as a table-level test. The column-level `unique`
+  # above already asserts it; this is belt-and-braces for the one failure mode
+  # column-level uniqueness cannot see — a fan-out that is uniform across every
+  # customer_id would still be caught by `unique`, but a batch that silently
+  # doubled the table's rows would be caught by the band above. The argument is
+  # `column_list`, read from the installed package's own macro signature:
+  # `columns` and `combination_of_columns` both look right and both fail at
+  # COMPILE time with "takes no keyword argument", which a YAML parse and a
+  # documentation check both pass straight over (same note at staging.yml:1577).
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list:
+          - customer_id
