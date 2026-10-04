@@ -795,15 +795,18 @@ models:
           mart_product_price_elasticity's x-axis: that mart uses the REALISED
           units-weighted price instead, because the two disagreed on 0.52% of
           product-days and the realised price is what the till actually charged.
-        tests:
-          # Soft: staging join on product_name fans out duplicate rows
-          # (33555 distinct ids in 33690 rows). Known modeling edge, non-blocking.
-          - unique:
-              config:
-                severity: warn
-          - not_null
+        tests: [unique, not_null]
       - name: product_id
-        tests: [not_null]
+        description: >
+          The product this price change belongs to, read straight off
+          raw_pos.price_history. It is the source's own FK, so it needs no
+          recovery join — which matters, because pos.products.name is NOT unique
+          and this model used to recover the id by name.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_pos_products')
+              field: product_id
 
   - name: stg_pos_coupons
     description: >
