@@ -129,7 +129,7 @@ dbt test --select marts
 dbt test --select snapshots
 ```
 
-dbt project: `/opt/data-lab/airflow/dbt/grocery/` (40 staging models, 47 mart models, 33 custom tests)
+dbt project: `/opt/data-lab/airflow/dbt/grocery/` (41 staging models, 47 mart models, 40 custom tests)
 
 ## PostgreSQL Access
 
@@ -145,7 +145,7 @@ docker exec verisim-grocery psql -U verisim -d grocery -c "SELECT ..."
 
 ## Source Tables Contract (verisim → dbt)
 
-The dbt staging layer expects these 40 source tables from Verisim's generator:
+The dbt staging layer expects these 41 source tables from Verisim's generator:
 
 | Source Schema | Table | dbt Staging Model | Notes |
 |--------------|-------|-------------------|-------|
@@ -157,6 +157,7 @@ The dbt staging layer expects these 40 source tables from Verisim's generator:
 | pos | price_history | stg_pos_price_history | Price changes |
 | pos | coupons | stg_pos_coupons | Active coupons |
 | pos | combo_deals | stg_pos_combo_deals | Multi-product deals |
+| pos | customers | stg_pos_customers | Customer / household master — one row per HOUSEHOLD (`customer_id`), not per loyalty card; **degrades to an empty set on a slot whose source predates verisim t_2ffb43a0**, which means "no household dimension here yet", NOT "no shopper" |
 | pos | loyalty_members | stg_pos_loyalty_members | Loyalty program |
 | pos | loyalty_point_transactions | stg_pos_loyalty_point_transactions | Points ledger |
 | pos | transactions | stg_pos_transactions | POS header |
@@ -197,14 +198,16 @@ The dbt staging layer expects these 40 source tables from Verisim's generator:
 correct while the day is inside the ingest reach), `inv.stockout_events`, and
 `pos.returns` (1 per transaction).
 
-**The count is derived, not maintained.** 40 = the `source()` blocks in
+**The count is derived, not maintained.** 41 = the `source()` blocks in
 `airflow/dbt/grocery/models/sources.yml`, which was cross-checked against
 `grocery_ingest_api.TABLE_CONFIGS` (the registry the ingest DAG loads from and
-the readiness sensor probes) and `SOURCE_RELATIONS`: all three list the same 40,
+the readiness sensor probes) and `SOURCE_RELATIONS`: all three list the same 41,
 and every one has exactly one staging model. The layer-size numbers in this file
-are checked by `airflow/dags/tests/test_manifest_vs_docs.py`, but THIS table's
-row count is not machine-checked — a row added here without a `sources.yml`
-entry is invisible to that guard.
+are checked by `airflow/dags/tests/test_manifest_vs_docs.py`, and THIS table's
+rows are checked BOTH ways — in both directions — by check 10 of
+`airflow/dbt/grocery/tools/check_project_yaml.py`, which fails if a relation the
+ingest loads has no row here, if a row here describes a relation the ingest does
+not load, or if the stated count disagrees with the table's own row count.
 **If a Verisim schema changes** (new column, renamed table), update the matching staging model in `/opt/data-lab/airflow/dbt/grocery/models/staging/` and the source definitions in `sources.yml`.
 
 ## Grocery Data Model — Non-Obvious Business Logic
@@ -279,13 +282,13 @@ curl -s -X POST http://localhost:8088/api/v1/dashboard/import/ \
 verisim-grocery source DB (port 5499)
   │
   │ Airflow: grocery_ingest_api DAG
-  │ (40 source tables → raw_* schemas via API)
+  │ (41 source tables → raw_* schemas via API)
   ▼
 raw_hr, raw_pos, raw_timeclock, raw_ordering,
 raw_fulfillment, raw_transport, raw_inv, raw_pricing, raw_online
   │
   │ dbt run --select staging
-  │ (40 SQL views, one per source table)
+  │ (41 SQL views, one per source table)
   ▼
 staging (stg_*) — cleaned, typed, renamed columns
   │
@@ -295,7 +298,7 @@ staging (stg_*) — cleaned, typed, renamed columns
 snapshot (snap_*) — one row per version, dbt_valid_from/dbt_valid_to
   │
   │ dbt run --select marts
-  │ (44 materialized tables, business-domain aggregated)
+  │ (47 materialized tables, business-domain aggregated)
   ▼
 mart (mart_*) — revenue, labor, inventory, loyalty, products, etc.
   │
@@ -304,7 +307,7 @@ mart (mart_*) — revenue, labor, inventory, loyalty, products, etc.
   └── dbt Docs (catalog + lineage + tests)
 ```
 
-### Staging Layer (40 models)
+### Staging Layer (41 models)
 - Raw → staging is **light** cleanup: column rename, type cast, COALESCE nulls
 - Materialized as views (no storage cost)
 - One view per source table (1:1 mapping)
@@ -312,7 +315,7 @@ mart (mart_*) — revenue, labor, inventory, loyalty, products, etc.
 ### Mart Layer (47 tables)
 - Materialized as tables (refreshed on each run)
 - Domain-based: daily_revenue, department_performance, loyalty_cohort, etc.
-- 33 custom data quality tests (freshness, uniqueness, referential integrity)
+- 40 custom `assert_*` tests across the whole project (freshness, uniqueness, referential integrity); 13 of them read a mart or intermediate model, the other 27 assert staging-level or cross-source invariants
 
 ### Snapshot Layer (3 SCD2 tables)
 - Materialized as tables in the `snapshot` schema, updated IN PLACE — never truncated
