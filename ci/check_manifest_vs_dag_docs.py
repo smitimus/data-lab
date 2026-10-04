@@ -501,6 +501,69 @@ def frozen_count_literals(dags_dir: str, dag_file: str = "grocery_dbt.py") -> li
     return found
 
 
+# The name prefixes a dbt model carries in this project: `stg_<schema>_<table>`
+# in staging, `int_<name>` in intermediate, `mart_<name>` in marts, plus
+# `metricflow_time_spine` — a real model in models/marts/ that is built by
+# `--select marts` while carrying no mart_ prefix (the one the deleted list
+# lost). Naming a PREFIX is not a model list: it does not change when a model
+# is added, removed or renamed inside a layer. This is a naming CONVENTION,
+# and it is only the cheap discriminator for the shape of the check, never the
+# check itself — a model that breaks the convention is still fully covered by
+# the manifest-vs-files comparison, which needs no naming scheme at all.
+MODEL_NAME_PREFIXES = ("stg_", "int_", "mart_", "snapshot_", "metricflow_")
+
+
+def model_names_in_code(dags_dir: str, dag_file: str = "grocery_dbt.py") -> list[str]:
+    """dbt model NAMES appearing as literals in the DAG's executable code.
+
+    The sibling half of `frozen_count_literals`. That one catches a frozen
+    COUNT (`47 mart models` typed back into the file); this catches a frozen
+    LIST (`MART_MODELS = ["mart_fleet_cost", ...]`) — which is the shape the
+    original defect actually took in t_5697f5b4, and which a count check
+    cannot see, because a name list contains no count.
+
+    Verified gap, not a hypothesis: re-adding `MART_MODELS` with two real mart
+    names to `grocery_dbt.py` left BOTH this gate and
+    `dags/tests/test_manifest_vs_docs.py` at rc=0. A dead list is invisible to
+    a comparison of what the DAG PUBLISHES, precisely because dead code
+    publishes nothing — the list is wrong in the same way the original was,
+    read by nobody.
+
+    Deliberately narrow, because a false positive here would push people to
+    suppress it and then the check is dead:
+      * only string LITERALS in executable code (docstrings and comments
+        excluded — the notes explaining why the list was deleted must be able
+        to name models, that is the whole point of them);
+      * only names carrying a dbt prefix, so `datetime`, `airflow` or any
+        ordinary word can never trip it;
+      * the prefix set is data, not a model inventory.
+    """
+    path = Path(dags_dir, dag_file)
+    tree = ast.parse(path.read_text())
+    docstrings = set()
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef,
+                             ast.ClassDef)) and body and \
+                isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+                and isinstance(body[0].value.value, str):
+            docstrings.add(id(body[0].value))
+    found: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+            continue
+        if id(node) in docstrings:
+            continue
+        # Only whole-string values that ARE a model name, or list/tuple/set
+        # elements that are. Checking each whitespace-separated token keeps a
+        # log message that merely mentions a model from tripping the gate,
+        # while a real `["mart_fleet_cost", "mart_x"]` still does.
+        for token in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", node.value):
+            if token.startswith(MODEL_NAME_PREFIXES):
+                found.setdefault(token, f"{node.lineno}: {node.value[:60]!r}")
+    return [f"{name} ({where})" for name, where in sorted(found.items())]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="Compare the dbt manifest's model inventory against the "
@@ -622,6 +685,16 @@ def main() -> int:
             "the DAG carries a hand-typed layer count again", "-",
             f"{literal!r} in executable code — the DAG's documentation must be "
             "generated from the manifest, not typed"))
+    # The sibling of the check above. A frozen COUNT is visible in the docs a
+    # reader sees; a frozen NAME LIST is not, because dead code publishes
+    # nothing. Both are the t_5697f5b4 defect, so both are refused here.
+    for named in model_names_in_code(str(dags)):
+        problems.append((
+            "the DAG names dbt models in executable code again", "-",
+            f"{named} — a per-model list is the defect t_5697f5b4 deleted: "
+            "`run_marts` builds the whole layer by path selector, so any list "
+            "is read by nothing and drifts out of step with the project. Select "
+            "by layer (`dbt run --select marts`), or read the manifest."))
 
     authority = manifest_layers or file_layers
     truth = {layer: len(authority.get(layer, ())) for layer in LAYERS}
