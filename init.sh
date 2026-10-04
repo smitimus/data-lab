@@ -248,9 +248,13 @@ superset/_superset_dataset_metadata.py|superset/_superset_dataset_metadata.py
 superset/_superset_lookup.py|superset/_superset_lookup.py
 superset/_superset_seed_lock.py|superset/_superset_seed_lock.py
 superset/_superset_reconcile.py|superset/_superset_reconcile.py
+superset/_superset_registry.py|superset/_superset_registry.py
 superset/create_missing_dashboards.py|superset/create_missing_dashboards.py
 superset/create_grocery_ops_dashboard.py|superset/create_grocery_ops_dashboard.py
 superset/create_data_quality_dashboard.py|superset/create_data_quality_dashboard.py
+superset/create_support_ops_dashboard.py|superset/create_support_ops_dashboard.py
+superset/verify_registry_coverage.py|superset/verify_registry_coverage.py
+reporting/registry.yml|reporting/registry.yml
 cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json|cloudbeaver/workspace/GlobalConfiguration/.dbeaver/data-sources.json|render
 homepage/config/*|homepage/
 SEED_PAIRS
@@ -505,6 +509,16 @@ seed_conf() {
     mkdir -p "$CONF/minio"
     set_owner "$CONF/minio" "${MINIO_UID}:${MINIO_UID}"
     chmod 750 "$CONF/minio"
+
+    # reporting/ is a compose mount for the superset service (/app/reporting, so
+    # the registry gate can read the contract; t_0f626849). Docker creates a
+    # missing mount point ROOT-owned, and then the manifest cp below fails with
+    # a bare permission error — name the cause instead.
+    if ! mkdir -p "$CONF/reporting" 2>/dev/null || [ ! -w "$CONF/reporting" ]; then
+        echo "ERROR: $CONF/reporting is not writable (root-owned? Docker created it" >&2
+        echo "       for the compose mount before init.sh ran)." >&2
+        exit 1
+    fi
 
     while IFS=$'\t' read -r src dest kind; do
         [ -n "$src" ] || continue

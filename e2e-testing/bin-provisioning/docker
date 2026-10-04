@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Stub `docker` for exercising install.sh's Superset provisioning off-host.
+
+Answers the call shapes the new path makes (t_0f626849 — the seed replaced the
+zip import):
+
+  docker inspect -f '{{.State.Running}}' postgres
+  docker exec postgres psql -U postgres -d <db> -tAc "<sql>"
+  docker compose -f <compose> up -d --force-recreate superset-setup
+  docker inspect superset-setup --format '{{.State.Status}}' | '{{.State.ExitCode}}'
+  docker logs superset-setup
+  docker exec superset python3 /app/superset_home/verify_registry_coverage.py
+
+STUB_SCENARIO:
+  seed       marts complete; the seed exits 0; the gate passes
+  seed-again marts complete; the seed exits 0 again (idempotence)
+  seedfail   marts complete; the seed exits 1 and logs ✗ lines
+  regfail    marts complete; the seed exits 0 but the REGISTRY GATE fails
+             (a mart the registry declares has no chart on that dashboard)
+  deferred   the mart schema exists but is empty (no transform has run)
+  nomart     the mart schema does not exist at all (cold EDW)
+  missingmart marts exist and 42+ tables there, but one mart is absent — the
+             count alone must not be enough
+  nopg       the postgres container is not running
+
+STUB_ZIP is deliberately never read. A bundle sits in DASH_DIR on purpose: if
+install.sh still went looking for one, this stub would have to model an import to
+keep the test honest, and its absence is itself the assertion.
+"""
+import json
+import os
+import re
+import sys
+
+SCENARIO = os.environ.get("STUB_SCENARIO", "seed")
+LOG = os.environ.get("STUB_SEED_LOG", "")
+REG_STATE = os.environ.get("STUB_REGISTRY_STATE", "")
+
+# The mart tables the seed's datasets cover. MART_MIN is 42 on a real host.
+MARTS = ["mart_daily_revenue", "mart_location_performance", "mart_department_performance",
+         "mart_product_performance", "mart_inventory_turnover", "mart_hourly_sales_pattern",
+         "mart_store_weekly_summary", "mart_delivery_performance", "mart_loyalty_rfm",
+         "mart_loyalty_cohort", "mart_loyalty_engagement", "mart_fleet_cost"]
+
+DASH_TITLES = [
+    "Grocery Operations", "Grocery Overview",
+    "Store — Workforce, Attendance & Labor Cost", "Shrink & Promotions",
+    "Store — Supply Chain & Fulfillment", "Store — Sales, Promotions & Pricing",
+    "Store — Inventory, Stock & Shrinkage", "Store — Transport & Fleet",
+    "Store — Loyalty & Retention", "Store — Executive Performance Overview",
+    "Data Quality & Operations",
+]
+
+
+def log_call(kind, detail):
+    """Record every call so the test can assert what did NOT happen."""
+    if not LOG:
+        return
+    with open(LOG, "a") as fh:
+        fh.write(json.dumps({"kind": kind, "detail": detail}) + "\n")
+
+
+def state():
+    """('seeded') — flipped by the seed run, so a second run is observably a re-run."""
+    p = os.environ.get("STUB_SEED_STATE", "")
+    if not p:
+        return False
+    try:
+        return open(p).read().strip() == "seeded"
+    except OSError:
+        return False
+
+
+def flip_state(value):
+    p = os.environ.get("STUB_SEED_STATE", "")
+    if p:
+        with open(p, "w") as fh:
+            fh.write(value + "\n")
+
+
+def registry_gate():
+    """What verify_registry_coverage.py would report in-container."""
+    if SCENARIO == "regfail":
+        print("registry coverage: 6 dashboard(s), 23 declared (dashboard, mart) pairs")
+        print()
+        print("1 registry mart(s) back NO chart on the dashboard that declares them:")
+        print("  ✗ mart_fulfillment_pick_accuracy   declared by Store — Supply Chain & Fulfillment")
+        print("      charts on it instead: Data Quality & Operations")
+        return 1
+    print("registry coverage: 6 dashboard(s), 23 declared (dashboard, mart) pairs")
+    print("OK: every registry dashboard exists and every registry mart backs >=1 chart")
+    print("     on its own dashboard")
+    return 0
+
+
+def answer(sql):
+    s = re.sub(r"\s+", " ", sql).strip()
+    if "information_schema.tables where table_schema='mart'" in s:
+        if SCENARIO in ("deferred",):
+            return ""
+        if SCENARIO == "nomart":
+            return ""
+        marts = MARTS + ["mart_extra_%02d" % i for i in range(1, 43)]
+        if SCENARIO == "missingmart":
+            marts = [m for m in marts if m != "mart_daily_revenue"]
+        return "\n".join(marts)
+    if "table_name from tables where schema" in s:
+        return "\n".join(MARTS)
+    if "datasource_id is null" in s:
+        return "0"
+    if "query_context is null" and "string_agg" in s:
+        return ""
+    if "query_context is null" in s:
+        return "0"
+    if "select count(*) from dashboards" in s:
+        return "11"
+    if "select count(*) from slices" in s:
+        return "99"
+    if "dashboard_slices" in s:
+        return "  ".join("%d=%d dashboard_%02d" % (i, 8 + i, i) for i in range(1, 12))
+    return ""
+
+
+def main(argv):
+    if argv[:1] == ["inspect"]:
+        # -f '{{.State.Running}}' postgres
+        if any("State.Running" in a for a in argv):
+            print("false" if SCENARIO == "nopg" else "true")
+            return 0
+        # inspect superset-setup --format '{{.State.Status}}' / '{{.State.ExitCode}}'
+        if any("State.Status" in a for a in argv):
+            # The seed container is always 'exited' here: a stub that reported
+            # 'running' forever would hang the wait loop install.sh added.
+            print("exited")
+            return 0
+        if any("State.ExitCode" in a for a in argv):
+            print("1" if SCENARIO == "seedfail" else "0")
+            return 0
+        return 0
+
+    if argv[:1] == ["logs"]:
+        if SCENARIO == "seedfail":
+            print("  ✗ Chart 'Some Chart' failed: 400 Bad Request")
+            print("  ✗ Dashboard 'Store — Loyalty & Retention' create failed: 422")
+        return 0
+
+    if argv[:1] == ["rm"]:
+        return 0
+
+    if argv[:1] == ["compose"]:
+        log_call("compose", " ".join(argv))
+        # The seed "ran": record it so a second call is observably a repeat.
+        flip_state("seeded")
+        return 0
+
+    if argv[:1] == ["exec"]:
+        joined = " ".join(argv)
+        # docker exec superset python3 /app/superset_home/verify_registry_coverage.py
+        if "verify_registry_coverage.py" in joined:
+            log_call("gate", joined)
+            return registry_gate()
+        # docker exec postgres psql ...
+        out = answer(argv[-1])
+        if out:
+            print(out)
+        return 0
+
+    log_call("other", " ".join(argv))
+    return 0
+
+
+sys.exit(main(sys.argv[1:]))

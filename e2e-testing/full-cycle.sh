@@ -1011,6 +1011,22 @@ phase_verify() {
   [ "$n_null_ds" -eq 0 ] && pass "datasource_id all set" || fail "$n_null_ds charts missing datasource_id"
   [ "$n_null_qc" -eq 0 ] && pass "query_context all set" || fail "$n_null_qc charts missing query_context"
 
+  # 8a-i: reporting/registry.yml is the only artifact stating what each dashboard
+  # must show, and the counts above cannot see a divergence from it: a domain can
+  # append a mart, never chart it, and every count stays green. verify_seed.sh
+  # step [5] already ran the gate and folded it into that script's exit status;
+  # this reports it as its own phase so the reason a run is red is visible.
+  if grep -q "^registry coverage: OK$" "$LOG_DIR/verify_seed.out"; then
+    local reg_pairs
+    reg_pairs=$(docker exec superset python3 /app/superset_home/verify_registry_coverage.py \
+                  --registry-only 2>/dev/null | grep -o 'pairs: [0-9]*' | head -1)
+    pass "registry<->dashboard coverage ($reg_pairs)"
+  else
+    fail "registry<->dashboard coverage — see verify_seed.out step [5]"
+    grep -A8 "registry<->dashboard coverage" "$LOG_DIR/verify_seed.out" \
+      | grep -E "✗|declared by|DO NOT EXIST" | head -6 | sed 's/^/        /'
+  fi
+
   # 8a-ii: every mart dataset must carry the schema the EDW has NOW. A dataset's
   # column list is a snapshot taken at registration and the marts are CTAS-built on
   # every dbt run, so a mart that gained or renamed a column leaves its dataset

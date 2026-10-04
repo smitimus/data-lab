@@ -327,23 +327,18 @@ bash test-column-profile.sh     # proves every rule in data-tests/column_profile
                                 # FAILS instead of skipping. Needs postgres server binaries
                                 # (initdb/pg_ctl); nothing outside a scratch dir is touched.
 
-bash test-install-dashboards.sh # offline tests for install.sh's bundled-dashboard import and
-                                # the two converges that follow it: the link reconcile, and
-                                # the prune of the chart generation the import displaced
-                                # (stub docker/curl, synthetic bundle, no state touched)
+bash test-superset-provisioning.sh # offline tests for install.sh's Superset provisioning
+                                # step: it WAITS for the marts and defers loudly without
+                                # them, then runs the scripted seed (superset-setup) and
+                                # the registry<->dashboard coverage gate. Asserts the single
+                                # provisioning path end to end: no import call is ever made,
+                                # a failing seed and a red gate both fail the run, and the
+                                # repo ships no dashboard bundle left to drift from the seed
+                                # (stub docker/curl, synthetic TRAP bundle, no state touched)
 
 bash test-dataset-metadata-gate.sh # offline tests for superset/verify_dataset_metadata.sh —
                                 # the stale-dataset gate (fixture lists through the gate's
                                 # EDW_LIST/SUP_LIST/SUP_DS_LIST hooks; no state touched)
-
-bash test-bind-dashboard-layout.sh # offline tests for superset/dashboards/bind_dashboard_layout.py —
-                                # the export's bind + prune-to-closure pass: a retired
-                                # dashboard takes its charts, their datasets and an
-                                # unreferenced database with it (an orphan is never
-                                # imported, and install.sh's check_zip_landed reports
-                                # it MISSING); synthetic bundle, no state touched.
-                                # Needs PyYAML — this one runs on the workstation with
-                                # the tool, not on the slot
 
 bash test-seed-chart-identity.sh # offline tests for the chart-identity rule in
                                 # superset/create_missing_dashboards.py: the seed adopts an
@@ -782,9 +777,10 @@ a failure mode seen on this stack:
   regex does not fire on clean tile text).
 
 The gate scans **every** published dashboard and never skips one: a dashboard the
-product no longer stands behind has to be retired by `install.sh` (see
-`superset/dashboards/retired_dashboards.txt`), not hidden from the gate — a quiet
-skip is exactly the false pass this script exists to prevent.
+product no longer stands behind has to be removed from the seeded source (and the
+uuids retired recorded in `superset/dashboards/retired_dashboards.txt`), not hidden
+from the gate — a quiet skip is exactly the false pass this script exists to
+prevent.
 
 Requirements: node >= 22 (global `WebSocket`) and a Chromium binary on the box
 that runs it. Env knobs: `SUPERSET_PORT` (8088), `SUPERSET_USER`/`SUPERSET_PASSWORD`

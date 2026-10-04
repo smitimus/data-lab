@@ -1240,17 +1240,19 @@ def get_or_create_grocery_charts(token, datasets):
 GROCERY_OVERVIEW_TITLE = "Grocery Overview"
 # This seed's identity for its own dashboard is the SLUG, not the title.
 #
-# The bundled export ships a dashboard with the same title
-# (`Grocery_Overview_4.yaml`, `slug: null`) and Superset's importer resolves an
-# imported dashboard by uuid first, then by the model's unique constraint — for
-# `dashboards` that is `slug`. A null slug is nothing to match on, so every
-# import created a SECOND "Grocery Overview" next to this seed's row (plus a
-# parallel generation of its 8 charts), and the title lookup below returned
-# whichever row came first while `link_charts_to_dashboard()` REPLACES
-# `dashboard.slices` — two owners overwriting each other's links on every run.
-# That is fixed from both sides (t_23a97d10): the bundled copy is retired
-# (`superset/dashboards/retired_dashboards.txt`) and this seed addresses its row
-# by slug, so it can never adopt a dashboard that is not its own.
+# It was a TITLE lookup once, and that was a real bug. The retired bundle shipped
+# a dashboard with the same title and `slug: null`, and Superset's importer
+# resolves an imported dashboard by uuid first, then by the model's unique
+# constraint — for `dashboards` that is `slug`. A null slug is nothing to match
+# on, so every import created a SECOND "Grocery Overview" next to this seed's
+# row (plus a parallel generation of its 8 charts), and the title lookup below
+# returned whichever row came first while `link_charts_to_dashboard()` REPLACES
+# `dashboard.slices` — the two owners overwrote each other's links on every run.
+#
+# Fixed from both sides (t_23a97d10 retired the bundled copy; t_0f626849 removed
+# the import path entirely). The slug below is what makes it durable: a
+# same-titled dashboard this seed cannot prove is its own is now left completely
+# alone rather than having its links rewritten.
 GROCERY_OVERVIEW_SLUG = "grocery-overview"
 
 # (chart name, width, height) — the dashboard's tiles, in order. EVERY chart the

@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Stub `curl` for install.sh's Superset provisioning step, off-host.
+
+install.sh only curls Superset's /health during this step now (the import's
+upload calls are gone with the zip), so this is deliberately minimal. It fails
+the health probe in STUB_SCENARIO=nohealth so the "Superset not healthy →
+defer" branch can be exercised.
+"""
+import os
+import sys
+
+SCENARIO = os.environ.get("STUB_SCENARIO", "seed")
+
+LOG = os.environ.get("STUB_SEED_LOG", "")
+if LOG:
+    import json
+    with open(LOG, "a") as fh:
+        fh.write(json.dumps({"kind": "curl", "detail": " ".join(sys.argv[1:])}) + "\n")
+
+joined = " ".join(sys.argv[1:])
+if "/health" in joined:
+    # curl -sf: a non-2xx makes curl exit non-zero, which is how install.sh
+    # detects "not healthy yet".
+    if SCENARIO == "nohealth":
+        sys.exit(22)
+    sys.exit(0)
+
+sys.exit(0)

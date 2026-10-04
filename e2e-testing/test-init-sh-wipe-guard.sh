@@ -29,6 +29,7 @@ make_tree() {
              "$root"/_conf/postgres/data \
              "$root"/_conf/airflow \
              "$root"/superset \
+             "$root"/reporting \
              "$root"/postgres \
              "$root"/dbt-docs \
              "$root"/homepage \
@@ -45,10 +46,17 @@ make_tree() {
     # stub them so the run reaches the wipe decision instead of dying at a `cp`.
     for f in superset_config.py setup.py _superset_query_context.py \
              _superset_chart_params.py _superset_dataset_metadata.py \
+             _superset_registry.py verify_registry_coverage.py \
              create_missing_dashboards.py create_grocery_ops_dashboard.py \
              create_data_quality_dashboard.py; do
         [ -f "$root/superset/$f" ] || echo "# stub" > "$root/superset/$f"
     done
+    # The reporting registry is the contract the coverage gate reads, and
+    # init.sh copies it into _conf/reporting/ — a bare tree without it would
+    # die at that `cp` under `set -e` (t_0f626849).
+    [ -f "$root/reporting/registry.yml" ] || \
+        printf 'dashboards:\n- domain: stub\n  dashboard_title: "Stub"\n  datasets_used: []\n' \
+        > "$root/reporting/registry.yml"
     [ -f "$root/dbt-docs/profiles.yml" ] || echo "# stub" > "$root/dbt-docs/profiles.yml"
 }
 

@@ -88,6 +88,14 @@ services:
     volumes:
       - ${CONF}/superset:/app/superset_home
       - ${CONF}/superset/data:/app/superset_data
+      # The reporting registry, mounted at the depth that mirrors its position
+      # beside _conf/superset/ on the host. _superset_registry.py walks UP from
+      # its own location looking for reporting/registry.yml, so
+      #   host  $CONF/superset/_superset_registry.py + $CONF/reporting/
+      #   image /app/superset_home/_superset_registry.py + /app/reporting/
+      # resolve to the same relative layout and the gate finds the contract with
+      # no path configured in two places. Read-only: a gate never writes it.
+      - ${CONF}/reporting:/app/reporting:ro
       # Trust anchor for the EDW's TLS (t_2cecee9b). Required by the
       # `sslrootcert=/etc/pg/tls/ca.crt` in superset_config.py and setup.py
       # — libpq reads the CA from this path inside the container, so without

@@ -18,10 +18,10 @@ set -euo pipefail
 #   8.  Run init.sh (seed _conf/ dirs)
 #   9.  Run start.sh (bring up all stacks)
 #   10. Wait for Dockhand, then auto-adopt all stacks
-#   11. Launch background job: wait for Superset, then import the bundled
-#       dashboards — but only once the marts exist. Before the first `transform`
-#       their datasets have no tables behind them and the charts land unable to
-#       render, so the import DEFERS there and names the re-run command
+#   11. Launch background job: wait for Superset, then run the scripted dashboard
+#       seed — but only once the marts exist. Before the first `transform` its
+#       datasets have no tables behind them and the charts land unable to render,
+#       so the seed DEFERS there and names the re-run command
 #       (`install.sh --dashboards-only`, see the block above main).
 #   12. Print service table with URLs and default credentials
 # =============================================================
@@ -29,14 +29,14 @@ set -euo pipefail
 # GitHub repo to clone and the preferred install location.
 # FALLBACK_DIR is used if /opt is not writable by the current user.
 # INSTALL_DIR can be overridden from the environment — `--dashboards-only` uses
-# that (and FALLBACK_DIR) to find the tree it is re-running the import against.
+# that (and FALLBACK_DIR) to find the tree it is re-running the seed against.
 REPO_URL="https://github.com/smitimus/data-lab.git"
 INSTALL_DIR="${INSTALL_DIR:-/opt/data-lab}"
 FALLBACK_DIR="${HOME}/data-lab"
 
 # AUTO_YES=true skips all interactive prompts (set via -y / --yes flag).
 # Used for automated testing; equivalent to pressing Enter/Y at every prompt.
-# DASHBOARDS_ONLY=1 (--dashboards-only) runs just the bundled-dashboard import
+# DASHBOARDS_ONLY=1 (--dashboards-only) runs just the dashboard seed + the gates
 # against an already-installed host; see the block above main.
 AUTO_YES=false
 DASHBOARDS_ONLY=0
@@ -418,44 +418,60 @@ wait_for_superset() {
   local max=1800 i=0
   while ! curl -sf http://localhost:8088/health -o /dev/null 2>/dev/null; do
     sleep 10; i=$((i+10))
-    [[ $i -ge $max ]] && { warn "Superset not ready after ${max}s — import dashboards manually."; return 1; }
+    [[ $i -ge $max ]] && { warn "Superset not ready after ${max}s — seed the dashboards manually."; return 1; }
     [[ $((i % 60)) -eq 0 ]] && log "Still waiting for Superset... (${i}s elapsed)"
   done
   log "Superset is healthy."
 }
 
 # ------------------------------------------------------------
-# Superset dashboards — import the bundled zips only once the marts exist,
-# then report per object what actually landed. Same contract as
-# scripts/app-layer.sh step 8b on the infra host, so both hosts behave alike.
+# Superset dashboards — ONE provisioning path (t_0f626849).
 #
-# The zips in superset/dashboards/ carry one Superset dataset per mart table.
-# Imported before the first `transform` has run — which at install time is
-# always the case, the first pipeline run is triggered by hand afterwards —
-# those datasets have no table behind them, the charts land unable to render,
-# and Superset still answers HTTP 200 {"message": "OK"} for a bundle it only
-# partly placed, 422 for one it rejected. The old step threw the response body
-# away (`> /dev/null`) and logged "Imported <zip>" for any status curl could
-# complete, so a rejected or half-landed bundle looked exactly like a good one.
-# Dev, 2026-09-21: 18 charts with query_context null — exactly this bundle's
-# charts — which is what the gate fails on (e2e-testing/full-cycle.sh phase 8).
+# There used to be two writers for the same dashboards: the scripted seed
+# (setup.py -> create_grocery_ops_dashboard.py -> create_missing_dashboards.py ->
+# create_data_quality_dashboard.py, chained by the superset-setup service) AND a
+# hand-exported `superset/dashboards/verisim_grocery_dashboards.zip` that
+# install.sh imported with overwrite=true. Two writers over one set of dashboards
+# is the whole defect this replaces, and it had already cost real bugs:
 #
-# So this block: waits (bounded) for the mart schema and DEFERS loudly, naming
-# the re-run command, when it is not there yet; imports idempotently with
-# overwrite=true; then reads Superset's own meta DB and reports per object,
-# plus the gate's own two assertions (datasource_id, query_context). Deferred
-# is not a failure — but an import that ran and left Superset incomplete is,
+#   * the bundle shipped `query_context: null` on every chart, and because the
+#     importer leaves an existing chart untouched, re-importing could NOT heal
+#     them — 18 charts failed the acceptance gate forever
+#     (e2e-testing/full-cycle.sh phase 8, dev 2026-09-21);
+#   * a chart converges by uuid but a DASHBOARD converges by slug, so the two
+#     writers created duplicate rows and overwrote each other's links, giving
+#     "8 good tiles + 8 'no chart definition' tiles" on one page;
+#   * install.sh needed reconcile_dashboard_links() and prune_superseded_charts()
+#     purely to repair the collisions the import created. Measured on CT107 with
+#     no import in play, dashboard_slices == position_json on all 11 dashboards
+#     with 0 unlinked slices — so that machinery had no other job and retired
+#     with the zip.
+#
+# The scripted seed is the only writer now, and it is the fallback a wiped
+# instance renders from: it needs no exported artifact, so `wipe + reseed`
+# reproduces every dashboard. What this block does:
+#
+#   1. wait (bounded) for the marts, DEFERRING loudly with the re-run command —
+#      seeding before the first `transform` lands datasets with no table behind
+#      them, and a chart on those renders an empty tile while answering 200;
+#   2. run superset-setup, which is idempotent (each chart is PUT over the
+#      existing row scoped to its own dataset, never re-POSTed);
+#   3. run the registry coverage gate — every mart reporting/registry.yml promises
+#      for a dashboard must back a chart ON that dashboard;
+#   4. run the metaschema assertions (datasource_id, query_context, dataset
+#      column freshness, and the dashboard count).
+#
+# Deferred is not a failure. A seed that ran and left Superset incomplete is,
 # and it is the exit status of `--dashboards-only` (DASH_STRICT=0 downgrades it).
 # ------------------------------------------------------------
 SUP_URL="${SUP_URL:-http://localhost:8088}"
 SUP_META_DB="${SUP_META_DB:-superset}"   # Superset's own meta DB, in the postgres container
 EDW_DB="${EDW_DB:-grocery}"              # the DB holding the mart schema
-DASH_DIR="${DASH_DIR:-}"                 # defaulted against INSTALL_DIR in superset_dashboards()
-RETIRED_LIST="${RETIRED_LIST:-}"         # idem (superset/dashboards/retired_dashboards.txt)
 MART_MIN="${MART_MIN:-42}"               # the gate's bar: 42 mart relations (full-cycle.sh 8b)
 DASH_MIN="${DASH_MIN:-11}"               # the gate's bar: 11+ dashboards
 DASH_WAIT="${DASH_WAIT:-120}"            # seconds to wait for the first transform
-DASH_STRICT="${DASH_STRICT:-1}"          # 1 = an incomplete import fails the re-run
+SEED_WAIT="${SEED_WAIT:-900}"            # seconds to wait for superset-setup to finish
+DASH_STRICT="${DASH_STRICT:-1}"          # 1 = an incomplete seed fails the re-run
 
 # ------------------------------------------------------------
 # psql_q DB SQL -> rows, unaligned, no trailing blanks (empty on any failure).
@@ -467,63 +483,27 @@ psql_q() {
 }
 
 # ------------------------------------------------------------
-# zipquery ZIP MODE(tables|counts|passwords|uuids:KIND) — read the bundle
-# itself, no Superset needed: which mart tables it expects, the password map
-# the importer wants, and the uuid of every object it carries.
+# needed_mart_tables — every mart the seed has ALREADY registered a dataset for,
+# taken from Superset's own meta DB.
+#
+# This used to read the bundled zips (there is no zip now: see
+# superset_dashboards). On a slot that has seeded before, the seed's own dataset
+# list is the finest-grained contract available, so the wait is for exactly the
+# tables the seed builds charts on.
+#
+# A FRESH instance has no datasets yet, so this is empty there — which is why
+# wait_for_marts falls back to $MART_MIN rather than treating "nothing to
+# compare" as "nothing to wait for". Returning 0 on an empty list would seed
+# before the first transform and land charts with no table behind them.
 # ------------------------------------------------------------
-zipquery() {
-  python3 -c '
-import json, re, sys, zipfile
+SEED_DATASETS_SQL='select distinct table_name from tables where schema = $$mart$$'
 
-path, mode = sys.argv[1], sys.argv[2]
-z = zipfile.ZipFile(path)
-names = [n for n in z.namelist() if n.endswith(".yaml")]
-
-def field(name, key):
-    body = z.read(name).decode("utf-8", "replace")
-    m = re.search(r"^" + key + r":\s*(\S+)", body, re.M)
-    return m.group(1) if m else None
-
-def label(name):
-    # full value, spaces included (slice_name / dashboard_title carry them)
-    body = z.read(name).decode("utf-8", "replace")
-    for key in ("slice_name", "dashboard_title", "table_name"):
-        m = re.search(r"^" + key + r":\s*(.+?)\s*$", body, re.M)
-        if m:
-            return m.group(1).strip().strip("\"")
-    return name.rsplit("/", 1)[1][:-5]
-
-def of(kind):
-    return [n for n in names if ("/" + kind + "/") in n]
-
-if mode == "tables":
-    for n in of("datasets"):
-        print("%s.%s" % (field(n, "schema") or "mart", field(n, "table_name")))
-elif mode == "counts":
-    print(" ".join("%s=%d" % (k, len(of(k))) for k in ("dashboards", "charts", "datasets", "databases")))
-elif mode == "passwords":
-    print(json.dumps({n.split("/", 1)[1]: "postgres" for n in of("databases")}))
-elif mode.startswith("uuids:"):
-    for n in of(mode.split(":", 1)[1]):
-        u = field(n, "uuid")
-        if u:
-            print("%s\t%s" % (u.lower(), label(n)))
-' "$1" "$2" 2>/dev/null || true
+needed_mart_tables() {
+  psql_q "$SUP_META_DB" "$SEED_DATASETS_SQL" | sort -u
 }
 
-count_matches() { # NEEDLES HAYSTACK -> how many needles appear exactly in haystack
-  { printf '%s\n' "$1" | grep -Fxf <(printf '%s\n' "$2") || true; } | grep -c . || true
-}
 missing_of() {    # NEEDLES HAYSTACK -> the needles absent from haystack
   printf '%s\n' "$1" | grep -Fxv -f <(printf '%s\n' "$2") || true
-}
-
-needed_mart_tables() { # every mart table the bundled dashboards need, deduped
-  local zip
-  for zip in "$DASH_DIR"/*.zip; do
-    [[ -f "$zip" ]] || continue
-    zipquery "$zip" tables
-  done | sort -u
 }
 
 # ------------------------------------------------------------
@@ -531,20 +511,23 @@ needed_mart_tables() { # every mart table the bundled dashboards need, deduped
 # says what is missing). `information_schema.tables where table_schema='mart'`
 # is the cheap probe: dbt materialises all 42 mart models as tables, so the
 # count climbs as the CTAS statements land. Bounded by DASH_WAIT.
+#
+# BOTH conditions must hold: the count reaches $MART_MIN (always checked, and
+# the only check on a fresh instance) AND every already-registered dataset
+# resolves (checked when the meta DB has seeded before).
 # ------------------------------------------------------------
 wait_for_marts() {
   local waited=0 n=0 have="" missing="" needed
   needed="$(needed_mart_tables)"
-  if [[ -z "$needed" ]]; then
-    log "bundled dashboards reference no mart tables"
-    return 0
-  fi
   while :; do
     have="$(psql_q "$EDW_DB" "select table_name from information_schema.tables where table_schema='mart'")"
     n="$(printf '%s\n' "$have" | grep -c . || true)"
-    missing="$(missing_of "$(printf '%s\n' "$needed" | cut -d. -f2)" "$have")"
+    missing=""
+    if [[ -n "$needed" ]]; then
+      missing="$(missing_of "$(printf '%s\n' "$needed" | cut -d. -f2)" "$have")"
+    fi
     if [[ -z "$missing" && "${n:-0}" -ge "$MART_MIN" ]]; then
-      log "marts ready: $n tables in mart, every bundled dataset resolves"
+      log "marts ready: $n tables in mart${needed:+, every seeded dataset resolves}"
       return 0
     fi
     if [[ "$waited" -ge "$DASH_WAIT" ]]; then
@@ -562,419 +545,33 @@ wait_for_marts() {
 }
 
 # ------------------------------------------------------------
-# report_import_body FILE — Superset reports per-object failures in the
-# response body only (the HTTP status alone cannot distinguish "imported
-# everything" from "dropped half the bundle"), so the body is printed, not
-# discarded.
-# ------------------------------------------------------------
-report_import_body() {
-  [[ -s "$1" ]] || { warn "  (empty response body)"; return 0; }
-  python3 -c '
-import json, sys
-
-raw = open(sys.argv[1]).read().strip()
-try:
-    doc = json.loads(raw)
-except Exception:
-    print("    " + raw[:1000].replace("\n", " "))
-    raise SystemExit(0)
-if isinstance(doc, dict) and len(doc) == 1 and isinstance(doc.get("message"), str):
-    print("    " + doc["message"])
-else:
-    for line in json.dumps(doc, indent=2)[:1500].splitlines():
-        print("    " + line)
-' "$1" || true
-}
-
-# ------------------------------------------------------------
-# console_password KEY — the admin password this host is actually running.
+# verify_registry_coverage — every mart reporting/registry.yml promises for a
+# dashboard must back a chart ON that dashboard.
 #
-# The console/source passwords are generated per host (t_8bfb10c8), so the
-# installer can no longer present the literal `admin` to Superset's API. Read
-# the value from the file the service itself reads — superset/.env — then from
-# global.env (the declaration it is synced from). Only when NEITHER carries one
-# does this return the published `admin`: that is a slot which has not had the
-# t_8bfb10c8 deploy yet, where `admin` is exactly what Superset's admin row
-# still holds. Anywhere the key exists, the generated value is used.
+# Counting dashboards cannot see this: 12 dashboards can all exist while one
+# declares five marts and reads three. The registry is the only place that
+# states what each dashboard must show, and until this gate nothing read it, so
+# an entry could be appended and never checked (t_0f626849).
+#
+# It runs inside the superset container: the gate needs PyYAML to read the
+# registry and psycopg2 to reach the DBs, and the image ships both while a
+# workstation python usually ships neither. A failure to RUN is reported as a
+# failure — a gate that cannot check must not read as a gate that passed.
 # ------------------------------------------------------------
-console_password() {
-  local key="$1" f v
-  for f in superset/.env global.env; do
-    [ -f "$f" ] || continue
-    v="$(sed -n "s|^${key}=||p" "$f" | head -1 | sed 's/[[:space:]]*#.*$//')"
-    [ -n "$v" ] && { printf '%s' "$v"; return 0; }
-  done
-  warn "  ${key} is not in superset/.env or global.env — falling back to the"
-  warn "  pre-t_8bfb10c8 published value; run the next deploy to generate it."
-  printf 'admin'
-}
-
-# ------------------------------------------------------------
-# superset_token — an admin JWT from Superset's own login endpoint, or "" on any
-# failure. Shared by the import and the retire step so both authenticate the
-# same way and the credentials live in one place.
-# ------------------------------------------------------------
-superset_token() {
-  local pw body
-  pw="$(console_password SUPERSET_ADMIN_PASSWORD)"
-  body="$(SUPERSET_PW="$pw" python3 -c 'import json,os; print(json.dumps({"username":"admin","password":os.environ["SUPERSET_PW"],"provider":"db"}))' 2>/dev/null)"
-  curl -s --max-time 15 -X POST "$SUP_URL/api/v1/security/login" \
-      -H 'Content-Type: application/json' \
-      --data-binary "$body" \
-      | python3 -c 'import json,sys;print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null || true
-}
-
-# ------------------------------------------------------------
-# import_dashboards — 0 = every zip imported; 1 = at least one did not (detail
-# printed). Captures the HTTP status AND the response body of every import.
-# ------------------------------------------------------------
-import_dashboards() {
-  local tok zip pw_json code body rc=0
-  tok="$(superset_token)"
-  if [[ -z "$tok" ]]; then
-    warn "could not authenticate to Superset (admin + the password in global.env) — dashboards NOT imported"
-    warn "  re-run once Superset is healthy: bash ${INSTALL_DIR}/install.sh --dashboards-only"
+verify_registry_coverage() {
+  local script="${INSTALL_DIR}/superset/verify_registry_coverage.py"
+  local helper="${INSTALL_DIR}/superset/_superset_registry.py"
+  if [[ ! -f "$script" || ! -f "$helper" ]]; then
+    warn "superset/verify_registry_coverage.py (or _superset_registry.py) is missing —"
+    warn "  the registry<->dashboard check did NOT run; re-run from a complete"
+    warn "  checkout of ${INSTALL_DIR}"
     return 1
   fi
-  for zip in "$DASH_DIR"/*.zip; do
-    [[ -f "$zip" ]] || continue
-    pw_json="$(zipquery "$zip" passwords || echo '{}')"
-    [[ -n "$pw_json" ]] || pw_json='{}'
-    body="$(mktemp)"
-    # overwrite=true is what makes a re-run work at all: Superset 4.1.2 rejects
-    # the whole bundle with 422 ("already exists and `overwrite=true` was not
-    # passed") when a bundled dashboard uuid is already present, and that
-    # rejection is atomic. Existing charts/datasets are returned untouched by
-    # the importer, so repeating this is safe.
-    code="$(curl -s --max-time 300 -o "$body" -w '%{http_code}' \
-        -X POST "$SUP_URL/api/v1/dashboard/import/" \
-        -H "Authorization: Bearer ${tok}" -H 'Accept: application/json' \
-        -F "formData=@$zip" -F "passwords=$pw_json" -F 'overwrite=true' 2>/dev/null || echo 000)"
-    if [[ "$code" == "200" ]]; then
-      log "imported $(basename "$zip") (HTTP 200, overwrite=true)"
-    else
-      warn "import $(basename "$zip") -> HTTP $code (nothing was imported: the request is atomic)"
-      report_import_body "$body"
-      rc=1
-    fi
-    rm -f "$body"
-  done
+  local out rc
+  out="$(docker exec superset python3 /app/superset_home/verify_registry_coverage.py 2>&1)" \
+    && rc=0 || rc=$?
+  printf '%s\n' "$out" | sed 's/^/        /'
   return $rc
-}
-
-sup_uuid_list() { # KIND(dashboards|charts|datasets) -> every uuid Superset already has
-  case "$1" in
-    dashboards) psql_q "$SUP_META_DB" "select uuid from dashboards" ;;
-    charts)     psql_q "$SUP_META_DB" "select uuid from slices" ;;
-    datasets)   psql_q "$SUP_META_DB" "select uuid from tables" ;;
-  esac | tr 'A-Z' 'a-z'
-}
-
-check_zip_landed() { # ZIP — per-object: did every bundled object make it into Superset?
-  local zip="$1" kind pairs uuids have total landed bad=0
-  for kind in dashboards charts datasets; do
-    pairs="$(zipquery "$zip" "uuids:$kind")"
-    total="$(printf '%s\n' "$pairs" | grep -c . || true)"
-    [[ "${total:-0}" -gt 0 ]] || continue
-    uuids="$(printf '%s' "$pairs" | cut -f1)"
-    have="$(sup_uuid_list "$kind")"
-    landed="$(count_matches "$uuids" "$have")"
-    if [[ "$landed" == "$total" ]]; then
-      log "  $(basename "$zip"): $landed/$total $kind present in Superset"
-    else
-      warn "$(basename "$zip"): only $landed/$total $kind present — MISSING:"
-      missing_of "$uuids" "$have" | while IFS= read -r u; do
-        [[ -n "$u" ]] || continue
-        printf '%s\n' "$pairs" | grep -F "$u" | cut -f2 | sed 's/^/      /'
-      done
-      bad=1
-    fi
-  done
-  return $bad
-}
-
-# ------------------------------------------------------------
-# retire_dashboards LIST — delete the dashboards an OLDER bundle shipped and the
-# current one does not (superset/dashboards/retired_dashboards.txt, which carries
-# the why for each). The import is additive: `overwrite=true` re-creates and
-# updates everything a bundle carries and deletes nothing, so an instance that
-# imported an older bundle would keep such a dashboard — with tiles bound to
-# charts that no longer exist — forever. Idempotent: a uuid that is not present
-# is a no-op, and the DELETE goes through the API so Superset's own relationship
-# handling runs. 0 = retired (or already absent); 1 = at least one delete failed.
-# ------------------------------------------------------------
-retire_dashboards() { # LIST
-  local list="${1:-}" uuid title id tok code body killed=0 bad=0
-  [[ -n "$list" && -f "$list" ]] || return 0
-  tok="$(superset_token)"
-  if [[ -z "$tok" ]]; then
-    warn "could not authenticate to Superset (admin + the password in global.env) — retired dashboards NOT removed"
-    return 1
-  fi
-  body="$(mktemp)"
-  while read -r uuid title || [[ -n "$uuid" ]]; do
-    uuid="$(printf '%s' "$uuid" | tr -d '[:space:]')"
-    [[ -n "$uuid" ]] || continue
-    [[ "$uuid" == \#* ]] && continue
-    [[ "$uuid" == "uuid" ]] && continue
-    id="$(psql_q "$SUP_META_DB" "select id from dashboards where uuid = '$uuid'")"
-    if [[ -z "$id" ]]; then
-      continue
-    fi
-    code="$(curl -s --max-time 30 -o "$body" -w '%{http_code}' \
-        -X DELETE "$SUP_URL/api/v1/dashboard/$id" \
-        -H "Authorization: Bearer $tok" 2>/dev/null || echo 000)"
-    if [[ "$code" == "200" || "$code" == "404" ]]; then
-      log "  retired dashboard '$title' (id=$id, uuid=$uuid) — not in the bundle any more"
-      killed=$((killed + 1))
-    else
-      warn "retire '$title' (id=$id) -> HTTP $code"
-      report_import_body "$body"
-      bad=1
-    fi
-  done < "$list"
-  rm -f "$body"
-  [[ "$killed" -gt 0 ]] && log "  $killed retired dashboard(s) removed"
-  return $bad
-}
-
-# ------------------------------------------------------------
-# reconcile_dashboard_links LIST — after the import, make each bundled dashboard's
-# LINKS (dashboard_slices) equal the chart ids its position_json names.
-#
-# WHY the import alone is not enough
-# ----------------------------------
-# A Superset dashboard stores its charts twice: position_json (the tiles, each
-# CHART node naming a slice id) and dashboard_slices (the chart -> dashboard
-# links the app hydrates from). Superset's importer only ADDS to the second one
-# — superset/commands/dashboard/importers/v1/__init__.py inserts an entry for
-# every chart the imported layout names and never removes what an earlier
-# import, seed or `superset-setup` run left behind. A chart that is linked but
-# not placed in the layout is still DRAWN: the frontend appends it. So an
-# instance that has seen two generations of the same chart renders both:
-#
-#   dash 3 "Grocery Overview"  16 tiles for the 8 charts its layout names
-#   dash 1 "Grocery Operations" 90 tiles for the 10 its layout names
-#
-# (measured 2026-09-21 on test: `comps` in the DOM gate == the linked-slice
-# count, 16 and 90 — every API and DB gate answered 200/0 through it.)
-#
-# and the mirror image: superset/setup.py's grocery seed *replaces* dash 3's
-# links with its own chart generation, so the layout's ids end up unlinked and
-# those 8 tiles render "There is no chart definition associated with this
-# component". Both directions are the same invariant:
-#
-#        dashboard_slices  ==  the slice ids position_json names
-#
-# WHAT IT DOES
-# ------------
-# For the dashboards THIS import just shipped (their uuids come from the bundle):
-# unlink the links the layout does not name, and re-link anything the layout
-# names that is not linked. A chart the layout names is therefore never
-# unlinked, a dashboard whose layout names no chart is left untouched, and no
-# `slices` row is ever created or deleted — only the M2M relation is rewritten.
-# A layout slot whose slice row does not exist anywhere (a dangling tile) is
-# reported and fails the run: that tile cannot render.
-#
-# The relation has no REST setter (DashboardPutSchema carries no `charts`
-# field), and Superset's own importer writes the table directly, so this does
-# too — through the same psql path as the rest of the gate. Idempotent: a
-# second run reports "0 unlinked / 0 linked".
-# ------------------------------------------------------------
-reconcile_dashboard_links() { # LIST (uuid<TAB>title lines)
-  local list="${1:-}" uuids out pre post
-  local unlinked=0 linked=0 dangling=0 bad=0
-  [[ -n "$list" ]] || return 0
-  # Only uuid-shaped lines: a bundle file whose uuid could not be read must not
-  # turn into a SQL fragment.
-  uuids="$(printf '%s\n' "$list" | cut -f1 | tr 'A-Z' 'a-z' \
-           | grep -E '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' \
-           | sed "s/^/'/; s/\$/'/" | paste -sd, -)"
-  [[ -n "$uuids" ]] || return 0
-
-  # `named` = the distinct chart ids the layout names, i.e. the contract. Every
-  # query below is scoped by it, and the delete only touches dashboards that name
-  # at least one chart, so an empty or odd layout can never blank a dashboard.
-  local named="select distinct d.id as dashboard_id, (e.v->'meta'->>'chartId')::int as slice_id
-                 from dashboards d, jsonb_each(d.position_json::jsonb) as e(k, v)
-                where d.id in (select id from targets)
-                  and e.v->>'type' = 'CHART'
-                  and e.v->'meta'->>'chartId' ~ '^[0-9]+\$'"
-  local targets="select id from dashboards where lower(uuid::text) in ($uuids)"
-  local state="select d.id || '|' || d.dashboard_title || '|'
-                       || (select count(*) from named n where n.dashboard_id = d.id) || '|'
-                       || (select count(*) from dashboard_slices ds where ds.dashboard_id = d.id)
-                  from dashboards d where d.id in (select id from targets) order by d.id"
-
-  pre="$(psql_q "$SUP_META_DB" "with targets as ($targets), named as ($named) $state")"
-
-  # what the layout names but Superset has no slice row for (cannot render)
-  dangling="$(psql_q "$SUP_META_DB" "
-with targets as ($targets),
-     named as ($named)
-select count(*) from named n where not exists (select 1 from slices s where s.id = n.slice_id)")"
-
-  out="$(psql_q "$SUP_META_DB" "
-with targets as ($targets),
-     named as ($named),
-     dropped as (
-       delete from dashboard_slices ds
-        where ds.dashboard_id in (select dashboard_id from named)
-          and ds.slice_id not in (select slice_id from named)
-        returning 1),
-     added as (
-       insert into dashboard_slices (dashboard_id, slice_id)
-       select n.dashboard_id, n.slice_id from named n
-        where exists (select 1 from slices s where s.id = n.slice_id)
-          and not exists (select 1 from dashboard_slices ds
-                           where ds.dashboard_id = n.dashboard_id
-                             and ds.slice_id = n.slice_id)
-        returning 1)
-select (select count(*) from dropped) || '|' || (select count(*) from added)")"
-
-  if [[ -z "$out" ]]; then
-    warn "could not reconcile dashboard links — no answer from psql"
-    return 1
-  fi
-  IFS='|' read -r unlinked linked <<<"$out"
-  if ! [[ "$unlinked" =~ ^[0-9]+$ && "$linked" =~ ^[0-9]+$ ]]; then
-    warn "could not read the reconcile result (${out}) — links NOT verified"
-    return 1
-  fi
-
-  # The post-state, read back: the log shows the invariant, not just the intent.
-  post="$(psql_q "$SUP_META_DB" "with targets as ($targets), named as ($named) $state")"
-
-  local did dtitle slots links was
-  while IFS='|' read -r did dtitle slots links; do
-    [[ -n "${did:-}" ]] || continue
-    was="$(printf '%s\n' "$pre" | awk -F'|' -v id="$did" '$1 == id {print $4}')"
-    if [[ "$slots" == "$links" ]]; then
-      printf '        dashboard %s "%s": %s tile link(s) for %s layout slot(s)' \
-             "$did" "$dtitle" "$links" "$slots"
-      [[ "$was" != "$links" ]] && printf ' (was %s)' "$was"
-      printf '\n'
-    else
-      warn "  dashboard ${did} \"${dtitle}\": ${links} link(s) against ${slots} layout slot(s) — the page cannot match the layout"
-      bad=1
-    fi
-  done <<<"$post"
-
-  log "  reconciled: $unlinked orphan link(s) unlinked, $linked missing link(s) linked"
-  if [[ "${dangling:-0}" -gt 0 ]]; then
-    warn "$dangling layout slot(s) name a chart that does not exist — those tiles cannot render"
-    warn "  re-run once Superset has them: bash ${INSTALL_DIR}/install.sh --dashboards-only"
-    bad=1
-  fi
-  return $bad
-}
-
-# ------------------------------------------------------------
-# prune_superseded_charts LIST — delete the chart ROWS this import displaced.
-#
-# WHY
-# ---
-# A dashboard converges onto an existing row through its `slug`, but a CHART has
-# no such identity: superset/commands/chart/importers/v1/utils.py's import_chart()
-# looks the chart up by `uuid` and nothing else, so an export's chart and the
-# scripted seed's chart of the same name on the same dataset are two rows that
-# can never merge. On a virgin instance the seed runs first (it is a compose
-# service; the import only runs once the marts exist), so the import adds its own
-# generation next to the seed's and points the layout at it — Grocery Operations
-# ends up with 10 charts named twice (seed ids 9-18, bundle ids 97-106), the
-# seed's rows linked to nothing and placed nowhere.
-#
-# The two generations are not interchangeable rows to keep around: the seed's is
-# the FALLBACK a fresh instance renders before the import has run (a wipe cycle
-# has no import at all, and full-cycle.sh still certifies 11 dashboards on it),
-# and the import's is what every instance that runs the documented install step
-# renders. Grocery Operations has one owner — the bundle's layout — so what the
-# import displaces is deleted here rather than left as dead rows.
-#
-# WHAT IT DOES
-# ------------
-# Deletes a `slices` row only when ALL of these hold:
-#   * no dashboard's position_json names it (no tile renders it);
-#   * no dashboard links it (dashboard_slices) — the precedent is
-#     superset/create_data_quality_dashboard.py's _prune_duplicate_chart():
-#     unlink first, and delete only a chart no other dashboard uses (a chart
-#     another dashboard still links is kept);
-#   * a chart a dashboard THIS IMPORT SHIPPED names carries the same slice_name
-#     AND the same datasource_id — i.e. it is a superseded generation of a chart
-#     the import placed, never an unrelated chart.
-# These three hold for the WHOLE displaced generation only when the seed's own
-# dashboards stop adopting a Grocery Operations chart by name alone: dashboard 3
-# used to link the seed's "Labor Cost % of Revenue" chart on
-# mart_store_weekly_summary, which spared it here as "linked elsewhere"
-# (create_missing_dashboards.py now scopes its chart lookup to the dataset its
-# definition resolved — t_0f87aab9).
-# Scoped to the imported dashboards' uuids, so another dashboard's charts are
-# never candidates, and idempotent: a second run finds nothing and reports 0.
-# A chart whose DELETE the API refuses (422, still referenced) fails the run —
-# the predicate above says it cannot be.
-# 0 = nothing to prune, or every delete answered 200/204/404; 1 = a delete failed.
-# ------------------------------------------------------------
-prune_superseded_charts() { # LIST (uuid<TAB>title lines)
-  local list="${1:-}" uuids rows id name tok code body pruned=0 bad=0
-  [[ -n "$list" ]] || return 0
-  # Only uuid-shaped lines: a bundle file whose uuid could not be read must not
-  # turn into a SQL fragment.
-  uuids="$(printf '%s\n' "$list" | cut -f1 | tr 'A-Z' 'a-z' \
-           | grep -E '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' \
-           | sed "s/^/'/; s/\$/'/" | paste -sd, -)"
-  [[ -n "$uuids" ]] || return 0
-
-  rows="$(psql_q "$SUP_META_DB" "
-with targets as (select id from dashboards where lower(uuid::text) in ($uuids)),
-     placed as (
-       select distinct (e.v->'meta'->>'chartId')::int as slice_id
-         from dashboards d, jsonb_each(d.position_json::jsonb) as e(k, v)
-        where d.id in (select id from targets)
-          and e.v->>'type' = 'CHART'
-          and e.v->'meta'->>'chartId' ~ '^[0-9]+\$'),
-     named as (
-       select distinct (e.v->'meta'->>'chartId')::int as slice_id
-         from dashboards d, jsonb_each(d.position_json::jsonb) as e(k, v)
-        where e.v->>'type' = 'CHART'
-          and e.v->'meta'->>'chartId' ~ '^[0-9]+\$')
-select s.id || '|' || s.slice_name
-  from slices s
- where not exists (select 1 from named n where n.slice_id = s.id)
-   and not exists (select 1 from dashboard_slices ds where ds.slice_id = s.id)
-   and exists (select 1 from slices t join placed p on p.slice_id = t.id
-                where t.slice_name = s.slice_name
-                  and t.datasource_id is not distinct from s.datasource_id)
- order by s.id")"
-
-  if [[ -z "$rows" ]]; then
-    log "  pruned: 0 superseded chart(s) — every chart the import displaces is already gone"
-    return 0
-  fi
-  tok="$(superset_token)"
-  if [[ -z "$tok" ]]; then
-    warn "could not authenticate to Superset (admin + the password in global.env) — superseded charts NOT pruned"
-    return 1
-  fi
-  body="$(mktemp)"
-  while IFS='|' read -r id name; do
-    [[ -n "${id:-}" ]] || continue
-    [[ "$id" =~ ^[0-9]+$ ]] || continue
-    code="$(curl -s --max-time 30 -o "$body" -w '%{http_code}' \
-        -X DELETE "$SUP_URL/api/v1/chart/$id" \
-        -H "Authorization: Bearer $tok" 2>/dev/null || echo 000)"
-    case "$code" in
-      200|204|404)
-        log "  pruned superseded chart '$name' (id=$id) — the imported layout places the same name on the same dataset"
-        pruned=$((pruned + 1)) ;;
-      *)
-        warn "prune superseded chart '$name' (id=$id) -> HTTP $code"
-        report_import_body "$body"
-        bad=1 ;;
-    esac
-  done <<<"$rows"
-  rm -f "$body"
-  log "  pruned: $pruned superseded chart(s)"
-  return $bad
 }
 
 # ------------------------------------------------------------
@@ -991,9 +588,10 @@ verify_superset() { # 0 = the metaschema passes the gate's own dashboard asserti
 
   if [[ "${n_dash:-0}" -lt "$DASH_MIN" ]]; then
     warn "dashboards: ${n_dash:-0} (< $DASH_MIN) — the scripted seed (superset/setup.py + create_*)"
-    warn "  has not run since the marts appeared; re-run its service:"
+    warn "  has not run since the marts appeared; re-run it:"
     warn "    docker compose -f superset/compose.yaml up -d --force-recreate superset-setup"
-    warn "  (the zip import cannot make up this shortfall — it only adds its own dashboards)"
+    warn "  or let the installer decide when to run it:"
+    warn "    bash ${INSTALL_DIR}/install.sh --dashboards-only"
     bad=1
   else
     log "dashboards: ${n_dash:-0} (>= $DASH_MIN)"
@@ -1039,60 +637,85 @@ verify_superset() { # 0 = the metaschema passes the gate's own dashboard asserti
 }
 
 # ------------------------------------------------------------
-# superset_dashboards — 0 = imported and complete, or legitimately deferred;
-# 1 = the import ran and left Superset incomplete.
+# superset_dashboards — 0 = seeded and complete, or legitimately deferred;
+# 1 = the seed ran and left Superset incomplete.
 # ------------------------------------------------------------
 superset_dashboards() {
-  local zip rc=0 imported=0 dash_pairs=""
-  [[ -n "$DASH_DIR" ]] || DASH_DIR="${INSTALL_DIR}/superset/dashboards"
-  [[ -n "$RETIRED_LIST" ]] || RETIRED_LIST="${DASH_DIR}/retired_dashboards.txt"
-  if ! compgen -G "$DASH_DIR/*.zip" >/dev/null 2>&1; then
-    log "no bundled dashboards — nothing to import"
-    return 0
-  fi
+  local rc=0
   if ! command -v docker >/dev/null 2>&1; then
     warn "docker missing — cannot reach Superset"
     return 1
   fi
   if ! docker inspect -f '{{.State.Running}}' postgres 2>/dev/null | grep -q true; then
-    warn "postgres is not running — dashboards NOT imported; re-run:"
+    warn "postgres is not running — dashboards NOT seeded; re-run:"
     warn "  bash ${INSTALL_DIR}/install.sh --dashboards-only"
     return 0
   fi
   if ! curl -sf --max-time 5 "$SUP_URL/health" -o /dev/null 2>/dev/null; then
-    warn "Superset not healthy at $SUP_URL — dashboards NOT imported; re-run:"
+    warn "Superset not healthy at $SUP_URL — dashboards NOT seeded; re-run:"
     warn "  bash ${INSTALL_DIR}/install.sh --dashboards-only"
     return 0
   fi
+  # The marts must exist before ANY chart is created against them: a dataset with
+  # no table behind it still registers, still answers 200, and still renders an
+  # empty tile. This used to gate the zip import; now it gates the seed, which is
+  # the only thing that creates dashboards.
   if ! wait_for_marts; then
-    warn "deferred: importing now would ship charts whose datasets have no tables behind them"
+    warn "deferred: seeding now would ship charts whose datasets have no tables behind them"
     warn "  re-run once the first transform has landed, on this host:"
     warn "    bash ${INSTALL_DIR}/install.sh --dashboards-only"
     return 0
   fi
-  import_dashboards && imported=1 || rc=1
-  for zip in "$DASH_DIR"/*.zip; do
-    [[ -f "$zip" ]] || continue
-    check_zip_landed "$zip" || rc=1
-    dash_pairs+="$(zipquery "$zip" uuids:dashboards)"$'\n'
-  done
-  # The import is additive, so a dashboard the bundle no longer ships has to be
-  # retired explicitly — see retire_dashboards() and retired_dashboards.txt.
-  retire_dashboards "$RETIRED_LIST" || rc=1
-  # ...and so are its chart LINKS: the importer never removes a dashboard_slices
-  # row, and a linked-but-unplaced chart still renders as a tile. Only worth
-  # doing when this run's import actually landed the layouts being reconciled.
-  if [[ "$imported" == "1" ]]; then
-    reconcile_dashboard_links "$dash_pairs" || rc=1
-    # ...and neither is a chart ROW the import displaced. A chart has no slug to
-    # converge on — import_chart() matches by uuid alone — so the generation the
-    # scripted seed built before the import is a second row per chart name next
-    # to the one the layout now places. The layout's is the one that stands for a
-    # dashboard the bundle ships, so the one it displaced is deleted here; see
-    # prune_superseded_charts() for the predicate and why it cannot touch a chart
-    # another dashboard uses.
-    prune_superseded_charts "$dash_pairs" || rc=1
+
+  # ONE provisioning path (t_0f626849). The scripted seed — setup.py ->
+  # create_grocery_ops_dashboard.py -> create_missing_dashboards.py ->
+  # create_data_quality_dashboard.py, all chained by the superset-setup service
+  # — builds every dashboard from version-controlled source. There is no second
+  # writer and no exported bundle to drift from it.
+  #
+  # Re-running superset-setup is the whole "provision" step. It is idempotent by
+  # construction: each chart is looked up by name scoped to its own dataset and
+  # PUT over the existing row, so a second run repairs rather than duplicates.
+  local compose="${INSTALL_DIR}/superset/compose.yaml"
+  if [[ ! -f "$compose" ]]; then
+    warn "superset/compose.yaml not found at $compose — cannot run the seed"
+    return 1
   fi
+  log "running the scripted seed (superset-setup): every dashboard is built from source"
+  if ! docker compose -f "$compose" up -d --force-recreate superset-setup >/dev/null 2>&1; then
+    warn "could not start superset-setup — dashboards NOT seeded"
+    return 1
+  fi
+  # The service exits when it is done; compose up -d returns immediately, so
+  # waiting here is what makes the verdict below mean "the seed has finished".
+  local waited=0 rc_seed=0 state
+  while :; do
+    state="$(docker inspect superset-setup --format '{{.State.Status}}' 2>/dev/null || echo gone)"
+    if [[ "$state" == "exited" ]]; then
+      rc_seed="$(docker inspect superset-setup --format '{{.State.ExitCode}}' 2>/dev/null || echo 1)"
+      break
+    fi
+    if [[ "$state" == "running" && "$waited" -ge "$SEED_WAIT" ]]; then
+      warn "the seed is still running after ${waited}s — not waiting longer"
+      rc_seed=1
+      break
+    fi
+    [[ "$state" == "running" ]] || break
+    sleep 10; waited=$((waited + 10))
+  done
+  if [[ "${rc_seed:-1}" != "0" ]]; then
+    warn "the scripted seed did not complete cleanly (state=${state:-?}, exit=${rc_seed:-?})"
+    docker logs superset-setup 2>&1 | grep -E "✗" | sort | uniq -c | sort -rn | head -10 || true
+    rc=1
+  else
+    log "scripted seed complete"
+  fi
+
+  # The gate that makes the registry mean something: every mart the reporting
+  # registry promises for a dashboard must back a chart ON that dashboard. This
+  # is what fails when a domain appends a mart and never builds the chart.
+  verify_registry_coverage || rc=1
+
   verify_superset || rc=1
   return $rc
 }
@@ -1126,7 +749,7 @@ print_services() {
   echo "Next steps:"
   echo "  1. Trigger the first Airflow DAG: Airflow UI → DAGs → grocery_pipeline → ▶"
   echo "  2. After the DAG completes, check Superset dashboards for data"
-  echo "  3. The bundled dashboard import defers until the marts exist (it is"
+  echo "  3. The dashboard seed defers until the marts exist (it is"
   echo "     skipped while the mart schema is empty). Once the DAG has run:"
   echo "       bash ${INSTALL_DIR}/install.sh --dashboards-only"
   echo ""
@@ -1467,44 +1090,45 @@ main() {
   # --- Adopt stacks into Dockhand ------------------------------------------
   adopt_stacks
 
-  # --- Auto-import Superset dashboards (background) ------------------------
+  # --- Seed Superset dashboards (background) -------------------------------
   # superset init takes 20-40 min on first run, so the wait runs in the
-  # background. install.sh exits after printing the service table; the import
+  # background. install.sh exits after printing the service table; the seed
   # completes on its own and logs to SUPERSET_LOG.
   #
-  # The import is gated on the marts (see superset_dashboards) and normally
+  # The seed is gated on the marts (see superset_dashboards) and normally
   # DEFERS here: the first `transform` is an Airflow run away — the operator has
-  # not even triggered the DAG yet — so importing the bundle now would land its
-  # charts with no tables behind them. Deferred is not a failure and this
-  # background job cannot carry the install's exit status; the verdict belongs
-  # to `--dashboards-only`, the re-run the deferral names.
-  local SUPERSET_LOG=/tmp/superset-import.log
+  # not even triggered the DAG yet — so seeding now would land its charts with
+  # no tables behind them. Deferred is not a failure and this background job
+  # cannot carry the install's exit status; the verdict belongs to
+  # `--dashboards-only`, the re-run the deferral names.
+  local SUPERSET_LOG=/tmp/superset-dashboards.log
   (
     if wait_for_superset; then
       if superset_dashboards; then
-        log "Dashboard import complete."
+        log "Dashboard seed complete."
       else
-        warn "Dashboard import INCOMPLETE — see the report above."
+        warn "Dashboard seed INCOMPLETE — see the report above."
         warn "  re-run once the marts exist: bash ${INSTALL_DIR}/install.sh --dashboards-only"
       fi
     fi
   ) >> "$SUPERSET_LOG" 2>&1 &
-  log "Superset dashboard import running in background — tail $SUPERSET_LOG to monitor"
+  log "Superset dashboard seed running in background — tail $SUPERSET_LOG to monitor"
 
   # --- Done ----------------------------------------------------------------
   print_services "$IP"
 }
 
 # ============================================================
-# --dashboards-only — re-run just the bundled-dashboard import against an
+# --dashboards-only — re-run just the dashboard seed + gates against an
 # already-installed host (no clone, no start.sh, no prompts). This is the
-# re-run the deferred message points at, and it is where the import's verdict
-# decides an exit status: `err` (exit 1) when the import ran and left Superset
-# incomplete, `DASH_STRICT=0` to downgrade that to a warning. Idempotent
-# (overwrite=true), so it is safe to repeat.
+# re-run the deferred message points at, and it is where the seed's verdict
+# decides an exit status: `err` (exit 1) when the seed ran and left Superset
+# incomplete, `DASH_STRICT=0` to downgrade that to a warning. Idempotent (each
+# chart is PUT over its existing row, scoped to its own dataset), so it is safe
+# to repeat — and repeating it is how an instance heals.
 #
 # install.sh has no state file and no machine claim to fold the verdict into —
-# and the install path's import runs in a background subshell, so the install's
+# and the install path's seed runs in a background subshell, so the install's
 # own exit status cannot carry it. This mode is the single place that can, which
 # is why the verdict lives here instead of a stray `exit 1` at the bottom.
 # ============================================================

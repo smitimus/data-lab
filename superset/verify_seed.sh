@@ -5,11 +5,32 @@
 #   1. Re-run superset-setup (idempotent seed)
 #   2. Poll until it exits
 #   3. Check seed log for failures
-#   4. DB checks: dashboards=11, chart counts per dashboard, NULL datasource/query_context, bar-on-snapshot
-#   5. Optional: render-check via authenticated API (chart/data) with throttle
+#   4. DB checks: dashboards, chart counts per dashboard, NULL datasource/query_context
+#   5. Registry coverage: every mart reporting/registry.yml declares for a
+#      dashboard backs a chart ON that dashboard (t_0f626849)
+#   6. Dataset column metadata vs the EDW
+#
+# WHY STEP 5 IS ITS OWN GATE and not a count
+# -------------------------------------------
+# Steps 1-4 count objects: "N dashboards exist", "no chart has a null
+# query_context". None of those can see a registry/dashboard DIVERGENCE. A
+# domain that appends a mart to reporting/registry.yml and never builds a chart
+# for it ships a registry that lies, and every count above stays green — that is
+# precisely the class of bug this gate was raised for, and the registry is the
+# only artifact that states what each dashboard must show.
+#
+# Step 5 joins the registry to the live meta DB and asserts, per declared
+# (dashboard, mart) pair, that a chart on that dashboard reads that mart. It runs
+# inside the superset container (PyYAML + psycopg2 are there; a workstation
+# python usually has neither).
+#
+# Exit status is now the AND of every gate. It used to exit on the dataset
+# metadata result alone, so a red coverage gate could not change the verdict.
 
 set -uo pipefail
-COMPOSE=/opt/data-lab/superset/compose.yaml
+COMPOSE=${COMPOSE:-/opt/data-lab/superset/compose.yaml}
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+rc=0
 
 echo "=== [1] Re-seeding (idempotent) ==="
 docker rm superset-setup 2>/dev/null >/dev/null
@@ -42,7 +63,7 @@ SQL
 
 echo
 echo "=== [4b] dataset column metadata gate (mart datasets vs the EDW) ==="
-bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/verify_dataset_metadata.sh"
+bash "$HERE/verify_dataset_metadata.sh"
 MD_RC=$?
 echo
 
@@ -126,6 +147,22 @@ echo "  dashboard_slices rows with neither side set:  ${DANGLING:-?}"
 [ "${UNPLACED:-x}" = "0" ] || { echo "  ✗ a linked chart is not placed — it renders as an extra tile"; MD_RC=1; }
 [ "${DANGLING:-x}" = "0" ] || { echo "  ✗ a dashboard_slices row has neither a dashboard nor a chart"; MD_RC=1; }
 [ "$MD_RC" = "0" ] && echo "seeding contract: OK"
+echo
+
+# [5] The registry is a CONTRACT, and this is the gate that reads it (t_0f626849).
+#
+# Every registry `dashboard_title` must exist, and every declared (dashboard,
+# mart) pair must be backed by >=1 chart ON that dashboard. Counting dashboards
+# cannot see this: 12 dashboards can all exist while one declares five marts and
+# reads three. A gate that cannot RUN is a failure, not a skip — an unreadable
+# registry, a missing helper or a missing container must never read as "no gaps".
+echo "=== [5] registry<->dashboard coverage (reporting/registry.yml vs the meta DB) ==="
+if docker exec superset python3 /app/superset_home/verify_registry_coverage.py; then
+  echo "registry coverage: OK"
+else
+  echo "registry coverage: FAIL"
+  MD_RC=1
+fi
 echo
 
 echo "=== charts per dashboard (expect: 1>=8, 2>=8, 3>=14, 4>=6, 5>=10, 6>=7, 7>=6, 8>=8, 9=8, 10>=8, 11>=9) ==="

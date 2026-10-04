@@ -7,26 +7,35 @@ charts, assembles the dashboard, and links exactly the charts its layout places.
 
 WHO OWNS THIS DASHBOARD
 -----------------------
-The bundle ships it too (`superset/dashboards/verisim_grocery_dashboards.zip`,
-`dashboards/Grocery_Operations_5.yaml`), and on every instance that runs the
-documented install step the BUNDLE's layout and chart generation are the ones
-that render: the export converges onto this seed's dashboard row (its `slug:
-grocery-operations` is the unique constraint the importer falls back to) and the
-layout then names the bundle's charts. What this script builds is the FALLBACK a
-fresh instance shows before the marts exist and install.sh's import has run — a
-wipe cycle has no import at all, and that is the instance the e2e gates certify.
+This seed. It used to have a second owner: the hand-exported bundle
+`superset/dashboards/verisim_grocery_dashboards.zip` shipped this same dashboard
+(`dashboards/Grocery_Operations_5.yaml`) with the same 10 charts, and on every
+instance that ran the documented install step the BUNDLE's layout and chart
+generation were the ones that rendered — the export converged onto this seed's
+dashboard row (its `slug: grocery-operations` is the unique constraint the
+importer falls back to) and the layout then named the bundle's charts, leaving
+the seed's rows linked to nothing and placed nowhere.
 
-The two chart generations cannot merge: a dashboard converges by slug, a CHART
-only by `uuid` (`commands/chart/importers/v1/utils.py`'s `import_chart()`), so a
-chart this seed created before the import is a SECOND `slices` row with the same
-name on the same dataset. install.sh's `prune_superseded_charts()` deletes that
-displaced generation after the import (no layout names it, no dashboard links
-it, and the imported layout places the same name on the same dataset — see
-superset/README.md). The seed's own idempotence is by name+dataset
-(`_find_chart_ids`, oldest first): re-running it on an instance whose generation
-the prune removed re-uses and repairs the bundle's row in place instead of
-appending another copy — `import_chart()` overwrites a chart it matches by uuid,
-so the next `--dashboards-only` restores the export's own payloads.
+That second writer is retired (t_0f626849). This seed is the ONLY writer of this
+dashboard, which is what makes `wipe + reseed` reproduce it: there is no exported
+artifact that a reseed could miss.
+
+An instance that ran the OLD install step may still carry the export's chart
+generation next to this seed's — the two could never merge, because a dashboard
+converges by slug while a CHART converges only by `uuid`
+(`commands/chart/importers/v1/utils.py`'s `import_chart()`), so the export's rows
+were second `slices` rows with the same names on the same datasets. That is
+harmless now: this seed adopts a chart by name+dataset (`_find_chart_ids`,
+oldest first) and `PUT`s the canonical payload over it, so re-running the seed
+converges the two generations onto ONE row per chart rather than appending
+another copy. A one-off clear, if you want the rows gone rather than merged:
+
+```sql
+-- remove duplicate-name charts on the same dataset, keeping the lowest id
+delete from slices s where exists (
+  select 1 from slices t where t.slice_name = s.slice_name
+    and t.datasource_id is not distinct from s.datasource_id and t.id < s.id);
+```
 
 Usage:
   python3 create_grocery_ops_dashboard.py [--superset-url URL] [--username USER] [--password PASS]

@@ -1,14 +1,16 @@
 # Dashboards an OLDER bundle shipped and the current one does not.
 #
-# Why a list is needed at all: the bundled import is additive. install.sh imports
-# with `overwrite=true`, which re-creates/updates everything the bundle carries
-# and deletes nothing — so an instance that imported an older bundle keeps its
-# dashboards forever. These uuids are the ones an older bundle carried and the
-# current one cannot stand behind.
+# HISTORICAL RECORD — this file has NO READER. It is kept because it is the only
+# place that explains why these two uuids must never come back and what each one
+# cost. The bundled import it used to reconcile is retired (t_0f626849): the
+# scripted seed is the only writer, install.sh's import/retire machinery is gone,
+# and `superset/dashboards/` ships no bundle at all.
 #
-# install.sh's retire_dashboards() deletes each of them from Superset after the
-# import (by uuid, via the API), and bind_dashboard_layout.py drops them from the
-# bundle so a fresh install never creates them.
+# Why a list was needed at all: the bundled import was additive. install.sh
+# imported with `overwrite=true`, which re-created/updated everything the bundle
+# carried and deleted nothing — so an instance that imported an older bundle kept
+# its dashboards forever. These uuids are the ones an older bundle carried and the
+# current one could not stand behind.
 #
 # Format: <uuid><whitespace><title>   (`#` starts a comment, blank lines ignored)
 

@@ -34,11 +34,18 @@ this family whose params survive without a singular `metric` can never render.
 
 WHERE IT IS ENFORCED
 --------------------
-  * `superset/create_grocery_ops_dashboard.py` — every chart it seeds/PUTs;
-  * `superset/dashboards/normalise_chart_metrics.py` — the offline repair of the
-    bundled export, so a fresh import cannot re-create the shape;
-  * `e2e-testing/test-install-dashboards.sh` — the regression gate over the
-    bundle actually shipped in the repo.
+  * `superset/create_grocery_ops_dashboard.py` — every chart it seeds/PUTs.
+
+This used to be enforced in two more places, both of which went with the
+exported dashboard bundle (t_0f626849):
+  * `superset/dashboards/normalise_chart_metrics.py`, the offline repair of that
+    bundle, so a fresh import could not re-create the shape; and
+  * `e2e-testing/test-install-dashboards.sh`, which asserted the shipped bundle.
+The bundle is gone and the seed is the only writer, so the rule now has exactly
+ONE enforcement point — the seed above — and that is what
+`e2e-testing/test-superset-provisioning.sh` asserts structurally. If a future
+second writer appears, this rule must be shared with it explicitly; that is the
+defect class the bundle used to cause.
 
 A chart in this family with no metric at all is a definition error, not a data
 condition: normalising raises ValueError rather than shipping a tile that can
