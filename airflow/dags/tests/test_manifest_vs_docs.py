@@ -5,10 +5,18 @@ manifest-vs-docs consistency guard for the grocery dbt project
 Every count the docs assert about the dbt project (layer sizes, custom test
 count, source count) is a snapshot of the project at some past moment, and
 nothing re-derived it. Four files had each drifted to a *different* wrong
-number by 2026-10-01 (t_5697f5b4) — the DAG docstring, the top-level
-AGENTS.md, airflow/README.md and the dbt project's own AGENTS.md claimed
-27/14, 29/14, 27/14 and 27/29 staging/marts respectively, while the real
-project has had 32 staging views and 42 mart tables for a while.
+number (t_5697f5b4) — the DAG docstring, the top-level AGENTS.md,
+airflow/README.md and the dbt project's own AGENTS.md claimed 27/14, 29/14,
+27/14 and 27/29 staging/marts respectively, while the real project had 32
+staging views and 42 mart tables.
+
+The counts moved again within days (987dd36 and its predecessors added 2
+staging models, 1 mart and 4 tests, taking it to 34/43/19), which is the
+argument for this guard rather than a second hand-maintained table of numbers:
+a fixed count in the guard's own prose would rot the same way, so this
+docstring cites the history and the authoritative numbers live in the
+`apply-agents-counts.py` handover, which is regenerated from a real
+`dbt parse` each time it is needed.
 
 This guard makes the drift fail instead of mislead. It derives the truth from
 the dbt **manifest** (what dbt itself would build) and asserts every doc

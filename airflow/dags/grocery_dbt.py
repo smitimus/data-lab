@@ -12,7 +12,7 @@ Task flow:
 
 Schedule: None — trigger manually or via grocery_complete_pipeline.
 
-Models: 34 staging views + 42 mart tables (dbt-resolved, not listed here).
+Models: 34 staging views + 43 mart tables (dbt-resolved, not listed here).
 """
 from __future__ import annotations
 
@@ -34,16 +34,17 @@ STAGING_SELECT = "staging"   # the layer is built by ONE dbt invocation — see 
 
 # There is deliberately no MART_MODELS list here, and there was never a reason
 # to add one. `run_marts` selects the whole `marts` path, so a per-model list
-# was read by nothing: it drifted to 28 of the 42 marts (t_5697f5b4) purely as
-# maintenance debt, and every reader who trusted it — including the module
-# docstring and three AGENTS.md/READMEs — was reading a number that had stopped
-# describing the project. A list that no code reads is a comment that lies.
-# dbt's own node graph is the model list; `dags/tests/test_manifest_vs_docs.py`
-# checks every doc claim against it so the counts cannot drift apart again.
+# was read by nothing: it drifted out of step with the project (t_5697f5b4)
+# purely as maintenance debt, and every reader who trusted it — including the
+# module docstring and three AGENTS.md/READMEs — was reading a number that had
+# stopped describing the project. A list that no code reads is a comment that
+# lies. dbt's own node graph is the model list; `dags/tests/
+# test_manifest_vs_docs.py` checks every doc claim against it so the counts
+# cannot drift apart again.
 
 with build_dag(
     dag_id="grocery_dbt",
-    description="dbt transform grocery raw → staging → marts (34 staging, 42 mart models, dbt-resolved deps)",
+    description="dbt transform grocery raw → staging → marts (34 staging, 43 mart models, dbt-resolved deps)",
     default_args=default_args,
     start_date=datetime(2026, 1, 1),
     schedule=None,
