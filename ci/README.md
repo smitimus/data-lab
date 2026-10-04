@@ -51,11 +51,16 @@ that would be the deleted `MART_MODELS` with the omissions filled in. The suite
 asserts that too (`case 12`: no model name in any executable string, no
 module-level collection of models), so a future allowlist fails the suite.
 
-`target/` is gitignored, so on a fresh CI checkout there is no manifest and the
-check reports which reading it used. Parsing is the DEFAULT (drop `--no-parse`,
-with dbt on PATH) for the manifest-backed half; the workflow's static job passes
-`--no-parse` because `dbt parse` belongs in the dbt job, not a job that must
-stay fast.
+`target/` is gitignored, so on a fresh CI checkout there is no manifest — and
+**the check then REFUSES rather than reporting a pass.** That is the third
+vacuity trap this gate walked into, and the subtlest: with no manifest,
+`dbt_inventory` renders the docs from the model *files*, so the docs and the
+files are the same reading and comparing them is `A == f(A)` again. Measured:
+with no manifest, adding a mart and deleting one both reported OK. The workflow
+therefore parses a manifest in the static job (`dbt parse` needs no warehouse,
+just dbt on PATH and a `dbt deps`, both of which the step now does), and
+`--no-parse` is only for a checkout where a *current* manifest is already known
+to exist.
 
 ## Where it runs, and why not Gitea Actions
 

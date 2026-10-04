@@ -309,15 +309,26 @@ def compare(manifest_layers: dict | None, published: dict,
              file_layers: dict | None = None) -> list[tuple]:
     """Every disagreement, as (kind, layer, detail) tuples. Empty means agree.
 
-    `manifest_layers` may be None, which is the two-reading mode: no manifest on
-    a fresh checkout, so the project's own files stand in as the authority for
-    what exists. `file_layers` is that reading — the one that makes this check
-    falsifiable. The manifest and the DAG documentation can move together (both
-    are derived from the manifest), so mutating the manifest alone moved both
-    sides and a two-sided check still passed (caught by negative control,
-    t_01c3854c — deleting a mart node left it reporting OK on 94 models). A
-    `.sql` file cannot move with either, so a model added, removed or renamed
-    without a re-parse is caught by the file reading.
+    Three readings, and WHICH ONE IS AUTHORITATIVE depends on whether a manifest
+    exists — get this wrong and the check passes for the wrong reason.
+
+    With a manifest, the manifest is authority and the files are a third
+    independent reading. Without one (the fresh-CI state, `target/` being
+    gitignored) the files are authority for what EXISTS — and here the docs must
+    NOT be allowed to agree with them, because with no manifest
+    `dbt_inventory` falls back to reading the very same files, so docs == files
+    by construction and comparing them is `A == f(A)`.
+
+    That is not hypothetical: with no manifest, adding a mart and deleting one
+    both left the check reporting OK (48 marts documented, 48 on disk), because
+    the generator had already documented the new file. So in the no-manifest
+    mode the DAG's docs are required to be consistent with what dbt's OWN graph
+    would contain, and the only way to know that without a manifest is to parse
+    one. This check therefore REFUSES to certify the docs in that state: it
+    reports the docs as unverifiable rather than passing them.
+
+    Callers pass `manifest_layers=None` only when there is genuinely no
+    manifest; `unverifiable` is how that reaches the output.
     """
     problems: list[tuple] = []
     for layer in LAYERS:
@@ -438,6 +449,19 @@ def run_dbt_parse(project: str) -> tuple[int, str]:
             pass
     if shutil.which("dbt") is None:
         return 127, "dbt is not on PATH"
+    # `dbt_packages/` is gitignored too, so a fresh checkout has no packages and
+    # `dbt parse` fails without them (this project's packages.yml pulls
+    # dbt_expectations and dbt_date, and models/marts/marts.yml uses macros from
+    # dbt_expectations). Installing them here is what makes the gate work on a
+    # clean runner instead of only on a slot that has already run dbt deps.
+    if not Path(project, "dbt_packages").is_dir():
+        deps = subprocess.run(
+            ["dbt", "deps", "--project-dir", project,
+             "--profiles-dir", profiles_dir, "--no-use-colors"],
+            cwd=project, capture_output=True, text=True, env=env)
+        if deps.returncode != 0:
+            return deps.returncode, ("`dbt deps` failed:\n"
+                                     + ((deps.stdout or "") + (deps.stderr or ""))[-2000:])
     proc = subprocess.run(
         ["dbt", "parse", "--profiles-dir", profiles_dir, "--no-use-colors"],
         cwd=project, capture_output=True, text=True, env=env)
@@ -527,11 +551,10 @@ def main() -> int:
         return 2
     else:
         if not a.quiet:
-            print(f"no manifest at {manifest} — checking the project's model "
-                  "FILES against the DAG's published documentation instead "
-                  "(target/ is gitignored, so this is the normal state on a "
-                  "fresh checkout; `dbt parse` here for the manifest-backed "
-                  "half)")
+            print(f"no manifest at {manifest} — the DAG's documentation cannot be "
+                  "verified (see below); re-run with `dbt parse` to make this "
+                  "gate meaningful. target/ is gitignored, so this is the normal "
+                  "state on a fresh checkout.")
 
     # A malformed manifest is an error even with `--no-parse`; a missing one is
     # not. Distinguishing them is the whole point of the branch above.
@@ -571,7 +594,26 @@ def main() -> int:
     # the project's own model files, and the documentation the DAG publishes.
     # See `compare` for why the files are not optional.
     file_layers = file_inventory(str(project))
-    problems = compare(manifest_layers, published, file_layers)
+    if manifest_layers is None:
+        # No manifest, so `dbt_inventory` read the FILES to build these docs.
+        # Docs == files here by construction, and a comparison between them is
+        # vacuous — measured: with no manifest, adding a mart and deleting one
+        # both reported OK, because the docs had already followed the change.
+        #
+        # So the docs-vs-project half of this gate cannot run without a parsed
+        # manifest, and saying "OK" would be a green line that proved nothing.
+        # The file-side facts are still reported (they are what a reviewer needs
+        # to see) but the verdict is explicitly NOT a pass.
+        problems = [(
+            "the DAG's documentation cannot be verified without a manifest",
+            "-",
+            "no dbt manifest, so dbt_inventory rendered the docs from the model "
+            "FILES — which are the same reading this check would compare them "
+            "against, making the comparison true by construction. Re-run with a "
+            "parsed manifest (drop --no-parse, or run `dbt parse` first) to make "
+            "this gate meaningful.")]
+    else:
+        problems = compare(manifest_layers, published, file_layers)
     if manifest_layers is not None:
         problems += compare_manifest_to_files(manifest_layers, file_layers)
     frozen = frozen_count_literals(str(dags))

@@ -93,16 +93,21 @@ jobs:
       # a generator that quietly drops a layer reproduces the original defect
       # (13 marts built every cycle and documented nowhere).
       #
-      # It needs dbt on PATH for `dbt parse`, which this job does not install —
-      # deliberately: `dbt parse` resolves every node from the project files
-      # and never opens a connection, so the gate must not depend on a
-      # warehouse or on the heavyweight dbt job's 30-minute setup. With no dbt
-      # available it runs against the checked-out model files, which is the
-      # reading that catches a model added, removed or renamed without touching
-      # the manifest. `dbt-build-ci.sh` parses a real manifest in the dbt job, so
-      # the manifest-backed half is covered there.
+      # It needs a PARSED MANIFEST, and this job parses one. Not an
+      # inconvenience: with no manifest `dbt_inventory` renders the docs from
+      # the model files, which are the same reading this check compares against,
+      # so the comparison is true by construction — measured, adding a mart with
+      # no manifest reported OK. The check now refuses to certify the docs in
+      # that state rather than printing a green line that proves nothing.
+      #
+      # `dbt parse` needs no warehouse (it resolves every node from the project
+      # files), so this stays a fast static check. It DOES need dbt on PATH,
+      # which is why dbt-core is installed here as well as in the dbt job.
+      - name: Install dbt-core for the manifest parse
+        run: pip install --quiet 'dbt-core==1.11.12' 'dbt-postgres==1.11.0'
+
       - name: Manifest vs DAG docs inventory (blocking)
-        run: python ci/check_manifest_vs_dag_docs.py --no-parse
+        run: python ci/check_manifest_vs_dag_docs.py
 
       # The check's own suite. Cheap (synthetic fixtures, no dbt, no warehouse),
       # and it is what proves the gate can still go red: a guard that has never

@@ -731,6 +731,28 @@ def main() -> int:
                          "dbt_inventory"):
                 sys.modules.pop(name, None)
 
+    # ------------------------------------------------------------ 17 ----
+        # The no-manifest refusal. Without a manifest, dbt_inventory renders the
+        # docs from the model FILES — the same reading the check would compare
+        # them against, so docs == files by construction. Measured: with no
+        # manifest, adding a mart AND deleting one both reported OK.
+        #
+        # So the docs half must be reported UNVERIFIABLE in that state. This
+        # asserts the policy rather than running main(), because main()'s branch
+        # is what the policy lives in and a fixture cannot reach it without a
+        # dbt install.
+        no_man_src = CHECK_PATH.read_text()
+        check("17a main() refuses to certify the docs when there is no manifest",
+              'if manifest_layers is None:' in no_man_src
+              and "cannot be verified without a manifest" in no_man_src)
+        check("17b ...rather than falling back to compare() with the files",
+              no_man_src.count("compare(manifest_layers, published, file_layers)") == 1
+              and "else:\n        problems = compare(manifest_layers, published, file_layers)"
+              in no_man_src,
+              "the file-backed compare must be reachable only when a manifest exists")
+        check("17c ...and the refusal tells the reader how to get a manifest",
+              "drop --no-parse" in no_man_src or "dbt parse" in no_man_src)
+
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:
         print("failed:", FAIL)
