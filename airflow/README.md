@@ -210,16 +210,24 @@ and **fails the run when the EDW holds more rows than the source**.
   load is a primary-key upsert, so a faithful load can never exceed the source
   count. Any excess means a foreign instance, a reloaded source, or an append where
   an upsert was intended.
-- Shortfalls are logged, not failed — `pos_coupons` still serves a subset of its
-  relation (the route's `active_only=True` default, hence its entry in
-  `SOURCE_PARTIAL`), and partial loads are already fatal in `_assert_complete`
-  (rows written vs the API's own advertised total).
-- `pos_combo_deals` is **not** in that set any more (t_27c2dcf7): its route is
-  called with `active_only=false`, so the whole relation is mirrored, retired
-  deals included, and a shortfall there is a real failure. It had to be — the
-  active-only slice could not resolve the `transaction_items.deal_id` references
-  that pointed at it (56,036 unresolvable), and `severity: warn` on that FK test
-  is what let it read as a source gap instead of a mirror that was too narrow.
+- Shortfalls are logged, not failed — a load interrupted by a live source is not an
+  invariant violation. Partial loads are otherwise fatal in `_assert_complete`
+  (rows written vs the API's own advertised total), but that check is inert for a
+  route returning a bare list rather than a `{data, total}` envelope, which
+  `/grocery/pos/coupons` and `/grocery/pos/combo-deals` both do.
+- `SOURCE_PARTIAL` is **empty**. Both promo routes are called with
+  `active_only=false`, so the whole relation is mirrored and retired promotions
+  are included:
+  - `pos_combo_deals` left the set in t_27c2dcf7 — the active-only slice could not
+    resolve the `transaction_items.deal_id` references pointing at it (56,036
+    unresolvable), and `severity: warn` on that FK test is what let it read as a
+    source gap instead of a mirror that was too narrow.
+  - `pos_coupons` left it in t_8f7268ae, measured on coupons rather than assumed
+    from the deals: 8 rows served either way, 308,543 coupon-tagged items, 0
+    unresolvable. Nothing was broken yet (every window runs to 2027-09-21), but
+    the retirement would have been invisible — to `raw_pos.coupons`, to the
+    `coupon_id` FK test, and to `snap_pos_coupons`, where it would have read as a
+    missing key rather than as a version with `is_active = false`.
 - The raw→source mapping lives in `SOURCE_RELATIONS` in the DAG. Adding a table to
   `TABLE_CONFIGS` without adding it there **fails at DAG parse time**, so a new
   table cannot quietly go unreconciled.

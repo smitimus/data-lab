@@ -19,15 +19,21 @@
 -- pre-fix data the two forms agreed (24,015 rows either way) because the
 -- violations were whole-month offsets, but the day form is the intended rule.
 --
--- Known coverage edge: raw_pos.coupons is still loaded from an `active_only`
--- route (SOURCE_PARTIAL in grocery_ingest_api), so an item whose coupon has
--- since been deactivated drops out of this join instead of being checked. The
--- relationships test on stg_pos_transaction_items.coupon_id is the soft guard
--- for that side of the pair. The DEAL side of this pair no longer has the edge —
--- t_27c2dcf7 moved raw_pos.combo_deals to `active_only=false`, so
--- assert_deal_dates_valid.sql covers every deal the source holds. Coupons are
--- the same fix away; every coupon's window currently runs to 2027-09-21, so
--- nothing has retired yet and this gap is latent.
+-- Coverage edge: CLOSED (t_8f7268ae). This used to be qualified by "raw_pos.coupons
+-- is still loaded from an `active_only` route (SOURCE_PARTIAL), so an item whose
+-- coupon has since been deactivated drops out of this join instead of being
+-- checked". The ingest now calls /grocery/pos/coupons with `active_only=false`,
+-- so raw_pos.coupons holds every coupon the source has, retired ones included,
+-- and this assertion covers every coupon-tagged item — the same complete coverage
+-- assert_deal_dates_valid.sql has had since t_27c2dcf7. Measured on the dev slot
+-- 2026-10-04 before the change: 8 coupons served either way, 0 unresolvable, so
+-- nothing was being silently skipped; nothing had retired yet.
+--
+-- What remains is not coupon-specific: a coupon whose redemptions are on disk but
+-- whose row the EDW failed to load at all would drop out of this join (it is an
+-- INNER join), and drop out of the relationships test on
+-- stg_pos_transaction_items.coupon_id — which is `severity: error` as of
+-- t_8f7268ae precisely so that is not silent.
 
 select
     ti.item_id,

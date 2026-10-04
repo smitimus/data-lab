@@ -415,7 +415,49 @@ TABLE_CONFIGS = [
      "raw_pos", "price_history", "price_history_id",
      "incremental", "changed_at", "start_dt", "end_dt"),
 
-    ("pos_coupons",     "/grocery/pos/coupons",
+    # `active_only=false` — mirror the WHOLE relation, retired coupons included
+    # (t_8f7268ae). The route defaults to `active_only=true`, and that default
+    # made the EDW unable to resolve its own foreign key for the same reason it
+    # did for deals: `seed_coupons` flips `is_active = FALSE` once `valid_until`
+    # passes and never deletes the row, precisely because its redemptions stay
+    # on disk. A coupon that redeemed legitimately and then retired on schedule
+    # would vanish from this response while the transaction_items referencing it
+    # stayed — and unlike the deals case it would vanish *silently in the
+    # snapshot too*: `snap_pos_coupons` records changes the EDW observes, so a
+    # coupon that drops out of the load produces neither a new version nor an
+    # invalidation. `hard_deletes='invalidate'` cannot help, because the row was
+    # never there to invalidate.
+    #
+    # Measured on the dev slot, 2026-10-04, rather than carried across from the
+    # deals (the ingest comment used to defer this for exactly that reason):
+    #   /grocery/pos/coupons                  8 rows
+    #   ?active_only=false                     8 rows (whole relation)
+    #   transaction_items with a coupon_id     308,543 over 8 distinct coupons
+    #   unresolvable                            0
+    # So there is no existing attribution defect to repair, and the source has an
+    # enforced FK (`transaction_items_coupon_id_fkey`) with 0 orphans — every
+    # reference is servable, which is what makes the subset ours rather than the
+    # source's. It is forward-looking only because every coupon window currently
+    # runs to 2027-09-21, so nothing has retired yet.
+    #
+    # It was never a source gap, so the subset had to stop being deliberate: this
+    # route leaves SOURCE_PARTIAL, and the `coupon_id` relationships test in
+    # staging.yml returns to `severity: error`.
+    #
+    # The retired rows are only distinguishable because the route projects
+    # `is_active` — it has done since the initial release (verisim 4d606ff), so
+    # unlike the deals case there is no load-order dependency on a newer image:
+    # `raw_pos.coupons.is_active` is written by every load that has ever run
+    # against this route, and `stg_pos_coupons` already carries the column.
+    #
+    # CEILING, not a page: the route takes `limit` (le=1000) and NO `offset`, so
+    # this is one request whose length is bounded at 1000. That is far above the
+    # relation (8 named coupons, and `seed_coupons` retires the expired ones
+    # rather than accumulating them), so the whole relation fits — but there is
+    # no `total` in the response to reconcile against, which is the deeper
+    # reason a shortfall here has never been a loud failure. See
+    # SOURCE_PARTIAL below.
+    ("pos_coupons", "/grocery/pos/coupons?active_only=false",
      "raw_pos", "coupons",    "coupon_id",
      "full", None, None, None),
 
@@ -1017,21 +1059,42 @@ SOURCE_RELATIONS = {
 # (`active_only=True` by default in the Verisim API). For these a shortfall is
 # expected and is only reported; an *excess* is always a failure.
 #
-# `pos_combo_deals` left this set in t_27c2dcf7. It was here because its route
-# defaults to `active_only=true`, so a deal retired after it was used dropped out
-# of the response while the transaction_items referencing it stayed — measured
-# 56,036 unresolvable deal_ids, which read as "a real gap in the source" and
-# were not one: the source has an enforced FK and 0 orphans. The route is now
-# called with `active_only=false`, so the EDW mirrors the whole relation and this
-# table reconciles like any other; an *excess* is a real failure signal again.
+# EMPTY, and deliberately so. Both members left, each for the same measured
+# reason: their route defaults to `active_only=true`, so a promotion retired
+# after it was used dropped out of the response while the transaction_items
+# referencing it stayed. That is a gap in OUR mirror, not in the source — the
+# source enforces the FK and has 0 orphans, so every reference is servable.
 #
-# `pos_coupons` is the same route shape with the same default, one `valid_until`
-# away from the identical failure — every coupon's window currently runs to
-# 2027-09-21, so nothing has retired yet. It is a copy for the same fix (drop the
-# default on the route, drop the name here) and deliberately NOT done here: a
-# full-mirror load of coupons needs its own measurement, not an assumption
-# carried across from the deals.
-SOURCE_PARTIAL = {"pos_coupons"}
+#   pos_combo_deals  t_27c2dcf7 — 56,036 unresolvable deal_ids of 68,194.
+#   pos_coupons      t_8f7268ae — measured before changing anything rather than
+#                     assumed from the deals: 8 coupons served either way today,
+#                     308,543 coupon-tagged items, 0 unresolvable. No existing
+#                     defect to repair; the case was forward-looking, because
+#                     every coupon window runs to 2027-09-21 so nothing has
+#                     retired yet. What retired IS real is the consequence:
+#                     `snap_pos_coupons` is blind to a retirement it never
+#                     loads, so a coupon would have left the SCD2 history as a
+#                     MISSING KEY rather than as a version with
+#                     `is_active = false`.
+#
+# Both routes are now called with `active_only=false`, so the EDW mirrors the
+# whole relation and these tables reconcile like any other.
+#
+# WHAT MEMBERSHIP HAS AND HAS NOT EVER DONE, because it is easy to over-read this
+# set in both directions. It is empty, so there is nothing to say about the
+# present — but removing a name is not what made a shortfall loud for either
+# route. `pos_coupons` returns a BARE LIST, not a `{data, total}` envelope, so
+# `_probe_window` returns None for it, leaving `expected` None and skipping the
+# landed-vs-advertised reconciliation in `ingest_table` entirely; and with no
+# `total` in the response, `_assert_complete`'s advertised-row check is inert for
+# it too. The gate that is real is `verify_raw_vs_source`, which counts the
+# source relation directly over its own connection against the raw table — and
+# that fails on an *excess* only, logging a shortfall (see its docstring). So the
+# honest reading of an empty set: these two tables reconcile their EXCESS against
+# the source like every other table, and a shortfall on them stays a log line.
+# Making a shortfall fatal would mean the routes reporting a `total` (see
+# `_probe_window`'s contract), which is a source change, not an ingest one.
+SOURCE_PARTIAL: set[str] = set()
 
 _unmapped = sorted(c[0] for c in TABLE_CONFIGS if c[0] not in SOURCE_RELATIONS)
 if _unmapped:
@@ -1104,8 +1167,12 @@ REFERENCING_ROUTES = [
     # while the route mirrored only the active slice, which is what let 56,036
     # unresolvable deal_ids sit in the EDW reading as "a real gap in the source"
     # — it was not: the source enforces the FK and has 0 orphans. The COUPON edge
-    # stays `warn` for now: same route shape, same default, so it is the same
-    # latent gap and it is still SOURCE_PARTIAL.
+    # returned to `error` in t_8f7268ae on the same reasoning, but measured on
+    # coupons rather than assumed from the deals: 8 rows served either way, 0
+    # unresolvable, so flipping the severity was not masking a live defect —
+    # nothing had retired yet. It stays a real assertion now that the mirror is
+    # complete, and it is the assertion that would have caught a retirement the
+    # EDW failed to load.
     # Declaring both edges is what leaves each one measuring the source and
     # nothing else: undeclared, whether the parent is in raw at all is scheduling
     # luck (t_27132746, on the FK tests 1c9a833 added).
@@ -2824,9 +2891,12 @@ def ingest_table(
             if landed < bar and task_id in SOURCE_PARTIAL:
                 # `active_only` endpoints serve a subset of their relation by
                 # design, so a shortfall here is expected (see SOURCE_PARTIAL —
-                # today that is pos_coupons alone; pos_combo_deals stopped being
-                # a subset in t_27c2dcf7 and now has to land every advertised
-                # row like every other table).
+                # now empty: pos_combo_deals left in t_27c2dcf7 and pos_coupons
+                # in t_8f7268ae, both of which now have to land every advertised
+                # row like every other table). NOTE the route behind a name in
+                # this set must also report a `total`, or `_probe_window` returns
+                # None and `expected` is None and this whole branch is never
+                # reached — which is the case for pos_coupons.
                 log.info("[%s] subset endpoint — %d distinct rows landed vs %d "
                          "advertised; shortfall expected, not a failure",
                          task_id, landed, bar)
@@ -2992,12 +3062,13 @@ def verify_raw_vs_source(**context) -> None:
       * the raw table was loaded from a source that was reloaded underneath it,
       * a future change broke the upsert back into a blind append.
 
-    Shortfalls are logged but not failed: one endpoint legitimately serves a
-    subset of its relation (pos_coupons — see SOURCE_PARTIAL; pos_combo_deals
-    stopped being one in t_27c2dcf7 and is reconciled in full), and a load
-    interrupted by a live source is not an invariant violation. Partial loads
-    are already fatal in _assert_complete, which compares rows written against
-    the API's own total.
+    Shortfalls are logged but not failed: a load interrupted by a live source is
+    not an invariant violation, and two promo routes used to serve a subset of
+    their relation by design (SOURCE_PARTIAL, empty since t_27c2dcf7 and
+    t_8f7268ae). Partial loads are otherwise fatal in _assert_complete, which
+    compares rows written against the API's own total — but note that is inert
+    for a route returning a bare list rather than a {data, total} envelope,
+    which both promo routes do.
     """
     _assert_api_is_this_source()
 

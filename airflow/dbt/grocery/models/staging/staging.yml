@@ -339,24 +339,29 @@ models:
         tests: [not_null]
       # Promotion attribution (t_f0bdffaf). Both were exposed as `null::text`
       # until the promo validity windows upstream covered their own usage
-      # (t_01b4fe4f). The two FK edges are NOT in the same state, and the
-      # difference is the whole point of t_27c2dcf7:
+      # (t_01b4fe4f). The two FK edges are now in the same state, and they got
+      # there one at a time, one measured at a time:
       #
-      #   coupon_id — soft (`warn`) on purpose. raw_pos.coupons is still read from
-      #     the route's `active_only=true` default (SOURCE_PARTIAL), so a coupon
-      #     deactivated after legitimate use stops being loaded while the items
-      #     referencing it stay. That is a known, still-open coverage edge: every
-      #     coupon's window currently runs to 2027-09-21, so nothing has retired
-      #     yet and the gap is latent, not absent.
-      #
-      #   deal_id — hard (`error`, no config). The route is now called with
+      #   deal_id — hard since t_27c2dcf7. The route is now called with
       #     `active_only=false`, so raw_pos.combo_deals holds every deal the
       #     source has, retired ones included, and this edge can only fail on a
       #     genuinely absent parent. It was `warn` while the route mirrored just
       #     the active slice, and that warn is what let 56,036 unresolvable
       #     deal_ids sit in the EDW reading as "a real gap in the source". It was
       #     not one: the source enforces the FK and has 0 orphans, so the gap was
-      #     this mirror's own doing. The soft severity is what hid it.
+      #     this mirror's own doing.
+      #
+      #   coupon_id — hard since t_8f7268ae. It was `warn` for the same reason
+      #     and the same latent shape: the route mirrored only the active slice
+      #     (SOURCE_PARTIAL), so a coupon deactivated after legitimate use would
+      #     stop being loaded while the items referencing it stayed. Measured on
+      #     the dev slot 2026-10-04 before changing anything: 8 coupons served
+      #     either way, 308,543 coupon-tagged items over 8 distinct coupons, 0
+      #     unresolvable — so the `warn` was covering a latent gap, not a live
+      #     one. The route is now called with `active_only=false`, so this edge
+      #     can only fail on a genuinely absent parent, and it is the assertion
+      #     that would catch the next retirement the EDW failed to load. Do not
+      #     soften it again without re-measuring first.
       #
       # The hard assertion on both columns' contents is the date rule
       # (tests/assert_coupon_dates_valid.sql, assert_deal_dates_valid.sql).
@@ -366,8 +371,6 @@ models:
           - relationships:
               to: ref('stg_pos_coupons')
               field: coupon_id
-              config:
-                severity: warn
       - name: deal_id
         description: "Combo deal the line was discounted by (raw_pos.transaction_items.deal_id); null when no deal applied."
         tests:
@@ -810,13 +813,14 @@ models:
 
   - name: stg_pos_coupons
     description: >
-      Coupon definitions: one row per coupon, with its discount and validity window.
-
-      Normalises raw_pos.coupons. NOTE: this source is an `active_only` slice
-      (SOURCE_PARTIAL) — retired coupons are NOT present here. That asymmetry is
-      why `is_active` in mart_promotion_redemption is always true for a coupon row
-      while a combo_deal row can report false: the flag is meaningless for coupons
-      because the table cannot contain one.
+      Every coupon the source holds, retired ones included: the ingest calls the
+      route with `active_only=false` (t_8f7268ae) so transaction_items can
+      resolve the coupons they were discounted by. The grain is one row per
+      coupon, not one row per *active* coupon — filter `is_active` for the
+      latter. The mirror used to be the active slice, which is why `is_active`
+      was meaningless here and in mart_promotion_redemption; it now carries the
+      source's own retirement flag, exactly as stg_pos_combo_deals does for
+      deals.
     config:
       meta:
         grain: one row per pos.coupons.coupon_id
@@ -828,11 +832,9 @@ models:
       - name: valid_until
         tests: [not_null]
       - name: is_active
-        description: "Source's own retirement flag. Null-tolerant on purpose: this table is still an `active_only` slice (SOURCE_PARTIAL), so every row here is active and the column is only useful to say so — it becomes load-bearing the day the route is called with `active_only=false`, which is what the deals table does."
+        description: "Source's own retirement flag: `seed_coupons` sets it FALSE once `valid_until` passes and never deletes the row. Deliberately NOT recomputed from `valid_until` — the source does not derive it that way, and the route's own filter reads both (`is_active = TRUE AND valid_until >= CURRENT_DATE`), so a coupon can be flagged inactive ahead of its window ending. Load-bearing since t_8f7268ae: it is what distinguishes a retired coupon from a live one in a full mirror."
         tests:
-          - not_null:
-              config:
-                severity: warn
+          - not_null
 
   - name: stg_pos_combo_deals
     description: >-

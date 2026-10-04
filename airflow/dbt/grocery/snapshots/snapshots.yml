@@ -93,22 +93,29 @@ snapshots:
       validity window included, so a re-priced or de-activated coupon produces a
       new version rather than rewriting the old one.
 
-      KNOWN LIMIT (t_0c0e5528, measured 2026-10-03): `pos_coupons` is still in
-      the ingest's `SOURCE_PARTIAL` set, so the API route serves only the ACTIVE
-      slice of the relation and a coupon that retires drops out of the load
-      entirely — no version, no invalidation. As of this commit all 8 coupons
-      have windows running to 2027-09-21, so nothing has retired yet and the
-      history starts clean; the first real retirement will be missing here rather
-      than recorded. Read an absent coupon as "not served", never as "never
-      existed". The deferred fix (drop the route's `active_only` default, then
-      the name from SOURCE_PARTIAL) is its own card.
+      COVERAGE, now complete (t_8f7268ae): until that card `pos_coupons` was in
+      the ingest's `SOURCE_PARTIAL` set, so the API route served only the ACTIVE
+      slice of the relation and a coupon that retired dropped out of the load
+      entirely — no version, no invalidation, which for an SCD2 table reads as a
+      missing key rather than a history. All 8 coupons had windows running to
+      2027-09-21 so nothing had retired and the history started clean. The route
+      is now called with `active_only=false`, so a retirement is an ordinary
+      observed change: a new version with `is_active = false` and abutting
+      validity windows.
+
+      The limit that remains is the one intrinsic to any snapshot: it records
+      only what the EDW loaded. A route narrowed again would reopen the hole
+      silently, and the guard is the `coupon_id` relationships test on
+      stg_pos_transaction_items at `severity: error` — a coupon whose redemptions
+      are on disk but whose row stopped being loaded fails there.
     config:
       meta:
         grain: one row per (coupon_id, dbt_valid_from)
         upstream_model: stg_pos_coupons
         strategy: check
         tracked_columns: code, description, coupon_type, discount_value, min_purchase, department_name, max_uses, uses_count, valid_from, valid_until, is_active
-        known_limit: source is a partial slice (SOURCE_PARTIAL) — retirements are not observed, only in-place edits
+        coverage: complete — the route is mirrored with active_only=false (t_8f7268ae), so a retirement is an observed change and gets a version with is_active=false
+        residual_limit: a snapshot records only what the EDW loaded; the guard against a narrowed route is relationships_stg_pos_transaction_items_coupon_id at severity error
     columns:
       - name: coupon_id
         description: "Coupon key. The snapshot's `unique_key`; one open version per coupon."

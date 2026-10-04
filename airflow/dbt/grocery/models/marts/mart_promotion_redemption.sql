@@ -18,23 +18,30 @@
 -- deal_id tags participating lines whether or not the combo condition was met
 -- and savings applied.
 --
--- WHAT CHANGED (t_27c2dcf7)
--- ---------------------------
--- `is_active` on a combo-deal row is the deal's own retirement flag, not a
--- constant `true`. The grain is one row per promotion the source holds — a
--- deal that was used and then retired is present and is no longer active,
--- which is the row that carries its own redemption history. Before, the raw
--- table held only the active slice (the route defaulted to `active_only=true`),
--- so hardcoding true was accurate but also uninformative: the retired deals
--- were missing, and with them the 56,036 redemptions of the deals the
--- transactions referencing them had been discounted by. Filter `is_active` for
--- the currently-offered promotions; leave it unfiltered for redemption
--- analysis, where a retired deal is history rather than noise.
+-- `is_active` on a coupon row is the coupon's own retirement flag, on the same
+-- terms as a deal row. Both are `severity: error` and both are hard, for the
+-- same reason: the grain is one row per promotion the source holds — a coupon
+-- that was used and then retired is present and is no longer active, which is
+-- the row that carries its own redemption history. Before, the raw table held
+-- only the active slice (the route defaulted to `active_only=true`), so
+-- hardcoding true was accurate but also uninformative: the retired promotions
+-- were missing, and with them the redemptions of the coupons and deals the
+-- transactions referencing them had been discounted by.
 --
--- The two families remain asymmetric in `is_active` semantics: a coupon is
--- still an `active_only` slice (still in SOURCE_PARTIAL in the ingest), so every
--- coupon row here is active and the flag only records that. A coupon is one
--- `valid_until` away from changing this.
+-- The two families no longer differ. `is_active` is the promotion's own
+-- retirement flag for both a coupon and a deal (coupons: t_8f7268ae, deals:
+-- t_27c2dcf7), because both routes are now called with `active_only=false` and
+-- both sources retire a promotion by flagging it, never by deleting the row.
+-- Filter `is_active` for the currently-offered promotions; leave it unfiltered
+-- for redemption analysis, where a retired promotion is history rather than
+-- noise — that is where the redemption history of a coupon that has since
+-- expired lives.
+--
+-- Before t_8f7268ae the coupon side WAS asymmetric: the route mirrored only the
+-- active slice, so `is_active` was true by construction on every coupon row and
+-- a retired coupon was absent entirely rather than present-and-inactive. The two
+-- sides are comparable again, so the two families' `is_active = false` counts
+-- mean the same thing and can be summed.
 
 {{
     config(
