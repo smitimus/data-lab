@@ -186,9 +186,39 @@ with build_dag(
         execution_timeout=timedelta(minutes=15),
     )
 
+    # The stale-manifest guard (t_d6becfa5), run INSIDE this task and chained
+    # ahead of the dbt call with `&&`, so a tree/manifest disagreement stops the
+    # run in seconds instead of after the 30 minutes this task is pinned at.
+    #
+    # Why a guard at all, and why here. On CT107 (2026-10-04) run_marts hung for
+    # the full 30 minutes on `mart_product_price_elasticity` while executing a
+    # correlated subquery reading `stg_pos_price_history` — SQL that exists in no
+    # commit after c4125774, against a view with zero indexes. The shipped model
+    # materialises in 38.7 ms against the 988.68 s dbt reported, so the node was
+    # not slow: it was running code that is not in the checkout. Nothing named
+    # that, so from the outside it read as "the mart layer got slower".
+    #
+    # What is NOT the cause, so it is not re-fixed here: the artifact was not
+    # sitting in `target/run/`. dbt writes that directory and never reads it back;
+    # `target/` is gitignored, so no checkout can leave anything in it; and the
+    # model file on disk was already clean (HEAD was 41e72b6c, which contains
+    # c4125774). dbt executes each node's `raw_code` as held in
+    # `target/partial_parse.msgpack`, and both hangs ran with dbt logging
+    # `0 files changed, skipping parsing`. So the guard asserts the thing that
+    # was actually false — that the manifest still describes the files on disk.
+    # Details and the full measurement: docs/stale-manifest-guard.md.
+    #
+    # It must run BEFORE `dbt run`, and that ordering is load-bearing rather than
+    # cosmetic: `dbt run` parses first, which rewrites the manifest from the
+    # files on disk, so a guard placed after it would compare the manifest against
+    # itself, agree with itself, and pass. `&&` is what turns a non-zero exit
+    # into a failed task.
     t_run_marts = BashOperator(
         task_id="run_marts",
-        bash_command=DBT.format(cmd="run --select marts"),
+        bash_command=(
+            "python /opt/airflow/dags/tools/check_manifest_matches_files.py"
+            f" --project /opt/airflow/dbt/grocery && {DBT.format(cmd='run --select marts')}"
+        ),
         execution_timeout=timedelta(minutes=30),
     )
 
