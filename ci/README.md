@@ -10,7 +10,7 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 |---|---|---|---|
 | DAG compile + import + DAG-id uniqueness | `lint_dags.py` | yes | a DAG that compiles but stopped being discoverable; a renamed/removed repo-local import; two DAGs sharing a `dag_id` |
 | Model documentation contract | `check_models_documented.py` | yes | a model `.sql` that shipped with no YAML entry (no description, no tests, no MetricFlow exposure) and the mirror case — a YAML entry whose `.sql` is gone |
-| Manifest vs DAG-docs inventory | `check_manifest_vs_dag_docs.py` | yes | a model added, removed or renamed without the DAG's documentation following; a docs table naming a model the project does not have; a frozen layer count reappearing in `grocery_dbt.py` |
+| Manifest vs DAG-docs inventory | `check_manifest_vs_dag_docs.py` | yes | a model added, removed or renamed without the DAG's documentation following; a docs table naming a model the project does not have; a frozen layer **count** or a frozen per-model **name list** reappearing in `grocery_dbt.py` |
 | The guard's own suite | `ci/tests/test_check_manifest_vs_dag_docs.py` | yes | the guard itself going vacuous — a guard never seen failing is not a guard |
 | `dbt build` against a throwaway postgres | `dbt-build-ci.sh` | yes | any model error, and any **error-severity** test failure |
 | `ruff` | workflow step | no (advisory) | style, dead imports — reported as a warning, never fails the run |
@@ -167,6 +167,14 @@ python3 ci/dump_raw_columns.py raw_ddl.tsv ci/raw_columns.py
    gate.
 4. **GitHub-hosted minutes.** The dbt job runs a `postgres:18` service container
    and `dbt deps` from hub.getdbt.com, so it needs network and costs minutes.
+5. **The name-list refusal is a convention check, not an inventory check.** It
+   flags model names carrying a `stg_`/`int_`/`mart_`/`metricflow_` prefix in a
+   DAG's *executable* code. Docstrings and comments are exempt, so the notes
+   explaining why the list was deleted can still name models — that prose is
+   the invariant. A model whose name follows no convention would not be caught
+   by *this* check; it is still fully covered by the manifest-vs-files
+   comparison in the same gate, which needs no naming scheme. Suppressing this
+   check would reopen the t_5697f5b4 defect, so treat a hit as a real finding.
 
 ## Proof status (2026-10-01)
 
