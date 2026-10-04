@@ -74,7 +74,13 @@ locations as (
 
 products as (
 
-    select product_id, sku, name, category, department_id, unit_cost, current_price
+    -- stg_pos_products RENAMES the two columns this model reaches for: the
+    -- source's `name` is projected as `product_name`, and `current_price` as
+    -- `unit_price` (the raw names survive only inside that view). Selecting the
+    -- raw names here does not error at parse time in dbt — it fails at build
+    -- with `column "name" does not exist`, which takes this table AND the eight
+    -- tests on it down (t_157b7f45). Use the renamed columns.
+    select product_id, sku, product_name, category, department_id, unit_cost, unit_price
     from {{ ref('stg_pos_products') }}
 
 ),
@@ -128,11 +134,11 @@ joined as (
         l.city,
         l.state,
         p.sku,
-        p.name as product_name,
+        p.product_name,
         p.category,
         p.department_id,
         p.unit_cost,
-        p.current_price,
+        p.unit_price       as current_price,
         d.requested_units,
         d.fulfilled_units,
         d.lost_units,
