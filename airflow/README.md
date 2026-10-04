@@ -840,6 +840,67 @@ Two guards:
   32 view models in ~1.8 s, and step 1 reproduces the loss with dbt's own
   `Applying DROP to: …stg_pos_products__dbt_backup` in the log.
 
+## A contended layer build fails fast instead of hanging (t_916f349c)
+
+The CASCADE loss above is a correctness bug. This one is a liveness bug, and it
+is the reason a `dbt build` could sit at 100% CPU with no error and no
+attributable log line.
+
+dbt-postgres rebuilds a view as three statements:
+
+```sql
+alter view staging.x rename to x__dbt_backup;   -- needs AccessExclusiveLock on x
+create view staging.x as ...;                   -- the only one sql_header reaches
+drop view staging.x__dbt_backup cascade;
+```
+
+The **rename** is what blocks, and against a concurrent reader holding
+`AccessShareLock` — which a long-running mart CTAS holds for its whole duration —
+Postgres' default `lock_timeout=0` means it waits **forever**:
+
+```
+pid 27436  create table mart_tmp as select ... from v
+           wait_event=Timeout/PgSleep                  -- "running 18:09, no wait_event"
+pid 27442  alter view v rename to v__dbt_backup
+           wait_event_type=Lock, wait_event=relation   -- AccessExclusive NOT granted
+```
+
+Measured on CT107 2026-10-04. Every layer therefore carries
+`+pre_hook: bound_lock_wait()`, which sets `lock_timeout` in the node's own
+transaction — the transaction that then performs the rename. The same contended
+rebuild goes from hanging to:
+
+```
+rc=1  Database Error ... canceling statement due to lock timeout
+```
+
+A `pre_hook` and **not** `sql_header`, because `sql_header` only reaches the
+`create view`: verified, the contended rebuild with `sql_header` set still hung
+to the harness timeout (`rc=124`, 20 s).
+
+This does not make a contended build succeed, and it is not a substitute for one
+dbt invocation per EDW at a time (`grocery_dbt` has `retries=1` with
+`retry_delay=2m`, so a retry can overlap its predecessor — t_0f50c0ab). It turns
+the residue from an unexplained hang into a named, retryable error.
+
+```bash
+docker exec airflow-worker python /opt/airflow/dags/tests/test_dbt_build_concurrency.py
+```
+
+`macros/bound_lock_wait.README.md` has the full measurements, including why the
+macro's own comments are `--` and not `{#- -#}` (a Jinja marker inside a Jinja
+comment terminates it early, leaking prose into the emitted SQL — and `dbt parse`
+stays clean, so it only fails at run time).
+
+Two things that report is worth getting right, because both were measured here:
+
+* `dbt build --select staging mart` does **not** select any mart. `mart` is not a
+  dbt path FQN — the directory is `marts` — so the selection is 32 staging models
+  and nothing else ("The selection criterion 'mart' does not match any enabled
+  nodes"). The same trap applies to `snapshots` (t_0c0e5528).
+* `stg_pos_price_history` is a **leaf**: nothing refs it. The elasticity mart's
+  price axis moved onto the realised paid price in c412577 (t_75b61c1a).
+
 ## Freshness is stored as history, not log text (t_c033bbf2)
 
 `dbt source freshness` results used to live only in the Airflow task log. Logs

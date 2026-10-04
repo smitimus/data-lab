@@ -18,15 +18,35 @@ clean-targets:
 
 models:
   grocery:
+    # `+pre_hook: bound_lock_wait()` on every layer (t_916f349c). A view rebuild
+    # needs AccessExclusiveLock to `alter view ... rename to ...__dbt_backup`,
+    # and a concurrent reader holds AccessShareLock on that view for the whole of
+    # a mart CTAS. With Postgres' default lock_timeout=0 the rename waits FOREVER
+    # and the build hangs with no error and no attributable log line. Measured on
+    # CT107: the contended rebuild went from hanging (rc=124 at the 20s harness
+    # cap) to `rc=1 in 4.11s, canceling statement due to lock timeout`.
+    #
+    # It is a hook and NOT `+sql_header` because sql_header only reaches the
+    # `create view`; the blocking statement is the rename. Verified: with
+    # sql_header set the same contended rebuild still hung to the cap.
+    # macros/bound_lock_wait.README.md carries the measurements and the
+    # bisected reason the macro's own comments are `--` and not `{#- -#}`.
+    #
+    # This does NOT make a contended build succeed — it makes it fail fast and
+    # name itself. One dbt invocation per EDW at a time is still the fix; this
+    # is the floor under that rule.
     staging:
       +materialized: view
       +schema: staging
+      +pre_hook: "{{ bound_lock_wait() }}"
     marts:
       +materialized: table
       +schema: mart
+      +pre_hook: "{{ bound_lock_wait() }}"
     intermediate:
       +materialized: table
       +schema: intermediate
+      +pre_hook: "{{ bound_lock_wait() }}"
 
 # Snapshots get their OWN schema, and the reason is the layer contract, not
 # tidiness (t_0c0e5528). `staging` is documented as views-only ("no storage cost,
