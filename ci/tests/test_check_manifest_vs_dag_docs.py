@@ -868,6 +868,26 @@ def main() -> int:
               wiring.index("frozen_count_literals(str(dags))")
               < wiring.index("for named in model_names_in_code(str(dags)):"))
 
+        # ...and the finding must reach the VERDICT, not just `problems`.
+        # Measured: filtering this one finding out of `problems` immediately
+        # before the `if not problems` verdict left this suite 69/69 green
+        # while the gate reported rc=0 on a DAG carrying a name list. Pinned
+        # structurally: nothing between the append and the verdict may drop
+        # or rewrite the problems list.
+        verdict = wiring.index("    if not problems:")
+        appended = wiring.index('"the DAG names dbt models in executable code again"')
+        between = wiring[appended:verdict]
+        for bad, why in (
+                ("problems = [", "rebuilds the problems list"),
+                ("problems.remove", "removes problems"),
+                ("problems.pop", "pops problems"),
+                ("continue", "skips a problem mid-loop")):
+            check(f"18m nothing between the finding and the verdict {why}",
+                  bad not in between)
+        check("18n the verdict reads the same `problems` the finding was added to",
+              "if not problems:" in wiring
+              and wiring.count("if not problems:") == 1)
+
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:
         print("failed:", FAIL)
