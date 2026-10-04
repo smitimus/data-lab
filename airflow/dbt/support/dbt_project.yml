@@ -1,0 +1,41 @@
+name: support
+version: '1.0.0'
+config-version: 2
+
+profile: support
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+target-path: "target"
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  support:
+    staging:
+      +materialized: view
+      +schema: staging
+    intermediate:
+      +materialized: table
+      +schema: intermediate
+    marts:
+      +materialized: table
+      +schema: mart
+
+tests:
+  # Tiered gating, same contract as grocery's dbt_project.yml: critical
+  # assertions (grain, keys, FK) fail the build; soft expectations (ranges,
+  # value sets, known upstream edges) opt into `severity: warn` per test.
+  +severity: error
+
+# generate_schema_name is overridden in macros/ (same override grocery has) so
+# models land in plain `staging`/`intermediate`/`mart`. dbt's default appends
+# the target name; this project additionally reads raw_* schemas it does not
+# create, so a suffix scheme would have to be kept in step by hand across two
+# projects. See airflow/dbt/support/macros/generate_schema_name.sql.

@@ -1,0 +1,22 @@
+packages:
+  # dbt_expectations: the value-set and range expectations this project's staging
+  # suite uses (expect_column_values_to_be_in_set, expect_table_row_count_to_be_between).
+  - package: calogica/dbt_expectations
+    version: [">=0.10.0", "<0.11.0"]
+
+  # dbt_date: calendar helpers for date-grain marts.
+  - package: calogica/dbt_date
+    version: [">=0.10.0", "<0.11.0"]
+
+  # dbt_utils: unique_combination_of_columns, which is how every mart in this
+  # project asserts its GRAIN. A mart's grain is its contract — one row per
+  # (day, queue), one per (agent, course) — and a grain that silently gains a
+  # duplicate is the failure that turns a rate into a wrong number without raising.
+  #
+  # grocery's packages.yml deliberately omits this: its staging suite uses only
+  # unique/not_null on single columns and its own singular tests. Support's marts
+  # are keyed on composite grains, so the dependency is declared here rather than
+  # borrowed — an undeclared package is how `'dbt_utils' is undefined` appears on
+  # a machine where someone ran `dbt deps` against a different lock.
+  - package: dbt-labs/dbt_utils
+    version: [">=1.1.0", "<2.0.0"]
