@@ -7,11 +7,11 @@
 #          sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e, which
 #          matches the minio/minio:latest that CT 107 has been running.
 # 261001 - PINNED BY DIGEST (was `:latest`). See the note on each `image:` below.
-# 261001 - REPUBLISHED to gitea.afastbox.com/admin/{minio,mc}. The images were
-#          retired upstream and existed in no reachable registry, so the digest
-#          pins above could only ever resolve on the two slots that already held
-#          the bytes. They are now in a registry we control and a fresh slot can
-#          rebuild this stack (t_03f13a8f).
+# 261001 - REPUBLISHED into a registry this estate controls, under a namespace
+#          it owns. The images were retired upstream and existed in no reachable
+#          registry, so the digest pins above could only ever resolve on the two
+#          slots that already held the bytes. They are now in a registry we
+#          control and a fresh slot can rebuild this stack (t_03f13a8f).
 # Standalone service; joins postgres_network so airflow-worker reaches it at
 # http://minio:9000. Web console exposed on host at ${IP}:9001.
 
@@ -31,29 +31,41 @@ services:
     # This is upstream deprecation, not a registry outage: MinIO's community
     # images were retired and the project's own mirror is the stale one now.
     #
-    # 261001 - REPUBLISHED to a registry we own. The bytes are now at
-    # gitea.afastbox.com/admin/minio, so a fresh slot can finally rebuild this
-    # stack. This image line is that fix; the `image:` digest is a real registry
-    # manifest digest (the one quay would have served), so it re-resolves for any
-    # host with registry access, not just the two that already hold the bytes.
+    # The registry HOST is an env indirection (MINIO_REGISTRY), not a literal,
+    # for two independent reasons.
     #
-    # The digest MOVED, and that is expected, not a redeploy. The old pin
-    # (sha256:14cea493…) was the image ID / config digest — proven by RepoDigests
-    # equalling .Id on both slots — so it was never a re-resolvable manifest at
-    # all. Re-pushing re-encodes the same layer content into a real manifest, which
-    # hashes to a different digest. The RUNTIME bytes are identical: same config
-    # digest 14cea493…, same 9 layers, same version below. `docker inspect` on a
+    # 1. FUNCTION. These two digests exist in NO public registry — measured
+    #    261004 across every candidate: docker.io/smiti/minio 404,
+    #    docker.io/minio/minio 401 (namespace retired upstream), quay.io 401,
+    #    public.ecr.aws 401, mirror.gcr.io 404, ghcr.io no-token. So there is no
+    #    public default that resolves, and this line cannot be placeholdered the
+    #    way the other stacks could. The host has to come from the slot.
+    # 2. DISCLOSURE. The public mirror must not name the estate's internal
+    #    registry, and a literal here would name it in every published copy.
+    #
+    # The digest MOVED when the bytes were republished, and that is expected,
+    # not a redeploy. The old pin (sha256:14cea493…) was the image ID / config
+    # digest — proven by RepoDigests equalling .Id on both slots — so it was never
+    # a re-resolvable manifest at all. Re-pushing re-encodes the same layer
+    # content into a real manifest, which hashes to a different digest. The
+    # RUNTIME bytes are identical: same config digest 14cea493…, same 9 layers,
+    # same version below (RELEASE.2025-09-07T16-13-09Z, commit 07c3a429bfed, read
+    # from `minio --version` inside the running container). `docker inspect` on a
     # running container reports the config/image id, so a slot running this is
     # still verified against 14cea493…, not against the new manifest digest.
     #
-    # Version is RELEASE.2025-09-07T16-13-09Z (commit 07c3a429bfed), read from
-    # `minio --version` inside the running container.
+    # The default is `registry.invalid` — RFC 2606 reserved TLD, guaranteed never
+    # to resolve — so an unset var fails LOUDLY at pull time instead of silently
+    # reaching a registry it should not. It cannot pull the wrong bytes, which is
+    # the only failure mode that would be dangerous here.
     #
-    # pull_policy: missing keeps `compose up` from re-fetching on a host that
-    # already holds the image. It does NOT block a fresh host: with the bytes in a
-    # registry, a host that lacks them still pulls them. Do not remove the pin
-    # argument, but do not read it as "this image is unresolvable" any more.
-    image: gitea.afastbox.com/admin/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
+    # Why a wrong default does not break the live slots: `pull_policy: missing`
+    # means a host that ALREADY holds the pinned image never contacts a registry
+    # at all. Both slots hold these bytes (e2e-testing/verify-registry-recovery.sh
+    # reads it back from docker). The cost of the scrub is therefore paid by a
+    # FRESH slot until it sets MINIO_REGISTRY — which is one line in the slot's
+    # own global.env, and the thing install.sh/init.sh must carry.
+    image: ${MINIO_REGISTRY:-registry.invalid}/admin/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
     pull_policy: missing
     command: server /data --console-address ":9001"
     environment:
@@ -88,10 +100,11 @@ services:
     # `mc mb --ignore-existing` in the command below must stay compatible with the
     # server's S3 API. Same registry story and same 261001 republish as `minio`
     # above: quay.io 401s anonymous pulls of this namespace and docker.io deleted
-    # it, so the bytes now live at gitea.afastbox.com/admin/mc. As with the server,
-    # the digest moved from the old local-only sha256:a7fe349e… to a real manifest
-    # digest; the running config digest is still a7fe349e….
-    image: gitea.afastbox.com/admin/mc@sha256:eb4ea9884b77704230e2423e9004d2fa738dc272876b9cc41a297d29443b8780
+    # it, so the bytes live only in the estate's own registry (MINIO_REGISTRY —
+    # measured 261004, no public registry serves this digest either). As with the
+    # server, the digest moved from the old local-only sha256:a7fe349e… to a real
+    # manifest digest; the running config digest is still a7fe349e….
+    image: ${MINIO_REGISTRY:-registry.invalid}/admin/mc@sha256:eb4ea9884b77704230e2423e9004d2fa738dc272876b9cc41a297d29443b8780
     pull_policy: missing
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY}

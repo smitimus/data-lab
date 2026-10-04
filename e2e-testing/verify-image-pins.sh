@@ -257,10 +257,24 @@ else
   # The reverse direction: a lock entry nothing pins is a stale record. Checked
   # against PINNED_LIST field 3 (the full image ref), which is the only place a
   # pinned ref is recorded in a form comparable to a lock key.
+  #
+  # The comparison is a FIXED-STRING one, not a regexp. It used to build an awk
+  # pattern out of the repo path (`$3 ~ "^" r "@"`), which breaks on any image ref
+  # containing a regexp metacharacter — and an `image:` line may legitimately carry
+  # one, because compose interpolation puts `${VAR:-default}` at the front of the
+  # registry host. Every such ref reported "the lock records X but no compose file
+  # pins it", i.e. this check called a perfectly consistent tree divergent.
+  #
+  # index() instead: substring, no metacharacter interpretation, and `$3` is still
+  # anchored by the surrounding `==` on the whole field. A prefix match on
+  # `krepo@` would be too loose (a lock key of `admin/mc@…` would match a pinned
+  # `admin/mc2@…`), so the `@` that separates repo from digest is part of the
+  # needle and the match must start at position 1.
   while IFS= read -r k; do
     [ -n "$k" ] || continue
     krepo="${k%@sha256:*}"
-    if ! awk -F'|' -v r="$krepo" '$3 ~ "^"r"@" {found=1} END{exit !found}' "$PINNED_LIST"; then
+    if ! awk -F'|' -v r="$krepo" \
+         'index($3, r "@") == 1 {found=1} END{exit !found}' "$PINNED_LIST"; then
       bad "docs/image-pins.lock records $krepo but no compose file pins it"
       note "The reviewed record and the tree have diverged — one of them was edited"
       note "without the other. Stale lock entries make the whole file untrustworthy."

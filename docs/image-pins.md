@@ -147,11 +147,17 @@ daily, so a scan result is a dated record, not a standing claim, and the committ
 
 | image | pin | registry | CVE (CRIT/HIGH) |
 |---|---|---|---|
-| `gitea.afastbox.com/admin/minio` | `a1a8bd4ac40a…` | **reachable** (republished 261001) | 9 / 112 |
-| `gitea.afastbox.com/admin/mc` | `eb4ea9884b77…` | **reachable** (republished 261001) | 2 / 51 |
+| `$MINIO_REGISTRY/admin/minio` | `a1a8bd4ac40a…` | **reachable** (republished 261001) | 9 / 112 |
+| `$MINIO_REGISTRY/admin/mc` | `eb4ea9884b77…` | **reachable** (republished 261001) | 2 / 51 |
 | `fnsys/dockhand` | `63ffc7dd086f…` (v1.0.48) | reachable | 0 / 7 |
 | `ghcr.io/gethomepage/homepage` | `643bd0be730d…` (v2.4.0) | reachable | 2 / 18 |
-| `gitea.afastbox.com/admin/verisim-grocery` | `39f53c449f3b…` | **reachable** (relocated 261001) | 1 / 117 |
+| `$VERISIM_IMAGE_PREFIX/verisim-grocery` | `39f53c449f3b…` | **reachable** (relocated 261001) | 1 / 117 |
+
+The registry host is written as the env indirection each compose file uses
+(`$MINIO_REGISTRY`, `$VERISIM_IMAGE_PREFIX`) rather than as a literal, because the
+published copy of this repository must not name the internal host. The digest is the
+cross-registry identity, and `$VERISIM_IMAGE_PREFIX` defaults to Docker Hub — where
+this repo is fully functional and needs no internal host at all.
 
 Scanned with Trivy 0.75.0 on test 107 against the local image IDs; full record in
 [`cve-scan-2026-10-01.md`](cve-scan-2026-10-01.md).
@@ -161,8 +167,9 @@ same config digests (`14cea493…`, `a7fe349e…`), same 9/6 and 1 layers, same 
 `quay.io/minio/minio@sha256:14cea493d9a3…` was **retired** (quay 401s the whole `minio`
 namespace) and `smiti/verisim-grocery@sha256:39f53c449f3b…` was **orphaned** (alive repo,
 that digest under no tag — a force-push or re-publish had dropped it). Both now resolve
-under `gitea.afastbox.com/admin/*` (`t_03f13a8f`), so state 1 above is what a fresh slot
-gets. The old values are kept in `docs/image-pins.lock` as the history.
+under the estate's own `admin/*` namespace (`$MINIO_REGISTRY/admin/*`,
+`t_03f13a8f`), so state 1 above is what a fresh slot gets. The old values are kept in
+`docs/image-pins.lock` as the history.
 
 Two things that scan is evidence of, not a suggestion:
 
@@ -178,7 +185,7 @@ Two things that scan is evidence of, not a suggestion:
 ## Related
 
 - `minio/README.md` — why those two images could not be re-pulled, and what republished
-  them to `gitea.afastbox.com/admin/*` on 261001, in full.
+  them to the estate's own `admin/*` namespace on 261001, in full.
 - `e2e-testing/test-source-pin.sh` — the older, verisim-specific pin check. Kept:
   it asserts the data-contract properties of that one stack (pull_policy, no other
   stack claiming the same container_name). `verify-image-pins.sh` is repo-wide and

@@ -12,7 +12,7 @@ Standalone grocery store mock data generator. Runs the verisim-grocery image as 
 
 **The image is PINNED BY DIGEST** in `compose.yaml`, not by `:latest`:
 
-    image: gitea.afastbox.com/admin/verisim-grocery@sha256:03a0692e5f5a…
+    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:03a0692e5f5a…
 
 A floating tag is not a version, and this stack's *content* is a data contract: the Airflow DAG
 reads 32 named relations out of it, so an image that serves fewer of them does not error — the
@@ -41,7 +41,7 @@ On first start, the generator auto-backfills 30 days of transaction history, the
 **Streamlit UI tabs:** Dashboard (live metrics, auto-refresh) · Generator Control (start/stop/backfill) · Scenarios · Promotions (coupons, weekly ads) · Distributions · Table Explorer · Data Dictionary
 
 ## Key Config Files
-- `verisim-grocery/compose.yaml` — pins the image **by digest** (`gitea.afastbox.com/admin/verisim-grocery@sha256:03a0692e…`,
+- `verisim-grocery/compose.yaml` — pins the image **by digest** (`${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:03a0692e…`,
   see above), exposes ports 5499, 8010, 8501
 - **Networks:** the container sits on `verisim-grocery_default` plus `datalab_shared`.
   The Airflow worker joins `datalab_shared` to reach the source **by service name**

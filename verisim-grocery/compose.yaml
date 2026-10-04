@@ -1,5 +1,6 @@
 # Verisim Grocery — Standalone release stack
-# Pulls the pre-built image from our own registry (gitea.afastbox.com/admin/verisim-grocery).
+# Pulls the pre-built image from Docker Hub (`smiti/verisim-grocery`), reached
+# through the VERISIM_IMAGE_PREFIX indirection on the `image:` line below.
 # All-in-one: PostgreSQL + FastAPI + Streamlit UI + generator in one container.
 #
 # Quick start:
@@ -63,7 +64,35 @@ services:
     # pulled index reproduced b1589f84… byte-for-byte, which is the same
     # no-rebuild evidence the 261001 relocation used.
     #
-    # Re-mirrored here as `dev-2026-10-04-1011` at that SAME digest. The
+    # The registry+namespace is an env indirection (VERISIM_IMAGE_PREFIX), and the
+    # DEFAULT is Docker Hub — which is measured, not assumed. The digest below is
+    # byte-for-byte the same OCI index under both addresses (a re-mirror copies it
+    # without re-encoding), so:
+    #
+    #   smiti/verisim-grocery@sha256:b1589f84…                    OK (HTTP 200, Hub)
+    #   <estate>/admin/verisim-grocery@sha256:b1589f84…            OK (HTTP 200)
+    #
+    # Both resolve; the digest is the cross-registry identity, and a reader who
+    # only ever pulls from Hub gets these exact bytes. So the public mirror of this
+    # file is FUNCTIONAL as written — it pulls real, digest-pinned bytes with no
+    # internal host named — while a slot that prefers the internal registry sets
+    # VERISIM_IMAGE_PREFIX and the bytes are unchanged.
+    #
+    # WHY THE VARIABLE IS A PREFIX AND NOT JUST A HOST: the two registries name
+    # this project differently — `smiti/` on Docker Hub, `admin/` on the estate's
+    # own. Set a host-only variable and the path silently renders
+    # `<estate>/smiti/verisim-grocery`, which is a 404 (measured 261004: gitea
+    # does not auto-create an owner namespace, and `smiti` is not an owner here).
+    # A prefix carries both halves, so the wrong one cannot be combined by
+    # accident. Both halves are still not secret to the estate — only the HOST is.
+    #
+    # The digest MOVED twice on 261004 (03a0692e… -> b1589f84…): the pin fell
+    # behind the fleet because verisim's CI publishes to Docker Hub ONLY, so each
+    # release landed on Hub and orphaned the internal mirror. See docs/image-pins.lock
+    # for the full history — the durable fix is a second publish target in
+    # verisim's CI, which is verisim-dev's repo.
+    #
+    # Re-mirrored internally as `dev-2026-10-04-1011` at that SAME digest. The
     # dev-2026-10-04-0845 tag is left pointing at 03a0692e… so the outgoing pin
     # keeps resolving — a mirror that renames its own predecessor is a rollback
     # with extra steps.
@@ -77,10 +106,11 @@ services:
     #
     # Previous pins: sha256:03a0692e… (verisim 52a93b5, the 261004-am release),
     # sha256:39f53c44… (verisim 37c8d7d + 80b3e0f, built 2026-09-21T18:25-04:00 —
-    # the 260921 pin, orphaned in Docker Hub, relocated to Gitea 261001),
+    # the 260921 pin, orphaned in Docker Hub, relocated to the internal registry
+    # 261001),
     # sha256:4639ee8… (verisim 37dc334) and sha256:e342aaf… (verisim e9bd295,
     # t_51bbc12e).
-    image: gitea.afastbox.com/admin/verisim-grocery@sha256:b1589f848a04f224449bc7af0d93cb97a990edd5e6cb0f877e8d754b569b86a8
+    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:b1589f848a04f224449bc7af0d93cb97a990edd5e6cb0f877e8d754b569b86a8
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
     # on a host that already holds the pinned image. A host that does NOT hold them

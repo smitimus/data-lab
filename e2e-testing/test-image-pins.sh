@@ -110,6 +110,45 @@ fi
 expect "…and --require-digest promotes them to failures" fail "$(run "$d" --require-digest)"
 rm -rf "$d"
 
+# --- 9b. a STALE lock key whose ref carries `${…}` still fails ----------------
+# The regression for the check-D reverse direction. It compared lock keys with an
+# awk REGEXP built from the repo path, so any ref containing a metacharacter never
+# matched: minio/verisim pins now start `${MINIO_REGISTRY:-registry.invalid}/…`,
+# and `${`, `}` and `-` are all pattern syntax. The result was the check calling a
+# fully consistent tree divergent (3 spurious "no compose file pins it" failures on
+# a green tree).
+#
+# This case pins the direction that actually matters: now that the comparison is a
+# fixed-string `index()`, an interpolated key that IS stale must still be caught. A
+# naive "make the regexp tolerate `${}`" fix would have passed the green tree and
+# silently stopped detecting stale records for exactly these refs.
+d="$(fresh)"
+# Drop the minio stack's compose file but leave BOTH interpolated lock keys behind.
+rm -f "$d/minio/compose.yaml"
+expect "stale INTERPOLATED lock key (minio removed) FAILS" fail "$(run "$d")"
+grep -q "no compose file pins it" /tmp/pinout.$$ \
+  && echo "         (named the stale interpolated record — the fix did not blind the check)" \
+  || echo "         MISSING the stale-record diagnosis"
+rm -rf "$d"
+
+# --- 9c. and the same tree with those keys removed passes ---------------------
+# The other half of the pair: the interpolated keys must not trip the check while
+# the tree is consistent, or the fix above would be "detecting" nothing at all.
+d="$(fresh)"
+grep -hE '^[[:space:]]*image:' "$SRC"/minio/compose.yaml \
+  | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//' \
+  | grep -E '@sha256:' | sed -E 's#/@sha256:.*#@#' > /tmp/interp-keys.$$
+if [ -s /tmp/interp-keys.$$ ]; then
+  grep -v -F -f /tmp/interp-keys.$$ "$d/docs/image-pins.lock" > "$d/docs/image-pins.lock.new" \
+    && mv "$d/docs/image-pins.lock.new" "$d/docs/image-pins.lock"
+  rm -f "$d/minio/compose.yaml"
+  expect "consistent tree with interpolated keys removed PASSES" pass "$(run "$d")"
+  rm -f /tmp/interp-keys.$$
+else
+  FAIL=$((FAIL+1)); printf '  %sBAD%s  could not derive the interpolated minio keys from compose\n' "$RED" "$OFF"
+fi
+rm -rf "$d"
+
 # --- 10. a stack with no image: line at all must not pass silently ----------
 # Both images of a stack must be removed, and the LOCK edit has to follow the same
 # shape. `sed '/minio/d'` was the whole edit when this case was written, and it

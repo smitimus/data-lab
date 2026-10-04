@@ -1,18 +1,18 @@
 # Data Lab CI — the PR-level gate (t_08134a54).
 #
-# WHY GITHUB AND NOT GITEA
-# ------------------------
-# Gitea is the source of truth for data-lab (`origin` =
-# https://gitea.afastbox.com/admin/data-lab.git), but the Gitea instance has
-# ZERO Actions runners registered — checked 2026-10-01 across every scope the
-# API exposes (repo: total_count=0; org, admin and user scopes: 404). A
+# WHY THIS RUNS HERE AND NOT ON THE UPSTREAM
+# ------------------------------------------
+# The upstream forge is the source of truth for data-lab (`origin`, set per
+# clone — see the push policy in AGENTS.md), but that instance has ZERO Actions
+# runners registered — checked 2026-10-01 across every scope the API exposes
+# (repo: total_count=0; org, admin and user scopes: 404). A
 # `.gitea/workflows/` file would therefore sit in the repo forever and never
 # execute, which is worse than no CI: the card would look satisfied.
 #
-# Gitea pushes a MIRROR COMMIT to GitHub (infra/mirrors.conf: data-lab ->
+# Upstream pushes a MIRROR COMMIT to GitHub (infra/mirrors.conf: data-lab ->
 # smitimus/data-lab), and GitHub Actions is what the sibling verisim repo proves
 # works end to end (workflow "Verisim Grocery CI/CD", active). So the gate runs
-# on the mirror. Gitea remains authoritative for the code.
+# on the mirror. The upstream repo remains authoritative for the code.
 #
 # COST AND DEPLOYMENT — read before assuming this runs automatically
 # -----------------------------------------------------------------

@@ -47,7 +47,17 @@
 # Registry-retired upstream: quay 401s the whole minio namespace and Docker Hub
 # deleted the repo, so these bytes existed ONLY in dev 106's and test 107's image
 # stores. A `docker system prune` on either slot was unrecoverable.
-# Fixed (t_03f13a8f) by pushing both images to gitea.afastbox.com/admin/{minio,mc}.
+# Fixed (t_03f13a8f) by pushing both images to the estate's own registry, under
+# the `admin/` namespace. The host itself is NOT written here or in compose.yaml:
+# both are written as `${MINIO_REGISTRY}`, which each slot supplies. Measured
+# 261004 — NO public registry serves these digests (docker.io/smiti/minio 404,
+# docker.io/minio/minio 401, quay 401, public.ecr.aws 401, mirror.gcr.io 404,
+# ghcr.io no-token), so there is no public default that resolves; `MINIO_REGISTRY`
+# is a genuine fresh-slot requirement, not a publishing convenience.
+#
+# The keys below must therefore be byte-identical to the `image:` values in
+# compose.yaml, interpolation included — verify-image-pins.sh compares the two as
+# exact strings. Do NOT "tidy" the `${…}` away.
 #
 # The digests BELOW are new real manifest digests, not the old local-only values.
 # The old pins (14cea493…, a7fe349e…) were image IDs / config digests — provable
@@ -57,8 +67,8 @@
 # Runtime is unchanged: same config digest, same 9/6 layers, same versions. A slot
 # is still verified against 14cea493… / a7fe349e… by `docker inspect`, because
 # that is what a container reports.
-gitea.afastbox.com/admin/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2	# RELEASE.2025-09-07T16-13-09Z (commit 07c3a429bfed) — republished 261001; config digest 14cea493…, 9 layers
-gitea.afastbox.com/admin/mc@sha256:eb4ea9884b77704230e2423e9004d2fa738dc272876b9cc41a297d29443b8780	# RELEASE.2025-08-13T08-35-41Z (commit 7394ce0dd2a8) — republished 261001; config digest a7fe349e…, 6 layers
+${MINIO_REGISTRY:-registry.invalid}/admin/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2	# RELEASE.2025-09-07T16-13-09Z (commit 07c3a429bfed) — republished 261001; config digest 14cea493…, 9 layers
+${MINIO_REGISTRY:-registry.invalid}/admin/mc@sha256:eb4ea9884b77704230e2423e9004d2fa738dc272876b9cc41a297d29443b8780	# RELEASE.2025-08-13T08-35-41Z (commit 7394ce0dd2a8) — republished 261001; config digest a7fe349e…, 6 layers
 
 # --- dockhand: pinned 261001, and the case that proves the finding -----------
 # `:latest` had ALREADY moved before this pin: on 2026-09-30 Docker Hub's
@@ -89,8 +99,9 @@ ghcr.io/gethomepage/homepage@sha256:643bd0be730d40f69d58028a55d1a896739333e88157
 # — the digest had been dropped from publication by a force-push or a re-publish,
 # while the pin still named it. Correct and unfetchable at the same time.
 #
-# FIX: the same bytes were pushed to gitea.afastbox.com/admin/verisim-grocery as
-# tag dev-2026-09-21-0745. Because the local image was already an OCI index, the
+# FIX: the same bytes were pushed to the estate's own registry (the `admin/`
+# namespace of the internal Gitea) as tag dev-2026-09-21-0745. Because the local
+# image was already an OCI index, the
 # manifest digest is byte-for-byte the SAME sha256:39f53c44… — only the repo path
 # changed. A rebuild would have produced a different digest, so the unchanged value
 # is itself the evidence that no redeploy happened.
@@ -134,19 +145,19 @@ ghcr.io/gethomepage/homepage@sha256:643bd0be730d40f69d58028a55d1a896739333e88157
 # So `smiti` is not an owner here in any form — and because Gitea stores orgs in
 # the same table this endpoint reads, the 404 rules out an ORG of that name too.
 # `smiti/` is a Docker Hub namespace. Verisim-dev measured the other half on this
-# instance: a push to gitea.afastbox.com/smiti/verisim-grocery dies at "cannot
-# start upload (HTTP 404)", because Gitea does not auto-create an owner namespace
-# on first push — the path must already exist. (`admin/users` -> "exactly one
-# account, no orgs" is their measurement; it needs a token. The two probes above
+# instance: a push to the internal registry's `smiti/verisim-grocery` path dies at
+# "cannot start upload (HTTP 404)", because Gitea does not auto-create an owner
+# namespace on first push — the path must already exist. (`admin/users` -> "exactly
+# one account, no orgs" is their measurement; it needs a token. The two probes above
 # are mine and are the part this entry rests on.)
 #
 # Which leaves the pin below correct AS WRITTEN, and makes the DIGEST the only
 # cross-registry identity. Re-measured today with e2e-testing/lib/registry-digest.sh,
 # one digest against three registries:
 #
-#   gitea.afastbox.com/admin/verisim-grocery@sha256:b1589f84…  OK  (200)
+#   $VERISIM_IMAGE_PREFIX/verisim-grocery@sha256:b1589f84…        OK  (200)
 #   registry-1.docker.io/smiti/verisim-grocery@sha256:b1589f84…  OK  (200)
-#   gitea.afastbox.com/smiti/verisim-grocery@sha256:b1589f84…    404 — no such path
+#   <internal>/smiti/verisim-grocery@sha256:b1589f84…             404 — no such path
 #
 # Rows 1 and 2 are the point: an OCI index copies byte-for-byte, so `admin/` and
 # `smiti/` are two addresses for ONE manifest, and the digest is what both resolve
@@ -180,7 +191,7 @@ ghcr.io/gethomepage/homepage@sha256:643bd0be730d40f69d58028a55d1a896739333e88157
 # the same day, four hours after the 08:45Z publication this pin names. verisim's
 # workflow has exactly one publish target and it is Docker Hub
 # (verisim-grocery.yml, `push: true` to DOCKER_USERNAME/DOCKER_PASSWORD); nothing
-# in that repo knows gitea.afastbox.com exists. So:
+# in that repo knows the internal registry exists. So:
 #
 #   b1589f84… -> 404 here, HTTP 200 on Docker Hub   (measured with
 #                  e2e-testing/lib/registry-digest.sh, both registries)
@@ -195,4 +206,4 @@ ghcr.io/gethomepage/homepage@sha256:643bd0be730d40f69d58028a55d1a896739333e88157
 # because a comment in a file nobody reads at publish time is not enforcement. The
 # durable fix is a second publish target in verisim's CI (or a mirror job keyed on
 # the Hub's tag webhook) — filed separately, because verisim-dev owns that repo.
-gitea.afastbox.com/admin/verisim-grocery@sha256:b1589f848a04f224449bc7af0d93cb97a990edd5e6cb0f877e8d754b569b86a8	# verisim 416ea83 (origin/main tip, t_ea399398; adds product_id to /grocery/pos/price-history) — Docker Hub release `416ea83…`/`latest`, index sha256:b1589f84… (amd64 sha256:fc8b5dcb…), CI-pushed 2026-10-04T10:11Z, re-mirrored here at the SAME digest (tag dev-2026-10-04-1011) by t_94476148; previous pin 03a0692e… (52a93b5, still resolvable as dev-2026-10-04-0845, kept so a rollback resolves)
+${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:b1589f848a04f224449bc7af0d93cb97a990edd5e6cb0f877e8d754b569b86a8	# verisim 416ea83 (origin/main tip, t_ea399398; adds product_id to /grocery/pos/price-history) — Docker Hub release `416ea83…`/`latest`, index sha256:b1589f84… (amd64 sha256:fc8b5dcb…), CI-pushed 2026-10-04T10:11Z, re-mirrored into the estate registry at the SAME digest (tag dev-2026-10-04-1011) by t_94476148; previous pin 03a0692e… (52a93b5, still resolvable as dev-2026-10-04-0845, kept so a rollback resolves)

@@ -231,6 +231,14 @@ patch_global_secret() {
 #   YOUR_TIMEZONE           → system timezone (e.g. America/New_York)
 #   YOUR_INSTALL_DIR        → path where the repo was cloned
 #   YOUR_CONF_DIR           → path where runtime config/data is stored
+#   YOUR_INTERNAL_REGISTRY  → registry host holding the minio/mc digests
+#                             (261004, t_868ff102). Prompted for, NOT guessed:
+#                             minio/compose.yaml reads ${MINIO_REGISTRY} and there
+#                             is no public default that resolves, because those
+#                             images exist in no public registry. Left unfilled it
+#                             keeps `registry.invalid`, which cannot resolve — so a
+#                             FRESH slot fails loudly at pull rather than pulling
+#                             the wrong bytes.
 #   GENERATE_ME_FERNET_KEY  → Airflow Fernet key
 #   GENERATE_ME_SECRET      → shared session signing key
 #   GENERATE_ME_ENCRYPTION_KEY → Dockhand encryption key
@@ -245,14 +253,33 @@ fill_env() {
   local example="$1" target="$2"
   local ip="$3" tz="$4" install_dir="$5"
   local fernet_key="$6" shared_secret="$7" enc_key="$8" conf_dir="${9}"
-  local host_short; host_short="$(hostname -s 2>/dev/null)" || host_short="localhost"
+  local host_short registry="${INTERNAL_REGISTRY:-}"
+  host_short="$(hostname -s 2>/dev/null)" || host_short="localhost"
 
+  # The registry is asked for, not detected: it is the estate's own registry and no
+  # probe of this machine can discover it.
+  #
+  # A supplied host REPLACES the committed `registry.invalid` sentinel: global.env
+  # ships the sentinel (it must not carry a real host into the public mirror), and
+  # this is what turns it back into a real value on the slot. It has to be a
+  # SUBSTITUTION in the pipeline below rather than a `sed -i` on $target before it:
+  # $target is the OUTPUT of that pipeline, so editing it first would write the
+  # substituted content and then immediately overwrite it with the template. An
+  # empty answer leaves the sentinel, which cannot resolve — a loud failure on a
+  # fresh slot, and never a silent wrong registry.
+  #
+  # Matched on the value, not a placeholder token, because the sentinel is also
+  # what a hand-edited global.env and a plain global-env-sync carry.
+  local reg_re='s|^MINIO_REGISTRY=registry\.invalid.*|MINIO_REGISTRY=registry.invalid|'
+  [[ -n "$registry" ]] && reg_re="s|^MINIO_REGISTRY=registry\\.invalid.*|MINIO_REGISTRY=${registry}|"
   sed \
     -e "s|YOUR_SERVER_IP|${ip}|g" \
     -e "s|YOUR_TIMEZONE|${tz}|g" \
     -e "s|YOUR_HOSTNAME|${host_short}|g" \
     -e "s|YOUR_INSTALL_DIR|${install_dir}|g" \
     -e "s|YOUR_CONF_DIR|${conf_dir}|g" \
+    -e "s|YOUR_INTERNAL_REGISTRY|${registry}|g" \
+    -e "${reg_re}g" \
     -e "s|GENERATE_ME_FERNET_KEY|${fernet_key}|g" \
     -e "s|GENERATE_ME_SECRET|${shared_secret}|g" \
     -e "s|GENERATE_ME_ENCRYPTION_KEY|${enc_key}|g" \
@@ -1074,6 +1101,29 @@ main() {
   FERNET_KEY=$(generate_fernet_key)
   SHARED_SECRET=$(generate_secret)
   DOCKHAND_KEY=$(generate_encryption_key)
+
+  # --- Ask about the internal container registry ----------------------------
+  # The minio/mc images exist in no public registry, so this is the one value a
+  # fresh install genuinely cannot work without. It cannot be detected either — it
+  # is a hostname in the estate's own DNS, not a property of this machine — so it is
+  # asked for. See the YOUR_INTERNAL_REGISTRY entry in fill_env()'s header.
+  #
+  # Left blank it is NOT a problem for an upgrade (pull_policy: missing means a host
+  # holding the bytes never contacts a registry); it matters only for a host that
+  # must pull. Say so rather than blocking: a non-interactive install must still run.
+  INTERNAL_REGISTRY="${INTERNAL_REGISTRY:-}"
+  if [[ -z "$INTERNAL_REGISTRY" ]]; then
+    log "Asking for the internal registry host (needed only to PULL minio/mc)..."
+    printf 'Internal container registry host (blank to skip): ' >&2
+    read -r INTERNAL_REGISTRY || INTERNAL_REGISTRY=""
+  fi
+  if [[ -n "$INTERNAL_REGISTRY" ]]; then
+    log "Internal registry: ${INTERNAL_REGISTRY}"
+  else
+    warn "No internal registry set. minio will render registry.invalid and cannot be"
+    warn "  PULLED on a fresh host. A host that already holds the image is unaffected."
+    warn "  Re-run with INTERNAL_REGISTRY=<host> or set MINIO_REGISTRY in global.env."
+  fi
 
   # --- Generate .env files -------------------------------------------------
   # Every service subdirectory contains a .env.example template with

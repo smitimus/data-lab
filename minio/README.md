@@ -11,8 +11,8 @@ Overview" dashboard to the `reports` bucket each day, under `exec-report/<date>/
 
 ## The image is PINNED BY DIGEST, in a registry we control
 
-    image: gitea.afastbox.com/admin/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
-    image: gitea.afastbox.com/admin/mc@sha256:eb4ea9884b77704230e2423e9004d2fa738dc272876b9cc41a297d29443b8780
+    image: ${MINIO_REGISTRY:-registry.invalid}/admin/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
+    image: ${MINIO_REGISTRY:-registry.invalid}/admin/mc@sha256:eb4ea9884b77704230e2423e9004d2fa738dc272876b9cc41a297d29443b8780
 
 Versions behind those digests, read from `--version` inside the running containers:
 `minio` = **RELEASE.2025-09-07T16-13-09Z** (commit `07c3a429bfed`), `mc` =
@@ -22,7 +22,31 @@ cadence, which is why `mc` trails the server by one release.
 A floating tag is not a version, and this image was already the reason the stack could
 differ between slots — see the history note in `compose.yaml`.
 
-## Why the repo is `gitea.afastbox.com` and not `quay.io` (261001, t_03f13a8f)
+### `MINIO_REGISTRY` — the one thing a fresh slot must set
+
+These two digests are **not public**, so the host cannot be a literal in the
+published file and cannot have a useful default either. It is an env variable, read
+by Docker Compose from `minio/.env`, whose value the slot supplies:
+
+| | value | meaning |
+|---|---|---|
+| slot (required) | the estate's registry host | the registry that holds these bytes |
+| unset | `registry.invalid` | RFC 2606 reserved TLD — **never resolves**, so the failure is loud |
+
+The default is deliberately unresolvable. A placeholder that pointed at some
+plausible public host would either 404 on every fresh slot or, far worse, quietly
+resolve to *different bytes* for the same digest story; `registry.invalid` can do
+neither. `pull_policy: missing` means a slot that already holds the image never
+contacts a registry at all, so the live slots keep working without the variable —
+it is a **fresh-slot** requirement, not an upgrade blocker.
+
+Where the value comes from: `global.env` carries `MINIO_REGISTRY=registry.invalid`
+as a committed sentinel (it must never be a real host — that would name the internal
+registry in the public mirror), `install.sh` prompts for the real host and
+substitutes `YOUR_INTERNAL_REGISTRY`, and `global-env-sync.py` pushes it into
+`minio/.env`, which is the file Compose reads.
+
+## Why these images are only in our own registry (261001, t_03f13a8f)
 
 **MinIO retired these community images, and no reachable registry served them
 anymore.** Verified 2026-10-01 against live registries, not inferred:
@@ -39,9 +63,13 @@ re-resolvable on a fresh host either — the `RELEASE.*` tags this stack was sup
 pin to are simply gone.
 
 So the bytes were **pushed to our own Gitea registry** on 2026-10-01, and the pins moved
-to `gitea.afastbox.com/admin/{minio,mc}`. That is the whole reason the repo path is
-ours: it is the one registry where a prune, a force-push, or a vendor's decision
-cannot take the only copy of these bytes away from us.
+to the estate's own `admin/` namespace (`${MINIO_REGISTRY}/admin/{minio,mc}`). That is
+the whole reason the repo path is ours: it is the one registry where a prune, a
+force-push, or a vendor's decision cannot take the only copy of these bytes away from
+us. Re-measured 261004 across every public candidate — `docker.io/smiti/minio` 404,
+`quay.io` 401, `public.ecr.aws` 401, `mirror.gcr.io` 404, `ghcr.io` no-token — none
+of them serves these digests, which is why the host has to be supplied rather than
+defaulted.
 
 ### The digests changed, and the runtime did not — this is not a redeploy
 
@@ -61,7 +89,7 @@ Re-pushing the same layer content produces a **real manifest**, which hashes to
   **config** digest, so the `--host` check in `verify-image-pins.sh` compares
   `14cea493…`, **not** the new manifest digest;
 - to see that the manifest is the one we pinned, ask the registry:
-  `bash e2e-testing/lib/registry-digest.sh gitea.afastbox.com/admin/minio sha256:a1a8bd4a…`
+  `bash e2e-testing/lib/registry-digest.sh "${MINIO_REGISTRY}/admin/minio" sha256:a1a8bd4a…`
 
 ### A fresh slot needs no credential
 
@@ -82,13 +110,15 @@ and runs `compose up`.
 ## Registry access
 
 The three byte-preservation-critical images live in our Gitea container registry
-under the `admin` owner:
+under the `admin` owner. The host is written `$MINIO_REGISTRY` (or
+`${VERISIM_IMAGE_PREFIX}` for verisim-grocery, whose project path differs — see that
+stack's compose file) because the published copy of this repo must not name it:
 
 | Image | Repository | Tag | Pullable anonymously |
 |---|---|---|---|
-| minio server | `gitea.afastbox.com/admin/minio` | `latest` | yes |
-| minio client | `gitea.afastbox.com/admin/mc` | `latest` | yes |
-| verisim-grocery | `gitea.afastbox.com/admin/verisim-grocery` | `dev-2026-09-21-0745` | yes |
+| minio server | `$MINIO_REGISTRY/admin/minio` | `latest` | yes |
+| minio client | `$MINIO_REGISTRY/admin/mc` | `latest` | yes |
+| verisim-grocery | `$VERISIM_IMAGE_PREFIX/verisim-grocery` | `dev-2026-09-21-0745` | yes |
 
 The `verisim-grocery` tag is dated rather than `latest` on purpose: a moving tag
 under a digest pin is a contradiction, and a dated tag is what a release process
@@ -100,9 +130,9 @@ To re-publish after a deliberate bump (the sanctioned path is in
 
 ```bash
 # on a host that holds the image (a login is only needed to PUSH)
-docker login gitea.afastbox.com --username admin --password-stdin
-docker tag  <image> gitea.afastbox.com/admin/<name>:<tag>
-docker push gitea.afastbox.com/admin/<name>:<tag>
+docker login "$MINIO_REGISTRY" --username admin --password-stdin
+docker tag  <image> "$MINIO_REGISTRY/admin/<name>:<tag>"
+docker push "$MINIO_REGISTRY/admin/<name>:<tag>"
 # then edit minio/compose.yaml AND docs/image-pins.lock in ONE commit
 bash e2e-testing/verify-image-pins.sh --online     # confirms the new digest resolves
 ```

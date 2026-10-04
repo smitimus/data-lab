@@ -69,11 +69,24 @@ case "$host" in
     api="https://quay.io/v2/${path}"
     ;;
   *docker.io*|*registry-1.docker.io*)
+    # Both spellings reach the SAME registry API and must behave identically.
+    # `docker.io` is the name people type and the one compose renders from a
+    # compose file, but it is NOT the API host: `docker.io/v2/…` answers 302 to
+    # `registry-1.docker.io/v2/…`, and this script reports a non-2xx it did not
+    # itself follow as UNREACHABLE. So a working Docker Hub pin was reported dead
+    # whenever the caller passed the docker.io form — measured 261004:
+    # `smiti/verisim-grocery@sha256:b1589f84…` -> OK, `docker.io/smiti/…` -> http-302.
+    # The redirect target is the registry API, not a CDN, so normalising the host
+    # here is exact, not a heuristic.
+    host="registry-1.docker.io"
     auth_url="https://auth.docker.io/token?service=registry.docker.io&scope=repository:${path}:pull"
     api="https://${host}/v2/${path}"
     ;;
-  *gitea*)
-    # OUR OWN registry (gitea.afastbox.com).
+  *gitea*|*afastbox*)
+    # OUR OWN registry (the estate's Gitea instance). Matched on the `*gitea*`
+    # / `*afastbox*` PATTERN rather than a literal host: this branch is selected by
+    # whatever host a caller passes, so the published copy of this file does not
+    # have to name it.
     #
     # It challenges with `Bearer realm=".../v2/token",service="container_registry"`
     # and that token endpoint issues an ANONYMOUS-scope token for these packages, so
@@ -158,7 +171,7 @@ trap 'rm -f "$body_file" "$code_file" ${hdr_file:-}' EXIT
 # 401 from auth.docker.io (a normal, handled path) print the private-registry
 # message.
 needs_basic_cred=0
-case "$host" in *gitea*) needs_basic_cred=1 ;; esac
+case "$host" in *gitea*|*afastbox*) needs_basic_cred=1 ;; esac
 
 # A transport failure and an HTTP status must be distinguishable.
 if ! curl -s --max-time 25 -o "$body_file" -w '%{http_code}' \
