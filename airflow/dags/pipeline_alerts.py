@@ -186,8 +186,21 @@ def _as_text(value: Any) -> str:
 def _task_line(context: Mapping[str, Any]) -> str:
     """Name the task that failed, when the callback context carries one.
 
-    Airflow sends a minimal context (``dag``, ``run_id``, ``reason``) when the
-    run's last task instance predates DAG versioning, so every key is optional.
+    **On Airflow 3.3 this returns "" on every real callback.** The DAG-level
+    context is built as a literal in
+    ``airflow/models/dagrun.py::execute_dag_callbacks``::
+
+        context = {"dag": dag, "run_id": self.run_id}
+        context["reason"] = reason
+
+    — there is no ``task_instance`` key, and ``produce_dag_callback`` documents
+    the minimal context as exactly ``(dag, run_id, reason)``. The key is still
+    honoured because it costs nothing and a task-level or older caller may
+    supply it, but the per-task states are now fetched from the metadata DB by
+    ``layer_verdict.explain`` instead of being read off the context. Do not
+    re-add a test that stubs ``task_instance`` and calls that coverage: it
+    proves the stub, not the production context (see tests/test_layer_verdict.py
+    case 9, which pins the literal against the installed Airflow source).
     """
     ti = context.get("task_instance")
     task_id = getattr(ti, "task_id", None) or context.get("task_id")
@@ -196,6 +209,41 @@ def _task_line(context: Mapping[str, Any]) -> str:
     try_number = getattr(ti, "try_number", None) or context.get("try_number")
     attempt = f", attempt {try_number}" if try_number else ""
     return f"failing task: {task_id}{attempt}\n"
+
+
+def _verdict_line(context: Mapping[str, Any]) -> tuple[str, ...]:
+    """The layer-verdict lines for one failed run (empty when not applicable).
+
+    Answers the question a bare "DAG run failed" cannot: **did a layer go
+    unchecked, or did a check run and say no?** A dbt test only fires when its
+    task executes, so ``upstream_failed`` on a layer's test task means the layer
+    was never verified — a materially different incident from a test failing,
+    and previously indistinguishable in the alert text.
+
+    ``layer_verdict`` is imported lazily and defensively: this is a failure
+    callback, and an alerting module that raises because an optional import is
+    missing has replaced the alert with a traceback. A module that cannot be
+    loaded leaves the original alert intact — degraded, never silently wrong.
+    """
+    try:
+        import layer_verdict  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        log.error("[alert] layer_verdict could not be imported, so this alert "
+                  "does NOT say whether a layer went unchecked. The DAG run is "
+                  "still reported as failed.")
+        return ()
+
+    try:
+        verdict = layer_verdict.explain(context)
+    except Exception:  # noqa: BLE001
+        log.exception("[alert] classifying the failed run raised; the alert "
+                      "below therefore does not name the layer condition")
+        return ()
+
+    if not verdict.is_problem:
+        return ()
+
+    return (f"layer condition: {verdict.headline()}", *verdict.lines())
 
 
 def build_message(context: Mapping[str, Any] | None = None) -> str:
@@ -222,6 +270,7 @@ def build_message(context: Mapping[str, Any] | None = None) -> str:
     task_line = _task_line(context)
     if task_line:
         lines.append(task_line.rstrip("\n"))
+    lines.extend(_verdict_line(context))
     lines.append(f"slot: {_host_label()} (from {_component()})")
     if run_link:
         lines.append(run_link.lstrip("\n"))
