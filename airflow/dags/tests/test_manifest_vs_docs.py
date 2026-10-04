@@ -66,6 +66,7 @@ real number).
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import os
 import re
@@ -140,11 +141,19 @@ def counts_from_manifest(manifest_path: str) -> dict:
     # node rather than splitting the key — the key has four dotted parts
     # (source, package, source_name, table) and splitting on the first dot
     # yields "source" for every one of them.
+    #
+    # `macros` is the one number NOT taken from the manifest: a macro is a
+    # definition, not an executed node, so the manifest does not enumerate one
+    # entry per file. It is globbed from the project dir, which is the manifest
+    # path's grandparent (…/grocery/target/manifest.json).
+    project = os.path.dirname(os.path.dirname(manifest_path))
+    macros = len(glob.glob(os.path.join(project, "macros", "*.sql")))
     return {
         "layers": layers,
         "custom_tests": custom_tests,
         "sources": len(manifest["sources"]),
         "raw_schemas": len({v.get("source_name") for v in manifest["sources"].values()}),
+        "macros": macros,
     }
 
 
@@ -156,13 +165,18 @@ def counts_from_files(project: str) -> dict:
     is not a "custom test" in the sense these docs mean (those are counted
     as schema tests), while every hand-written `tests/assert_*.sql` is.
     """
-    import glob
-
     layers = {
         layer: len(glob.glob(os.path.join(project, "models", layer, "*.sql")))
         for layer in LAYERS
     }
     custom_tests = len(glob.glob(os.path.join(project, "tests", "assert_*.sql")))
+    # The dbt AGENTS.md structure block says "macros/  # Empty (no custom
+    # macros)", which was false: macros/ holds generate_schema_name.sql and
+    # pos_elasticity_columns.sql. The claim is checked so it cannot go stale a
+    # second time. Counted on disk rather than from the manifest, because a
+    # macro is a *definition* node, not a node the scheduler executes -- the
+    # manifest does not enumerate a macro file per se.
+    macros = len(glob.glob(os.path.join(project, "macros", "*.sql")))
     # One source per raw *table* (what the manifest's `sources` map holds).
     # The three `- name:` indents in this file are distinct and stable: 2 =
     # the source blocks (one per raw schema), 6 = the `tables:` entries (one
@@ -179,7 +193,7 @@ def counts_from_files(project: str) -> dict:
         # The raw SCHEMAS are the `- name: raw_*` blocks at indent 2.
         n_schemas = len(re.findall(r"^ {2}- name: raw_\w+", text, re.M))
     return {"layers": layers, "custom_tests": custom_tests, "sources": n_sources,
-            "raw_schemas": n_schemas}
+            "raw_schemas": n_schemas, "macros": macros}
 
 
 # ---------------------------------------------------------------- claims ----
@@ -236,6 +250,11 @@ CLAIMS = [
      ("custom_tests",),
      "dbt AGENTS.md: the tests tree comment"),
 
+    ("airflow/dbt/grocery/AGENTS.md",
+     r"├── macros/\s+# (\d+) custom macros",
+     ("macros",),
+     "dbt AGENTS.md: the macros tree comment"),
+
     ("airflow/dags/grocery_dbt.py",
      r"^Models: (\d+) staging views \+ (\d+) mart tables",
      ("staging", "marts",),
@@ -250,7 +269,7 @@ CLAIMS = [
 
 
 def resolve(key: str, truth: dict) -> int:
-    if key in ("custom_tests", "sources", "raw_schemas"):
+    if key in ("custom_tests", "sources", "raw_schemas", "macros"):
         return truth[key]
     return truth["layers"][key]
 
@@ -298,7 +317,8 @@ def main() -> int:
     print(f"truth from {source}: "
           f"staging={truth['layers']['staging']} marts={truth['layers']['marts']} "
           f"intermediate={truth['layers']['intermediate']} "
-          f"custom_tests={truth['custom_tests']} sources={truth['sources']}\n")
+          f"custom_tests={truth['custom_tests']} sources={truth['sources']} "
+          f"raw_schemas={truth['raw_schemas']} macros={truth['macros']}\n")
 
     if not REPO:
         # Run against a deployed project from outside the repo (a container's
