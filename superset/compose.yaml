@@ -130,7 +130,24 @@ services:
       # not exist'. Read-only: a client never writes a trust anchor.
       - ${CONF}/postgres/tls/ca.crt:/etc/pg/tls/ca.crt:ro
       - ${CONF}/superset:/app/superset_home
-    command: ["bash", "-c", "pip install --quiet requests && python /app/superset_home/setup.py && python /app/superset_home/create_grocery_ops_dashboard.py --superset-url http://superset:8088 && python /app/superset_home/create_missing_dashboards.py --superset-url http://superset:8088 && python /app/superset_home/create_data_quality_dashboard.py --superset-url http://superset:8088"]
+    command: ["bash", "-c", "pip install --quiet requests && python /app/superset_home/setup.py && python /app/superset_home/create_grocery_ops_dashboard.py --superset-url http://superset:8088 && python /app/superset_home/create_missing_dashboards.py --superset-url http://superset:8088 && python /app/superset_home/create_data_quality_dashboard.py --superset-url http://superset:8088 && python /app/superset_home/create_support_ops_dashboard.py --superset-url http://superset:8088"]
+    # The support dashboard (t_f42c1bd4) is LAST and `&&`-chained deliberately.
+    #
+    # It reads the SAME `Grocery` EDW connection as everything before it, because
+    # the two industries share one EDW database and differ only by raw SCHEMA — so
+    # it needs no second connection, no second credential and nothing to
+    # provision before it. What it DOES need is its five marts to exist, and
+    # `create_support_ops_dashboard.py` registers any missing dataset itself
+    # (find_dataset_ids → register_dataset), so it is safe on a slot where the
+    # support ingest has not run yet: the charts are created and simply render
+    # empty until the marts land, rather than the whole `&&` chain failing and
+    # taking grocery's dashboards down with it on every start.
+    #
+    # That chain is why it is last and not first. `superset-setup` exits non-zero
+    # on the first failure and `restart: on-failure` re-runs it, so a script placed
+    # early that fails would loop forever and re-create grocery's charts on every
+    # attempt. Placed last, a support-side problem cannot prevent grocery's
+    # dashboards from being provisioned.
     depends_on:
       superset:
         condition: service_healthy

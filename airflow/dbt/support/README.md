@@ -10,12 +10,48 @@ belongs there; promoting it is a one-step follow-up.
 Layout:
 
 - Ingest DAG: `airflow/dags/support_ingest_api.py` (14 tables, 5 raw schemas)
+- dbt DAG: `airflow/dags/support_dbt.py` (separate dbt project + profile)
 - dbt project: `airflow/dbt/support/` (14 staging views → 1 intermediate → 5 marts)
+- Superset seed: `superset/create_support_ops_dashboard.py` (12 charts, one dashboard)
 - Registry contract test: `airflow/dags/tests/test_support_ingest_contract.py`
 - dbt profile: `airflow/dbt/profiles.yml` → `support:`
 
 It is a **separate dbt project** with its own profile, sharing the `grocery` EDW
 database. The isolation boundary is the raw SCHEMA, not the database.
+
+## The Superset dashboard
+
+`superset/create_support_ops_dashboard.py` builds a "Contact Center Operations"
+dashboard (slug `support-operations`, 12 charts) over the five marts, and is
+appended to the `superset-setup` service's `&&` chain — LAST, deliberately, so a
+support-side failure cannot stop grocery's dashboards being provisioned on every
+stack start.
+
+It resolves the SAME `Grocery` EDW connection the other dashboards use. A
+support-specific connection is deliberately not created: the two industries share
+one EDW database, so a second Superset connection would be a second credential and
+a second place for them to diverge, in exchange for nothing.
+
+**What the dashboard deliberately does NOT show**, because this data cannot support
+it honestly:
+
+- **A bare sNPS number.** `snps` is computed over survey RESPONDENTS and the source
+  cannot return an unanswered survey, so the sNPS chart is paired with
+  `response_rate_pct`. A standalone "our NPS is +42" tile is the single most
+  misleading thing this data can produce, and the mart was built to make that
+  impossible — the dashboard must not undo it.
+- **Agent occupancy.** No login/available state exists in this source, so an
+  occupancy figure could not be true.
+- **Ticket-category breakdowns.** `category_id` is served by no route.
+- **A ticket-channel NPS.** The source sends zero surveys to tickets, so the series
+  is absent rather than zero — visible as a missing line rather than a flattering
+  one.
+
+Verified on dev CT106: 5 datasets registered, 12/12 charts created, and
+`superset/verify_dashboard_charts.py` reports **all 12 PASS with non-zero rows**.
+That verifier is the meaningful check — the seed's own checkmarks only mean the
+API accepted the payload, and the repo documents that distinction as the reason the
+verifier exists.
 
 ## Source tables
 
