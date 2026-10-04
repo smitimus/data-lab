@@ -631,9 +631,15 @@ def main() -> int:
 
             # The other half: while the generator runs, the env var must point
             # at the SAME project, because the real DAG resolves the project
-            # itself (dbt_inventory.project_dir() with no argument) rather than
-            # from anything the check passes it. Both are pinned, so either
+            # itself (dbt_inventory.load() with no argument) rather than from
+            # anything the check passes it. Both are pinned, so either
             # resolution route lands on the project being checked.
+            #
+            # The DAG module is popped too, not just the generator: 16a's call
+            # already imported it, so without popping it the fixture DAG would
+            # come from sys.modules and the rewritten generator would never be
+            # consulted — the case then failed with FileNotFoundError on the log
+            # rather than on the behaviour it exists to check.
             fake_gen.write_text(
                 "import os\n"
                 f"ASKED = {str(ask_log)!r}\n"
@@ -644,9 +650,11 @@ def main() -> int:
                 "def load(project=None):\n"
                 "    open(ASKED, 'a').write('|env=' + str(os.environ.get('DBT_PROJECT_DIR')))\n"
                 "    return _Inv()\n")
-            sys.modules.pop("dbt_inventory", None)
+            for name in ("grocery_dbt", "pipeline_dag", "pipeline_alerts",
+                         "dbt_inventory"):
+                sys.modules.pop(name, None)
             mod.render_dag_docs(str(fake_dags), str(want_dir))
-            recorded = ask_log.read_text()
+            recorded = ask_log.read_text() if ask_log.exists() else "<no log written>"
             check("16c ...and pins the env var DURING the call, so a DAG that "
                   "resolves the project itself cannot go wrong",
                   f"env={want_dir}" in recorded, recorded.replace("\n", " "))
