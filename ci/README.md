@@ -261,11 +261,18 @@ from:
 So `generate_raw_fixture.py` **generates** it, from the contract:
 
 * the table/column set comes from `ci/raw_columns.py`, dumped from
-  `information_schema` on the live EDW (32 tables, 401 columns, every one `text`
+  `information_schema` on the live EDW (35 tables, 452 columns, every one `text`
   — the landzone really is all-text because `_ensure_table` builds each table
   from JSON). **Not** from `models/sources.yml`, which documents only the
   columns carrying tests; a fixture built from it fails with
   `column "_sdc_extracted_at" does not exist` in 23 of the 34 staging models.
+* a table the contract declares but this generator has no row data for is still
+  emitted as a **schema-only** table (`emit_missing()`), and the count is
+  printed. Present-and-empty matters: `raw_relation_exists()` is then true, so
+  the staging model takes its real branch and compiles against the actual source
+  columns. Omitting the table silently exercises the typed-empty fallback
+  instead, and a whole staging model goes untested inside an otherwise green
+  run.
 * row counts clear the `expect_table_row_count_to_be_between` floors that carry
   the default `severity: error` (20,000 transactions / 100,000 line items are
   the two that matter).
@@ -310,6 +317,62 @@ psql -h <host> -U postgres -d grocery -tAF'|' -c "
   order by 1,2,3" > raw_ddl.tsv
 python3 ci/dump_raw_columns.py raw_ddl.tsv ci/raw_columns.py
 ```
+
+Verify it actually describes the EDW you just dumped:
+
+```bash
+python3 ci/check_raw_columns_fresh.py \
+  --pgurl "host=<host> user=postgres dbname=grocery"
+```
+
+## Why `raw_columns.py` can go stale, and what stops it (t_a9e86db0)
+
+The snapshot is a **hand-dumped picture of a schema decided at run time**.
+`grocery_ingest_api._ensure_table` creates each raw table from the first page the
+running Verisim image serves, and `ALTER TABLE`s in a new column when the image
+starts serving one (`grocery_ingest_api.py` ~L1869). The landzone therefore
+changes without any commit, and the snapshot only changes when someone remembers
+to re-dump it.
+
+It did drift, silently and far: by 2026-10-04 the committed snapshot was **51
+columns and 3 whole tables** behind CT107's live EDW. `stg_pos_combo_deals`
+(read `raw_pos.combo_deals.is_active`) and `stg_pos_price_history` (read
+`raw_pos.price_history.product_id`) both read columns the fixture lacked, so
+`ci/dbt-build-ci.sh` could not build the project's own staging layer.
+
+Two independent reasons nothing caught it, and both had to be closed:
+
+1. **The snapshot was only ever compared against itself.** The fixture is built
+   from `raw_columns.py`, and `load_fixture.py` then asserted the fixture's
+   table count against a literal. A self-consistent snapshot stays
+   self-consistent forever, however far it drifts from the EDW — so the count
+   check asserted a number nobody re-derived, and the drift showed up instead
+   as a dbt `column ... does not exist`.
+   * Now:* the count comes from the snapshot's own dict, the snapshot carries
+   machine-readable `SNAPSHOT_TABLE_COUNT` / `SNAPSHOT_COLUMN_COUNT` that
+   `dump_raw_columns.py` computes (rather than a header a human typed), and
+   `ci/check_raw_columns_fresh.py` compares the committed snapshot against the
+   EDW in **both** directions — a column the EDW lacks is also a defect, since
+   the fixture would invent a column the source stopped serving and so hide a
+   real regression.
+
+2. **The gate was not on the path a source change takes.** The workflow runs on
+   GitHub; Gitea is authoritative and `mirror-push.sh --publish-github` needs
+   explicit approval. So the PR-level `dbt build` does not run on a commit to
+   Gitea.
+   * Now:* the freshness check runs as a **static** step too — it needs only
+   `information_schema` and `--require` makes an unreachable EDW a failure rather
+   than a skip — and `ci/dbt-build-ci.sh` prints the snapshot's counts so a
+   mismatch is visible in the build log itself.
+
+What this does **not** do: make the snapshot keep itself current. Nothing can,
+short of dumping an EDW on every commit. The guard converts a silent drift into
+a named one that prints the offending columns.
+
+**Known limit:** on a slot whose image predates a verisim change, the freshness
+check reports the EDW's shape and the snapshot's shape as different in the
+direction "EDW has a column the snapshot lacks" — which is what it is, and
+re-dumping is the fix.
 
 ## Known limits, stated rather than hidden
 

@@ -19,12 +19,33 @@ import sys
 
 import psycopg2
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from raw_columns import RAW_COLUMNS  # noqa: E402  (needs the sys.path above)
+
 DDL = """
 drop schema if exists staging cascade;
 drop schema if exists mart cascade;
 drop schema if exists intermediate cascade;
 drop schema if exists analytics cascade;
+-- The raw schemas go too. The fixture is built from ci/raw_columns.py, and that
+-- file CHANGES when the source's shape changes, so a table created by a previous
+-- run keeps the old column set: the generator emits `create table if not exists`,
+-- which is a no-op against a table that is already there, and the load then fails
+-- on `column "product_id" ... does not exist` for a column that is plainly in the
+-- CREATE statement above the failing insert. On a fresh database this never
+-- happens, which is exactly why it survives CI -- the throwaway DB is new every
+-- run, so the stale-table path is only ever taken by someone re-running the
+-- harness against an existing one (measured here, 2026-10-04).
+--
+-- Scoped to the schemas the fixture owns, and the CI target is the throwaway
+-- database by construction (see dbt-build-ci.sh), so this cannot touch a slot's
+-- EDW.
 """
+
+
+def drop_raw_schemas(cur, schemas: list[str]) -> None:
+    for s in schemas:
+        cur.execute(f'drop schema if exists "{s}" cascade')
 
 
 def connect():
@@ -48,10 +69,16 @@ def main() -> int:
     conn.autocommit = True
     with conn.cursor() as cur:
         cur.execute(DDL)
+        # Only the schemas the snapshot declares, derived from it rather than
+        # globbed: `raw%` would also catch a half-created schema from an
+        # interrupted run, and dropping something the fixture does not own is
+        # not this script's call.
+        raw_schemas = sorted({q.split(".", 1)[0] for q in RAW_COLUMNS})
+        drop_raw_schemas(cur, raw_schemas)
         cur.execute(sql)
 
-        # Report what actually landed: a fixture that generated 32 tables but
-        # loaded 31 is a CI failure that would otherwise surface as a confusing
+        # Report what actually landed: a fixture that generated 35 tables but
+        # loaded 34 is a CI failure that would otherwise surface as a confusing
         # dbt "relation does not exist".
         cur.execute(
             """
@@ -85,9 +112,19 @@ def main() -> int:
             """
         )
         n = cur.fetchone()[0]
-        if n != 32:
-            print(f"FAIL: expected 32 raw tables, found {n}", file=sys.stderr)
+        # Against the SNAPSHOT's count, not a literal. The 32 this used to
+        # hardcode was correct on 2026-10-01 and wrong from the next source
+        # change onward; because it compared the fixture against itself, it
+        # never noticed the snapshot had drifted from the live EDW -- it just
+        # sat there asserting a number nobody re-derived, until the drift made
+        # `dbt build` fail for a reason that had nothing to do with this check.
+        expected = len(RAW_COLUMNS)
+        if n != expected:
+            print(f"FAIL: expected {expected} raw tables (ci/raw_columns.py), "
+                  f"found {n}", file=sys.stderr)
             return 1
+        cols = sum(len(c) for c in RAW_COLUMNS.values())
+        print(f"  raw landzone: {n} tables / {cols} columns (matches the snapshot)")
     conn.close()
     return 0
 

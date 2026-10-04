@@ -218,6 +218,10 @@ class Fixture:
         self.dates = [self.start + dt.timedelta(days=i) for i in range(N_DAYS)]
         self.out: list[str] = []
         self.tables = source_tables()
+        # Every `schema.table` this run emitted a block for, and the subset it
+        # put rows into. `emit_missing()` reads the difference.
+        self.emitted: set[str] = set()
+        self.populated: set[str] = set()
 
     # -- helpers ---------------------------------------------------------
     def day(self, i: int) -> str:
@@ -264,6 +268,51 @@ class Fixture:
             return
         self.emit(schema, table, self.tables[schema][table],
                   [self.pad(r, schema, table) for r in rows])
+        self.emitted.add(f"{schema}.{table}")
+        self.populated.add(f"{schema}.{table}")
+
+    def write_schema_only(self, schema: str, table: str) -> None:
+        """CREATE the table with its full column list and no rows.
+
+        This is how a table that exists in the raw contract but has no
+        hand-written data generator here still reaches the build. It matters
+        because a table that is MISSING from the fixture and a table that is
+        PRESENT AND EMPTY are different to dbt: `raw_relation_exists()` is true
+        for the second, so the staging model takes its real branch and compiles
+        against the actual source columns instead of the typed-empty fallback.
+        Omitting it silently exercises the fallback, which is how a whole
+        staging model can stay untested by a CI run that otherwise looks green.
+        """
+        cols = self.tables[schema][table]
+        self.out.append(f"\n-- {schema}.{table} (schema only: no rows generated)")
+        self.out.append(f"create schema if not exists {schema};")
+        coldefs = ",\n  ".join(f"{c} text" for c in cols)
+        self.out.append(
+            f"create table if not exists {schema}.{table} (\n  {coldefs}\n);"
+        )
+
+    def emit_missing(self) -> int:
+        """CREATE every table in the contract that `build()` did not populate.
+
+        Keeps ci/raw_columns.py the single source of truth for the fixture's
+        shape. Without it, a source change that adds a table has to be noticed
+        and hand-coded here too, and until someone does, the fixture is quietly
+        short that table while the snapshot claims it exists.
+        """
+        missing = 0
+        for schema in sorted(self.tables):
+            for table in sorted(self.tables[schema]):
+                key = f"{schema}.{table}"
+                if key in self.emitted:
+                    continue
+                self.write_schema_only(schema, table)
+                self.emitted.add(key)
+                missing += 1
+        if missing:
+            print(f"note: {missing} table(s) created schema-only (declared in the "
+                  f"raw contract, no hand-written row generator): "
+                  f"{sorted(self.emitted - self.populated)}")
+        return missing
 
 
 def build(fx: Fixture) -> None:
@@ -348,11 +397,16 @@ def build(fx: Fixture) -> None:
     fx.write("raw_pos", "products", products)
 
     # ---- pos.price_history ---------------------------------------------
+    # `product_id` arrived with the verisim price-history change; the staging
+    # model selects it, so the fixture has to carry a value or the column is
+    # NULL for every row and the marts that join price history to the catalogue
+    # silently lose their anchor.
     ph = []
     for i, pid in enumerate(prod_ids):
         bp = base_prices[pid]
         ph.append({
-            "price_history_id": f"PH{i:05d}", "product_name": f"Product {i:04d}",
+            "price_history_id": f"PH{i:05d}", "product_id": pid,
+            "product_name": f"Product {i:04d}",
             "category": f"Cat{i % 8}", "old_price": f"{round(bp * 0.95, 2)}",
             "new_price": f"{bp}", "changed_at": f"{fx.day(0)} 00:00:00",
         })
@@ -382,12 +436,23 @@ def build(fx: Fixture) -> None:
             "is_active": "true",
         })
         d_start_i = 2 + (i % 5)
+        # `is_active` is the SOURCE's retirement flag, which by contract is not
+        # derivable from valid_until (stg_pos_combo_deals says so at length:
+        # the source retires a deal on its own clock, and a model that recomputed
+        # it would disagree at the boundary). So the fixture has to carry both
+        # values, not one: a column that is `true` on every row makes
+        # mart_promotion_redemption's `d.is_active` meaningless and hides a
+        # regression that hardcodes it back to `true`. Deals whose window has
+        # already passed are the retired ones — 8 of the 20 below, since
+        # N_DAYS=30 and the last window ends on day 9.
+        d_until_i = d_start_i + 6
         deals.append({
             "deal_id": f"DL{i:03d}", "name": f"Deal {i}", "description": "d",
             "deal_type": "combo", "trigger_qty": "2",
             "trigger_department": dep_names[i % len(dep_names)],
             "deal_price": f"{round(rng.uniform(1, 10), 2)}",
-            "valid_from": fx.day(d_start_i), "valid_until": fx.day(d_start_i + 6),
+            "valid_from": fx.day(d_start_i), "valid_until": fx.day(d_until_i),
+            "is_active": "true" if d_until_i >= N_DAYS - 1 else "false",
         })
     fx.write("raw_pos", "coupons", coupons)
     fx.write("raw_pos", "combo_deals", deals)
@@ -798,6 +863,9 @@ def main() -> int:
         "create schema if not exists intermediate;",
     ]
     build(fx)
+    # Whatever the contract declares that build() had no rows for still gets a
+    # table, so the fixture matches ci/raw_columns.py exactly.
+    fx.emit_missing()
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text("\n".join(header + fx.out) + "\n")
     print(f"wrote {args.out}")
