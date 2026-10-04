@@ -10,6 +10,8 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 |---|---|---|---|
 | DAG compile + import + DAG-id uniqueness | `lint_dags.py` | yes | a DAG that compiles but stopped being discoverable; a renamed/removed repo-local import; two DAGs sharing a `dag_id` |
 | Model documentation contract | `check_models_documented.py` | yes | a model `.sql` that shipped with no YAML entry (no description, no tests, no MetricFlow exposure) and the mirror case — a YAML entry whose `.sql` is gone |
+| Manifest vs DAG-docs inventory | `check_manifest_vs_dag_docs.py` | yes | a model added, removed or renamed without the DAG's documentation following; a docs table naming a model the project does not have; a frozen layer count reappearing in `grocery_dbt.py` |
+| The guard's own suite | `ci/tests/test_check_manifest_vs_dag_docs.py` | yes | the guard itself going vacuous — a guard never seen failing is not a guard |
 | `dbt build` against a throwaway postgres | `dbt-build-ci.sh` | yes | any model error, and any **error-severity** test failure |
 | `ruff` | workflow step | no (advisory) | style, dead imports — reported as a warning, never fails the run |
 | `shellcheck` on `ci/dbt-build-ci.sh` | workflow step | yes | quoting/word-splitting bugs in the gate itself |
@@ -17,6 +19,43 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 There is no `|| true`, no `continue-on-error` and no severity bypass anywhere in
 the blocking path. `dbt_project.yml` sets `+severity: error` (t_03a3b9fd) and
 this is what finally enforces it on every PR.
+
+### The manifest-vs-DAG-docs check, and why it reads three ways
+
+`grocery_dbt.py` used to carry a `MART_MODELS` list that nothing read: 13 marts
+were built every cycle and documented nowhere, so anyone reading the DAG
+concluded they did not exist (t_5697f5b4). The DAG's documentation is now
+generated from the dbt manifest by `airflow/dags/dbt_inventory.py`
+(t_15daab4a), so there is no list left to rot — but *generation is not proof*,
+and a generator that quietly drops a layer reproduces the original defect with
+new code.
+
+So the check compares **three independent readings** and requires all three to
+agree:
+
+| Reading | Where it comes from | Why it is not redundant |
+|---|---|---|
+| the manifest | `target/manifest.json` | the node graph dbt itself will execute |
+| the model files | `models/{staging,intermediate,marts}/*.sql` | cannot move with the manifest |
+| the published docs | what `grocery_dbt` renders into `description`/`doc_md` | what an operator actually sees in the Airflow UI |
+
+The third reading alone would be `A == f(A)`, which is true for any `f` — and
+that is not hypothetical. The first version of this check compared the manifest
+with the docs and **passed** when a mart node was deleted from the manifest,
+because the docs are rendered from that same manifest and both sides moved
+together. A negative control caught it; the model-file reading is what makes
+the check falsifiable.
+
+There is deliberately **no pinned list of model names anywhere in the check** —
+that would be the deleted `MART_MODELS` with the omissions filled in. The suite
+asserts that too (`case 12`: no model name in any executable string, no
+module-level collection of models), so a future allowlist fails the suite.
+
+`target/` is gitignored, so on a fresh CI checkout there is no manifest and the
+check reports which reading it used. Parsing is the DEFAULT (drop `--no-parse`,
+with dbt on PATH) for the manifest-backed half; the workflow's static job passes
+`--no-parse` because `dbt parse` belongs in the dbt job, not a job that must
+stay fast.
 
 ## Where it runs, and why not Gitea Actions
 

@@ -1,0 +1,670 @@
+#!/usr/bin/env python3
+"""
+test_check_manifest_vs_dag_docs.py — tests for the manifest-vs-DAG-docs CI check
+===============================================================================
+No pytest, no warehouse, no dbt on PATH: plain asserts, exit 0 = pass, in the
+style of the other guards in this repo (see tests/doctor/run.sh in the infra
+repo for the same convention). Every case runs against a SYNTHETIC project and
+a SYNTHETIC manifest written to a tmpdir, so the suite is deterministic and
+cannot be affected by a running slot.
+
+    python3 ci/tests/test_check_manifest_vs_dag_docs.py
+
+WHY THE FAKE PROJECT IS USED AT ALL
+    The check's whole job is to compare two sides, and the failure that matters
+    is a DISAGREEMENT. Building that disagreement needs a manifest and a DAG
+    documentation string that differ on demand — which on the real project can
+    only be done by breaking the real tree. So the fixtures are synthetic and
+    every case states which side it moved.
+
+THE RULE THESE TESTS ENFORCE ON THE CHECK ITSELF
+    The check must never pass for the wrong reason. Three shapes of that are
+    covered below, each of which was a real design mistake while writing it:
+
+      * it must FAIL when a model is added, removed or renamed on either side;
+      * it must not contain an inventory of its own — every expected value in
+        this file is a fixture the test BUILDS, never a name copied from the
+        real project, so the check cannot be re-implemented as a pinned list
+        and still pass here (case 12 pins this down);
+      * it must distinguish "could not run" (exit 2) from "the docs are wrong"
+        (exit 1), because a gate that cannot tell those apart fails open.
+
+CASES
+  1  matching fixture: manifest and DAG docs agree -> no problems
+  2  a model ADDED to the manifest, absent from the docs -> fails, named
+  3  a model REMOVED from the manifest, still in the docs -> fails (phantom)
+  4  a model RENAMED in the manifest, docs keep the old name -> fails, both names
+  5  the docs carry every name but the WRONG count -> fails on the count only
+  6  a whole layer absent from the docs -> fails as `layer absent`
+  7  a name documented under the WRONG layer -> fails
+  8  the 13 marts the deleted MART_MODELS omitted are caught when undocumented
+  9  a manifest that is not a manifest -> ValueError, never a pass
+ 10  a disabled (enabled: false) model is not counted on either side
+ 11  the DAG no longer importing dbt_inventory -> reported, never passed
+ 12  the check file contains no hardcoded model inventory of its own
+ 13  a model from an installed package (dbt_date) is not this project's model
+ 14  doc_md rendered with the renderer's exact shape round-trips
+"""
+from __future__ import annotations
+
+import ast
+import importlib.util
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CI_DIR = HERE.parent
+CHECK_PATH = CI_DIR / "check_manifest_vs_dag_docs.py"
+
+PASS: list[str] = []
+FAIL: list[str] = []
+
+
+def check(name: str, cond: bool, detail: str = "") -> bool:
+    (PASS if cond else FAIL).append(name)
+    print(("PASS " if cond else "FAIL ") + name + (f" — {detail}" if detail else ""))
+    return bool(cond)
+
+
+def load_check_module():
+    spec = importlib.util.spec_from_file_location("t_01c3854c_check", CHECK_PATH)
+    assert spec and spec.loader, f"cannot load {CHECK_PATH}"
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# --------------------------------------------------------------- fixtures ----
+# Fixture model names. Chosen to be ODD and short so a name in the check's own
+# source can never coincide with one by accident.
+S = ["stg_one", "stg_two", "stg_three"]
+I = ["int_one", "int_two"]
+M = ["mart_one", "mart_two"]
+
+# The 13 marts t_5697f5b4 named as missing from grocery_dbt.py's MART_MODELS
+# list. Named HERE, as the negative fixture — never in the check itself. If the
+# check ever gains an allowlist, case 12 fails.
+OMITTED_MARTS = (
+    "mart_attendance_compliance", "mart_category_sales_performance",
+    "mart_fleet_cost", "mart_inventory_valuation",
+    "mart_labor_cost_by_department", "mart_loyalty_engagement",
+    "mart_loyalty_rfm", "mart_order_cycle_time",
+    "mart_product_price_elasticity", "mart_promotion_redemption",
+    "mart_route_efficiency", "mart_shrinkage_analysis",
+    "mart_supply_chain_kpis",
+)
+
+
+def make_manifest(layers: dict[str, list[str]], disabled=(),
+                  package: str | None = "grocery", with_nodes: bool = True) -> dict:
+    """A structurally real dbt manifest (v12-shaped) for the given layers."""
+    nodes = {}
+    for layer, names in layers.items():
+        for name in names:
+            uid = f"model.{package}.{name}"
+            nodes[uid] = {
+                "unique_id": uid, "resource_type": "model", "name": name,
+                "package_name": package, "path": f"{layer}/{name}.sql",
+                "original_file_path": f"models/{layer}/{name}.sql",
+                "config": {"materialized": "table",
+                           **({"enabled": False} if name in disabled else {})},
+            }
+    manifest = {
+        "metadata": {"dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json",
+                     "dbt_version": "1.11.12", "generated_at": "2026-01-01T00:00:00.000000Z",
+                     "project_name": "grocery"},
+        "nodes": nodes, "sources": {}, "macros": {},
+    }
+    if not with_nodes:
+        del manifest["nodes"]
+    return manifest
+
+
+def render_docs(layers: dict[str, list[str]], counts: dict | None = None,
+                singular: dict[str, str] | None = None,
+                skip_layers: tuple[str, ...] = ()) -> str:
+    """doc_md in the EXACT shape dbt_inventory.Inventory.markdown() renders.
+
+    Reproduced rather than imported because the fixture must be able to render a
+    table the real generator would NOT produce — a truncated table, a wrong
+    count, a layer placed under the wrong heading, a layer omitted entirely.
+    Those are the negatives, and a fixture built from the generator cannot
+    express them. `skip_layers` renders a layer with no heading at all, which is
+    the one shape the real renderer never produces — which is the point: it is
+    what a truncated or hand-edited documentation page looks like.
+    """
+    singular = singular or {"staging": "staging", "intermediate": "intermediate",
+                            "marts": "mart"}
+    counts = counts or {}
+    lines = ["## dbt model inventory", "", "**fixture**", "", "Source: fixture.", ""]
+    for layer in ("staging", "intermediate", "marts"):
+        if layer in skip_layers:
+            continue
+        names = layers.get(layer, [])
+        noun = {"views": "views", "tables": "tables"}.get(
+            singular.get(layer, ""), "models")
+        lines += ["", f"### {singular.get(layer, layer)} — "
+                      f"{counts.get(layer, len(names))} {noun}", ""]
+        if not names:
+            lines.append("_none_")
+            continue
+        lines += ["| # | model |", "| ---: | --- |"]
+        lines += [f"| {i} | `{n}` |" for i, n in enumerate(names, 1)]
+    return "\n".join(lines)
+
+
+def write_manifest(root: Path, manifest: dict) -> str:
+    target = root / "target"
+    target.mkdir(parents=True, exist_ok=True)
+    path = target / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    return str(path)
+
+
+def kinds(problems) -> str:
+    return " | ".join(p[0] for p in problems)
+
+
+def main() -> int:
+    mod = load_check_module()
+    base_layers = {"staging": list(S), "intermediate": list(I), "marts": list(M)}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+
+        # ------------------------------------------------------------- 1 ----
+        # The happy path, asserted first and in full: a fixture where the two
+        # sides agree must produce ZERO problems. Every negative below is only
+        # meaningful because this passes first.
+        man = write_manifest(root, make_manifest(base_layers))
+        got = mod.manifest_inventory(man)
+        check("1a manifest_inventory reads every layer",
+              {k: sorted(v) for k, v in got.items()} ==
+              {k: sorted(v) for k, v in base_layers.items()}, str(got))
+        docs = render_docs(base_layers)
+        pub = mod.published_inventory("", docs)
+        expected = {k: sorted(v) for k, v in base_layers.items()}
+        check("1b published_inventory round-trips the renderer's shape",
+              {k: sorted(v[0]) for k, v in pub.items()} == expected,
+              str({k: sorted(v[0]) for k, v in pub.items()}))
+        check("1c published counts are read from the headings",
+              {k: v[1] for k, v in pub.items()} ==
+              {"staging": 3, "intermediate": 2, "marts": 2}, str(pub))
+        check("1d a matching project produces no problems",
+              mod.compare(got, pub) == [], kinds(mod.compare(got, pub)))
+
+        # ------------------------------------------------------------- 2 ----
+        # A model ADDED to the project. This is the ordinary case — someone adds
+        # a mart — and the one the deleted MART_MODELS list got wrong 13 times.
+        added = {"staging": S, "intermediate": I, "marts": M + ["mart_new"]}
+        man2 = write_manifest(root, make_manifest(added))
+        got2 = mod.manifest_inventory(man2)
+        p2 = mod.compare(got2, pub)
+        check("2a a model added to the manifest fails the check", bool(p2), kinds(p2))
+        check("2b ...and the new model is NAMED in the output",
+              any("mart_new" in p[2] for p in p2),
+              "; ".join(p[2] for p in p2)[:160])
+        check("2c ...and the failure is attributed to the marts layer",
+              any(p[1] == "marts" and "mart_new" in p[2] for p in p2))
+
+        # ------------------------------------------------------------- 3 ----
+        # A model REMOVED: still documented, no longer in the project. A
+        # phantom name sends a reader chasing a relation that is gone.
+        gone = {"staging": S, "intermediate": I, "marts": ["mart_one"]}
+        man3 = write_manifest(root, make_manifest(gone))
+        p3 = mod.compare(mod.manifest_inventory(man3), pub)
+        check("3a a model removed from the manifest fails the check", bool(p3), kinds(p3))
+        check("3b ...reported as documentation-without-a-model",
+              any("but not in the manifest" in p[0] and "mart_two" in p[2] for p in p3),
+              "; ".join(p[2] for p in p3)[:160])
+
+        # ------------------------------------------------------------- 4 ----
+        # A RENAME. The new name is undocumented and the old name is a phantom,
+        # so both halves of the story appear — which is what makes the output
+        # actionable ("rename X to Y" is visible in one line).
+        renamed = {"staging": S, "intermediate": I, "marts": ["mart_one", "mart_renamed"]}
+        man4 = write_manifest(root, make_manifest(renamed))
+        p4 = mod.compare(mod.manifest_inventory(man4), pub)
+        check("4a a renamed model fails the check", bool(p4), kinds(p4))
+        check("4b ...naming both the new and the old name",
+              any("mart_renamed" in p[2] for p in p4)
+              and any("mart_two" in p[2] for p in p4),
+              "; ".join(p[2] for p in p4)[:200])
+
+        # ------------------------------------------------------------- 5 ----
+        # RIGHT names, WRONG count. This is the case that a naive "are the
+        # names present?" check cannot see: a docs table can list all 47 marts
+        # under a heading that says 46 and be internally inconsistent.
+        wrong_count = mod.published_inventory(
+            "", render_docs(base_layers, counts={"marts": 99}))
+        p5 = mod.compare(got, wrong_count)
+        check("5a a wrong published count fails even when every name matches",
+              any("count disagrees" in p[0] for p in p5), kinds(p5))
+        check("5b ...and it is reported as a count problem, not a missing model",
+              not any("but not in the DAG documentation" in p[0] for p in p5), kinds(p5))
+        check("5c ...with both numbers in the message",
+              any("99" in p[2] and "2" in p[2] for p in p5),
+              "; ".join(p[2] for p in p5)[:160])
+
+        # ------------------------------------------------------------- 6 ----
+        # A layer TRULY absent from the docs — no `### intermediate` heading at
+        # all, which is what a generator that stopped emitting a layer looks
+        # like. (A heading that says 0 models is a different state: see 6c.)
+        partial = mod.published_inventory("", render_docs(
+            {"staging": S, "marts": M}, skip_layers=("intermediate",)))
+        p6 = mod.compare(got, partial)
+        check("6a a layer with no heading at all fails the check",
+              any("absent" in p[0] for p in p6), kinds(p6))
+        check("6b ...named as the intermediate layer, with its size",
+              any(p[1] == "intermediate" and "2 model" in p[2] for p in p6),
+              "; ".join(p[2] for p in p6)[:160])
+
+        # ------------------------------------------------------------ 6c ----
+        # The distinction 6a does not cover: a heading that exists and says
+        # `_none_` / 0 models. That is what dbt_inventory renders for a
+        # genuinely EMPTY layer, so it must NOT be reported as "absent" — it is
+        # a truthful statement about an empty layer, and only the name/count
+        # comparison should fire.
+        empty_layer = mod.published_inventory(
+            "", render_docs({"staging": S, "intermediate": [], "marts": M}))
+        p6c = mod.compare(got, empty_layer)
+        check("6c an EMPTY layer section is not called 'absent'",
+              not any("absent" in p[0] for p in p6c), kinds(p6c))
+        check("6d ...it is reported as the models it fails to name",
+              any(p[1] == "intermediate" and "int_one" in p[2] for p in p6c),
+              "; ".join(p[2] for p in p6c)[:160])
+
+        # ------------------------------------------------------------- 7 ----
+        # A name documented under the WRONG layer. Proves the per-layer split
+        # matters: a global "is this name mentioned anywhere" check would pass.
+        crossed = render_docs({"staging": S + ["mart_one"],
+                               "intermediate": I, "marts": ["mart_two"]})
+        p7 = mod.compare(got, mod.published_inventory("", crossed))
+        check("7a a model documented under the wrong layer fails", bool(p7), kinds(p7))
+        check("7b ...reported on BOTH layers (phantom + undocumented)",
+              any(p[1] == "staging" and "mart_one" in p[2] for p in p7)
+              and any(p[1] == "marts" and "mart_one" in p[2] for p in p7),
+              "; ".join(f"[{p[1]}] {p[0]}" for p in p7)[:200])
+
+        # ------------------------------------------------------------- 8 ----
+        # The original defect, named. A docs table missing exactly the 13 marts
+        # the deleted list omitted must fail and must name them.
+        short_docs = mod.published_inventory(
+            "", render_docs({"staging": S, "intermediate": I, "marts": ["mart_one"]}))
+        full = {"staging": S, "intermediate": I, "marts": ["mart_one", *OMITTED_MARTS]}
+        p8 = mod.compare(mod.manifest_inventory(write_manifest(root, make_manifest(full))),
+                         short_docs)
+        check("8a the 13 previously-omitted marts are caught when undocumented",
+              bool(p8), kinds(p8))
+        named = [p for p in p8 if p[1] == "marts"]
+        check("8b ...all 13 are named in the failure output",
+              all(any(m in p[2] for p in named) for m in OMITTED_MARTS),
+              "missing from output: "
+              + str([m for m in OMITTED_MARTS if not any(m in p[2] for p in named)]))
+
+        # ------------------------------------------------------------- 9 ----
+        # A manifest that is not one. Must raise, not quietly count zero and
+        # report a mismatch — a check that cannot read its input must not
+        # report anything at all.
+        bad = write_manifest(root, make_manifest(base_layers, with_nodes=False))
+        try:
+            mod.manifest_inventory(bad)
+            check("9a a manifest with no nodes map raises", False, "returned normally")
+        except ValueError as exc:
+            check("9a a manifest with no nodes map raises", "not a dbt manifest" in str(exc),
+                  str(exc))
+        broken = root / "target" / "broken.json"
+        broken.write_text("{not json")
+        try:
+            mod.manifest_inventory(str(broken))
+            check("9b unparseable JSON raises", False, "returned normally")
+        except ValueError:
+            check("9b unparseable JSON raises", True)
+        except OSError as exc:
+            check("9b unparseable JSON raises", False, f"wrong error {exc!r}")
+
+        # ------------------------------------------------------------ 10 ----
+        # `enabled: false` is dbt's own exclusion rule: the node is in the
+        # manifest but is NOT in the graph dbt builds. Both sides must honour
+        # it or the check would fail on a technicality every time one model is
+        # parked — training people to ignore it.
+        dis = mod.manifest_inventory(
+            write_manifest(root, make_manifest(base_layers, disabled={"mart_two"})))
+        check("10a a disabled model is not counted from the manifest",
+              "mart_two" not in dis["marts"], str(sorted(dis["marts"])))
+        p10 = mod.compare(dis, pub)
+        check("10b ...and the DAG documenting it is then reported as a phantom",
+              any("mart_two" in p[2] for p in p10), kinds(p10))
+
+        # ------------------------------------------------------------ 11 ----
+        # The DAG stops importing the generator. Reported as a FAILURE, not
+        # skipped: a DAG publishing no inventory at all is precisely the defect.
+        dags = root / "dags"
+        dags.mkdir(exist_ok=True)
+        (dags / "grocery_dbt.py").write_text(
+            '"""Prose that mentions dbt_inventory in a comment."""\n'
+            'from pipeline_dag import build_dag\n'
+            'DESCRIPTION = "47 mart models"\n')
+        check("11a a DAG that does not import dbt_inventory is detected",
+              mod.dag_delegates_to_generator(str(dags)) is False)
+        (dags / "grocery_dbt.py").write_text(
+            'from pipeline_dag import build_dag\n'
+            'from dbt_inventory import load\n')
+        check("11b ...and the real import form is accepted",
+              mod.dag_delegates_to_generator(str(dags)) is True)
+        check("11c ...including `import dbt_inventory` (not just from-import)",
+              (dags / "grocery_dbt.py").write_text("import dbt_inventory\n") is not None
+              and mod.dag_delegates_to_generator(str(dags)) is True)
+        (dags / "grocery_dbt.py").write_text(
+            '"""docstring naming dbt_inventory"""\nfrom pipeline_dag import build_dag\n')
+        check("11d prose mentioning dbt_inventory does NOT count as importing it "
+              "(the substring trap)", mod.dag_delegates_to_generator(str(dags)) is False)
+
+        # ------------------------------------------------------------ 12 ----
+        # The check itself must hold no model inventory. If it ever grows an
+        # allowlist or an EXPECTED_MARTS tuple, this fails — which is how the
+        # "no fourth inventory" rule is enforced rather than merely asserted in
+        # a comment.
+        src = CHECK_PATH.read_text()
+        tree = ast.parse(src)
+        docstrings = set()
+        for node in ast.walk(tree):
+            body = getattr(node, "body", None)
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)) and body and \
+                    isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+                    and isinstance(body[0].value.value, str):
+                docstrings.add(id(body[0].value))
+        # Names in executable code only; the module docstring names the 13 marts
+        # as the history that explains why the check exists.
+        code_model_names = [
+            node.value for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and id(node) not in docstrings
+            and re.fullmatch(r"(?:stg|int|mart|snap|metricflow)_[A-Za-z0-9_]+", node.value)
+        ]
+        check("12a the check holds no model name in executable code",
+              not code_model_names, f"found {code_model_names[:8]}")
+        # A named-tuple/list of layers is fine; a list of MODELS is not.
+        layer_tuple = re.search(r"^LAYERS\s*=.*$", src, re.M)
+        check("12b LAYERS names directories, and no model list sits beside it",
+              bool(layer_tuple) and "mart_" not in layer_tuple.group(0),
+              layer_tuple.group(0) if layer_tuple else "LAYERS not found")
+        # Scanned over EXECUTABLE code only, with every DOCSTRING removed. The check's
+        # own docstrings NAME `MART_MODELS` and `EXPECTED_MARTS` on purpose —
+        # they are the history explaining why this check may not grow a list —
+        # so scanning raw text fails on the explanation of the rule it enforces.
+        #
+        # An allowlist is a BINDING — a name assigned a collection of models.
+        # So the banned identifiers are scanned in code identifiers only, not in
+        # arbitrary strings: the check legitimately NAMES `MART_MODELS` inside
+        # its own failure message, because that is the variable it is telling the
+        # reader not to reintroduce, and failing on that would make the guard
+        # impossible to write. What an allowlist cannot do is hide its CONTENTS,
+        # and those are caught structurally by 12a (no model name in any
+        # executable string) and 12d (no collection holding models).
+        code_idents = "\n".join(
+            n.id for n in ast.walk(tree) if isinstance(n, ast.Name)) + "\n" + "\n".join(
+            n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)) + "\n" + "\n".join(
+            n.arg for n in ast.walk(tree) if isinstance(n, ast.arg))
+        for banned in ("EXPECTED_MARTS", "EXPECTED_MODELS", "MODEL_ALLOWLIST",
+                       "KNOWN_MARTS", "MART_MODELS", "STAGING_MODELS"):
+            check(f"12c no `{banned}` binding anywhere in the check",
+                  banned not in code_idents)
+        # Belt and braces: no module-level collection of models at all, whatever
+        # it is called. `LAYERS` is the one legitimate name-collection.
+        model_collections = []
+        for node in tree.body:
+            if not (isinstance(node, ast.Assign)
+                    and isinstance(node.value, (ast.List, ast.Tuple, ast.Set))
+                    and any(isinstance(t, ast.Name) for t in node.targets)):
+                continue
+            name = next(t.id for t in node.targets if isinstance(t, ast.Name))
+            elts = getattr(node.value, "elts", ())
+            if any(isinstance(el, ast.Constant)
+                   and re.fullmatch(r"(?:stg|int|mart|snap|metricflow)_[A-Za-z0-9_]+",
+                                    str(el.value))
+                   for el in elts):
+                model_collections.append(name)
+        check("12d no module-level collection contains a model name",
+              not model_collections, f"model-valued={model_collections}")
+
+        # ------------------------------------------------------------ 13 ----
+        # A node from an INSTALLED PACKAGE is not this project's model. dbt_date
+        # and dbt_expectations are in packages.yml, and their nodes live in
+        # dbt_packages/ — a package model that happened to sit under a layer
+        # directory must not be counted as a grocery mart.
+        pkg_manifest = make_manifest(base_layers)
+        pkg_manifest["nodes"]["model.dbt_date.date_spine"] = {
+            "unique_id": "model.dbt_date.date_spine", "resource_type": "model",
+            "name": "date_spine", "package_name": "dbt_date",
+            "path": "dbt_packages/dbt_date/models/date_spine.sql",
+            "original_file_path": "models/date_spine.sql", "config": {},
+        }
+        # A worse shape: a package node whose PATH collides with a layer dir.
+        pkg_manifest["nodes"]["model.dbt_date.fake_mart"] = {
+            "unique_id": "model.dbt_date.fake_mart", "resource_type": "model",
+            "name": "fake_mart", "package_name": "dbt_date",
+            "path": "marts/fake_mart.sql",
+            "original_file_path": "models/marts/fake_mart.sql", "config": {},
+        }
+        got13 = mod.manifest_inventory(write_manifest(root, pkg_manifest))
+        check("13a an installed package's models are not counted as project models",
+              sorted(got13["marts"]) == sorted(M), str(sorted(got13["marts"])))
+
+        # ------------------------------------------------------------ 14 ----
+        # The parser must not be fooled by prose that merely LOOKS like a row,
+        # and must not read a snapshot list as a mart model (dbt_inventory
+        # renders snapshots as `1. \`name\``, not as a table row).
+        tricky = ("## dbt model inventory\n\n"
+                  "### mart — 1 tables\n\n"
+                  "| # | model |\n| ---: | --- |\n"
+                  "| 1 | `mart_one` |\n\n"
+                  "### snapshots — 2 SCD2 snapshots\n\n"
+                  "1. `snap_alpha`\n2. `snap_beta`\n")
+        pub14 = mod.published_inventory("", tricky)
+        check("14a snapshots are not mistaken for mart models",
+              pub14["marts"][0] == ["mart_one"], str(pub14["marts"]))
+        check("14b a snapshot heading does not overwrite a layer section",
+              sorted(pub14["marts"][0]) == ["mart_one"], str(pub14))
+        noise = ("### mart — 1 tables\n\n| 1 | `mart_one` |\n"
+                 "The pipeline also mentions `mart_not_a_row` in prose.\n")
+        check("14c a backticked name in prose is not counted as a table row",
+              mod.published_inventory("", noise)["marts"][0] == ["mart_one"],
+              str(mod.published_inventory("", noise)["marts"]))
+
+    # ------------------------------------------------------------ 15 ----
+        # The third reading, added after a negative control proved the
+        # two-sided check VACUOUS: deleting a mart node from the manifest and
+        # re-running left the check reporting OK, because the docs are rendered
+        # from that same manifest — `A == f(A)` is true for any f. The model
+        # FILES cannot move with the manifest, so they are what makes the check
+        # falsifiable.
+        proj = root / "proj"
+        for layer, names in base_layers.items():
+            d = proj / "models" / layer
+            d.mkdir(parents=True, exist_ok=True)
+            for n in names:
+                (d / f"{n}.sql").write_text("select 1 as id\n")
+        files = mod.file_inventory(str(proj))
+        check("15a file_inventory reads every layer from disk",
+              {k: sorted(v) for k, v in files.items()} ==
+              {k: sorted(v) for k, v in base_layers.items()}, str(files))
+        check("15b a project whose files and manifest agree produces no problems",
+              mod.compare_manifest_to_files(got, files) == []
+              and mod.compare(got, pub, files) == [],
+              kinds(mod.compare_manifest_to_files(got, files)))
+
+        # a) ADDED on disk, not in the manifest: the state a PR is IN when
+        #    someone adds a mart. Must fail on its own.
+        (proj / "models" / "marts" / "mart_added.sql").write_text("select 1\n")
+        files2 = mod.file_inventory(str(proj))
+        p15c = mod.compare_manifest_to_files(got, files2)
+        check("15c a model file with no manifest entry fails the check",
+              bool(p15c) and "mart_added" in p15c[0][2], kinds(p15c))
+        check("15d ...on the marts layer, with the re-parse instruction",
+              p15c[0][1] == "marts" and "dbt parse" in p15c[0][2], str(p15c)[:160])
+
+        # b) REMOVED from disk, still in the manifest: a stale manifest.
+        (proj / "models" / "marts" / "mart_added.sql").unlink()
+        (proj / "models" / "marts" / "mart_one.sql").unlink()
+        files3 = mod.file_inventory(str(proj))
+        p15e = mod.compare_manifest_to_files(got, files3)
+        check("15e a deleted model still listed in the manifest fails",
+              any("mart_one" in p[2] for p in p15e), kinds(p15e))
+        check("15f ...reported as a stale manifest, not as a docs problem",
+              all(".sql file is gone" in p[0] for p in p15e), kinds(p15e))
+
+        # c) RENAMED on disk: both halves visible, which is what makes the
+        #    output actionable in one line.
+        (proj / "models" / "marts" / "mart_one_renamed.sql").write_text("select 1\n")
+        files4 = mod.file_inventory(str(proj))
+        p15g = mod.compare_manifest_to_files(got, files4)
+        check("15g a rename on disk fails naming both the old and new name",
+              any("mart_one" in p[2] for p in p15g)
+              and any("mart_one_renamed" in p[2] for p in p15g),
+              "; ".join(p[2] for p in p15g)[:200])
+
+        # d) A layer directory that does not exist at all is not a phantom
+        #    problem — it is an empty layer, and `compare` reports that once.
+        empty_proj = root / "emptyproj"
+        (empty_proj / "models" / "marts").mkdir(parents=True)
+        check("15h a project with no staging dir reads as empty, not as an error",
+              mod.file_inventory(str(empty_proj))["staging"] == set(),
+              str(mod.file_inventory(str(empty_proj))))
+
+    # ------------------------------------------------------------ 16 ----
+        # The DAG-documents-the-WRONG-project bug, found by running the check
+        # against a staged copy of the project next to a deployed one: the
+        # no-airflow path called the generator without pinning the project, so
+        # `project_dir()` fell back to its own default and the docs were
+        # rendered from a DIFFERENT project (41 staging models reported against
+        # the candidate's 40).
+        #
+        # Tested BEHAVIOURALLY, not by grepping the check's source: a real
+        # stand-in generator that records which project it was asked for is put
+        # on sys.path, DBT_PROJECT_DIR is pointed at a decoy, and the pinned
+        # path is asserted to win. Grepping for the assignment would pass on a
+        # file that assigns it and then never uses it.
+        decoy = root / "decoy"
+        for layer, names in base_layers.items():
+            d = decoy / "models" / layer
+            d.mkdir(parents=True, exist_ok=True)
+            for n in names:
+                (d / f"{n}.sql").write_text("select 1 as id\n")
+
+        ask_log = root / "asked.txt"
+        fake_gen = root / "fake_gen" / "dbt_inventory.py"
+        fake_gen.parent.mkdir(parents=True)
+        fake_gen.write_text(
+            # Mirrors the REAL dbt_inventory.project_dir() resolution order:
+            # explicit argument, then DBT_PROJECT_DIR, then the sibling of the
+            # dags dir, then a container default. The bug was that the check
+            # called load() with NO argument, so the env var decided — and this
+            # fixture has to reproduce that faithfully or the case passes even
+            # with the pin removed (verified: it did).
+            "import os\n"
+            f"ASKED = {str(ask_log)!r}\n"
+            "class InventoryError(RuntimeError):\n    pass\n"
+            "class _Inv:\n"
+            "    def dag_description(self):\n        return ''\n"
+            "    def markdown(self):\n        return ''\n"
+            "def project_dir(explicit=None):\n"
+            "    if explicit:\n        return explicit\n"
+            "    env = os.environ.get('DBT_PROJECT_DIR')\n"
+            "    if env:\n        return env\n"
+            "    return '<container-default>'\n"
+            "def load(project=None):\n"
+            "    chosen = project_dir(project)\n"
+            "    open(ASKED, 'w').write(chosen)\n"
+            "    return _Inv()\n")
+        want_dir = root / "staged-airflow" / "dbt" / "grocery"
+        for layer, names in base_layers.items():
+            d = want_dir / "models" / layer
+            d.mkdir(parents=True, exist_ok=True)
+            for n in names:
+                (d / f"{n}.sql").write_text("select 1 as id\n")
+        fake_dags = root / "fake-dags"
+        fake_dags.mkdir()
+        # The fixture DAG imports what a real DAG imports; the check imports the
+        # DAG by module name, so both names must resolve off the same sys.path.
+        (fake_dags / "pipeline_dag.py").write_text(
+            "class _Dag:\n"
+            "    description = ''\n    doc_md = ''\n"
+            "def build_dag(*a, **k):\n    return _Dag()\n")
+        (fake_dags / "grocery_dbt.py").write_text(
+            # Mirrors the real DAG closely enough to exercise the SAME branch:
+            # it imports airflow, so on a host without Airflow the import raises
+            # ModuleNotFoundError and the check falls back to calling the
+            # generator directly — which is the path case 16 is about. Without
+            # the airflow import this fixture would import cleanly and the
+            # generator would never be called, so the case would pass vacuously.
+            "import airflow\n"
+            "from pipeline_dag import build_dag\n"
+            "from dbt_inventory import load\n"
+            "dag = build_dag('grocery_dbt')\n")
+
+        saved_path = list(sys.path)
+        saved_env = os.environ.get("DBT_PROJECT_DIR")
+        try:
+            sys.path.insert(0, str(fake_gen.parent))
+            sys.path.insert(0, str(fake_dags))
+            os.environ["DBT_PROJECT_DIR"] = str(decoy)   # the WRONG project
+            mod.render_dag_docs(str(fake_dags), str(want_dir))
+            asked = ask_log.read_text().strip() if ask_log.exists() else ""
+            check("16a the no-airflow path resolves the project to the one asked for, "
+                  "not the decoy left in DBT_PROJECT_DIR",
+                  asked == str(want_dir), f"generator was asked for {asked!r}")
+            # 16a is covered by EITHER defence, so it does not fail when only one
+            # is removed — that is the point of having both. 16c is the one that
+            # pins the env var specifically, and it does fail when that is the
+            # defence taken out (verified by removing each in turn).
+            check("16b ...and restores DBT_PROJECT_DIR afterwards, so a leak "
+                  "cannot redirect a later call",
+                  os.environ.get("DBT_PROJECT_DIR") == str(decoy),
+                  f"left as {os.environ.get('DBT_PROJECT_DIR')!r}")
+
+            # The other half: while the generator runs, the env var must point
+            # at the SAME project, because the real DAG resolves the project
+            # itself (dbt_inventory.project_dir() with no argument) rather than
+            # from anything the check passes it. Both are pinned, so either
+            # resolution route lands on the project being checked.
+            fake_gen.write_text(
+                "import os\n"
+                f"ASKED = {str(ask_log)!r}\n"
+                "class InventoryError(RuntimeError):\n    pass\n"
+                "class _Inv:\n"
+                "    def dag_description(self):\n        return ''\n"
+                "    def markdown(self):\n        return ''\n"
+                "def load(project=None):\n"
+                "    open(ASKED, 'a').write('|env=' + str(os.environ.get('DBT_PROJECT_DIR')))\n"
+                "    return _Inv()\n")
+            sys.modules.pop("dbt_inventory", None)
+            mod.render_dag_docs(str(fake_dags), str(want_dir))
+            recorded = ask_log.read_text()
+            check("16c ...and pins the env var DURING the call, so a DAG that "
+                  "resolves the project itself cannot go wrong",
+                  f"env={want_dir}" in recorded, recorded.replace("\n", " "))
+        finally:
+            sys.path[:] = saved_path
+            if saved_env is None:
+                os.environ.pop("DBT_PROJECT_DIR", None)
+            else:
+                os.environ["DBT_PROJECT_DIR"] = saved_env
+            for name in ("grocery_dbt", "pipeline_dag", "pipeline_alerts",
+                         "dbt_inventory"):
+                sys.modules.pop(name, None)
+
+    print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
+    if FAIL:
+        print("failed:", FAIL)
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

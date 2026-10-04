@@ -73,13 +73,42 @@ jobs:
       - name: DAG lint (blocking)
         run: python ci/lint_dags.py
 
-      # BLOCKING. Every models/marts/*.sql must appear in a models.yml. A mart
-      # that lands without a YAML entry builds and ships with no description, no
-      # tests and no MetricFlow exposure, and dbt does not complain — the
-      # reverted marts expansion was exactly this. Both directions fail: an
-      # undocumented model, and a YAML entry whose .sql is gone.
-      - name: Mart models documented (blocking)
-        run: python ci/check_marts_documented.py
+      # BLOCKING. Every model .sql must be documented in a models YAML, and
+      # vice versa. A model that lands without a YAML entry builds and ships
+      # with no description, no tests and no MetricFlow exposure, and dbt does
+      # not complain — the reverted marts expansion was exactly this. Both
+      # directions fail: an undocumented model, and a YAML entry whose .sql is
+      # gone. Covers the WHOLE project, not models/marts/ alone: the YAML is
+      # spread over marts.yml / time_spine.yml / staging.yml and the
+      # intermediate models live in marts.yml, so a marts-only check reports 41
+      # false failures on main (verified 2026-10-01).
+      - name: Model documentation contract (blocking)
+        run: python ci/check_models_documented.py
+
+      # BLOCKING. The dbt manifest must agree with BOTH the project's model
+      # files and the inventory the grocery_dbt DAG publishes to the Airflow UI.
+      # This is the check t_5697f5b4's acceptance asked for and t_15daab4a made
+      # possible: the DAG's documentation is GENERATED from the manifest, so it
+      # can no longer carry a hand-typed count — but generation is not proof, and
+      # a generator that quietly drops a layer reproduces the original defect
+      # (13 marts built every cycle and documented nowhere).
+      #
+      # It needs dbt on PATH for `dbt parse`, which this job does not install —
+      # deliberately: `dbt parse` resolves every node from the project files
+      # and never opens a connection, so the gate must not depend on a
+      # warehouse or on the heavyweight dbt job's 30-minute setup. With no dbt
+      # available it runs against the checked-out model files, which is the
+      # reading that catches a model added, removed or renamed without touching
+      # the manifest. `dbt-build-ci.sh` parses a real manifest in the dbt job, so
+      # the manifest-backed half is covered there.
+      - name: Manifest vs DAG docs inventory (blocking)
+        run: python ci/check_manifest_vs_dag_docs.py --no-parse
+
+      # The check's own suite. Cheap (synthetic fixtures, no dbt, no warehouse),
+      # and it is what proves the gate can still go red: a guard that has never
+      # been seen failing is not a guard.
+      - name: Manifest-vs-docs guard self-test (blocking)
+        run: python ci/tests/test_check_manifest_vs_dag_docs.py
 
       # BLOCKING. The repo-level lint that keeps the shell harnesses honest.
       - name: shellcheck the CI + e2e harnesses

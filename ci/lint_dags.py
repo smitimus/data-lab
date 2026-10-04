@@ -61,9 +61,13 @@ STUB_THIRD_PARTY = {
 # Repo-local modules under airflow/dags/ that are libraries consumed by the
 # DAGs, not DAGs themselves. `export_exec_report` is in this list because
 # `exec_report_s3_export_dag.py` imports its `export` and builds the DAG itself
-# — the naming makes it look like a DAG and it is not.
+# — the naming makes it look like a DAG and it is not. `dbt_inventory` (added
+# with t_15daab4a) is a library too: it renders the grocery_dbt DAG's
+# documentation from the dbt manifest and never builds a DAG, so without this
+# entry the lint reports `NODAG dbt_inventory.py` and the whole gate is red on
+# an unmodified main — which is how it was found.
 LIBRARY_MODULES = {"pipeline_dag", "pipeline_alerts", "verisim_readiness",
-                    "export_exec_report"}
+                    "export_exec_report", "dbt_inventory"}
 
 # Modules whose import cannot be stubbed, with the reason stated rather than
 # papered over. Each is still compile-checked and static-wired-checked.
@@ -79,7 +83,26 @@ IMPORT_SKIP = {
 INCONCLUSIVE = (KeyError, TypeError, AttributeError, IndexError)
 
 
-class _Stub:
+class _StubMeta(type):
+    """Metaclass making a stub CLASS resolve any attribute.
+
+    Needed for `from airflow.task.trigger_rule import TriggerRule` followed by
+    `TriggerRule.ALL_DONE`. A module-level stub returns a CLASS for the name, but
+    `__getattr__` on an INSTANCE does not cover class-attribute access, so the
+    import died with `AttributeError: type object 'TriggerRule' has no
+    attribute 'ALL_DONE'` and grocery_dbt.py — the DAG this repo's inventory
+    checks are about — was only ever import-INCONCLUSIVE, never import-clean.
+    With this, both grocery_dbt and grocery_freshness import cleanly and the
+    lint actually proves their module bodies run to completion.
+    """
+
+    def __getattr__(cls, name):
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        return _Stub()
+
+
+class _Stub(metaclass=_StubMeta):
     """Permissive stand-in for an Airflow operator.
 
     Supports the four things a DAG module actually DOES with an operator object,
@@ -90,7 +113,8 @@ class _Stub:
       * ``with TaskGroup(...) as tg`` and ``with DAG(...) as dag`` -- nesting
 
     Everything else returns another stub rather than raising, so an unfamiliar
-    operator method never turns into a lint failure.
+    operator method never turns into a lint failure. The metaclass extends the
+    same permissiveness to CLASS-level access (``TriggerRule.ALL_DONE``).
     """
 
     def __init__(self, *a, **k):
@@ -130,7 +154,11 @@ class _StubModule(types.ModuleType):
     def __getattr__(self, name):
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
-        cls = type(name, (_Stub,), {})
+        # `metaclass=_StubMeta` so `SomeStubbedClass.ANY_CONSTANT` resolves — a
+        # DAG that reads a constant off an imported class (`TriggerRule.ALL_DONE`)
+        # is an ordinary thing to do, and failing the import over it would make
+        # the lint report the stub's limits as the code's defects.
+        cls = _StubMeta(name, (_Stub,), {})
         setattr(self, name, cls)
         return cls
 
