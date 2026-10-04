@@ -794,6 +794,70 @@ Two guards:
   32 view models in ~1.8 s, and step 1 reproduces the loss with dbt's own
   `Applying DROP to: …stg_pos_products__dbt_backup` in the log.
 
+## Freshness is stored as history, not log text (t_c033bbf2)
+
+`dbt source freshness` results used to live only in the Airflow task log. Logs
+are rotated and truncated, so "was `raw_pos.products` stale yesterday, and for
+how long?" had no answer in the EDW — the DAG could only ever tell you that a
+source was stale *now*.
+
+Every check now appends one row per (check, source) to
+**`ops.source_freshness_history`**, via
+`dags/tools/record_source_freshness.py`:
+
+```sql
+select source_schema, source_table, status, max_loaded_at, age_seconds
+from ops.source_freshness_history
+where source_schema = 'raw_pos' and source_table = 'products'
+order by snapshotted_at;
+```
+
+The schema/table are created by the loader with `create … if not exists`, so a
+fresh slot gets the table on its first check with no manual step.
+
+Four decisions in there that are load-bearing, and all four are the reason this
+is a script rather than a dbt model:
+
+* **dbt's own mechanism is gone.** The `store_failures:` key in `sources.yml`
+  was removed in dbt 1.9 and the pinned **1.11.12 rejects it at parse time**
+  (`Additional properties are not allowed ('store_failures' was unexpected)`);
+  `dbt source freshness` also has no `--store-failures` flag. So there is no
+  native path and the append is ours.
+* **It cannot be a dbt model.** The check runs under `dbt source freshness`,
+  which builds no models, so a model would sit unbuilt until an unrelated
+  `dbt run` swept it up — the "history freezes" failure the snapshots layer
+  (`mart_labor_cost_as_of`) had to solve the other way round.
+* **`trigger_rule='all_done'` on the recorder.** A stale source makes
+  `dbt source freshness` exit non-zero; on the default `all_success` the
+  recorder is then SKIPPED and the history keeps only the runs where everything
+  was healthy — precisely the periods with nothing to investigate. In
+  `grocery_dbt` the recorder is a **leaf** (`check_source_freshness >> record`),
+  so a loader failure can never block transforms and the pipeline still gates on
+  the check exactly as before.
+* **Sources come from the MANIFEST, not from dbt's report.** dbt writes **no
+  row** for a source whose table is missing: it logs
+  `ERROR freshness of raw_pos.<table> … relation does not exist` and exits
+  non-zero, but omits the source from `target/sources.json` entirely (verified on
+  CT107 against 1.11.12). So the loader reconciles against the manifest and
+  synthesizes an `error` row for every declared source the report omits —
+  a vanished raw table is the failure most worth having history of, and it is
+  exactly the one that yields no report row.
+
+Run the guards:
+
+```bash
+# the property guard (no database needed)
+docker exec airflow-worker python /opt/airflow/dags/tests/test_freshness_history.py
+
+# its negative control: mutates each property and requires the guard to go red
+docker cp <tree>/airflow/dags airflow-worker:/tmp/t_c033bbf2_cand
+bash e2e-testing/test-freshness-history-guard.sh
+```
+
+Both are green as of 2026-10-04 on CT107: 22/22 property cases, and all four
+mutants (default trigger rule, recorder chained into the pipeline, loader trusting
+the report only, history keyed on `unique_id`) drive the expected case red.
+
 ## The doc counts are checked, not maintained (t_5697f5b4)
 
 Every layer size the docs quote — this file's one-liner, `AGENTS.md`, the dbt

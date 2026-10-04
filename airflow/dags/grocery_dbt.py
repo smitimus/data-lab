@@ -8,7 +8,9 @@ Task flow:
     → staging (ONE dbt invocation for the whole layer — see the comment at the
       task; dbt, not Airflow, orders the models)
     → dbt_test_staging (parallel with run_intermediate)
-    → run_intermediate → run_marts → dbt_test_marts
+    → run_intermediate → run_snapshots → run_marts → dbt_test_marts
+  check_source_freshness → record_source_freshness      (leaf; writes
+    ops.source_freshness_history so freshness is queryable history, not log text)
 
 Schedule: None — trigger manually or via grocery_complete_pipeline.
 
@@ -19,6 +21,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from airflow.operators.bash import BashOperator
+from airflow.task.trigger_rule import TriggerRule
 from airflow.utils.task_group import TaskGroup
 
 from pipeline_dag import build_dag
@@ -57,6 +60,28 @@ with build_dag(
     t_freshness = BashOperator(
         task_id="check_source_freshness",
         bash_command=DBT.format(cmd="source freshness"),
+        execution_timeout=timedelta(minutes=5),
+    )
+
+    # Materialize the freshness results into ops.source_freshness_history
+    # (t_c033bbf2) — same loader, same reason, as grocery_freshness. This DAG
+    # runs the check before every transform, so it is the denser of the two
+    # sources of history.
+    #
+    # `all_done` again, and the ordering below is what makes it safe: the DAG
+    # continues to depend on t_freshness succeeding (`t_freshness >> t_test_sources`),
+    # so a stale source still stops the pipeline exactly as before, while this
+    # task still records what the check actually found. The alternative — letting
+    # the recording task also gate the pipeline — would mean a stale source
+    # produced no row, which is the failure mode this whole change exists to
+    # remove.
+    t_record_freshness = BashOperator(
+        task_id="record_source_freshness",
+        bash_command=(
+            "python /opt/airflow/dags/tools/record_source_freshness.py "
+            "--project-dir /opt/airflow/dbt/grocery"
+        ),
+        trigger_rule=TriggerRule.ALL_DONE,
         execution_timeout=timedelta(minutes=5),
     )
 
@@ -181,7 +206,12 @@ with build_dag(
         execution_timeout=timedelta(minutes=10),
     )
 
+    # `t_freshness` still GATES the pipeline: a stale source stops the run below
+    # exactly as it did before this card. The recording task is deliberately
+    # NOT in that chain — it is a leaf, so a failure to write history can never
+    # block transforms, and a stale source can never suppress its own record.
     t_freshness >> t_test_sources >> staging_group >> t_run_intermediate >> t_run_snapshots
+    t_freshness >> t_record_freshness
     staging_group >> t_test_staging
     t_run_snapshots >> t_run_marts >> t_test_marts
     t_run_snapshots >> t_test_snapshots

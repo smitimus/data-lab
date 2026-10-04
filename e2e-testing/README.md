@@ -561,6 +561,34 @@ swap path with every staging relation still resolving and dbt's own
 on either slot (`--project-src` points it at a candidate tree, `--keep` leaves the
 schema behind). It needs a loaded raw layer.
 
+## The freshness-history guard — `test-freshness-history-guard.sh` (t_c033bbf2)
+
+```bash
+docker cp <tree>/airflow/dags airflow-worker:/tmp/t_c033bbf2_cand
+bash e2e-testing/test-freshness-history-guard.sh
+```
+
+The **negative control** for `dags/tests/test_freshness_history.py`. The property
+guard itself needs no database; what needs proving is that the guard can go red,
+so this mutates a scratch copy of the tree — four ways, each the failure mode the
+guard exists to catch:
+
+| mutant | what it breaks | case that must fire |
+|---|---|---|
+| 1 | recorder left on the default `all_success` trigger rule | `2a` |
+| 2 | recorder chained into the pipeline instead of left a leaf | `3a` |
+| 3 | loader enumerates dbt's report instead of the manifest | `4b` |
+| 4 | history keyed on dbt's `unique_id` | `4d` |
+
+Each mutant is **verified to have landed before the guard runs** (`assert_gone` /
+`assert_present`), and a mutation that did not apply is reported as a broken
+control rather than as a caught mutant. That check is not ceremony — the first
+version of this script fed its patches to the container on stdin, and plain
+`docker exec` does not forward stdin, so all four mutations were silent no-ops
+while the script cheerfully reported "ALL MUTANTS CAUGHT" against a suite that
+had stayed green throughout. Status as of 2026-10-04 on CT107: baseline 22/22,
+and all four mutants drive their expected case red.
+
 ## Test Phases
 
 1. Pre-flight Checks — services healthy, APIs responsive
