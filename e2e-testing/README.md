@@ -28,7 +28,10 @@ and pass-invalidation rules.
 bash test-full-cycle-guard.sh  # offline tests for the at-rest guard, the raw-layer
                                 # recovery window and the mart verdict (stub docker for
                                 # the guard + the EDW measurements; the control case
-                                # measures the live instance)
+                                # measures the live instance). The mart assertions
+                                # derive the bar from full-cycle.sh's MART_RELS_MIN
+                                # and the counts from the EDW, so adding a mart model
+                                # needs no edit here (t_edf6010d)
 
 bash test-full-cycle-drain.sh    # offline tests for phase 6's slot drain: the drain of
                                 # a scheduler-created catch-up run, the confirmation

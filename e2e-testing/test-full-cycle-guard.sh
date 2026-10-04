@@ -19,7 +19,22 @@ STUB="$HERE/stub"
 LOGS="$HERE/logs"
 rm -rf "$STUB" "$LOGS"; mkdir -p "$STUB" "$LOGS"
 
+# The mart gate's floor, read out of the script under test rather than copied
+# here. It is a LOWER BOUND ("the mart layer is built"), never the model count:
+# adding a mart raises what the gate measures, not the bar, so the floor is not
+# the thing that goes stale. Reading it keeps this test from having to be edited
+# when the bar itself is deliberately moved.
+MART_MIN=$(sed -n 's/^MART_RELS_MIN=\([0-9][0-9]*\).*/\1/p' "$SCRIPT" | head -1)
+if [ -z "$MART_MIN" ]; then
+  echo "FATAL: MART_RELS_MIN not found in $SCRIPT — this test would pin a literal"
+  echo "       it cannot derive; the script under test changed shape."
+  exit 1
+fi
+
 export REAL_DOCKER="$(command -v -p docker)"
+# The stub derives its canned mart counts from the same floor, so a moved bar
+# does not silently turn the partially-built-mart cases into "healthy".
+export FC_MART_MIN="$MART_MIN"
 
 cat > "$STUB/docker" <<'EOS'
 #!/usr/bin/env bash
@@ -67,10 +82,14 @@ case "$1" in
           marts-*) echo "1180000"; exit 0 ;;
         esac ;;
       *query_to_xml*)   # mart row probe
+        # The counts are derived from the gate's floor ($FC_MART_MIN), not baked
+        # in: "one empty relation" has to mean one below the bar whatever the
+        # bar is, or these cases stop testing the partially-built state.
+        MIN="${FC_MART_MIN:-42}"
         case "$MODE" in
           empty-*)         echo "0|0|(none)"; exit 0 ;;
-          marts-empty-rel) echo "43|42|zz_probe_empty_tmp"; exit 0 ;;
-          marts-partial)   echo "43|41|zz_a zz_b"; exit 0 ;;
+          marts-empty-rel) echo "$((MIN + 1))|$MIN|zz_probe_empty_tmp"; exit 0 ;;
+          marts-partial)   echo "$((MIN + 1))|$((MIN - 1))|zz_a zz_b"; exit 0 ;;
           marts-unreadable) echo "psql: error: permission denied for schema mart" >&2; exit 2 ;;
         esac ;;
     esac ;;
@@ -89,6 +108,7 @@ echo "stub installed: $STUB/docker (real docker = $REAL_DOCKER)"
 
 FAILS=0
 CHECKS=0
+RUN_CASES=0
 check() {  # check <label> <condition-result>
   CHECKS=$((CHECKS + 1))
   if [ "$2" = 0 ]; then echo "  ok   $1"; else echo "  BAD  $1"; FAILS=$((FAILS + 1)); fi
@@ -100,6 +120,7 @@ grep_log() {  # grep_log <logfile> <substring> -> 0 if present
 
 run_case() {  # run_case <name> <mode> <want_exit> <expect_substr> <forbid_substr>
   local name=$1 mode=$2 want=$3 expect=$4 forbid=$5 out rc
+  RUN_CASES=$((RUN_CASES + 1))
   echo
   echo "=========== case: $name (FC_TEST_MODE=$mode, expecting exit $want)"
   out=$(FC_TEST_MODE="$mode" PATH="$STUB:$PATH" LOG_DIR="$LOGS/$name" \
@@ -129,12 +150,85 @@ run_case "at-rest-control" atrest not3 "at-rest check: ok" "REFUSED"
 
 # 5b. the mart gate must measure rows, not pg_stat estimates (CTAS-built marts
 #     report n_live_tup=0 forever, which produced the bogus "0 populated marts")
+#
+#     This used to assert the literal "42 marts populated (42/42 …)" and went
+#     red the moment a mart was added: full-cycle.sh measures the mart layer
+#     LIVE and prints whatever it finds, so the total is a property of the EDW,
+#     not a constant. The regression this guards is the stats-based bogus
+#     "only 0 populated marts" verdict — not the count. So assert the SHAPE of
+#     the verdict instead: a real row measurement whose numerator is at least
+#     the gate's floor and whose denominator is at least that many relations,
+#     read with the SAME probe full-cycle.sh uses so the two cannot disagree
+#     about what the mart layer holds. Any mart count satisfies this; a mart
+#     added later needs no edit here.
+mart_relations() {  # -> "<total>|<populated>" from the EDW, "" when unreadable
+  # The SHIPPED probe, extracted from the script under test and called here —
+  # the same idiom test-mart-probe.sh uses — so the independent check measures
+  # with the very query full-cycle.sh measured with and the two cannot drift
+  # apart. Prints the two counts only; the empty-relation names are not needed.
+  local out
+  out=$(marts_populated 2>/dev/null | tr -d '\r' | head -1)
+  [ -n "$out" ] || return 0
+  printf '%s|%s' "${out%%|*}" "$(printf '%s' "$out" | cut -d'|' -f2)"
+}
+
+# pull marts_populated() out of the script under test, once
+PROBE_BODY=$(sed -n '/^marts_populated() {/,/^}/p' "$SCRIPT")
+if [ -z "$PROBE_BODY" ]; then
+  echo "FATAL: marts_populated() not found in $SCRIPT — the independent"
+  echo "       cross-check cannot be built from the shipped bytes."
+  exit 1
+fi
+eval "$PROBE_BODY"
+type marts_populated >/dev/null 2>&1 || {
+  echo "FATAL: extracted marts_populated() is not callable; refusing to guess."
+  exit 1
+}
+
 CTRL_LOG=$(ls -t "$LOGS"/at-rest-control/full-cycle-*.log 2>/dev/null | head -1)
 if [ -n "$CTRL_LOG" ]; then
   echo
   echo "=========== mart-gate measurement (log: $CTRL_LOG)"
-  grep_log "$CTRL_LOG" "42 marts populated (42/42 mart relations hold rows)"
-  check "mart gate reports real row measurement (42/42)" $?
+  # Same measurement the gate made, reconstructed from the log: "<pop>/<total>".
+  # Bailing out (not asserting) when the log has no such verdict keeps a change
+  # in the gate's wording from masquerading as a data failure.
+  CTRL_MEASURE=$(grep -oE "$MART_MIN marts populated \(([0-9]+)/([0-9]+) mart relations hold rows" \
+                 "$CTRL_LOG" | head -1 | grep -oE '\(([0-9]+)/([0-9]+)' | tr -d '(' )
+  if [ -z "$CTRL_MEASURE" ]; then
+    check "the mart gate reported a populated-marts verdict at all" 1
+  else
+    CTRL_POP="${CTRL_MEASURE%%/*}"
+    CTRL_TOTAL="${CTRL_MEASURE##*/}"
+    echo "  verdict: $CTRL_POP/$CTRL_TOTAL populated, gate floor $MART_MIN"
+    # The numerator is a REAL row count, not a pg_stat estimate that happens to
+    # be zero, and it clears the bar the gate itself applies.
+    check "the mart gate's populated count is a real measurement (>= $MART_MIN)" \
+          "$([ "$CTRL_POP" -ge "$MART_MIN" ] && echo 0 || echo 1)"
+    # And it is not invented: the same probe on the same EDW must agree.
+    LIVE=$(mart_relations)
+    if [ -z "$LIVE" ]; then
+      check "the mart schema is readable from this host (probe returned nothing)" 1
+    else
+      echo "  live probe: $LIVE (total|populated)"
+      LIVE_TOTAL=$(printf '%s' "$LIVE" | cut -d'|' -f1)
+      LIVE_POP=$(printf '%s' "$LIVE" | cut -d'|' -f2)
+      check "the verdict's numerator matches the live mart probe ($LIVE_POP)" \
+            "$([ "$LIVE_POP" = "$CTRL_POP" ] && echo 0 || echo 1)"
+      check "the verdict's denominator matches the live mart probe ($LIVE_TOTAL)" \
+            "$([ "$LIVE_TOTAL" = "$CTRL_TOTAL" ] && echo 0 || echo 1)"
+      # The relation count cannot fall below the populated count, and a HEALTHY
+      # layer has none of them empty: the verdict must carry no "empty:" names.
+      # This is the sensitivity the hardcoded 42/42 had for free — a stray empty
+      # relation used to break the exact-string match, and must still be visible
+      # to this test (the gate PASSes it as long as the floor is cleared; the
+      # finding belongs to whoever runs the gate, not to this assertion).
+      check "the denominator counts at least as many relations as are populated" \
+            "$([ "$CTRL_TOTAL" -ge "$CTRL_POP" ] && echo 0 || echo 1)"
+      if grep_log "$CTRL_LOG" "mart relations hold rows; empty:"; then
+        check "a populated verdict names no empty relation" 1
+      else check "a populated verdict names no empty relation" 0; fi
+    fi
+  fi
   if grep_log "$CTRL_LOG" "only 0 populated marts"; then check "no stats-based 0-mart verdict" 1
   else check "no stats-based 0-mart verdict" 0; fi
 else
@@ -188,15 +282,15 @@ fi
 #    "0 of 0 populated marts (empty: unknown)" — one empty relation read as
 #    "the mart schema does not exist".
 run_case "marts-one-empty-relation" marts-empty-rel not3 \
-  "42 marts populated (42/43 mart relations hold rows; empty: zz_probe_empty_tmp)" ""
+  "$MART_MIN marts populated ($MART_MIN/$((MART_MIN + 1)) mart relations hold rows; empty: zz_probe_empty_tmp)" ""
 # 10. a partially built mart set names the empty relations in the FAIL
 run_case "marts-partial-set" marts-partial not3 \
-  "only 41 of 43 populated marts (empty: zz_a zz_b)" ""
+  "only $((MART_MIN - 1)) of $((MART_MIN + 1)) populated marts (empty: zz_a zz_b)" ""
 # 11. a probe that could not read the schema must not be reported as "no mart
 #     relations exist" (or as a count): nothing was measured
 run_case "marts-probe-unreadable" marts-unreadable not3 \
   "the mart probe returned nothing" "no mart relations exist at all"
 
 echo
-if [ "$FAILS" = 0 ]; then echo "GUARD TESTS: PASS (11 cases, $CHECKS assertions)"; exit 0
+if [ "$FAILS" = 0 ]; then echo "GUARD TESTS: PASS ($RUN_CASES cases, $CHECKS assertions)"; exit 0
 else echo "GUARD TESTS: FAIL ($FAILS of $CHECKS assertions)"; exit 1; fi
