@@ -1,0 +1,83 @@
+# Verisim Support — Standalone release stack (data-lab deploy config)
+#
+# The contact-centre industry package. This is the data-lab side of the deploy:
+# it pulls the published image and puts it on the same `datalab_shared` network
+# the Airflow worker reaches, so `support_ingest_api` can resolve the source by
+# service name — never through the host's IP (t_05b48b69: a stale IP makes an
+# ingest read a DIFFERENT instance's dataset instead of failing).
+#
+# ── NOT DEPLOYABLE YET, AND THE `image:` LINE SAYS WHY ──
+# `smiti/verisim-support` DOES NOT EXIST on Docker Hub (verified 404 on
+# 2026-10-04) and no digest of it exists to pin. The verisim repo's
+# build-and-push.sh owns publishing that image; pushing it from data-lab is not
+# possible and would mean publishing another project's artefact from here.
+#
+# So the image line below is a PLACEHOLDER TAG, deliberately NOT a digest, and it
+# is marked with a comment rather than left to look pinned. This is the one
+# deviation from the grocery stack's rule (grocery is pinned BY DIGEST, and that
+# rule exists because a floating `:latest` cost two incidents — dev and test
+# running different bytes under the same tag, t_9f544379/t_6543a6fe).
+#
+# THE PROMOTE-TO-DIGEST STEP IS NOT OPTIONAL and is the whole reason this file
+# says what it says: once verisim-dev publishes `smiti/verisim-support`, replace
+# `image:` with the digest they report, record it in the comment block the way
+# grocery's does, and only then add this stack to start.sh's order. Until then
+# `docker compose up` here either pulls an unrelated image under this tag or
+# fails — and it must not be started by init.sh in that state, which is why
+# start.sh is NOT modified by this card either.
+#
+# Ports differ from grocery so both industries can run side by side on one slot:
+#   grocery  postgres 5499, api 8010, ui 8501
+#   support  postgres 5501, api 8013, ui 8503
+# The support package's own dev compose.yaml defaults to 5501/8012/8502; this
+# stack uses 8013/8503 so the two dev stacks do not collide when both are up.
+
+services:
+
+  verisim-support:
+    container_name: verisim-support
+    # PLACEHOLDER TAG — NOT A DIGEST PIN. See the header: the image does not exist
+    # yet, and the promote-to-digest step is required before this stack is started.
+    image: smiti/verisim-support:t_f42c1bd4-placeholder
+    pull_policy: missing
+    ports:
+      - "${VERISIM_SUPPORT_POSTGRES_PORT:-5501}:5432"
+      - "${VERISIM_SUPPORT_API_PORT:-8013}:8000"
+      - "${VERISIM_SUPPORT_UI_PORT:-8503}:8501"
+    environment:
+      POSTGRES_USER: ${VERISIM_POSTGRES_USER:-verisim}
+      POSTGRES_PASSWORD: ${VERISIM_POSTGRES_PASSWORD:-verisim}
+      POSTGRES_DB: ${VERISIM_SUPPORT_DB:-support}
+      TZ: ${TZ}
+    healthcheck:
+      # The support source's own database, so a healthcheck that passes means the
+      # seven support schemas exist — which is the condition support_ingest_api's
+      # tasks actually depend on.
+      test: ["CMD", "pg_isready", "-U", "${VERISIM_POSTGRES_USER:-verisim}", "-d", "${VERISIM_SUPPORT_DB:-support}"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    volumes:
+      - ${CONF}/verisim-support:/var/lib/postgresql/data
+    restart: unless-stopped
+    # `datalab_shared` is the whole point of this stack existing: it carries the
+    # support API (8000) and DB (5432) to the Airflow worker, which must reach them
+    # as `verisim-support`. This stack OWNS the network; airflow/compose.yaml joins
+    # it as external, the same contract verisim-grocery has.
+    networks:
+      - default
+      - datalab_shared
+    labels:
+      - homepage.group=${HOMEPAGE_GROUP}
+      - homepage.name=Verisim Support
+      - homepage.icon=docker.png
+      - homepage.href=http://${IP}:${VERISIM_SUPPORT_UI_PORT:-8503}/
+      - "homepage.description=Contact-centre data generator (t_f42c1bd4) — UI: no auth | API: no auth | DB: verisim/verisim"
+
+networks:
+  default:
+    name: verisim-support_default
+  datalab_shared:
+    name: datalab_shared
+    driver: bridge
