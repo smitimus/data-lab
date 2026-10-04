@@ -441,6 +441,15 @@ models:
 
     Tier here is the member's tier AS OF the latest snapshot; it moved over time,
     and the SCD2 history is snap_pos_loyalty_members.
+
+    total_spend, lifetime_points_earned and tier_upgrades are the member's OWN
+    totals, aggregated per member BEFORE the ledger and the transactions are
+    joined (t_fd20999f). They used to be aggregated after joining both into one
+    group by, which multiplied every non-invariant figure by the member's point
+    event count — avg 30.5 events, max 69 — and published total_spend 34.4x
+    overstated. total_spend is reconciled to mart_loyalty_rfm.monetary by
+    tests/assert_loyalty_cohort_spend_reconciles.sql; the two are independent
+    computations of the same POS spend, which is why they must agree.
   config:
     meta:
       grain: one row per member_id
@@ -464,9 +473,42 @@ models:
     tests:
     - not_null
   - name: total_spend
+    description: >
+      The member's POS spend: sum of stg_pos_transactions.total over their own
+      transactions, and 0 transactions reads as NULL here (sum() over no rows is
+      NULL, unchanged by t_fd20999f). NOT netted against the points ledger — the
+      ledger is a separate population carrying tier history, not money.
+    tests:
+    - not_null:
+        config:
+          where: "total_transactions > 0"
+  - name: total_transactions
+    description: >
+      Distinct POS transactions carrying this member_id. 0 (never NULL) for a
+      member with none — kept as 0 rather than NULL across t_fd20999f, matching
+      mart_loyalty_rfm's coalesce(frequency, 0).
+  - name: avg_transaction_value
+    description: >
+      total_spend / total_transactions, derived from the two columns above rather
+      than averaged over rows, so it cannot be read off a duplicated set. NULL for
+      a member with no transaction (the division is guarded by nullif).
+  - name: lifetime_points_earned
+    description: >
+      Sum of points_earned over this member's OWN point events. 0 (never NULL) for
+      a member with none.
+  - name: tier_upgrades
+    description: >
+      Point events whose reason is 'tier_upgrade'. By construction this cannot
+      exceed the member's point event count, which
+      tests/assert_loyalty_cohort_spend_reconciles.sql asserts. 0 (never NULL) for
+      a member with none.
+  - name: first_purchase_date
+    description: >
+      Earliest POS transaction date carrying this member_id; NULL when they have
+      none.
   # No row-count band here (t_05fa0b73). This model is one row per member_id
   # over stg_pos_loyalty_members by construction -- the member list drives a
-  # LEFT join and the group by is member_id, so the count IS the member count
+  # LEFT join and the grain is member_id, so the count IS the member count
   # and tracks ingest volume. A fixed ceiling on it only expires, so the
   # invariant is asserted in tests/assert_loyalty_marts_reconcile.sql
   # (count == member count, and zero orphan members) instead, which
