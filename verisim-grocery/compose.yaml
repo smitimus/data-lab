@@ -9,6 +9,7 @@
 # 260404 - replaced dev build with standalone release image
 # 260921 - PINNED BY DIGEST (was `:latest`). See the note on `image:` below.
 # 261004 - RE-PINNED to the published release (verisim 52a93b5). A fleet upgrade, not a re-tag.
+# 261004 - RE-PINNED again, 4 hours later (verisim 416ea83). Same class, new commit.
 
 services:
 
@@ -28,40 +29,58 @@ services:
     # fails loudly at `compose up` instead of coming up behind. `latest` is also why
     # this class cost us twice (the earlier minio `:latest` namespace went unpullable).
     #
-    # 261004 - RE-PINNED TO THE PUBLISHED RELEASE. THIS IS A FLEET UPGRADE, NOT A RE-TAG.
-    # The 260921 pin (sha256:39f53c44…, verisim 37c8d7d) was built on the brain host
-    # and side-loaded. Docker Hub never served that manifest under any tag, and it
-    # reached a registry at all only on 261001, when the same bytes were relocated to
-    # our Gitea (digest unchanged). It was never a published release — correct bytes
-    # that no registry release named.
+    # 261004 - RE-PINNED AGAIN, FOUR HOURS LATER. THE PIN FELL BEHIND THE FLEET
+    # TWICE IN ONE DAY — BOTH TIMES THE CAUSE WAS THE SAME, AND IT IS A PROCESS
+    # GAP, NOT A COMPOSE BUG. Read this before deciding the next re-pin is quick.
     #
-    # The published release is Docker Hub tag
-    #   smiti/verisim-grocery:52a93b5d102011753ec3c41da44d52f59c48e108   (= `latest`)
-    # whose index digest is sha256:03a0692e5f5a485ee5f3a8a3cc3ed6fc654fa515b02addc38caa9105f27458e5
-    # (amd64 manifest sha256:7242e107…). It is verisim 52a93b5 — origin/main's tip,
-    # PR #3 (t_a6ecb731) — published by CI 2026-10-04T08:45Z, and it carries the
-    # timeclock writer fixes (d5d5a7a, ca5bafa) the fleet had been without.
+    # The 261004-morning pin (sha256:03a0692e…, verisim 52a93b5) was published to
+    # Docker Hub, mirrored here, deployed, and verified. Then verisim merged
+    # 416ea83 (the one-commit price-history fix that adds `product_id` to
+    # /grocery/pos/price-history, t_ea399398) and CI published it at 10:11Z.
     #
-    # 39f53c44… != 03a0692e…, so the fleet was running a build that was never
-    # released: this is a genuine upgrade of dev, test and every fresh slot together,
-    # not a "CI is green, re-tag it" edit. That comparison was made and said out loud
-    # before this line flipped (t_eb192cb9 step 4).
+    # THAT PUBLISHMENT NEVER CAME HERE. The publish job pushes to Docker Hub only
+    # (verisim/.github/workflows/verisim-grocery.yml has one publish target and it
+    # is Docker Hub; nothing in that repo knows this registry exists). So by the
+    # time anyone noticed, `03a0692e…` was a perfectly good pin that did not
+    # contain the fix, and the fix could not reach raw_pos.price_history by any
+    # route. Measured: b1589f84… returned 404 here while resolving fine on Docker
+    # Hub (t_94476148).
     #
-    # This line names our own registry on purpose (the why is in docs/image-pins.lock:
-    # Docker Hub and quay.io can orphan a digest without deleting anything). The
-    # published Hub release was re-mirrored into it at the SAME digest — the OCI index
-    # is copied byte-for-byte — so 03a0692e… is both the Hub release's digest and this
-    # pin's, and Gitea tag `dev-2026-10-04-0845` names it. Pulling either registry
-    # returns the identical manifest; a rebuild would have produced a different digest.
+    # The rule this file has always carried — "publish new verisim releases there
+    # too or re-mirror them, so the next pin is not orphaned either" — is in
+    # docs/image-pins.lock, and it was followed for the pin itself and missed for
+    # the NEXT release. A comment does not enforce anything. Until verisim's CI
+    # publishes into this registry as a second target, every release between a pin
+    # and the next re-pin lands HERE orphaned, and that gap is what
+    # data-lab t_3f078e61 was waiting on.
     #
-    # Rollback is re-pinning this line to sha256:39f53c44… and
+    # The pin now names the 416ea83 release:
+    #   Docker Hub   smiti/verisim-grocery:416ea83c67757676fee328eb0f74b35660bbd6a2  (= `latest`)
+    #   index digest sha256:b1589f848a04f224449bc7af0d93cb97a990edd5e6cb0f877e8d754b569b86a8
+    #   amd64        sha256:fc8b5dcbaf98d001cafe15771b3bc3cf28ae9564e200aa3b6fbcdb0487805984
+    # CI-pushed 2026-10-04T10:11Z, verisim 416ea83 = origin/main's tip. The index
+    # (not the amd64 child) is what a digest pin must name: `docker push` of the
+    # pulled index reproduced b1589f84… byte-for-byte, which is the same
+    # no-rebuild evidence the 261001 relocation used.
+    #
+    # Re-mirrored here as `dev-2026-10-04-1011` at that SAME digest. The
+    # dev-2026-10-04-0845 tag is left pointing at 03a0692e… so the outgoing pin
+    # keeps resolving — a mirror that renames its own predecessor is a rollback
+    # with extra steps.
+    #
+    # 03a0692e… != b1589f84…, so the fleet was one commit behind, not serving
+    # different code: this is a small fleet upgrade (52a93b5 -> 416ea83, API-only,
+    # `rev-list --count 52a93b5..416ea83` = 1), not a re-tag.
+    #
+    # Rollback is re-pinning this line to sha256:03a0692e… and
     # `compose up -d --no-deps --force-recreate verisim-grocery`.
     #
-    # Previous pins: sha256:39f53c44… (verisim 37c8d7d + 80b3e0f, built
-    # 2026-09-21T18:25-04:00 — the 260921 pin, orphaned in Docker Hub, relocated to
-    # Gitea 261001), sha256:4639ee8… (verisim 37dc334) and sha256:e342aaf…
-    # (verisim e9bd295, t_51bbc12e).
-    image: gitea.afastbox.com/admin/verisim-grocery@sha256:03a0692e5f5a485ee5f3a8a3cc3ed6fc654fa515b02addc38caa9105f27458e5
+    # Previous pins: sha256:03a0692e… (verisim 52a93b5, the 261004-am release),
+    # sha256:39f53c44… (verisim 37c8d7d + 80b3e0f, built 2026-09-21T18:25-04:00 —
+    # the 260921 pin, orphaned in Docker Hub, relocated to Gitea 261001),
+    # sha256:4639ee8… (verisim 37dc334) and sha256:e342aaf… (verisim e9bd295,
+    # t_51bbc12e).
+    image: gitea.afastbox.com/admin/verisim-grocery@sha256:b1589f848a04f224449bc7af0d93cb97a990edd5e6cb0f877e8d754b569b86a8
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
     # on a host that already holds the pinned image. A host that does NOT hold them

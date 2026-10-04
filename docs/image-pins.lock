@@ -119,4 +119,31 @@ ghcr.io/gethomepage/homepage@sha256:643bd0be730d40f69d58028a55d1a896739333e88157
 # the OCI index copies byte-for-byte, so the pin below names our own registry while
 # still resolving to the exact published manifest. Pulling either registry returns
 # the identical digest — the same evidence of no-rebuild the 261001 relocation used.
-gitea.afastbox.com/admin/verisim-grocery@sha256:03a0692e5f5a485ee5f3a8a3cc3ed6fc654fa515b02addc38caa9105f27458e5	# verisim 52a93b5 (origin/main tip, t_a6ecb731; carries timeclock writer fixes d5d5a7a/ca5bafa) — Docker Hub release `52a93b5…`/`latest`, re-mirrored to Gitea tag dev-2026-10-04-0845 at the SAME digest; previous pin 39f53c44… (37c8d7d, never released)
+#
+# --- 261004 (PM): RE-PINNED AGAIN — the rule above was followed for the pin and
+# ---              missed for the NEXT release, four hours later -------------------
+# The line above says "Publish new verisim releases there too (t_6543a6fe) or
+# re-mirror them, so the next pin is not orphaned either." The pin was mirrored.
+# The NEXT release was not, and that is the whole failure.
+#
+# verisim merged 416ea83 — one commit, the /grocery/pos/price-history fix that
+# adds `product_id` (t_ea399398) — and CI published it to Docker Hub at 10:11Z,
+# the same day, four hours after the 08:45Z publication this pin names. verisim's
+# workflow has exactly one publish target and it is Docker Hub
+# (verisim-grocery.yml, `push: true` to DOCKER_USERNAME/DOCKER_PASSWORD); nothing
+# in that repo knows gitea.afastbox.com exists. So:
+#
+#   b1589f84… -> 404 here, HTTP 200 on Docker Hub   (measured with
+#                  e2e-testing/lib/registry-digest.sh, both registries)
+#
+# Which made the fleet one commit behind on a live data path: dev and test both
+# ran 52a93b5, whose route still projects `product_name` and has no `ph.product_id`
+# in its SELECT, so `raw_pos.price_history` could not gain `product_id` and data-dev
+# t_3f078e61 was blocked on an image pin (t_94476148).
+#
+# What makes this worth a record entry rather than a one-line diff: the policy is
+# written down, was understood, and was obeyed for the pin. It still did not hold,
+# because a comment in a file nobody reads at publish time is not enforcement. The
+# durable fix is a second publish target in verisim's CI (or a mirror job keyed on
+# the Hub's tag webhook) — filed separately, because verisim-dev owns that repo.
+gitea.afastbox.com/admin/verisim-grocery@sha256:b1589f848a04f224449bc7af0d93cb97a990edd5e6cb0f877e8d754b569b86a8	# verisim 416ea83 (origin/main tip, t_ea399398; adds product_id to /grocery/pos/price-history) — Docker Hub release `416ea83…`/`latest`, index sha256:b1589f84… (amd64 sha256:fc8b5dcb…), CI-pushed 2026-10-04T10:11Z, re-mirrored here at the SAME digest (tag dev-2026-10-04-1011) by t_94476148; previous pin 03a0692e… (52a93b5, still resolvable as dev-2026-10-04-0845, kept so a rollback resolves)
