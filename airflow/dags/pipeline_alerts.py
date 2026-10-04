@@ -19,7 +19,7 @@ propagated by ``global-env-sync.py``). ``pipeline_dag.build_dag`` wires it into
 every DAG in this deployment, so a new DAG is alerted on by construction.
 
 Why DAG-level and not task-level
----------------------------------
+--------------------------------
 A task callback executes **in the worker that ran the task**. The failure this
 module exists to catch is precisely "a container died mid-pipeline" — and the
 callback that would report it dies with it. A DAG-level callback is executed by
@@ -29,6 +29,19 @@ callback that would report it dies with it. A DAG-level callback is executed by
 does not take down. It is also one message per failed *run* rather than one per
 failed task, which for the 31-task ``grocery_ingest_api`` DAG is the difference
 between one alert and thirty-one.
+
+What the message says about the layer, not just the DAG
+------------------------------------------------------
+``reason`` alone cannot distinguish "a check ran and said no" from "a layer was
+never checked", because Airflow reports both as ``task_failure``. On Airflow 3.3
+the DAG-callback context is literally ``{dag, run_id, reason}`` — so
+``build_message`` asks ``layer_verdict`` for the run's per-task states and, when
+a dbt layer gate never executed, says so in words: a dbt test only fires when
+its task runs, so an ``upstream_failed`` gate leaves the layer **unverified**
+while saying nothing. ``layer_verdict`` fetches those states from the metadata
+DB through Airflow's own session (1.0 ms, measured) and degrades to an explicit
+``unknown`` rather than to silence. Details and the full measurement:
+``docs/mart-unverified-alert.md``.
 
 The known cost of DAG-level: when ``grocery_complete_pipeline`` fails, both it
 and the child DAG it triggered (``grocery_ingest_api`` or ``grocery_dbt``, both
