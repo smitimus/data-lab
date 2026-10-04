@@ -232,6 +232,37 @@ and **fails the run when the EDW holds more rows than the source**.
   `TABLE_CONFIGS` without adding it there **fails at DAG parse time**, so a new
   table cannot quietly go unreconciled.
 
+#### The other direction: a source table nothing ingests (t_5efea4d5)
+
+The parse-time invariant above only covers registry entries that point at a
+missing relation. The opposite gap — a source relation the EDW never sees — is
+invisible to it, and `airflow/dags/tools/check_source_contract.py` exists to
+measure that direction. On `origin/main` today it reports one business relation
+in it:
+
+    weather.daily        source schema: yes   route: NONE (/grocery/weather/daily → 404)
+
+This is deliberate, not an oversight. `base/api/main.py` declares no weather
+route, and the ingest contract is HTTP — so there is nothing to read, and the
+route is verisim's to add, not data-lab's. Nothing downstream references it and
+`dbt build` is unaffected.
+
+`weather.daily` is also the wrong shape for the additive fact layer: it is a
+per-location daily observation to be joined onto POS trading days, not summed
+over time. When verisim ships the route, model it as a **dimension with a date
+spine** and land it with a fresh-load measurement, not on a model alone.
+
+The same measurement is what proved the three *other* relations this card
+suspected were un-ingested (`pos.customers`, `inv.stockout_events`,
+`inv.sku_demand_daily`) are in fact fully ingested and registered — see the card
+for the stale-checkout trap that made them look absent.
+
+A relation registered here but not yet served by the source is the **opposite**
+state, and it is expected while slots predate a card: the six vendor feeds of
+t_57b1a1ab (`inv.suppliers` and friends) answer 404 by design, which
+`verisim_readiness` blocks on and the staging models guard with
+`raw_relation_exists()`. The checker lists them; they are not defects.
+
 `e2e-testing/full-cycle.sh --verify` re-checks the load-bearing tables from the host
 (raw must not exceed source) as part of the acceptance gate.
 

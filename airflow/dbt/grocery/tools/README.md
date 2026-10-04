@@ -12,10 +12,12 @@ Run from the repo root.
 uv run --with pyyaml python3 airflow/dbt/grocery/tools/check_project_yaml.py
 uv run --with pyyaml python3 airflow/dbt/grocery/tools/check_project_shape.py
 python3 airflow/dags/tools/check_ingest_registry.py
+python3 airflow/dags/tools/check_source_contract.py <data-lab-repo> <rev> <verisim>/grocery/generator/schema.sql [<verisim>/support/generator/schema.sql ...]
 ```
 
 | Tool | What it fails on |
 |---|---|
+| `check_source_contract.py` | The two-sided verisim/source contract, read from committed bytes: a `SOURCE_RELATIONS` entry whose relation no source `schema.sql` creates (the direction that breaks a load), a `TABLE_CONFIGS` row with no relation, and the source tables nothing ingests. Pass EVERY `schema.sql` — verisim has three (`grocery/`, `support/`, `gas-station/`) and the DAG reads all three, so comparing against `grocery/` alone reports the support and vendor routes as phantom entries. `ast`-parses the registry, never regexes it: a regex over the DAG file also matches data-lab's own dbt tables, which once produced six phantom "source relations". It REPORTS both directions and always exits 0 — a phantom entry is currently a real, guarded state (the six vendor routes of t_57b1a1ab 404 by design and the readiness sensor blocks on them), so a non-zero exit would fail on the one direction that is already handled. Gate on the reported count, not the exit code. `control.*` is listed, never flagged. |
 | `check_project_yaml.py` | YAML that does not parse; a column declaring BOTH `tests` and `data_tests` (dbt rejects it at parse, and a YAML parse cannot see it); a source-level test on a relation that does not exist on the slot; the lost-sales invariants missing from the staging model |
 | `check_project_shape.py` | A model file with no YAML entry, a YAML entry with no model file, a `ref()` to an undeclared model, a `dbt_utils` test reference (not in `packages.yml`), and the empty-set fallback of a guarded staging model exposing post-`renamed` column names instead of the raw ones |
 | `check_ingest_registry.py` | The ingest registry's parse-time invariants: a task missing from `SOURCE_RELATIONS`, a `REFERENCING_ROUTES` edge naming an undeclared route, a reach registration without a source insert clock, a composite `pk_col` whose keys do not render distinctly, a window whose bound names do not match the route's own, and — since t_40202f8f — the customer dimension's read order, its payload flag, and the ordering of that flag's check against the `full` branch's TRUNCATE |
