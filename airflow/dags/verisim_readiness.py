@@ -61,7 +61,13 @@ failure reads "waiting for source relation online.orders" at the sensor instead.
 Failure-mode rules (deliberate, see ``evaluate_readiness``)
 -----------------------------------------------------------
 * An endpoint the source does not serve (**HTTP 404**) → **not ready**, named by its
-  source relation. The load cannot succeed, so neither may the gate.
+  source relation, UNLESS the staging model that reads that relation is *written* to
+  survive its absence (``degrading_raw_relations``), in which case it is a **warning**
+  and the relation is still named in the verdict reason. This split is the whole point
+  of t_8a8b798e: see "Why a 404 is sometimes only a warning" below.
+* A relation the ingest has **already loaded** once and whose staging model degrades →
+  the same warning, so an absent route on a re-run cannot wedge a slot that is
+  demonstrably ahead of the source.
 * Empty rows, an unreachable endpoint, a 5xx, or a 200 carrying no row count →
   **not ready when the corresponding raw table does not exist yet** (the ingest would
   create nothing and dbt staging would fail on a missing relation — the original
@@ -82,6 +88,49 @@ Readiness stays *state*-based, not *volume*-based: it never waits for a stable r
 count, because in steady state the generator writes continuously and a "no growth for
 N seconds" rule would deadlock every scheduled run. The data probes ask for one row
 (``limit=1``), so the whole check stays cheap on every poke.
+
+Why a 404 is sometimes only a warning (t_8a8b798e, 2026-10-04)
+-----------------------------------------------------------
+The rule above — 404 means the load cannot succeed, so neither may the gate — is still
+right for a route whose staging model hard-``source()``s its relation. Eleven staging
+models are written the other way: they ask ``raw_relation_exists()`` at compile time
+and emit a **typed empty set** when the relation is absent, precisely so that one
+missing relation cannot take the whole staging layer down (``dbt run --select
+staging`` is ONE invocation, so a single unbuilt relation fails every model in it).
+``grocery_ingest_api`` recognises the same class of route from the other side, via
+``DEGRADING_PAYLOAD_FLAGS``.
+
+So on a slot pinned to a source image that predates a relation, three components
+disagreed about what the absence meant: the staging models degraded and built, the
+gate refused to release *anything*, and so one absent route wedged the entire
+pipeline — ingest never released, ``raw_*`` stayed empty, every staging and mart
+build failed on missing parents, and the BI dataset guard aborted by design. Measured
+on the dev slot: ``grocery_ingest_api`` and ``grocery_dbt`` with zero runs ever.
+
+An absent relation the staging layer is *built* to survive is therefore a fact about
+the source, not a reason to hold the gate — the same reasoning the empty-but-loaded
+rule below already applies to a 0-row page. The affected marts emit **zero rows**
+rather than a wrong number, which is the safe direction: a vendor mart over an empty
+short-ship feed must not report a 100% fill rate.
+
+The degrade set is DERIVED, never listed here, and it fails CLOSED:
+
+* ``degrading_raw_relations`` reads ``raw_relation_exists(...)`` out of
+  ``dbt/grocery/models/staging/*.sql`` on every call and adds the ``DEGRADING_PAYLOAD_FLAGS``
+  routes from the ingest DAG. A hand-maintained list is what went stale in t_17927141
+  and turned a five-table drift into an outage; this set cannot rot the same way
+  because it is read from the two artefacts that define the behaviour.
+* If the dbt project cannot be read, the degrade set is **empty** and every 404 blocks
+  again — the pre-t_8a8b798e behaviour. A gate that relaxes its own rule because it
+  could not find its evidence is exactly the silent-wrong-answer failure this module
+  exists to prevent.
+* The set is keyed on the RAW relation name (``raw_inv.suppliers``), which both sides
+  already publish: the staging macro's ``('raw_inv', 'suppliers', …)`` arguments and
+  this module's own probe tuple. No schema inference, no source-name mapping.
+
+A relation whose staging model does NOT degrade still hard-fails the gate: there the
+absence really does break ``dbt parse`` for the whole layer, so blocking is correct and
+is deliberately left intact.
 
 Operational notes
 -----------------
@@ -109,6 +158,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -170,6 +220,10 @@ _DAGS_DIR = os.path.dirname(os.path.abspath(__file__))
 
 _registry: tuple[list, dict] | None = None
 
+# task_ids in `grocery_ingest_api.DEGRADING_PAYLOAD_FLAGS`, filled in by
+# `_ingest_registry()` from the DAG itself. Empty until the registry is first read.
+_DEGRADING_FLAG_TASKS: tuple[str, ...] = ()
+
 
 def _ingest_registry() -> tuple[list, dict]:
     """``(TABLE_CONFIGS, SOURCE_RELATIONS)`` from the ingest DAG. Imported once.
@@ -196,8 +250,106 @@ def _ingest_registry() -> tuple[list, dict]:
                 f"{INGEST_MODULE}.SOURCE_RELATIONS has no source relation for: "
                 + ", ".join(unmapped)
             )
+        global _DEGRADING_FLAG_TASKS
+        # Read from the ingest DAG, not copied here: the same anti-staleness reason the
+        # probe list is derived (t_17927141). This is the ingest's own declaration of
+        # which routes answer 200-with-a-flag instead of 404ing.
+        _DEGRADING_FLAG_TASKS = tuple(sorted(
+            getattr(module, "DEGRADING_PAYLOAD_FLAGS", {}) or {}
+        ))
         _registry = (configs, relations)
     return _registry
+
+
+# dbt project this gate's 404 classification reads the degrade set from. The compose
+# file mounts the dbt tree at /opt/airflow/dbt (see airflow/compose.yaml), beside the
+# dags dir this module lives in — so both paths are tried, and a miss is not fatal.
+_DBT_PROJECT_CANDIDATES = (
+    "/opt/airflow/dbt/grocery",
+    os.path.join(_DAGS_DIR, "..", "dbt", "grocery"),
+)
+
+# `raw_relation_exists('raw_inv', 'suppliers', 'supplier_id')` — the two leading
+# literal arguments are the raw relation the guard protects. Matched on a call whose
+# arguments are literals, because a macro invoked through a variable cannot be
+# resolved by reading text and must not be guessed at (fail closed: it just does not
+# join the degrade set, so its 404 keeps blocking).
+_GUARD_CALL = re.compile(
+    r"raw_relation_exists\(\s*['\"]([a-z0-9_]+)['\"]\s*,\s*['\"]([a-z0-9_]+)['\"]",
+    re.IGNORECASE,
+)
+
+degrade_source: tuple[frozenset[str], str | None] | None = None
+
+
+def degrading_raw_relations() -> tuple[frozenset[str], str | None]:
+    """``({'raw_inv.suppliers', ...}, reason)`` — the raw relations whose staging model
+    survives their own absence.
+
+    Two sources, because the same "this absence is survivable" property is expressed
+    on both sides of the pipeline:
+
+    1. every ``raw_relation_exists(<schema>, <table>, …)`` guard in
+       ``models/staging/*.sql`` — the model compiles to a typed empty set when the
+       relation is absent, so ``dbt parse`` and ``dbt run --select staging`` both
+       still succeed without it;
+    2. every ``grocery_ingest_api.DEGRADING_PAYLOAD_FLAGS`` route — the ingest
+       recognises these as routes whose empty body is an absence, not an emptiness.
+
+    ``(frozenset(), reason)`` when the dbt project cannot be read: an UNKNOWN degrade
+    set is treated as an empty one, so every 404 blocks exactly as it did before
+    t_8a8b798e. Relaxing the gate on missing evidence is the one outcome this may not
+    produce.
+    """
+    global degrade_source
+    if degrade_source is not None:
+        return degrade_source
+
+    root = next((p for p in _DBT_PROJECT_CANDIDATES
+                 if os.path.isdir(os.path.join(p, "models", "staging"))), None)
+    if root is None:
+        degrade_source = (frozenset(), f"dbt project not found under {list(_DBT_PROJECT_CANDIDATES)}")
+        log.warning("[readiness] %s — an absent source relation will keep blocking "
+                    "(the gate cannot prove its staging model degrades)",
+                    degrade_source[1])
+        return degrade_source
+
+    staging = os.path.join(root, "models", "staging")
+    degraded = {f"{m.group(1)}.{m.group(2)}"
+                for name in os.listdir(staging) if name.endswith(".sql")
+                for m in _GUARD_CALL.finditer(
+                    _read_text(os.path.join(staging, name))
+                )}
+
+    # The payload-flag routes, joined on the SAME key the probe tuple carries: the raw
+    # relation TABLE_CONFIGS declares for that task (`raw_schema.raw_table`). Not the
+    # SOURCE_RELATIONS name — that is the *source* relation, which is a different
+    # string space (`inv.suppliers`) and would never match a `raw_*` key.
+    degraded_note: str | None = None
+    try:
+        configs, _relations = _ingest_registry()
+        raw_of = {c[0]: f"{c[2]}.{c[3]}" for c in configs}
+        missing_flags = sorted(set(_DEGRADING_FLAG_TASKS) - set(raw_of))
+        if missing_flags:
+            degraded_note = (
+                f"DEGRADING_PAYLOAD_FLAGS names task_id(s) with no TABLE_CONFIGS row: "
+                f"{missing_flags}")
+            log.warning("[readiness] %s", degraded_note)
+        degraded |= {raw_of[t] for t in _DEGRADING_FLAG_TASKS if t in raw_of}
+    except Exception as exc:  # noqa: BLE001 — the dbt guards above still stand
+        degraded_note = f"{type(exc).__name__}: {exc}"
+        log.warning("[readiness] cannot read DEGRADING_PAYLOAD_FLAGS (%s) — the "
+                    "degrade set carries the dbt guards only", degraded_note)
+
+    degrade_source = (frozenset(degraded), degraded_note)
+    log.info("[readiness] degrade set derived from %s: %d raw relation(s) whose "
+             "staging model survives its own absence", staging, len(degraded))
+    return degrade_source
+
+
+def _read_text(path: str) -> str:
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
 
 
 def _param_value(moment: datetime, param_name: str | None) -> str:
@@ -478,7 +630,16 @@ def evaluate_readiness(evidence: Mapping[str, Any],
 
     raw_tables = evidence.get("raw_tables")
 
-    missing: list[str] = []
+    # The set of raw relations whose staging model is written to survive their own
+    # absence. Derived, cached, and EMPTY when the dbt project cannot be read — so an
+    # unreadable project restores the pre-t_8a8b798e hard-fail rather than silently
+    # relaxing the gate (see degrading_raw_relations).
+    degrade_set, degrade_error = degrading_raw_relations()
+    if degrade_error:
+        log.warning("[readiness] degrade set incomplete: %s", degrade_error)
+
+    missing: list[str] = []          # 404, staging model does NOT degrade -> blocks
+    degrading_absent: list[str] = []  # 404, staging model degrades -> warning
     unreachable: list[str] = []
     empty_new: list[str] = []
     empty_loaded: list[str] = []
@@ -492,10 +653,26 @@ def evaluate_readiness(evidence: Mapping[str, Any],
         total = probe.get("total")
 
         if probe_status == 404:
-            # The source does not serve this endpoint at all. The load will fail here
-            # (HTTPError on the same request), so the gate must not pass. This is the
-            # t_17927141 case: named by relation, so the task log says which table.
-            missing.append(f"source relation {relation} not served ({api_path} → HTTP 404)")
+            # The source does not serve this endpoint. Whether that blocks depends on
+            # something the staging models decide, not on the status code alone:
+            #
+            #   * their staging model DEGRADES (raw_relation_exists / a degrading
+            #     payload flag) -> the model compiles to a typed empty set, `dbt parse`
+            #     and `dbt run --select staging` both survive, and the affected marts
+            #     emit ZERO rows rather than a wrong number. So the absence is a fact
+            #     about the source and must not hold the whole pipeline: warning.
+            #   * their staging model does NOT degrade -> the absence breaks `dbt
+            #     parse` for the ENTIRE staging layer (one invocation), so the gate
+            #     must block. Unchanged from t_17927141.
+            #
+            # The relation is named either way, so the verdict reason still says which
+            # relation is absent and why it did or did not stop the run.
+            entry = (f"source relation {relation} not served "
+                     f"({api_path} → HTTP 404)")
+            if raw_table and raw_table in degrade_set:
+                degrading_absent.append(entry)
+            else:
+                missing.append(entry)
         elif probe_status is not None and 400 <= probe_status < 500:
             rejected.append(f"{api_path} (HTTP {probe_status})")
         elif probe_status != 200:
@@ -534,6 +711,23 @@ def evaluate_readiness(evidence: Mapping[str, Any],
         log.warning("[readiness] %d source relation(s) serving no rows but already "
                     "loaded into the EDW (not blocking): %s", len(empty_loaded), detail)
 
+    # An absent relation the staging layer is BUILT to survive (t_8a8b798e). Loud in
+    # the task log and named in the verdict reason, because "the gate passed" must
+    # never be readable as "the source has everything": these marts will be empty.
+    degraded_note = ""
+    if degrading_absent:
+        detail = ", ".join(degrading_absent)
+        degraded_note = (
+            f"; source relation(s) this DAG ingests are not served by the source, and "
+            f"their staging models degrade to typed empty sets, so the load proceeds "
+            f"with those relations ABSENT (not blocking) — every mart built on them "
+            f"will hold ZERO rows until the source serves them: {detail}")
+        log.warning(
+            "[readiness] %d source relation(s) this DAG ingests are not served "
+            "(HTTP 404) and their staging models degrade to typed empty sets: NOT "
+            "blocking, but every dependent mart will be EMPTY, not wrong — %s",
+            len(degrading_absent), detail)
+
     problems: list[str] = []
     if missing:
         problems.append(
@@ -551,13 +745,22 @@ def evaluate_readiness(evidence: Mapping[str, Any],
             f"relation): {_capped(empty_new)}"
         )
     if problems:
-        return False, "; ".join(problems) + rejected_note
+        return False, ("; ".join(problems) + degraded_note + rejected_note)
 
+    # Ready. The wording counts only the relations actually probed non-empty, so a
+    # pass can never be misread as "the source serves everything" when some relations
+    # degraded — the degraded_note right after it says exactly which and what they
+    # cost downstream.
+    served = f"all {len(populated)} source relations this DAG ingests are served and non-empty"
+    if degrading_absent:
+        served = (
+            f"{len(populated)} of {len(probes)} source relations this DAG ingests are "
+            f"served and non-empty "
+            f"({', '.join(rel.split('=')[0] for rel in populated[:3])}, …)"
+        )
     return True, (
-        f"mode=realtime, backfill complete — all {len(populated)} source relations this "
-        f"DAG ingests are served and non-empty "
-        f"({', '.join(rel.split('=')[0] for rel in populated[:3])}, …)"
-        + empty_note + rejected_note
+        f"mode=realtime, backfill complete — {served}"
+        + degraded_note + empty_note + rejected_note
     )
 
 
