@@ -77,6 +77,23 @@ INTRA_STAGING_REFS = [
     # dependent mirrors onto the dependency's __dbt_backup and dies in its
     # trailing `drop ... cascade` — see the docstring.
     ("stg_pos_transaction_items", "stg_pos_products"),
+    # stg_pos_customers LEFT JOINs stg_pos_loyalty_members to compute
+    # loyalty_member_count / first_signup_date rather than reading the route's
+    # own convenience rollup (verisim t_2ffb43a0). Same hazard as the pair above
+    # and the same exposure: the dimension is rebuilt by the rename + drop
+    # cascade, and the cards view that reads it does not get re-pointed.
+    #
+    # The build order is safe here for a reason the dependency-first property
+    # alone does not give, so it is worth naming: the join is `left join cards`
+    # on a count and a min, so the dimension's GRAIN is one row per household
+    # whichever way the two views are built. A dependent rebuilt FIRST would
+    # survive the cards' later swap (nothing drops it), and a dependent rebuilt
+    # SECOND is exactly what 4a orders against — but the card count would be
+    # briefly stale either way, which is the `loyalty_member_count` rollup
+    # reconciling against the cards on the run after the load rather than this
+    # one. `dbt run --select staging` builds both in one invocation, so dbt
+    # orders them and there is no window at all (t_86f02ee8).
+    ("stg_pos_customers", "stg_pos_loyalty_members"),
 ]
 
 REF_RE = re.compile(r"ref\(\s*['\"]([A-Za-z0-9_]+)['\"]\s*\)")

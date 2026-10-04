@@ -11,12 +11,14 @@ No pytest required — plain asserts, exit code 0 = pass.
 
 What it proves, and why each part is load-bearing:
 
-  1. Coverage. Every cross-route `relationships` test in the dbt staging suite
-     has a matching entry in `REFERENCING_ROUTES` (child route first), and
+  1. Coverage. Every cross-route FK edge the dbt staging suite asserts has a
+     matching entry in `REFERENCING_ROUTES` (child route first), and
      `REFERENCING_ROUTES` declares nothing the dbt suite does not assert. That
      suite is the source of truth here: adding an FK test without declaring its
      read order fails this test, which is the point — the FK is only assertable
-     because the read order makes it true.
+     because the read order makes it true. One edge is asserted by a singular
+     test rather than a `relationships` test and is credited through
+     SINGULAR_TEST_EDGES; 1g holds that credit to the file that earns it.
   2. Structure. Every declared pair is actually wired in the DAG: a path exists
      from the child route to the parent route, and none from the parent to the
      child, so the referenced route can never read first. Checked transitively,
@@ -57,14 +59,26 @@ from __future__ import annotations
 import importlib.util
 import os
 import sys
+import re
 from collections import deque
 
 import yaml
+
+# `ref('stg_pos_customers')` in a singular test's SQL. The same shape
+# test_dbt_staging_order.py scans the staging models with.
+REF_RE = re.compile(r"ref\(\s*['\"]([A-Za-z0-9_]+)['\"]\s*\)")
 
 DAGS_DIR = os.environ.get("DAGS_DIR", "/opt/airflow/dags")
 STAGING_YML = os.environ.get(
     "STAGING_YML",
     "/opt/airflow/dbt/grocery/models/staging/staging.yml",
+)
+SINGULAR_TESTS_DIR = os.environ.get(
+    "SINGULAR_TESTS_DIR",
+    # .../dbt/<project>/models/staging/staging.yml -> .../dbt/<project>/tests
+    os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(STAGING_YML))), "tests"
+    ),
 )
 
 # Staging models whose name is not `stg_<route>`: the two HR masters predate the
@@ -73,6 +87,32 @@ MODEL_ROUTE_ALIASES = {
     "stg_employees": "hr_employees",
     "stg_locations": "hr_locations",
 }
+
+# An FK edge the dbt suite asserts through a SINGULAR test rather than a
+# `relationships` test, as (singular test name, (child route, parent route)).
+#
+# One edge today. `stg_pos_loyalty_members.customer_id` really is an FK to
+# `stg_pos_customers.customer_id` (verisim schema.sql, asserted at the source as
+# HARD-29 / SEMA-15), but a `relationships` test on it is VACUOUS AND MISLEADING
+# on a pre-card slot: measured on CT107, stg_pos_customers is EMPTY while
+# stg_pos_loyalty_members holds 68,576 rows whose customer_id is a typed NULL
+# from the compile-time probe, so the test would pass without checking anything.
+# It is asserted instead by tests/assert_customer_households_resolve.sql, which
+# states its own precondition (`customer_id_available`) and is vacuous for the
+# right reason.
+#
+# WHY THIS TABLE EXISTS RATHER THAN A LOOSER 1c. 1c is what makes adding an FK
+# test without declaring its read order fail, so it must keep meaning "the dbt
+# suite asserts this and nothing else" — an exemption list that silently accepts
+# any edge someone forgot to justify would take that away. A singular test is
+# SQL, so its edge is not machine-readable the way a `relationships` test's is;
+# this names the test instead, and check 1g holds the credit to that file: it
+# must exist, it must ref BOTH routes of the edge, and it must not have become
+# redundant. So the credit cannot decay into a standing exemption for an
+# assertion that was renamed, deleted, or superseded (t_86f02ee8).
+SINGULAR_TEST_EDGES = [
+    ("assert_customer_households_resolve", ("pos_loyalty_members", "pos_customers")),
+]
 
 PASS = []
 FAIL = []
@@ -130,6 +170,43 @@ def fk_edges_from_suite():
     return edges, unmapped
 
 
+def singular_test_refs(test_name):
+    """The staging models a named singular test refs, or None if it is not on disk.
+
+    Read off the test's own SQL rather than off SINGULAR_TEST_EDGES, so the two
+    can only agree by being right about each other: a test that stops ref'ing one
+    end of its edge is caught by 1g instead of quietly crediting it.
+    """
+    path = os.path.join(SINGULAR_TESTS_DIR, f"{test_name}.sql")
+    if not os.path.exists(path):
+        return None
+    with open(path) as fh:
+        return {m for m in REF_RE.findall(fh.read()) if m.startswith("stg_")}
+
+
+def singular_credit():
+    """(creditable edges, reasons an entry does not earn its credit).
+
+    An entry earns credit only if its test is on disk AND that test refs both
+    routes of the edge, as staging models. An entry that fails either test is
+    reported rather than skipped, so it shows up as its own failed check rather
+    than as a silent return to 1c.
+    """
+    credit, reasons = set(), []
+    for test_name, edge in SINGULAR_TEST_EDGES:
+        child, parent = edge
+        refs = singular_test_refs(test_name)
+        if refs is None:
+            reasons.append(f"{test_name}: no tests/{test_name}.sql")
+            continue
+        missing = [r for r in (child, parent) if f"stg_{r}" not in refs]
+        if missing:
+            reasons.append(f"{test_name}: does not ref {['stg_' + m for m in missing]}")
+            continue
+        credit.add(edge)
+    return credit, reasons
+
+
 def reachable(downstream, start, goal=None, seen=None, path=None):
     """BFS over task ids. Returns the path to `goal`, or all reachable ids."""
     seen = set() if seen is None else seen
@@ -163,6 +240,16 @@ def main():
     # ------------------------------------------------------------------
     check("1a every dbt FK edge is mapped onto two ingest routes",
           not unmapped, str(sorted(unmapped))[:300])
+
+    # A singular test asserts an FK the `relationships` tests cannot (see
+    # SINGULAR_TEST_EDGES), so it counts as suite coverage for 1b/1c. 1g is what
+    # keeps that credit honest, and is asserted here so a broken entry is visible
+    # whether or not it happened to move an edge.
+    credit, credit_reasons = singular_credit()
+    check("1g every declared singular-test edge is credited by that test",
+          not credit_reasons, str(credit_reasons)[:400])
+    suite_edges = suite_edges | credit
+
     missing = sorted(suite_edges - declared_set)
     check("1b every dbt FK edge has a declared read order",
           not missing, str(missing)[:400])

@@ -405,10 +405,16 @@ do, and the staging `relationships` test fails the pipeline on a healthy ingest.
 
 `REFERENCING_ROUTES` in `dags/grocery_ingest_api.py` declares that order as task
 dependencies — the child finishes reading, then the route it references starts.
-The list is exactly the cross-route `relationships` tests in
-`dbt/grocery/models/staging/staging.yml` (master data included), and
-`dags/tests/test_load_order.py` fails when the two drift apart, so a new FK test
-cannot pass without its read order being declared. Airflow dependencies are
+The list is exactly the cross-route FK edges the dbt suite asserts (master data
+included): the `relationships` tests in
+`dbt/grocery/models/staging/staging.yml`, plus one edge that has to be asserted by
+a singular test instead — `pos_loyalty_members → pos_customers`, where a
+`relationships` test is vacuous on a slot whose source predates the dimension, so
+`tests/assert_customer_households_resolve.sql` carries it.
+`dags/tests/test_load_order.py` fails when the list and the suite drift apart, so
+a new FK test cannot pass without its read order being declared; the singular-test
+edge is credited through that suite's `SINGULAR_TEST_EDGES` and its check 1g
+holds the credit to the test that earns it. Airflow dependencies are
 transitive: `pos_return_items → pos_transaction_items → pos_transactions` needs
 only the two adjacent edges.
 

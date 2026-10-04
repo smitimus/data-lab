@@ -1141,13 +1141,16 @@ if _unmapped:
 # where its children's reads ended (`cut_from` in `ingest_table`) — the latest of
 # them, so it still reads past everything that references it.
 #
-# The list is exactly the cross-route `relationships` tests in
-# airflow/dbt/grocery/models/staging/staging.yml, master data included — the
-# generator also hires employees, adds loyalty members and re-seeds coupons
-# mid-run, so a master read early is stale in the same way. `dags/tests/
-# test_load_order.py` fails when this list drifts from that suite, which is
-# deliberate: the FK test is only assertable because this read order makes it
-# true. Add a dbt FK test, declare its read order here.
+# The list is exactly the cross-route FK edges the dbt staging suite asserts,
+# master data included — the generator also hires employees, adds loyalty
+# members and re-seeds coupons mid-run, so a master read early is stale in the
+# same way. That suite is the cross-route `relationships` tests in
+# airflow/dbt/grocery/models/staging/staging.yml, plus ONE edge asserted by a
+# singular test instead (the customer dimension, below: a `relationships` test
+# there is vacuous on a pre-card slot, so assert_customer_households_resolve
+# carries it). `dags/tests/test_load_order.py` fails when this list drifts from
+# that suite, which is deliberate: the FK test is only assertable because this
+# read order makes it true. Add a dbt FK test, declare its read order here.
 REFERENCING_ROUTES = [
     # child route (read first)          parent route (read after)
     # ── POS ─────────────────────────────────────────────────────────────────
@@ -1180,6 +1183,24 @@ REFERENCING_ROUTES = [
     ("pos_transaction_items",           "pos_combo_deals"),
     ("pos_products",                    "pos_departments"),
     ("pos_loyalty_point_transactions",  "pos_loyalty_members"),
+    # A recorded price change names the product it was a price FOR (t_3f078e61
+    # added the `relationships` test on stg_pos_price_history.product_id the
+    # same commit that dropped the name->id recovery join, so this FK is the
+    # source's own rather than a staging artefact). Child first, like every other
+    # edge into pos_products below: the price-history route reads, then products
+    # re-mirrors, so every product_id a price change could have picked up is in
+    # raw before the price history is staged.
+    #
+    # This edge is not cosmetic. `pos_products` is a `full` reload, so undeclared
+    # the only thing making it true is which task the scheduler happened to start
+    # first — and pos.price_history rows are written when a product's price MOVES,
+    # so a change landing inside that scheduling gap is read against a products
+    # table that has not been re-mirrored since before the product existed. The
+    # generator writes the product before its price history, so the source never
+    # orphans; only the EDW's read order can, which is the defect class t_7e427ee6
+    # closed for the online pair. Declared here so the gap is closed by
+    # construction rather than by luck (t_86f02ee8).
+    ("pos_price_history",               "pos_products"),
     # The customer dimension (verisim t_2ffb43a0). pos.customers references
     # nothing, so it is a ROOT; the cards reference it, and `child >> parent` in
     # the DAG body means the child reads first — so the cards read BEFORE it.
@@ -1193,11 +1214,15 @@ REFERENCING_ROUTES = [
     # .sql (HARD-29 / SEMA-15) rather than by a `relationships` test, because a
     # relationships test here is vacuous and misleading on a pre-card slot: the
     # dimension is empty and every card's customer_id is a typed NULL from the
-    # compile-time probe, so it would pass without checking anything. That also
-    # means test_load_order.py, which derives its edges from the staging.yml
-    # `relationships` tests, does NOT see this edge — it is declared here as the
-    # counterpart of a singular test, and 1c ("no edge the dbt suite does not
-    # assert") is satisfied because that singular test IS the assertion.
+    # compile-time probe, so it would pass without checking anything. A singular
+    # test is SQL, so its edge is not machine-readable the way a `relationships`
+    # test's is — test_load_order.py cannot derive it from staging.yml, which is
+    # what made 1c ("no edge the dbt suite does not assert") fail here for a
+    # suite that DOES assert it (t_86f02ee8). The edge is therefore credited
+    # through that suite's SINGULAR_TEST_EDGES, and its new check 1g holds the
+    # credit to that file: the test has to exist and has to ref both routes.
+    # Dropping this entry instead would also have broken
+    # check_ingest_registry.py 8b, which pins this exact edge from both ends.
     ("pos_loyalty_members",             "pos_customers"),
     # ── Online ──────────────────────────────────────────────────────────────
     ("online_order_items",              "online_orders"),
