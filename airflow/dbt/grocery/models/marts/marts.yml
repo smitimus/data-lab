@@ -1584,3 +1584,302 @@ models:
     # `tests/assert_mart_labor_cost_as_of_no_fanout.sql` compares this mart's row
     # count against its upstream's, which is the only direction the snapshot join
     # can fail in.
+
+- name: mart_online_channel_daily
+  # Grain: one row per (order_date, location_id, fulfillment_type). `fulfillment_type`
+  # is IN the grain, not a filter: pickup and delivery have disjoint event paths
+  # (ready_for_pickup/picked_up vs out_for_delivery/driver_assigned/delivered) and
+  # disjoint money rules (a 5.99 service fee on delivery, none on pickup), so a
+  # channel-blind row would sum zeros into revenue and halve every rate.
+  description: >
+    Online (e-commerce) channel volume, money and lifecycle funnel by day, store
+    and channel — the home of the online revenue stream that
+    `mart_daily_revenue` deliberately does not contain.
+
+    `mart_daily_revenue` is POS-only: it aggregates `stg_pos_transactions` and its
+    `total_revenue` IS `pos_revenue` by construction. Online orders live in a
+    separate source schema (`raw_online`), so folding them in would silently
+    redefine what every chart on the POS dashboard means. This mart keeps them
+    apart; see `reporting/DATA_DICTIONARY.md` for the reconciliation note.
+
+    **Two different money numbers, deliberately not one.** A cancelled or no-show
+    order still carries a fully formed `total` (measured on CT107 2026-10-04:
+    16,496 cancelled delivery orders carrying $12.7M, 723 no-shows $296K) —
+    `total` is what the order was placed at, not revenue earned. So
+    `placed_order_value` (booked) and `completed_revenue` (earned) are separate
+    columns and `cancelled_order_value` + `no_show_order_value` carry the
+    remainder, so the three sum back to the booked value with nothing lost
+    between them. `completed_revenue` is the column to use for "online revenue".
+
+    The `orders_*` funnel columns are event-presence flags pivoted per order from
+    `stg_online_order_events`, because `stg_online_orders.status` can only ever
+    hold a terminal value and cannot express how far an order progressed.
+  columns:
+    - name: order_date
+      description: "Calendar day the order was placed (`placed_dt::date`), not the day it completed. An order placed late and finished after midnight lands on the day it was placed, which is the grain that matches demand rather than accounting."
+      tests: [not_null]
+    - name: location_id
+      description: "Store that will fulfil the order. Every online order resolves to a real `stg_locations` row (measured: 500,679/500,679 matched)."
+      tests:
+        - not_null
+        - relationships:
+            to: ref('stg_locations')
+            field: location_id
+    - name: location_name
+      description: "Store name from `stg_locations`, carried so a chart can group by it without a join."
+    - name: city
+      description: "Store city from `stg_locations`."
+    - name: state
+      description: "Store state from `stg_locations`."
+    - name: location_type
+      description: "Store type from `stg_locations`. Present so a picker/delivery comparison can be read per store type."
+    - name: fulfillment_type
+      description: "`pickup` or `delivery`. Part of the grain; also drives the money rules (see the model header)."
+      tests:
+        - not_null
+        - dbt_expectations.expect_column_values_to_be_in_set:
+            value_set: ['pickup', 'delivery']
+    - name: orders_placed
+      description: "Every order placed on this day/store/channel — the denominator for all three rates below."
+      tests: [not_null]
+    - name: orders_completed
+      description: "Orders whose status is `completed`. The denominator for `completed_*` money columns."
+      tests: [not_null]
+    - name: orders_cancelled
+      description: "Orders whose status is `cancelled`. These never entered fulfillment: their only lifecycle events are `placed` + `cancelled` (measured)."
+      tests: [not_null]
+    - name: orders_no_show
+      description: >
+        Orders whose status is `no_show` — a pickup order the customer never
+        collected. Measured on CT107: 723 rows, pickup only, and they carry a
+        full `total` that was never earned.
+      tests: [not_null]
+    - name: completion_rate_pct
+      description: "`orders_completed / orders_placed * 100`. Do not read this as revenue capture: the cancelled and no-show orders still hold booked value."
+    - name: cancellation_rate_pct
+      description: "`orders_cancelled / orders_placed * 100`."
+    - name: no_show_rate_pct
+      description: "`orders_no_show / orders_placed * 100`. Always 0 for the delivery channel — the generator only produces no-shows on pickup."
+    - name: orders_confirmed
+      description: "Orders that reached the `confirmed` event."
+      tests: [not_null]
+    - name: orders_picking
+      description: "Orders that reached `picking_started`."
+      tests: [not_null]
+    - name: orders_ready
+      description: "Orders that reached `ready_for_pickup`. 0 on every delivery row by construction — read as a structural zero, not missing data."
+      tests: [not_null]
+    - name: orders_out_for_delivery
+      description: "Orders that reached `out_for_delivery`. 0 on every pickup row by construction."
+      tests: [not_null]
+    - name: orders_driver_assigned
+      description: "Orders that reached `driver_assigned`. Delivery only."
+      tests: [not_null]
+    - name: orders_picked_up
+      description: "Orders that reached `picked_up`. Pickup only."
+      tests: [not_null]
+    - name: orders_delivered
+      description: "Orders that reached `delivered`. Delivery only."
+      tests: [not_null]
+    - name: placed_order_value
+      description: >
+        `sum(total)` over EVERY order placed that day — the booked value of demand,
+        including orders that were later cancelled or never collected. Reconciles
+        with `completed_revenue + cancelled_order_value + no_show_order_value`.
+      tests: [not_null]
+    - name: completed_revenue
+      description: >
+        `sum(total)` over `status = 'completed'` only. **This is the online revenue
+        number.** Use `placed_order_value` for demand, never this column for it.
+      tests: [not_null]
+    - name: cancelled_order_value
+      description: "`sum(total)` over cancelled orders — booked value that was never earned. Refunds are a POS concept here; the generator never sets one against an online order (see the reconciliation note)."
+      tests: [not_null]
+    - name: no_show_order_value
+      description: "`sum(total)` over no-show orders — booked value from baskets never collected."
+      tests: [not_null]
+    - name: completed_subtotal
+      description: "`sum(subtotal)` over completed orders, i.e. merchandise value before the service fee and tax."
+      tests: [not_null]
+    - name: completed_service_fee
+      description: >
+        `sum(service_fee)` over completed orders. The generator charges a flat
+        5.99 untaxed fee on delivery and nothing on pickup (measured: $1,648,376
+        across 275,188 delivery orders, exactly 0 on pickup), so this column is 0
+        on every pickup row by rule, not by missing data.
+      tests: [not_null]
+    - name: completed_tax
+      description: "`sum(tax)` over completed orders. The fee is untaxed, so this is not a rate on `completed_subtotal + completed_service_fee`."
+      tests: [not_null]
+    - name: avg_completed_order_value
+      description: "Mean `total` over completed orders only. Named so it cannot be mistaken for a mean over all placed orders, which would include value never earned."
+    - name: completed_units
+      description: "`sum(quantity)` across the lines of completed orders. Basket size on earned orders only."
+      tests: [not_null]
+    - name: completed_order_lines
+      description: "Line-item count across completed orders — distinguishes a big basket from many small lines."
+      tests: [not_null]
+    - name: member_completed_orders
+      description: "Completed orders carrying a `member_id`. Note 200,362 of 500,679 online orders carry a member_id at all, and only those resolve against `stg_pos_loyalty_members`."
+      tests: [not_null]
+    - name: guest_completed_orders
+      description: "Completed orders with a NULL `member_id` — the guest share of the channel."
+      tests: [not_null]
+  data_tests:
+    - dbt_expectations.expect_table_row_count_to_be_between:
+        min_value: 1
+        max_value: 10000
+    - dbt_expectations.expect_column_values_to_be_between:
+        column_name: completion_rate_pct
+        min_value: 0
+        max_value: 100
+    - dbt_expectations.expect_column_values_to_be_between:
+        column_name: completed_revenue
+        min_value: 0
+    # The three money columns are a partition of the booked value, so their sum is
+    # an invariant the model cannot break silently. Asserted as a singular test
+    # (tests/assert_online_channel_daily_money_partition.sql) because it compares
+    # three columns to one another — a schema test cannot express that.
+
+- name: mart_online_fulfillment
+  # Grain: one row per (order_date, location_id, fulfillment_type) — deliberately
+  # the SAME grain as mart_online_channel_daily, so the two join row for row with no
+  # fan-out or resampling. Volume lives in the daily mart; this one owns duration
+  # and SLA.
+  description: >
+    Online fulfillment SLA by day, store and channel: how long each channel takes
+    to fulfil an order, and whether the promise it was given held.
+
+    **The promise is channel-specific and NOT one column.** Pickup carries a
+    `pickup_window_start`..`pickup_window_end` interval (measured: always exactly
+    120 minutes wide, starting ~113.7 min after placement); delivery carries a
+    single `promised_delivery_dt` point 181–405 min after placement (mean 293.8).
+    The two columns are populated strictly by channel, so this model resolves them
+    into one comparable interval (`promise_from_dt` / `promise_to_dt`) and reports
+    a single `on_time_rate_pct` over it — plus the resolved window, so a reader can
+    see which promise was applied and how much slack it carried.
+
+    **On time is not the same as fast, and both are reported.** Delivery completes
+    ~1.26 h after placement against a ~4.9 h promise, so it is on time 99.4% of the
+    time while a fulfillment-speed regression would stay invisible in that rate.
+    `p50_hours_to_fulfil` / `p95_hours_to_fulfil` carry the speed signal;
+    `on_time_rate_pct` carries the SLA signal. `avg_minutes_late` is SIGNED —
+    negative means early, i.e. headroom, not a defect.
+
+    `no_show` orders are excluded from every duration column (a customer who never
+    arrived has no fulfillment time, and counting them would drag every average
+    toward zero). Their volume belongs to `mart_online_channel_daily`, which keeps
+    them. Cancelled orders never entered fulfillment and are outside this grain.
+  columns:
+    - name: order_date
+      description: "Placement day, matching `mart_online_channel_daily`. A fulfillment that crosses midnight is attributed to the day the order was placed."
+      tests: [not_null]
+    - name: location_id
+      description: "Fulfilling store. Joins 1:1 to `mart_online_channel_daily.location_id`."
+      tests:
+        - not_null
+        - relationships:
+            to: ref('stg_locations')
+            field: location_id
+    - name: location_name
+      description: "Store name from `stg_locations`, carried so a chart can group by it without a join."
+    - name: city
+      description: "Store city from `stg_locations`."
+    - name: state
+      description: "Store state from `stg_locations`."
+    - name: location_type
+      description: "Store type from `stg_locations`."
+    - name: fulfillment_type
+      description: "`pickup` or `delivery`; decides which promise column was resolved into `promise_to_dt`."
+      tests:
+        - not_null
+        - dbt_expectations.expect_column_values_to_be_in_set:
+            value_set: ['pickup', 'delivery']
+    - name: orders_attempted
+      description: "Orders that entered fulfillment — completed plus no-show. This is the grain's population, NOT the count of fulfilled orders."
+      tests: [not_null]
+    - name: orders_completed
+      description: "Orders that reached their terminal event. Equals the number of rows contributing to every duration column below."
+      tests: [not_null]
+    - name: orders_no_show
+      description: "Pickup orders the customer never collected. Carried for volume context; excluded from all timing columns by design."
+      tests: [not_null]
+    - name: avg_hours_to_fulfil
+      description: >
+        Mean hours from `placed_dt` to the terminal event (`picked_up` for pickup,
+        `delivered` for delivery). Measured ~1.25–1.26 h on both channels on CT107
+        2026-10-04. Falls back to `completed_dt` when the terminal event is absent
+        — on this data the two are byte-identical for all 470,116 completed orders.
+      tests:
+        - dbt_expectations.expect_column_values_to_be_between:
+            min_value: 0
+            max_value: 168
+    - name: p50_hours_to_fulfil
+      description: "Median fulfillment hours. The measure to watch for a speed regression — `avg_*` hides a long tail that `p95_*` exposes."
+    - name: p95_hours_to_fulfil
+      description: "95th-percentile fulfillment hours — the customer-experience tail."
+    - name: max_hours_to_fulfil
+      description: "Worst single fulfillment on this day/store/channel. Large values are expected occasionally and are the first thing to inspect when the SLA rate drops."
+    - name: orders_with_promise
+      description: "Orders whose promise resolved to a timestamp — the denominator for `on_time_rate_pct`, stated beside it so the rate is never read without it."
+      tests: [not_null]
+    - name: orders_on_time
+      description: "Orders fulfilled at or before their promise."
+      tests: [not_null]
+    - name: on_time_rate_pct
+      description: >
+        `orders_on_time / orders_with_promise * 100`, against the channel's own
+        promise. **This is a rate for THIS day/store/channel row, not for the
+        channel overall.** Averaging it across rows is not the channel's on-time
+        rate: the grain includes small store-days (measured: 28–70 promised orders
+        on the worst pickup days), and an unweighted mean of those rows reads
+        83.49% delivery / 58.89% pickup against a volume-weighted
+        99.41% / 98.72% — the same data, two defensible questions. To state the
+        channel's rate, weight by the counts shipped beside this column
+        (`sum(orders_on_time) / sum(orders_with_promise)`), or read one row for a
+        whole channel. Near-100% weighted is EXPECTED here and is not a charted
+        target — the promise carries far more slack than fulfillment takes (see
+        `avg_promise_lead_min`), so this rate is a guard against a breach, not a
+        measure of speed.
+      tests:
+        - dbt_expectations.expect_column_values_to_be_between:
+            min_value: 0
+            max_value: 100
+    - name: avg_minutes_late
+      description: >
+        Mean signed minutes relative to the promise. NEGATIVE = early = headroom
+        (measured -218 min delivery, -159 min pickup, weighted). Do not read a
+        negative as a defect or a positive-only filter as 'the interesting rows'.
+        Subject to the same weighting caveat as `on_time_rate_pct`.
+      tests:
+        - dbt_expectations.expect_column_values_to_be_between:
+            min_value: -1440
+            max_value: 10080
+    - name: p95_minutes_late
+      description: "95th percentile of the signed lateness — where the breach tail shows up. Still negative on current data, i.e. even the slow 5% beat the promise."
+    - name: max_minutes_late
+      description: "Worst single lateness. Positive means a genuine promise breach and is the value to alert on; measured max +465 min delivery, +115 min pickup."
+    - name: avg_promise_window_min
+      description: >
+        Width of the promise itself in minutes — 120 for every pickup row by
+        construction, and 0 for every delivery row because a delivery's promise is
+        a point in time (`promised_delivery_dt`), not an interval. A 0 here means
+        'instantaneous promise', not 'no promise given'.
+    - name: avg_promise_lead_min
+      description: >
+        Minutes from placement to the START of the promise. For delivery this is
+        structurally 0 by the model's own resolution (`promise_from_dt` is
+        `placed_dt`), so the delivery figure to read is
+        `avg_hours_to_fulfil` against the raw promise; for pickup it is ~133 min,
+        i.e. the customer is given a two-hour window starting just under two hours
+        after they order. Read next to `avg_hours_to_fulfil` to see how much of the
+        promise fulfillment actually consumed.
+  data_tests:
+    - dbt_expectations.expect_table_row_count_to_be_between:
+        min_value: 1
+        max_value: 10000
+    # Same grain as mart_online_channel_daily, so the row counts must agree. The two
+    # marts are built from the same order set filtered identically, and a divergence
+    # means one of them silently dropped a channel — which is the specific failure
+    # this mart's per-channel promise resolution could introduce. Asserted as
+    # tests/assert_online_marts_share_a_grain.sql.

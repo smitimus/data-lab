@@ -475,6 +475,15 @@ def main():
         "mart_fleet_cost",
         "mart_fleet_utilization",
         "mart_transport_daily_metrics",
+        # Online / e-commerce domain (t_93880d32). Registered with the rest rather
+        # than lazily inside the section: the section's charts bind by the resolved
+        # dataset id, and a dataset registered only when the section runs is what
+        # made the Loyalty tiles silently skip on a fresh seed (see the 260831 note
+        # above). The marts themselves must exist first — registration 422s on a
+        # missing table — so this domain appears only once `run_marts` has built
+        # them, which is the same dependency the other domains have.
+        "mart_online_channel_daily",
+        "mart_online_fulfillment",
     ]
 
     ds = {}
@@ -535,6 +544,12 @@ def main():
         "mart_fleet_cost": "as_of_date",
         "mart_fleet_utilization": "first_load_date",
         "mart_transport_daily_metrics": "load_date",
+        # Online / e-commerce domain (t_93880d32). Both marts are keyed on the
+        # PLACEMENT day (`order_date`), not the day the order completed, so that
+        # is the temporal column — the same reason mart_daily_revenue uses
+        # `transaction_date` rather than a settlement date.
+        "mart_online_channel_daily": "order_date",
+        "mart_online_fulfillment": "order_date",
     }
     for table, col in date_map.items():
         if table in ds and ds[table]:
@@ -1290,6 +1305,194 @@ def main():
             if c:
                 inv_charts.append(c)
 
+    # ═══ ONLINE ORDERS & FULFILLMENT DASHBOARD (t_93880d32) ════════════════
+    # The pickup-vs-delivery comparison and the online funnel. Two design
+    # decisions here are load-bearing and both are forced by the marts' shape
+    # (see reporting/DATA_DICTIONARY.md for the reconciliation note):
+    #
+    # 1. REVENUE CHARTS READ `completed_revenue`, NEVER `placed_order_value`.
+    #    A cancelled or no-show order still carries a full `total` (measured
+    #    2026-10-04: 29,840 orders, $23.2M), so a chart on the booked value is a
+    #    demand chart wearing a revenue title. The label says "Completed" so the
+    #    tile cannot be misread either.
+    # 2. THE SLA CHARTS ARE NOT "AVG OF A RATE" CHARTS. `on_time_rate_pct` and
+    #    `avg_minutes_late` are per-row rates over store-days of wildly different
+    #    size, so a grouped AVG reads 83% delivery / 59% pickup where the
+    #    volume-weighted truth is 99.41% / 98.72%. Both charts below therefore
+    #    SUM THE COUNTS and divide in the mart's favour: the on-time chart plots
+    #    `orders_on_time` against `orders_with_promise` (a stacked pair a reader
+    #    can ratio themselves), and the lateness chart is deliberately NOT built —
+    #    see the note at `avg_minutes_late`.
+    online_charts = []
+    online_sections = [
+        # ── KPIs ───────────────────────────────────────────────────────────
+        {
+            "key": "mart_online_channel_daily",
+            "name": "Online: Completed Revenue",
+            "viz": "big_number_total",
+            "params": {
+                "metric": make_metric("completed_revenue", "SUM"),
+                "subheader": "Completed online revenue (excludes cancelled / no-show)",
+                "y_axis_format": "$,.0f",
+                "header_font_size": 0.4,
+                "subheader_font_size": 0.15,
+            },
+        },
+        {
+            "key": "mart_online_channel_daily",
+            "name": "Online: Orders Placed",
+            "viz": "big_number_total",
+            "params": {
+                "metric": make_metric("orders_placed", "SUM"),
+                "subheader": "All online orders placed (pickup + delivery)",
+                "y_axis_format": ",.0f",
+                "header_font_size": 0.4,
+                "subheader_font_size": 0.15,
+            },
+        },
+        # ── Pickup vs delivery: the core comparison of this dashboard ────────
+        {
+            "key": "mart_online_channel_daily",
+            "name": "Pickup vs Delivery: Completed Revenue",
+            "viz": "pie",
+            "params": {
+                "metrics": [make_metric("completed_revenue", "SUM")],
+                "groupby": ["fulfillment_type"],
+                "row_limit": 10,
+            },
+        },
+        {
+            "key": "mart_online_channel_daily",
+            "name": "Pickup vs Delivery: Orders Placed",
+            "viz": "dist_bar",
+            "params": {
+                "metrics": [make_metric("orders_placed", "SUM")],
+                "groupby": ["fulfillment_type"],
+                "row_limit": 10,
+            },
+        },
+        {
+            "key": "mart_online_channel_daily",
+            "name": "Pickup vs Delivery: Avg Order Value",
+            "viz": "bar",
+            "params": {
+                # AVG of a per-row average, so it is weighted toward small
+                # store-days — acceptable for a shape comparison between two
+                # channels, but it is NOT the channel's mean order value. Read
+                # `sum(completed_revenue)/sum(orders_completed)` for that.
+                "metrics": [make_metric("avg_completed_order_value", "AVG")],
+                "groupby": ["fulfillment_type"],
+                "row_limit": 10,
+            },
+        },
+        # ── Funnel: how far orders got, per channel ─────────────────────────
+        # Stage columns are event-presence flags summed per row, so the counts
+        # are directly comparable down the funnel and the channel-exclusive
+        # stages read as a structural 0 rather than missing data (which is what
+        # makes pickup and delivery visibly different funnels).
+        {
+            "key": "mart_online_channel_daily",
+            "name": "Online Funnel: Orders by Stage",
+            "viz": "table",
+            "params": {
+                "metrics": [
+                    make_metric("orders_placed", "SUM"),
+                    make_metric("orders_confirmed", "SUM"),
+                    make_metric("orders_picking", "SUM"),
+                    make_metric("orders_ready", "SUM"),
+                    make_metric("orders_out_for_delivery", "SUM"),
+                    make_metric("orders_picked_up", "SUM"),
+                    make_metric("orders_delivered", "SUM"),
+                ],
+                "groupby": ["fulfillment_type"],
+                "row_limit": 10,
+            },
+        },
+        # ── Outcome quality ────────────────────────────────────────────────
+        {
+            "key": "mart_online_channel_daily",
+            "name": "Cancellation & No-Show Rate by Channel",
+            "viz": "bar",
+            "params": {
+                "metrics": [
+                    make_metric("completion_rate_pct", "AVG"),
+                    make_metric("cancellation_rate_pct", "AVG"),
+                    make_metric("no_show_rate_pct", "AVG"),
+                ],
+                "groupby": ["fulfillment_type"],
+                "row_limit": 10,
+            },
+        },
+        {
+            "key": "mart_online_channel_daily",
+            "name": "Completed Orders by Store",
+            "viz": "bar",
+            "params": {
+                "metrics": [make_metric("orders_completed", "SUM")],
+                "groupby": ["location_name"],
+                "row_limit": 20,
+            },
+        },
+        # ── Fulfillment SLA ─────────────────────────────────────────────────
+        # Counts, not an averaged rate — see decision 2 in the section header.
+        {
+            "key": "mart_online_fulfillment",
+            "name": "On-Time vs Late Orders by Channel",
+            "viz": "bar",
+            "params": {
+                "metrics": [
+                    make_metric("orders_on_time", "SUM"),
+                    make_metric("orders_with_promise", "SUM"),
+                ],
+                "groupby": ["fulfillment_type"],
+                "row_limit": 10,
+            },
+        },
+        {
+            "key": "mart_online_fulfillment",
+            "name": "Avg Fulfillment Hours by Channel",
+            "viz": "bar",
+            "params": {
+                "metrics": [make_metric("avg_hours_to_fulfil", "AVG")],
+                "groupby": ["fulfillment_type"],
+                "row_limit": 10,
+            },
+        },
+        {
+            "key": "mart_online_fulfillment",
+            "name": "Fulfillment Duration Trend (p50 vs p95)",
+            "viz": "echarts_timeseries_line",
+            "params": {
+                "metrics": [
+                    make_metric("p50_hours_to_fulfil", "AVG"),
+                    make_metric("p95_hours_to_fulfil", "AVG"),
+                ],
+                "groupby": ["fulfillment_type"],
+                "granularity_sqla": "order_date",
+                "time_grain_sqla": "P1D",
+                "row_limit": 10000,
+            },
+        },
+        {
+            "key": "mart_online_fulfillment",
+            "name": "Online Completion Trend by Channel",
+            "viz": "echarts_timeseries_line",
+            "params": {
+                "metrics": [make_metric("orders_completed", "SUM")],
+                "groupby": ["fulfillment_type"],
+                "granularity_sqla": "order_date",
+                "time_grain_sqla": "P1D",
+                "row_limit": 10000,
+            },
+        },
+    ]
+    for sec in online_sections:
+        ds_id = ds.get(sec["key"])
+        if ds_id:
+            c = create_chart(token, args.superset_url, ds_id, sec["name"], sec["viz"], sec["params"])
+            if c:
+                online_charts.append(c)
+
     # ═══ EXECUTIVE MASTER DASHBOARD (data-lab#32) ══════════════════════════
     # Top-line KPIs across all six domains on one screen. Reads the same marts
     # the per-domain dashboards use (registry contract in reporting/registry.yml).
@@ -1364,6 +1567,8 @@ def main():
         create_dashboard(token, args.superset_url, transport_charts, "Store — Transport & Fleet", "store_transport_fleet")
     if loyalty_charts:
         create_dashboard(token, args.superset_url, loyalty_charts, "Store — Loyalty & Retention", "store_loyalty_crm")
+    if online_charts:
+        create_dashboard(token, args.superset_url, online_charts, "Store — Online Orders & Fulfillment", "store_online_channel")
     if exec_charts:
         create_dashboard(token, args.superset_url, exec_charts, "Store — Executive Performance Overview", "store_performance_exec")
 
@@ -1376,6 +1581,7 @@ def main():
     print(f"  Inventory & Shrink: {len(inv_charts)} charts")
     print(f"  Transport & Fleet:  {len(transport_charts)} charts")
     print(f"  Loyalty & Retention: {len(loyalty_charts)} charts")
+    print(f"  Online & Fulfillment: {len(online_charts)} charts")
     print(f"  Executive Overview:  {len(exec_charts)} charts")
 
 

@@ -48,6 +48,70 @@ questions those marts answer. All marts live in the `mart` schema of the
 > figures are **driver labor only** (`driver_hourly_rate × hours_in_transit`).
 > A true `cost_per_mile` lands after Verisim#13 + data-lab#33.
 
+## Online / E-Commerce Channel (`store_online_channel`)
+| Mart | Answers |
+|---|---|
+| `mart_online_channel_daily` | Online orders, earned revenue, cancellation/no-show rate and lifecycle funnel by day/store/channel |
+| `mart_online_fulfillment` | Fulfillment duration and promise adherence by day/store/channel |
+
+### Reconciliation note — online revenue is NOT in `mart_daily_revenue`
+
+This is a **deliberate separation, not a gap**, and the numbers below were
+measured on test CT107 on 2026-10-04 (t_93880d32).
+
+**`mart_daily_revenue` is POS-only, by construction.** It aggregates
+`stg_pos_transactions` and its model selects `p.pos_revenue as total_revenue` —
+so `total_revenue` and `pos_revenue` are the same column. Measured: 132 rows,
+`sum(pos_revenue) = sum(total_revenue) = $210,418,615.25`, delta **$0.00**.
+Online orders arrive through a different source schema (`raw_online`), so folding
+them into that mart would silently redefine what every revenue chart on the POS
+dashboard means, with no gate able to see it. They are separate marts instead.
+
+**Online earned revenue is larger than all POS revenue, which is why this
+matters.** Over the same 43 days:
+
+| Stream | Measure | Amount |
+|---|---|---|
+| POS (`mart_daily_revenue`) | all POS revenue | $210,418,615.25 |
+| Online (`mart_online_channel_daily`) | **completed** revenue | **$360,080,310.09** |
+| Online | booked (placed) value | $383,288,813.48 |
+| Online | cancelled + no-show value | $23,208,503.39 |
+
+Treating `mart_daily_revenue.total_revenue` as *company* revenue understates it
+by ~63%. A company-level revenue figure has to sum both marts explicitly.
+
+**Booked ≠ earned, and the difference is material.** A cancelled or no-show
+online order still carries a fully formed `total` (16,496 cancelled delivery
+orders hold $12.7M; 723 no-shows hold $296K). `total` is what the order was
+placed at, not money earned, so `mart_online_channel_daily` carries
+`placed_order_value`, `completed_revenue` and the cancelled/no-show remainder as
+three separate columns that sum back to the booked value (asserted by
+`tests/assert_online_channel_daily_money_partition.sql`). **Use
+`completed_revenue` for "online revenue"** — `placed_order_value` is demand.
+
+### What CANNOT be reconciled yet (and why it is not worked around)
+
+- **Online returns / chargebacks.** `pos.returns` keys on `transaction_id`, and
+  measured against `online.orders` it matches **0 of 116,276** rows;
+  `pos.return_items.transaction_item_id` matches **0 of 170,845** online lines.
+  The ids are the same shape (36-char, both sides — so this is a genuine
+  disjoint namespace, not a format mismatch), and the online generator emits no
+  refund event. **Online revenue is therefore gross with no return offset.** This
+  is a Verisim-side source gap: until the generator models online refunds, no
+  mart here can subtract them. Filed as a Verisim ticket rather than proxied.
+- **Online shrinkage attribution.** `inv.shrinkage_events` carries
+  (`shrinkage_id`, `product_id`, `location_id`, `quantity`, `reason`,
+  `estimated_cost`, `recorded_at`, `recorded_by`) and **no order reference at
+  all** — the reasons are only `spoilage` / `damaged` / `theft` / `expired`, with
+  0 of 384,440 rows mentioning an order or the online channel. Online orders
+  cannot be blamed for or credited with shrink on this schema. A per-channel
+  shrink rate is not derivable; do not approximate one.
+- **Online cost.** Neither online mart carries labor or delivery cost: there is
+  no per-order picker/driver attribution on an online order and
+  `mart_employee_cost` is built on schedules, not on online fulfillment. Online
+  contribution margin is not derivable here (same limitation transport carries —
+  see the cost note above).
+
 ## Loyalty & CRM (`store_loyalty_crm`)
 | Mart | Answers |
 |---|---|

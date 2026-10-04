@@ -112,3 +112,29 @@ dashboards:
   - mart_loyalty_engagement
   - mart_loyalty_cohort
   refresh_cadence: daily (grocery_dbt DAG)
+# Online / e-commerce (t_93880d32). The seventh domain, and the only one whose
+# revenue is NOT in mart_daily_revenue — measured on CT107 2026-10-04: online
+# COMPLETED revenue ($360,080,310.09) exceeds ALL POS revenue
+# ($210,418,615.25), so any executive "company revenue" KPI has to add the two
+# marts explicitly. That is why there is deliberately no online entry on the exec
+# dashboard's single `total_revenue` card yet: it reads mart_daily_revenue alone
+# and would be wrong by ~63% if it silently included online, or misleadingly
+# partial if it claimed to be company-wide. The reconciliation note is in
+# reporting/DATA_DICTIONARY.md; a combined-revenue KPI needs its own card on
+# store_performance_exec, not a rewrite of that dashboard's POS mart.
+#
+# Two marts at the SAME grain (day, store, channel) so they join row for row:
+# volume/money on one, duration/SLA on the other. Asserted by
+# tests/assert_online_marts_share_a_grain.sql.
+- domain: online_channel
+  dashboard_slug: store_online_channel
+  dashboard_title: "Store — Online Orders & Fulfillment"
+  kpi_cards:
+  - completed_revenue
+  - orders_placed
+  - completion_rate_pct
+  - on_time_rate_pct
+  datasets_used:
+  - mart_online_channel_daily
+  - mart_online_fulfillment
+  refresh_cadence: daily (grocery_dbt DAG)
