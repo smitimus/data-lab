@@ -77,6 +77,16 @@ LOG_DIR="${LOG_DIR:-/tmp/t_fd20999f-loyalty-fanout}"
 LOG_FILE="$LOG_DIR/loyalty-fanout-$(date +%Y%m%d-%H%M%S).log"
 WORK=""                      # container-side project copy (set in prep)
 DEPLOYED_WORK=""             # container-side copy holding the DEFECT model
+# Every container-side path the EXIT trap names must exist as a VARIABLE from the
+# moment the trap is armed, not only once its line has been reached. cleanup() is
+# installed before the --dry-run exit and before prep, so it reads CAND_STAGED while
+# the script is still under `set -u` and the variable has never been assigned -- which
+# aborts the script INSIDE the trap. The symptom is the worst shape this harness can
+# produce: --dry-run prints its full plan and the intended verdict line
+# "LOYALTY FAN-OUT: DRY RUN (nothing executed)" and then dies on an unbound variable
+# instead of exiting 0. Declaring it here, empty, is what makes the trap's
+# `[ -n "$CAND_STAGED" ]` test answer "nothing to clean up" honestly. (t_e39a08b1)
+CAND_STAGED=""               # container-side copy holding the CANDIDATE overlay
 FAILS=0
 CHECKS=0
 
