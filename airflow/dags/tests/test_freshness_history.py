@@ -45,6 +45,7 @@ Cases:
   4b a manifest-only source becomes an explicit 'error' row
   4c the loader's status vocabulary matches dbt's FreshnessStatus exactly
   4d the history table is keyed so a source BLOCK rename cannot fork history
+  4e the loader's exit code treats a re-run of the same check as SUCCESS
   5  the DDL and the loader agree on the column list
 
 Run INSIDE the airflow-worker container (needs airflow, and psycopg2 for an
@@ -220,6 +221,21 @@ def main():
     check("4d unique_id is kept as a plain column for traceability, not in the key",
           "unique_id" in ddl and "unique_id" not in pk,
           f"primary key=({pk.strip()})")
+
+    # 4e: the EXIT CODE, which is the fourth thing that silently decides whether
+    # this works in production. Success is "the check is on record", not "this
+    # invocation inserted rows": re-recording the same check (an Airflow retry, a
+    # manual re-trigger, or grocery_freshness and grocery_dbt both recording one
+    # check) inserts 0 rows by design, because the (snapshotted_at, schema, table)
+    # key already exists. An earlier version returned non-zero whenever
+    # `recorded == 0`, which would have failed the task on every single retry —
+    # and it was only caught by reading a live re-run's own output
+    # ("recorded": 0, "rows": 32, rc=1), not by any test. So the predicate is
+    # pinned here.
+    src_main = src.split("def main_run")[1] if "def main_run" in src else ""
+    check("4e exit code keys on rows BUILT, not rows INSERTED",
+          'summary.get("rows")' in src_main and 'summary.get("recorded")' not in src_main,
+          "a re-run of the same check must exit 0 (idempotence is success)")
 
     # 5: DDL and insert must not drift apart in column count/order.
     cols_in_ddl = []

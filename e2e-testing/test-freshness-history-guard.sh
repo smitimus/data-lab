@@ -210,6 +210,26 @@ if assert_gone "mutant 4" "primary key (snapshotted_at, source_schema, source_ta
 fi
 
 echo
+echo "=== mutant 5: exit code keyed on rows INSERTED (fails every retry) ==="
+echo "    the bug a live re-run's own output caught: \"recorded\": 0, rc=1"
+reset_tree
+patch_file tools/record_source_freshness.py '
+old = "    if summary.get(\"rows\"):"
+assert old in t, "ANCHOR MISSING: the exit-code predicate changed"
+open(p, "w").write(t.replace(old, "    if summary.get(\"recorded\"):"))
+print("      exit code now keys on recorded, not rows")
+' | sed 's/^/  /'
+if assert_present "mutant 5" "summary.get(\"recorded\")" "tools/record_source_freshness.py"; then
+  OUT=$(run_guard)
+  echo "$OUT" | grep -E "^FAIL 4e|passed," | sed 's/^/    /'
+  if failed_case "$OUT" "4e exit code keys on rows BUILT"; then
+    ok "mutant 5 caught (4e fires)"
+  else
+    no "mutant 5 ESCAPED — guard stayed green"
+  fi
+fi
+
+echo
 echo "=== cleanup ==="
 docker exec "$CONTAINER" bash -c "rm -rf $CAND" >/dev/null 2>&1
 echo "    scratch tree removed"

@@ -467,11 +467,18 @@ def main_run(args):
         target=args.target,
     )
     print(json.dumps(summary, indent=2, default=str))
-    if summary.get("recorded"):
+    # Success is "the check is now on record", not "this invocation inserted
+    # rows". A re-run of the SAME check (Airflow retry, a manual re-trigger, or
+    # the two DAGs both recording one check) legitimately inserts 0 rows because
+    # the (snapshotted_at, schema, table) key already exists — that is
+    # idempotence working, and returning non-zero for it would fail the task on
+    # every retry. So the exit code keys on whether rows were BUILT and the run
+    # was accounted for, not on how many happened to be new.
+    if summary.get("rows"):
         return 0
-    # Nothing was recorded and nothing explained why: that is the silent case
-    # this script exists to prevent, so it exits non-zero rather than letting
-    # the DAG go green having stored no history.
+    # Nothing was built and nothing explained why: that is the silent case this
+    # script exists to prevent, so it exits non-zero rather than letting the DAG
+    # go green having stored no history.
     return 1 if not summary.get("reason") else 0
 
 

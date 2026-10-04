@@ -579,6 +579,7 @@ guard exists to catch:
 | 2 | recorder chained into the pipeline instead of left a leaf | `3a` |
 | 3 | loader enumerates dbt's report instead of the manifest | `4b` |
 | 4 | history keyed on dbt's `unique_id` | `4d` |
+| 5 | exit code keyed on rows INSERTED instead of BUILT | `4e` |
 
 Each mutant is **verified to have landed before the guard runs** (`assert_gone` /
 `assert_present`), and a mutation that did not apply is reported as a broken
@@ -586,8 +587,8 @@ control rather than as a caught mutant. That check is not ceremony — the first
 version of this script fed its patches to the container on stdin, and plain
 `docker exec` does not forward stdin, so all four mutations were silent no-ops
 while the script cheerfully reported "ALL MUTANTS CAUGHT" against a suite that
-had stayed green throughout. Status as of 2026-10-04 on CT107: baseline 22/22,
-and all four mutants drive their expected case red.
+had stayed green throughout. Status as of 2026-10-04 on CT107: baseline 23/23,
+and all five mutants drive their expected case red.
 
 ## Test Phases
 
