@@ -44,6 +44,8 @@ CASES
  12  the check file contains no hardcoded model inventory of its own
  13  a model from an installed package (dbt_date) is not this project's model
  14  doc_md rendered with the renderer's exact shape round-trips
+ 18  a per-model NAME list in the DAG is caught; counts, ordinary words,
+    docstrings and comments are not false-positived
 """
 from __future__ import annotations
 
@@ -752,6 +754,100 @@ def main() -> int:
               "the file-backed compare must be reachable only when a manifest exists")
         check("17c ...and the refusal tells the reader how to get a manifest",
               "drop --no-parse" in no_man_src or "dbt parse" in no_man_src)
+
+    # ------------------------------------------------------------ 18 ----
+        # The frozen NAME LIST. Case 12 proves the CHECK holds no inventory of
+        # its own; this proves the CHECK REFUSES one in the DAG — which is the
+        # defect t_5697f5b4 actually was.
+        #
+        # Measured gap that motivated these: re-adding `MART_MODELS` with two
+        # real mart names to grocery_dbt.py left the gate at rc=0. The
+        # count check could not see it, because a name list carries no count,
+        # and the docs comparison could not see it, because dead code
+        # publishes nothing. Both sides were correct about what the DAG
+        # PUBLISHED while the file carried a fourth, unreadable answer.
+        m = load_check_module()
+
+        def dag_with(body: str) -> str:
+            """A minimal grocery_dbt.py whose executable code is `body`."""
+            return (
+                "from __future__ import annotations\n"
+                "from dbt_inventory import load as load_inventory\n"
+                "STAGING_SELECT = 'staging'\n"
+                f"{body}\n"
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            dags = Path(td) / "dags"
+            dags.mkdir()
+
+            (dags / "grocery_dbt.py").write_text(
+                dag_with('def run_staging():\n    return "x"\n'))
+            check("18a a clean DAG names no models",
+                  m.model_names_in_code(str(dags)) == [],
+                  str(m.model_names_in_code(str(dags))))
+
+            # The exact shape of the deleted list.
+            (dags / "grocery_dbt.py").write_text(
+                dag_with('MART_MODELS = ["mart_alpha", "mart_beta"]\n'))
+            hit = m.model_names_in_code(str(dags))
+            check("18b a per-model NAME list is caught, each model named",
+                  len(hit) == 2
+                  and any("mart_alpha" in h for h in hit)
+                  and any("mart_beta" in h for h in hit), str(hit))
+
+            # The sibling case the count check covers, kept here so the pair is
+            # asserted together: a frozen COUNT.
+            (dags / "grocery_dbt.py").write_text(
+                dag_with('DESCRIPTION = "47 mart tables"\n'))
+            check("18c a frozen COUNT is still caught (the sibling defect)",
+                  m.frozen_count_literals(str(dags)) != [],
+                  "frozen_count_literals regressed")
+
+            # A staging name must trip it too — the check is not mart-specific.
+            (dags / "grocery_dbt.py").write_text(
+                dag_with('STAGING_MODELS = ["stg_pos_products"]\n'))
+            check("18d a staging name list is caught as well",
+                  any("stg_pos_products" in h
+                      for h in m.model_names_in_code(str(dags))))
+
+            # FALSE-POSITIVE controls. A guard that cries wolf gets suppressed
+            # and is then worse than no guard, so both of these must stay
+            # silent.
+            (dags / "grocery_dbt.py").write_text(
+                dag_with('LOG = "integration internal_ metrics staging airflow"\n'))
+            check("18e ordinary words do not trip it",
+                  m.model_names_in_code(str(dags)) == [],
+                  str(m.model_names_in_code(str(dags))))
+
+            # The notes explaining WHY the list was deleted must be able to
+            # name models — that prose is the invariant a reader relies on.
+            (dags / "grocery_dbt.py").write_text(
+                dag_with('def _note():\n'
+                         '    """mart_fleet_cost is named here on purpose."""\n\n'
+                         '    return None\n'))
+            check("18f a docstring naming models does not trip it",
+                  m.model_names_in_code(str(dags)) == [],
+                  str(m.model_names_in_code(str(dags))))
+
+            # A comment is not code either, and the deleted-list rationale
+            # lives in one.
+            (dags / "grocery_dbt.py").write_text(
+                dag_with("# mart_fleet_cost used to live in a list here\n"
+                         "def _f():\n    return None\n"))
+            check("18g a comment naming models does not trip it",
+                  m.model_names_in_code(str(dags)) == [],
+                  str(m.model_names_in_code(str(dags))))
+
+            # The prefix table is a convention, not an inventory: naming a
+            # PREFIX must not itself be a list of models, and adding a prefix
+            # must not require touching any other part of the check.
+            check("18h the prefix table holds prefixes, never whole model names",
+                  all(p.endswith("_") for p in m.MODEL_NAME_PREFIXES),
+                  str(m.MODEL_NAME_PREFIXES))
+            check("18i ...and every prefix is a bare prefix, not a mart name",
+                  not any("mart" in p[4:] for p in m.MODEL_NAME_PREFIXES
+                          if p.startswith("mart_")))
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:
