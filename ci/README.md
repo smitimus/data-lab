@@ -13,6 +13,7 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 | Manifest vs DAG-docs inventory | `check_manifest_vs_dag_docs.py` | yes | a model added, removed or renamed without the DAG's documentation following; a docs table naming a model the project does not have; a frozen layer **count** or a frozen per-model **name list** reappearing in `grocery_dbt.py` |
 | The guard's own suite | `ci/tests/test_check_manifest_vs_dag_docs.py` | yes | the guard itself going vacuous — a guard never seen failing is not a guard |
 | Slot/main test-set parity | `check_slot_test_parity.py` | **not in CI — see below** | a dbt test committed on main that is **absent from the slot**, so `dbt test` on the slot never selects it |
+| Slot tree freshness | `check_slot_tree_freshness.py` | **not in CI — runs from the deploy path** | a slot that staged main's files but is **not on main's commit** (ref never moved), and a **MODEL** main has that the slot lacks — the gap the test-set guard above cannot see |
 | `dbt build` against a throwaway postgres | `dbt-build-ci.sh` | yes | any model error, and any **error-severity** test failure |
 | Semantic layer column contract | `check_semantic_columns.py` | yes | a `dimension` / `measure` / `entity` naming a column the mart it binds to does not project — the failure that `dbt parse`, `dbt build` and `dbt docs` all report as healthy |
 | The column guard's negative control | `break_a_semantic_dimension.py` | yes | the guard itself going vacuous — a guard never seen failing is not a guard |
@@ -225,6 +226,80 @@ gets disabled:
 * it is **read-only**: asserted in the AST and, on a real repo, by asserting
   HEAD, `git status` and the ref are byte-identical after a run. It runs against
   a shared working copy; a guard that writes would destroy whoever is mid-deploy.
+
+## `check_slot_tree_freshness.py` — is this slot's TREE the one shipped?
+
+```
+python3 ci/check_slot_tree_freshness.py --repo /opt/data-lab --deployed <sha> \
+    --check-layer marts
+```
+
+Exit 0 = the tree is the shipped commit and its layer is complete.
+Exit 1 = the tree disagrees — ref not moved, and/or a MODEL the shipped commit
+has is absent (each named). Exit 2 = could not check, never a pass.
+
+### Why this exists when `check_slot_test_parity.py` already does
+
+That guard globs exactly one directory — `<project>/tests/` — and never looks
+at `models/`. Its own docstring calls it a *test-set* guard, and it is one;
+its name reads like tree parity, which is what let it be mistaken for a
+freshness gate. **Measured, not argued:** on a tree where main has 3 marts and
+the slot has 2, with the `tests/` dir byte-identical, it returns **rc=0 PASS**.
+That is the state `mart_lost_sales_safety_stock` sat in from 987dd36
+(2026-10-02) to 2026-10-04 — broken on main, never red on the slot, because the
+model was not in the tree being built. Suite case 2 asserts the contrast
+directly, so the blind spot cannot be quietly re-closed.
+
+### Why it lives at the deploy path, and not on the DAG
+
+Same reason as the parity guard, and it is load-bearing: a slot cannot reach
+Gitea (no credential for the push URL), so it never learns main's sha, and
+`git cat-file -t <gitea-main>` on CT107 is *"could not get object info"*. A DAG
+step would exit 2 on every run and be switched off within a day. Whoever just
+deployed knows the sha — `infra/scripts/deploy.sh` already resolved it as
+`$TREE_SHA`, and asserts what it produced there (infra
+`tests/slot-freshness/run.sh`).
+
+### The two-host split, and why the slot is asked a smaller question
+
+The deploy host holds both objects; the slot holds neither main's objects nor a
+reachable main. So each host does the half it can:
+
+* **On the slot**, pass the commit the tree *itself* claims — the value in
+  `.git/packed-refs`, which a tar-deploy put there. No network needed.
+* **On the deploy host**, `--allow-unresolvable --manifest-from <repo holding
+  main>` reduces the question to the committed list of expected `.sql` and
+  compares it to what the slot reports.
+
+`--allow-unresolvable` is not a softer refusal: the layer assertion still runs
+and is still exit 1; only the ref/behind arithmetic is dropped, and the verdict
+prints `ref/behind : NOT CHECKED` so a caller can tell "verified at X" from "X
+could not be checked here".
+
+### What it caught on CT107, measured 2026-10-04
+
+```
+shipped     : f6bffa807c70        <- the tree's own packed-refs
+tree HEAD   : 54a8520de959        <- a loose ref that survived the deploy
+behind      : 48 commit(s)
+```
+
+git resolves a **loose** ref before `packed-refs`. A tree whose `main` is
+packed-only, tarred onto a slot that already holds a loose `main`, leaves the
+guest on its *old* commit with main's files on disk — staging reports success
+and the slot is silently behind. Reproduced hermetically (infra
+`tests/slot-freshness/run.sh`, and `evidence/probe-loose-ref.sh`). CT106 carries
+the same fingerprint.
+
+### Proof status
+
+`ci/tests/test_check_slot_tree_freshness.py` — 27 assertions, hermetic. Each
+negative case **isolates one finding** and asserts which finding fired, because
+the first version let the ref check co-fire and a mutation that deleted the
+missing-model check entirely still passed. `ci/tests/mutate_slot_tree_freshness.sh`
+breaks the guard seven ways and requires each to turn the suite red; a mutation
+whose target text no longer exists is a **failure**, not a skip, because
+renaming a line silently disarms its mutation (that happened once, to M2).
 
 ## Where it runs, and why not Gitea Actions
 
