@@ -28,6 +28,25 @@ models:
       +materialized: table
       +schema: intermediate
 
+# Snapshots get their OWN schema, and the reason is the layer contract, not
+# tidiness (t_0c0e5528). `staging` is documented as views-only ("no storage cost,
+# always fresh", 1:1 with a source table) and `mart` is documented as rebuilt
+# wholesale on every run. A snapshot is neither: it is an append-only TABLE that
+# dbt UPDATES IN PLACE and must never be truncated, so it cannot live in a schema
+# whose stated contract is "this is rebuilt from scratch every cycle".
+#
+# This is not hypothetical. dbt's default for a snapshot with no `+schema` is
+# `target.schema`, which profiles.yml sets to `staging` — so with no block here
+# all three snapshots silently landed in `staging` as tables among views. Any
+# operator reading that schema would be wrong about what a `truncate` there costs.
+#
+# Declaring the block also makes the layer VISIBLE: `dbt ls --select snapshots`
+# and the docs now report a layer the manifest-vs-docs guard can count.
+snapshots:
+  grocery:
+    +schema: snapshot
+    +materialized: snapshot
+
 tests:
   # Tiered gating (t_03a3b9fd): critical by default. Balance/FK/propagation
   # assertions FAIL the build. Soft expectations (ranges, value sets, known

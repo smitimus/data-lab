@@ -1251,3 +1251,96 @@ models:
   - dbt_expectations.expect_column_values_to_be_between:
       column_name: ledger_vs_event_unit_gap
       min_value: -0.001
+
+- name: mart_labor_cost_as_of
+  # Grain: one row per (employee_id, scheduled_date) — deliberately IDENTICAL to
+  # mart_employee_cost's grain, so the two are directly comparable row for row and
+  # `restatement_delta` means something rather than being a cross-grain artifact.
+  # This is the mart that consumes an SCD2 snapshot (t_0c0e5528): every employee
+  # attribute it prices with is read out of `snap_employees` as of the scheduled
+  # day, instead of being joined from the current `stg_employees` row.
+  description: >
+    Labor cost restated at the employee's rate AS OF each scheduled day, joined
+    from the `snap_employees` SCD2 history (t_0c0e5528), with the
+    current-attribute number alongside for comparison.
+
+    `mart_employee_cost` prices every historical day with the employee's CURRENT
+    attributes — it joins `stg_employees` on employee_id alone — so a raise, a
+    transfer or a correction silently restates past cost and nothing in the stack
+    records it. This mart prices each day with the rate that actually applied on
+    that day and reports the difference in `restatement_delta`.
+
+    `rate_source` names the basis of each row and is the column to filter on:
+    `asof` means the snapshot covers that day; `current_only` means no version
+    window does, and the `asof_*` columns are then NULL rather than zero. The
+    snapshot holds no history before its first run (the sources are TRUNCATE +
+    reloaded), so `current_only` covers all labour days that predate it — which
+    is all of them on the day this is introduced, and shrinks as runs accumulate.
+  columns:
+    - name: employee_id
+      description: "Employee. The SCD2 side of this row's attributes comes from `snap_employees` on the half-open window `[dbt_valid_from, dbt_valid_to)`."
+      tests: [not_null]
+    - name: scheduled_date
+      description: "The calendar day this row prices. Compared directly against the snapshot's validity window, which is why the window predicate is a half-open interval."
+      tests: [not_null]
+    - name: rate_source
+      description: >
+        Which basis produced this row: `asof` when a snapshot version covers the
+        day (the `asof_*` columns hold values), `current_only` when none does (they
+        are NULL). Named rather than left as a bare null test so a consumer can
+        filter on it instead of averaging the two bases together.
+      tests: [not_null]
+    - name: has_asof_rate
+      description: "`rate_source = 'asof'`, as a boolean for charts and filters. False means the as-of basis is unavailable for that day — do not read the deltas on this row."
+      tests: [not_null]
+    - name: current_hourly_rate
+      description: "The employee's hourly rate as `mart_employee_cost` used it — i.e. today's rate, applied to every past day. The baseline the restatement is measured against."
+    - name: asof_hourly_rate
+      description: "The rate that applied on `scheduled_date` per the SCD2 history. NULL when the snapshot does not cover the date."
+    - name: restatement_delta
+      description: >
+        `current_actual_labor_cost - asof_actual_labor_cost`: what the restatement
+        changes for this employee-day. Positive means today's attributes make that
+        day look MORE expensive than the rate that actually applied (a raise
+        since); negative means the reverse. This is 0 for every row whose as-of
+        basis is available and whose rate has not moved, which is the expected
+        majority — a non-zero row is a real attribute change, not an artifact.
+    - name: asof_actual_labor_cost
+      description: "`actual_hours_worked * asof_hourly_rate`, rounded to 2dp. NULL where the snapshot does not cover the day."
+    - name: asof_scheduled_labor_cost
+      description: "`scheduled_hours * asof_hourly_rate`, rounded to 2dp. The scheduled-hours basis of the same restatement."
+    - name: current_actual_labor_cost
+      description: "`mart_employee_cost.actual_labor_cost`, i.e. the current-attribute figure this mart restates."
+    - name: current_scheduled_labor_cost
+      description: "`mart_employee_cost.scheduled_labor_cost`, the current-attribute scheduled-cost figure."
+    - name: current_to_asof_cost_ratio
+      description: "current_actual / asof_actual. 1.0 means the two bases agree for this day. NULL when the as-of basis is unavailable or the as-of cost is zero."
+    - name: asof_job_title
+      description: "Job title on that day, per the SCD2 history — `job_title` is a tracked attribute, so a promotion is a version boundary."
+    - name: asof_department
+      description: "HR department on that day, per the SCD2 history. HR free-text taxonomy; it does not join to POS `department_id` (see `mart_labor_cost_by_department`)."
+    - name: asof_status
+      description: "Employee status on that day, per the SCD2 history."
+    - name: scheduled_after_termination
+      description: >
+        True when the SCD2 history says the employee was already terminated on
+        `scheduled_date` — i.e. this is a scheduled day after a termination date.
+        47 such rows exist on the test slot; they are measurable and are exactly
+        the rows a restatement should be able to EXPLAIN rather than merely flag.
+    - name: asof_valid_from
+      description: "Start of the snapshot version used for this row. Null when `rate_source = 'current_only'`."
+    - name: asof_valid_to
+      description: "End of the snapshot version used for this row; NULL both when the row uses no version and when the version it uses is the current one. Distinguish with `rate_source`."
+  data_tests:
+    - dbt_expectations.expect_column_values_to_be_in_set:
+        column_name: rate_source
+        value_set: ['asof', 'current_only']
+    # Same band as the upstream mart: the two share a grain, so a drift in the
+    # number of scheduled days surfaces in `mart_employee_cost`'s own test first.
+    - dbt_expectations.expect_table_row_count_to_be_between:
+        min_value: 100
+        max_value: 100000
+    # The fan-out consequence is a SINGULAR test rather than a schema test:
+    # `tests/assert_mart_labor_cost_as_of_no_fanout.sql` compares this mart's row
+    # count against its upstream's, which is the only direction the snapshot join
+    # can fail in.

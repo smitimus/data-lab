@@ -122,11 +122,13 @@ Common commands:
 ```bash
 dbt run --select staging
 dbt run --select marts
+dbt snapshot --select snapshots
 dbt test --select staging
 dbt test --select marts
+dbt test --select snapshots
 ```
 
-dbt project: `/opt/data-lab/airflow/dbt/grocery/` (29 staging models, 14 mart models, 8 custom tests)
+dbt project: `/opt/data-lab/airflow/dbt/grocery/` (34 staging models, 44 mart models, 22 custom tests)
 
 ## PostgreSQL Access
 
@@ -226,12 +228,17 @@ raw_hr, raw_pos, raw_timeclock, raw_ordering,
 raw_fulfillment, raw_transport, raw_inv, raw_pricing
   │
   │ dbt run --select staging
-  │ (29 SQL views, one per source table)
+  │ (34 SQL views, one per source table)
   ▼
 staging (stg_*) — cleaned, typed, renamed columns
   │
+  │ dbt snapshot --select snapshots
+  │ (SCD2 history; a DIFFERENT dbt command — dbt run never builds these)
+  ▼
+snapshot (snap_*) — one row per version, dbt_valid_from/dbt_valid_to
+  │
   │ dbt run --select marts
-  │ (14 materialized tables, business-domain aggregated)
+  │ (44 materialized tables, business-domain aggregated)
   ▼
 mart (mart_*) — revenue, labor, inventory, loyalty, products, etc.
   │
@@ -240,15 +247,20 @@ mart (mart_*) — revenue, labor, inventory, loyalty, products, etc.
   └── dbt Docs (catalog + lineage + tests)
 ```
 
-### Staging Layer (29 models)
+### Staging Layer (34 models)
 - Raw → staging is **light** cleanup: column rename, type cast, COALESCE nulls
 - Materialized as views (no storage cost)
 - One view per source table (1:1 mapping)
 
-### Mart Layer (14 tables)
+### Mart Layer (44 tables)
 - Materialized as tables (refreshed on each run)
 - Domain-based: daily_revenue, department_performance, loyalty_cohort, etc.
 - 7 custom data quality tests (freshness, uniqueness, referential integrity)
+
+### Snapshot Layer (3 SCD2 tables)
+- Materialized as tables in the `snapshot` schema, updated IN PLACE — never truncated
+- Built by `dbt snapshot` (t_0c0e5528), which is a different dbt command from `dbt run`
+- One row per (unique_key, dbt_valid_from); at most one open version per key
 
 ## Service Health Checks
 

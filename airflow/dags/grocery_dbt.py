@@ -12,7 +12,7 @@ Task flow:
 
 Schedule: None — trigger manually or via grocery_complete_pipeline.
 
-Models: 34 staging views + 43 mart tables (dbt-resolved, not listed here).
+Models: 34 staging views + 44 mart tables + 3 SCD2 snapshots (dbt-resolved, not listed here).
 """
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ STAGING_SELECT = "staging"   # the layer is built by ONE dbt invocation — see 
 
 with build_dag(
     dag_id="grocery_dbt",
-    description="dbt transform grocery raw → staging → marts (34 staging, 43 mart models, dbt-resolved deps)",
+    description="dbt transform grocery raw → staging → snapshots → marts (34 staging, 44 mart models, 3 snapshots, dbt-resolved deps)",
     default_args=default_args,
     start_date=datetime(2026, 1, 1),
     schedule=None,
@@ -125,12 +125,63 @@ with build_dag(
         execution_timeout=timedelta(minutes=30),
     )
 
+    # The SCD2 layer (t_0c0e5528). Snapshots are a distinct dbt command —
+    # `dbt run` never builds them and `dbt snapshot` is the only invocation that
+    # does — so without this task the three snapshots would be built once by hand
+    # and then never again: history would freeze at whatever the first manual run
+    # captured, and `mart_labor_cost_as_of` would sit permanently at
+    # rate_source='current_only'. Placing it AFTER staging and BEFORE marts is the
+    # ordering the graph actually needs: a snapshot's `select from ref(...)` must
+    # see a live staging view, and the mart that reads a snapshot must be built
+    # after the snapshot it reads.
+    #
+    # `path:snapshots`, NOT `--select snapshots` and NOT `--select snap_*` —
+    # both of those match ZERO nodes (verified on the test slot against dbt
+    # 1.11.12: "The selection criterion 'snapshots' does not match any enabled
+    # nodes", and `snap_` likewise). Unlike `staging`/`marts`/`intermediate`,
+    # `snapshots` is not a dbt path FQN: it appears in dbt_project.yml under a
+    # `snapshots:` CONFIG key, which is a different thing entirely, so a bare
+    # `snapshots` selector resolves to nothing. The two forms that do work are
+    # `--resource-type snapshot` (nodes only) and `path:snapshots` (nodes AND
+    # their tests). `path:` is the one used here for both tasks: it picks up the
+    # snapshots themselves and, for the test task, their schema tests.
+    #
+    # It is deliberately NOT in the same task as run_marts: dbt orders models
+    # within one invocation, but snapshots and models are different node types in
+    # different commands, so ordering between them is Airflow's job.
+    #
+    # Consequence worth stating: a wrong selector here does NOT fail. `dbt
+    # snapshot --select <nothing>` exits 0 having built nothing, so the DAG would
+    # go green every run with a frozen history. `dbt_test_snapshots` is what turns
+    # that from silent into visible.
+    t_run_snapshots = BashOperator(
+        task_id="run_snapshots",
+        bash_command=DBT.format(cmd="snapshot --select path:snapshots"),
+        execution_timeout=timedelta(minutes=15),
+    )
+
     t_test_marts = BashOperator(
         task_id="dbt_test_marts",
         bash_command=DBT.format(cmd="test --select marts tag:post_marts"),
         execution_timeout=timedelta(minutes=10),
     )
 
-    t_freshness >> t_test_sources >> staging_group >> t_run_intermediate >> t_run_marts
+    # The snapshot's OWN tests run here, not in dbt_test_staging: they read the
+    # `snapshot` schema, which the `staging` path selector does not reach (the same
+    # gap that left 98 source-level tests unreachable before t_77692c68 added the
+    # raw gate). Left unrun, a snapshot could quietly accumulate two open versions
+    # per key — which the mart would then fan out on, doubling labor cost.
+    #
+    # `path:snapshots` for the same reason as run_snapshots above, and it also
+    # picks up the two singular structural tests, which `ref()` the snapshots and
+    # so hang off them.
+    t_test_snapshots = BashOperator(
+        task_id="dbt_test_snapshots",
+        bash_command=DBT.format(cmd="test --select path:snapshots"),
+        execution_timeout=timedelta(minutes=10),
+    )
+
+    t_freshness >> t_test_sources >> staging_group >> t_run_intermediate >> t_run_snapshots
     staging_group >> t_test_staging
-    t_run_marts >> t_test_marts
+    t_run_snapshots >> t_run_marts >> t_test_marts
+    t_run_snapshots >> t_test_snapshots

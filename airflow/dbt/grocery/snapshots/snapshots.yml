@@ -1,0 +1,187 @@
+version: 2
+
+# SCD2 history for slowly-changing entities (t_0c0e5528).
+#
+# WHY THIS FILE IS DOCUMENTED AT ALL: `dbt_project.yml` has declared
+# `snapshot-paths: ["snapshots"]` since the project was created, and until now
+# that directory did not exist — the declaration described a capability the stack
+# never used. These three snapshots are the first nodes under it, and they exist
+# because every source behind them is loaded with strategy "full"
+# (TRUNCATE + reload, grocery_ingest_api.py), so the EDW holds only the CURRENT
+# version of each entity. `dbt docs generate` renders these SCD2 tables like any
+# other relation; without a description a reader sees a `dbt_valid_from` /
+# `dbt_valid_to` pair of columns and has to guess the grain, which is the one
+# thing a snapshot's grain must never be guessed at.
+#
+# The grain of each is (unique_key, dbt_valid_from): one row per version of one
+# entity, and AT MOST ONE row per unique_key with `dbt_valid_to IS NULL` (the
+# current version). The pair (dbt_scd_id, dbt_updated_at) is metadata about the
+# load, not part of the grain.
+
+snapshots:
+  - name: snap_employees
+    description: >
+      SCD2 history of `hr.employees`. One row per version of one employee; the
+      open version (`dbt_valid_to IS NULL`) is the record as of the latest
+      snapshot run, and each closed version is the values that held for that
+      employee between `dbt_valid_from` and `dbt_valid_to`.
+
+      Version boundaries are the business attributes only —
+      `location_id`, `department`, `job_title`, `hourly_rate`, `status`,
+      `termination_date`. Deliberately NOT the ingest clock: the source is
+      reloaded in full on every load and `_sdc_extracted_at` moves for every row
+      at once, so an `updated_at` snapshot here would append 145 duplicate
+      versions per day and encode nothing but "a load ran". Names and email are
+      excluded too: real, but nothing joins on them.
+
+      This is the table that makes a labor restatement measurable. The labor
+      marts price every historical day with the employee's CURRENT rate, so a
+      rate change silently rewrites past cost; join this on
+      `dbt_valid_from <= scheduled_date < dbt_valid_to` to recover the rate that
+      actually applied on a given day (see `mart_labor_cost_as_of`).
+    config:
+      meta:
+        grain: one row per (employee_id, dbt_valid_from)
+        # The upstream model is named in prose, not as `{{ ref(...) }}`: dbt
+        # RENDERS Jinja in the properties YAML, and a ref() there is not a
+        # string — `dbt parse` fails with "found unhashable key" while
+        # constructing the mapping. Naming it as a ref() buys a dependency edge
+        # this file cannot need anyway: snapshots already `select from` their
+        # upstream, which is where the real edge belongs.
+        upstream_model: stg_employees
+        strategy: check
+        tracked_columns: location_id, department, job_title, hourly_rate, status, termination_date
+        history_starts: first snapshot run after this commit — the source is truncated on every load, so no history before that can be recovered
+    columns:
+      - name: employee_id
+        description: "HR employee key. The snapshot's `unique_key`; one open version per employee."
+        tests: [not_null]
+      - name: dbt_scd_id
+        description: "dbt-generated surrogate key for this version. Metadata about the load, not part of the grain — do not join on it."
+        tests: [unique, not_null]
+      - name: dbt_updated_at
+        description: "Timestamp of the snapshot run that wrote this version. NOT a business timestamp: the source has no `updated_at`, so for `strategy='check'` this is simply when dbt noticed the change, which can be arbitrarily long after it happened."
+        tests: [not_null]
+      - name: dbt_valid_from
+        description: "Start of this version's validity window (inclusive). Equals the employee's `hire_date` for the first version of a long-tenured employee only by coincidence — it is the load clock, not the business clock."
+        tests: [not_null]
+      - name: dbt_valid_to
+        description: "End of this version's validity window (exclusive); NULL for the current version. Closed at the `dbt_valid_from` of the version that superseded it."
+      - name: hourly_rate
+        description: "The employee's hourly rate DURING this version. This is the column the labor marts do not have: they price every past day at the current rate."
+        tests: [not_null]
+      - name: job_title
+        description: "Job title during this version."
+      - name: department
+        description: "HR department (free text, lowercase) during this version. Note this taxonomy is HR's own and does not join to POS `department_id` — see `mart_labor_cost_by_department`."
+      - name: location_id
+        description: "Home location during this version. A transfer is a version boundary, so location is answered as of a date here."
+      - name: status
+        description: "Employee status during this version (`active` / `terminated`)."
+      - name: hire_date
+        description: "Original hire date. Constant across versions; carried so a version row is self-contained."
+      - name: termination_date
+        description: "Termination date, NULL while active. A termination writes a new version rather than closing the last one silently, so 'active as of date X' is a predicate on this column inside the validity window."
+
+  - name: snap_pos_coupons
+    description: >
+      SCD2 history of `pos.coupons`. One row per version of one coupon, so the
+      discount a promotion was actually worth on a given date is recoverable
+      instead of being overwritten by its latest value.
+
+      Version boundaries are the coupon's own attributes, `is_active` and the
+      validity window included, so a re-priced or de-activated coupon produces a
+      new version rather than rewriting the old one.
+
+      KNOWN LIMIT (t_0c0e5528, measured 2026-10-03): `pos_coupons` is still in
+      the ingest's `SOURCE_PARTIAL` set, so the API route serves only the ACTIVE
+      slice of the relation and a coupon that retires drops out of the load
+      entirely — no version, no invalidation. As of this commit all 8 coupons
+      have windows running to 2027-09-21, so nothing has retired yet and the
+      history starts clean; the first real retirement will be missing here rather
+      than recorded. Read an absent coupon as "not served", never as "never
+      existed". The deferred fix (drop the route's `active_only` default, then
+      the name from SOURCE_PARTIAL) is its own card.
+    config:
+      meta:
+        grain: one row per (coupon_id, dbt_valid_from)
+        upstream_model: stg_pos_coupons
+        strategy: check
+        tracked_columns: code, description, coupon_type, discount_value, min_purchase, department_name, max_uses, uses_count, valid_from, valid_until, is_active
+        known_limit: source is a partial slice (SOURCE_PARTIAL) — retirements are not observed, only in-place edits
+    columns:
+      - name: coupon_id
+        description: "Coupon key. The snapshot's `unique_key`; one open version per coupon."
+        tests: [not_null]
+      - name: dbt_scd_id
+        description: "dbt-generated surrogate key for this version. Metadata, not grain — do not join on it."
+        tests: [unique, not_null]
+      - name: dbt_updated_at
+        description: "When the snapshot run wrote this version. For `strategy='check'` this is when dbt noticed the change, which can be after the business change."
+        tests: [not_null]
+      - name: dbt_valid_from
+        description: "Start of this version's validity window (inclusive)."
+        tests: [not_null]
+      - name: dbt_valid_to
+        description: "End of this version's validity window (exclusive); NULL for the current version."
+      - name: discount_value
+        description: "Discount amount during this version — dollars for `dollar_off`, a FRACTION (0.05, not 5) for `percent_off`. Join to `coupon_type` before reading it as a number."
+      - name: valid_from
+        description: "Start of the coupon's own promotion window during this version, from the source. Distinct from `dbt_valid_from`, which is the snapshot clock."
+      - name: valid_until
+        description: "End of the coupon's own promotion window during this version, from the source."
+      - name: is_active
+        description: "Whether the source considered this coupon active during this version."
+      - name: uses_count
+        description: "Redemption count as of this version. Monotone within a coupon's life, so it changes often by nature — tracked deliberately, because 'redemptions up to date X' is an attribution question."
+
+  - name: snap_pos_loyalty_members
+    description: >
+      SCD2 history of `pos.loyalty_members`, tracking TIER ONLY. One row per
+      version of one member, where a version is a period spent in one tier.
+
+      Only `tier` is tracked, and that is the design rather than a shortcut.
+      `points_balance` moves on every earning event — measured on the test slot,
+      453,665 ledger rows across 68,209 members (avg 7.65 per member) in the 12
+      days to 2026-10-03 — so tracking it would append roughly half a million
+      versions a day to record a number the point ledger already reproduces
+      exactly. Tier is the coarse attribute that answers "who was gold in
+      March?", and the banding is exact and non-overlapping as measured on the
+      test slot (bronze 0–499, silver 500–1999, gold 2000–4999, platinum 5,000+;
+      re-deriving the band from `points_balance` disagreed with the stored tier
+      on 0 of 68,209 members). So a version boundary is precisely a band
+      crossing, and this snapshot is a projection of the band.
+
+      Because the source is reloaded in full on every load, no history exists
+      before the first snapshot run after this commit: a member who was promoted
+      last month shows one version dated today. That is a coverage limit of the
+      reload strategy, not a modelling choice, and it applies to all three
+      snapshots.
+    config:
+      meta:
+        grain: one row per (member_id, dbt_valid_from)
+        upstream_model: stg_pos_loyalty_members
+        strategy: check
+        tracked_columns: tier
+        not_tracked: points_balance — changes on every earning event; reproducible from the point ledger, so tracking it would add ~500k versions/day for no new information
+    columns:
+      - name: member_id
+        description: "Loyalty member key. The snapshot's `unique_key`; one open version per member."
+        tests: [not_null]
+      - name: dbt_scd_id
+        description: "dbt-generated surrogate key for this version. Metadata, not grain — do not join on it."
+        tests: [unique, not_null]
+      - name: dbt_updated_at
+        description: "When the snapshot run wrote this version. For `strategy='check'` this is when dbt noticed the band crossing, which lags the earning event that caused it."
+        tests: [not_null]
+      - name: dbt_valid_from
+        description: "Start of this version's validity window (inclusive) — i.e. when the member entered this tier, as observed by a snapshot run."
+        tests: [not_null]
+      - name: dbt_valid_to
+        description: "End of this version's validity window (exclusive); NULL for the current version."
+      - name: tier
+        description: "Loyalty tier held during this version (`bronze` / `silver` / `gold` / `platinum`). The ONLY tracked attribute — see the model description for why."
+      - name: points_at_change
+        description: "The member's points balance at the moment this version was written: the balance at which they ENTERED this tier. Frozen for the life of the version, so it is a tier-entry point and NOT a current balance — the current one is `stg_pos_loyalty_members.points_balance`."
+      - name: signup_date
+        description: "Original signup date. Constant across versions; carried so a version row is self-contained."

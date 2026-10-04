@@ -225,7 +225,11 @@ CLAIMS = [
      "airflow/README.md: the dbt project one-liner"),
 
     ("airflow/dbt/grocery/AGENTS.md",
-     r"^All (\d+) raw schemas have freshness configured",
+     # Anchored with `^All` and re.M, so it only matches the sentence at the start
+     # of a line. The claim sits under a `### Freshness` heading, so the pattern
+     # is `re.MULTILINE` "line starts here", not "file starts here" — which is why
+     # the heading does not need to be part of the match.
+     r"^All (\d+) sources have freshness configured",
      ("raw_schemas",),
      "dbt AGENTS.md: the freshness schemas count"),
 
@@ -261,7 +265,12 @@ CLAIMS = [
      "grocery_dbt.py: the module docstring"),
 
     ("airflow/dags/grocery_dbt.py",
-     r'description="dbt transform grocery raw → staging → marts '
+     # The arrow chain is not pinned: it read "raw → staging → marts" until
+     # t_0c0e5528 inserted a snapshot layer into the real pipeline, and a
+     # literal `raw → staging → marts` in the regex then failed to match its own
+     # successor. Only the COUNTS are load-bearing here, so the pattern spans
+     # whatever arrows precede them.
+     r'description="dbt transform grocery raw →[^\"]*'
      r'\((\d+) staging, (\d+) mart models',
      ("staging", "marts",),
      "grocery_dbt.py: the DAG description"),
