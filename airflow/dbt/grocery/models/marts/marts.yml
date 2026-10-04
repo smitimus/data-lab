@@ -83,8 +83,27 @@ models:
       config:
         severity: warn
 - name: mart_department_shrinkage
+  description: >
+    Shrink loss joined against department revenue, so the mart can answer "what
+    share of this department's revenue did shrink eat". Grain: one row per
+    (report_date, location_id, department_id).
+
+    PART OF THE SHRINKAGE FAN-OUT — see the lineage note on mart_shrink_analysis
+    (t_87ca4183). The three shrink marts are NOT duplicate definitions and were
+    deliberately NOT consolidated: they report an identical $201,791,686.80 over
+    2026-08-22..2026-10-03 and differ only in grain and column set.
+
+    ATTRIBUTION CAVEAT (measured 2026-10-04, CT107): this mart maps
+    product -> department via stg_pos_transaction_items.department_id, NOT via
+    the product catalog that int_shrinkage_attributed uses (the data-lab#5 fix).
+    On today's data the two mappings agree for all 225 shrinking products, so the
+    numbers are currently correct — but the join is the superseded one and will
+    diverge the moment a product is reassigned to a different department in the
+    catalog. Tracked for the #5 fix to be applied here; do not read a match today
+    as evidence the join is right.
   columns:
   - name: report_date
+    description: Calendar day of the loss (named report_date, not event_date, because this mart is joined to a revenue mart)
     tests:
     - not_null
   - name: location_id
@@ -433,6 +452,36 @@ models:
       min_value: 1
       max_value: 200000
 - name: mart_shrink_analysis
+  description: >
+    Shrinkage by product, location and type — the PRODUCT-grain member of the
+    shrinkage fan-out. Grain: one row per
+    (event_date, location_id, product_id, shrinkage_type).
+
+    === LINEAGE: the three shrink marts are a fan-out, not duplicates (t_87ca4183) ===
+    Measured on CT107, 2026-10-04, over 384,440 raw events (2026-08-22..2026-10-04):
+
+        mart_shrink_analysis       29,820 rows   $201,791,686.80   by product
+        mart_shrinkage_analysis     4,473 rows   $201,791,686.80   by dept + category
+        mart_department_shrinkage   1,419 rows   $201,791,686.80   by dept + revenue
+
+    Identical dollars, zero duplicate keys on each stated grain. They answer
+    different questions off one fact table, so consolidating them to a single
+    "canonical grain" would delete real views rather than remove ambiguity.
+    Each stays; this note records why, so the next reader does not re-open it.
+
+    Two consequences that ARE defects and are tracked separately:
+      * mart_department_shrinkage still attributes product -> department through
+        stg_pos_transaction_items (see its description), the join data-lab#5
+        superseded. It agrees with the catalog for all 225 shrinking products
+        today, so no number is wrong yet.
+      * models/semantics/metrics_inventory_shrink.yml pulls measures from BOTH
+        this mart and mart_department_shrinkage into one metric file, which is
+        the one place the two attribution rules are silently combined.
+
+    Supply-chain is a different story and NOT part of this fan-out:
+    mart_supply_chain_summary (one row per ORDER, pipeline-stage detail) and
+    mart_supply_chain_kpis (one row per day/warehouse/store, rates) are
+    different grains with disjoint columns and are not consolidatable.
   columns:
   - name: event_date
     tests:
@@ -519,6 +568,20 @@ models:
       column_name: value_on_hand_cost
       min_value: 0
 - name: mart_shrinkage_analysis
+  description: >
+    Shrinkage by department / category / cause — the DEPARTMENT-grain member of
+    the shrinkage fan-out, and the canonical one for department-level shrink.
+    Grain: one row per
+    (event_date, location_id, department_id, category, shrinkage_type).
+
+    Attribution comes from int_shrinkage_attributed (data-lab#27), i.e. the
+    product catalog (data-lab#5), NOT transaction_items.department_id.
+
+    This is the mart reporting/registry.yml names for the inventory_shrinkage
+    domain and the one the Executive dashboard's shrink KPI reads. It is NOT a
+    duplicate of mart_shrink_analysis / mart_department_shrinkage — see the
+    lineage note on mart_shrink_analysis (t_87ca4183): all three report the same
+    $201,791,686.80 and differ only by grain.
   columns:
   - name: event_date
     tests:
@@ -589,6 +652,19 @@ models:
       min_value: 100
       max_value: 10000
 - name: mart_supply_chain_summary
+  description: >
+    Order-level supply-chain pipeline detail: store order -> fulfillment ->
+    transport -> receipt. Grain: ONE ROW PER ORDER (order_id unique).
+
+    This is the ORDER-grain member of the supply-chain pair and is NOT a
+    duplicate of mart_supply_chain_kpis. Measured on CT107, 2026-10-04:
+    4,164 orders here vs 117 rows of day/warehouse/store KPI rates, and the two
+    expose disjoint column sets — this mart carries the stage detail
+    (hours_to_fulfill, hours_in_transit, order_status) that the KPI mart does
+    not. No chart on one can be served by the other; dashboard 5 uses both.
+
+    Supersedes mart_supply_chain_kpis for nothing, and vice versa: consolidating
+    would lose either the stage detail or the rates (t_87ca4183).
   columns:
   - name: order_id
     tests:
@@ -989,6 +1065,20 @@ models:
       min_value: 1
       max_value: 10000
 - name: mart_supply_chain_kpis
+  description: >
+    Supply-chain rates: fill rate, short rate, on-time rate.
+    Grain: one row per (report_date, warehouse_location_id, store_location_id).
+
+    The RATE-grain member of the supply-chain pair, built from
+    int_fulfillment_enriched (data-lab#29). No SLA/on-time flag exists in source,
+    so on_time is derived as arrived_at::date <= requested_delivery_dt — which
+    makes it false for every order not yet delivered, not only late ones.
+
+    This is the mart reporting/registry.yml names for the
+    fulfillment_supply_chain domain (alongside mart_order_cycle_time,
+    mart_order_fulfillment_funnel and mart_fulfillment_pick_accuracy), and it is
+    NOT a duplicate of mart_supply_chain_summary: different grain, disjoint
+    columns. Both are live on dashboard 5 (t_87ca4183).
   columns:
   - name: report_date
     tests:

@@ -10,6 +10,20 @@
 #   kpi_cards:      [list of KPI card definitions]
 #   datasets_used:  [list of mart tables backing the dashboard]
 #   refresh_cadence: matches the grocery_dbt DAG schedule
+#
+# datasets_used lists EVERY mart backing the named dashboard, at any grain.
+# More than one entry per domain is normal and not a duplication defect — a
+# domain dashboard typically pairs a rate-grain mart with a detail-grain one.
+# Two live examples, both reconciled 2026-10-04 (t_87ca4183):
+#   * fulfillment_supply_chain uses mart_supply_chain_kpis (day/warehouse/store
+#     rates) AND mart_supply_chain_summary (one row per order, stage detail).
+#     Different grains, disjoint columns, 4 live charts between them.
+#   * inventory_shrinkage uses mart_shrinkage_analysis (dept+category), and the
+#     Shrink & Promotions dashboard additionally uses mart_shrink_analysis
+#     (product grain) and mart_department_shrinkage (dept joined to revenue).
+#     All three shrink marts report the SAME total and differ only by grain.
+# When two marts answer the same question at the same grain, THAT is a defect;
+# before removing one, check that no live chart binds a column only it has.
 
 dashboards:
 - domain: pos_promotions
@@ -66,6 +80,7 @@ dashboards:
   - pick_accuracy
   datasets_used:
   - mart_supply_chain_kpis
+  - mart_supply_chain_summary
   - mart_order_cycle_time
   - mart_order_fulfillment_funnel
   - mart_fulfillment_pick_accuracy
