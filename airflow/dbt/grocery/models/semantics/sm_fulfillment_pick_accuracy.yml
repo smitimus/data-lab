@@ -7,6 +7,15 @@ semantic_models:
   - name: fulfillment_pick_accuracy
     type: primary
     expr: fulfillment_id
+  # `fulfillment` is the join edge to sm_fulfillment_operations, which owns
+  # the shared grain (t_305d5b36). The owner is UNIQUE on fulfillment_id
+  # (measured 4377 rows / 4377 distinct on CT107), which is what makes the
+  # edge safe: MetricFlow 0.15 has no fan-out support, so a shared grain
+  # needs a unique owner or every measure is multiplied by the other side's
+  # rows-per-key with no error raised.
+  - name: fulfillment
+    type: foreign
+    expr: fulfillment_id
   measures: []
   dimensions:
   - name: picker_name

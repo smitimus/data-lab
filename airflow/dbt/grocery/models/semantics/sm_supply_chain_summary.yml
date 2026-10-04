@@ -7,6 +7,15 @@ semantic_models:
   - name: supply_chain_summary
     type: primary
     expr: order_id
+  # `order` is the join edge to sm_order_fulfillment_funnel, which owns
+  # the shared grain (t_305d5b36). The owner is UNIQUE on order_id
+  # (measured 4377 rows / 4377 distinct on CT107), which is what makes the
+  # edge safe: MetricFlow 0.15 has no fan-out support, so a shared grain
+  # needs a unique owner or every measure is multiplied by the other side's
+  # rows-per-key with no error raised.
+  - name: order
+    type: foreign
+    expr: order_id
   - name: warehouse
     type: foreign
     expr: warehouse_location_id

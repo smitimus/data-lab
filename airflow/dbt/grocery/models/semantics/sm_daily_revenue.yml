@@ -1,4 +1,8 @@
 # Semantic model: daily_revenue
+#
+# Joins the shared `location` grain owned by sm_location_performance
+# (t_305d5b36). Before this, all 28 semantic models named their primary
+# entity after themselves, so MetricFlow resolved zero cross-model queries.
 
 semantic_models:
 - name: daily_revenue
@@ -6,6 +10,15 @@ semantic_models:
   entities:
   - name: daily_revenue
     type: primary
+    expr: location_id
+  # `location` is the join edge to sm_location_performance, which owns the shared
+  # grain (t_305d5b36). This model is NOT unique on location_id, so it must
+  # never own the grain itself: MetricFlow 0.15 has no fan-out support, and
+  # joining a non-unique side inflated 132 rows to 65340 (495x). The
+  # self-named entity stays primary because dbt rejects a semantic model that
+  # has dimensions but no primary entity.
+  - name: location
+    type: foreign
     expr: location_id
   measures:
   - name: pos_transaction_count

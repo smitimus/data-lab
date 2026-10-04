@@ -1,12 +1,40 @@
 # Semantic model: fulfillment_operations
+#
+# OWNS the shared `fulfillment` grain (t_305d5b36): mart_fulfillment_operations
+# is UNIQUE on fulfillment_id (4377 rows / 4377 distinct, measured on CT107),
+# which is what makes the grain safe to share. MetricFlow 0.15 has no fan-out
+# support, so a shared grain needs a unique owner or every measure is
+# multiplied by the other side's rows-per-key with no error raised.
 
 semantic_models:
 - name: fulfillment_operations
   model: ref('mart_fulfillment_operations')
   entities:
-  - name: fulfillment_operations
+  # The shared grain. This model OWNS it (unique on fulfillment_id), so it is
+  # declared primary; sm_fulfillment_pick_accuracy declares `fulfillment`
+  # foreign on the same expr, which is the join edge.
+  #
+  # ADDRESSING CHANGE, measured: this model's dimensions are reachable as
+  # `fulfillment__<dim>` (city, warehouse_name, fulfillment_status, ...), NOT
+  # as `fulfillment_operations__<dim>`. A model's dimensions are addressed
+  # through its PRIMARY entity, so renaming that entity renames the prefix.
+  # The earlier shape -- self-named primary kept, grain added as foreign --
+  # preserves the old prefix but then `fulfillment` is a foreign with no
+  # primary anywhere, which is not an edge and the join does not resolve.
+  # The join is worth more than the prefix; any query using the old spelling
+  # must be rewritten to `fulfillment__<dim>`.
+  - name: fulfillment
     type: primary
     expr: fulfillment_id
+  # The `order` grain is declared here as foreign so a fulfillment metric can
+  # be grouped by an order attribute. Measured on CT107:
+  # mart_fulfillment_operations.store_order_id and
+  # mart_order_fulfillment_funnel.order_id are the SAME domain -- 4377
+  # distinct values on both sides with a 4377 intersection, so the join is
+  # 1:1 and cannot fan out.
+  - name: order
+    type: foreign
+    expr: store_order_id
   - name: warehouse
     type: foreign
     expr: warehouse_location_id

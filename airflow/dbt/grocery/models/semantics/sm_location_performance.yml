@@ -1,11 +1,31 @@
 # Semantic model: location_performance
+#
+# OWNS the shared `location` grain for the whole semantic layer (t_305d5b36).
+#
+# Why this model and not another: it is the only mart in the layer that is
+# UNIQUE on location_id (3 rows, 3 distinct location_id). MetricFlow 0.15 has
+# no fan-out join support, so the compiled cross-model query is a plain
+# LEFT JOIN and is safe only when the primary side is unique on the join key.
+# Measured on CT107, every other location-keyed mart is NOT unique (44 to
+# 21454 rows per location); joining daily_revenue to a non-unique side turned
+# 132 rows into 65340 (495x) and inflated every measure by that factor.
+# A unique owner turns every cross-model join into n:1, which cannot duplicate
+# rows. Recorded as the architectural decision in the t_305d5b36 handoff.
 
 semantic_models:
 - name: location_performance
   model: ref('mart_location_performance')
   entities:
-  - name: location_performance
+  # The shared grain, declared primary here and foreign on the other 16 models.
+  - name: location
     type: primary
+    expr: location_id
+  # The model's own name, demoted to foreign on the SAME expr so
+  # `location_performance__<dim>` group-bys keep resolving unchanged.
+  # (This one CAN be demoted: it has no dimensions of its own, so it still
+  # has a primary entity -- `location` above.)
+  - name: location_performance
+    type: foreign
     expr: location_id
   measures: []
   dimensions:

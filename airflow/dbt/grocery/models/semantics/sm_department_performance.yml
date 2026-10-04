@@ -7,6 +7,15 @@ semantic_models:
   - name: department_performance
     type: primary
     expr: location_id
+  # `location` is the join edge to sm_location_performance, which owns the shared
+  # grain (t_305d5b36). This model is NOT unique on location_id, so it must
+  # never own the grain itself: MetricFlow 0.15 has no fan-out support, and
+  # joining a non-unique side inflated 132 rows to 65340 (495x). The
+  # self-named entity stays primary because dbt rejects a semantic model that
+  # has dimensions but no primary entity.
+  - name: location
+    type: foreign
+    expr: location_id
   - name: dept
     type: foreign
     expr: department_id

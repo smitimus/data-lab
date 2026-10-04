@@ -1,11 +1,25 @@
 # Semantic model: order_fulfillment_funnel
+#
+# OWNS the shared `order` grain (t_305d5b36): mart_order_fulfillment_funnel is
+# UNIQUE on order_id (4377 rows / 4377 distinct, measured on CT107), which is
+# what makes the grain safe to share. MetricFlow 0.15 has no fan-out support,
+# so a shared grain needs a unique owner or every measure is multiplied by the
+# other side's rows-per-key with no error raised. mart_supply_chain_summary is
+# also unique on order_id and could have owned it; the order itself is the
+# business key, so the funnel owns it and the summary joins.
 
 semantic_models:
 - name: order_fulfillment_funnel
   model: ref('mart_order_fulfillment_funnel')
   entities:
-  - name: order_fulfillment_funnel
+  # The shared grain: primary here, foreign on sm_supply_chain_summary.
+  - name: order
     type: primary
+    expr: order_id
+  # The model's own name, demoted to foreign on the SAME expr so
+  # `order_fulfillment_funnel__<dim>` group-bys keep resolving unchanged.
+  - name: order_fulfillment_funnel
+    type: foreign
     expr: order_id
   - name: warehouse
     type: foreign
