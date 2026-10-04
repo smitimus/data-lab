@@ -210,6 +210,50 @@ jobs:
         if: always()
         run: cat "$CI_WORK_DIR/dbt-build.log" 2>/dev/null || echo "(no dbt-build.log)"
 
+      # BLOCKING, and it must run HERE rather than in the static job: the check
+      # asks whether each column the MetricFlow layer names exists on the mart it
+      # binds to, and only a BUILT relation answers that. `dbt parse` cannot
+      # (measured: it writes no compiled_code into the manifest, and two marts
+      # end in `select * from final`), so there is nothing to read statically.
+      #
+      # It cannot be folded into `dbt build` either: a semantic model naming a
+      # column the mart does not project is not a dbt error. `dbt build` was
+      # PASS=703 ERROR=0 on the tree where sm_inventory_turnover declared
+      # product_name and category and the mart projected neither (t_d6812b2a).
+      #
+      # It runs after the build because it must see this run's marts, not the
+      # schema left by a previous job.
+      - name: Semantic layer column contract (blocking)
+        run: python ci/check_semantic_columns.py --project airflow/dbt/grocery
+
+      # The guard's own negative control, so this gate is known to bite. A gate
+      # never seen red is not a gate: this breaks one semantic dimension on a
+      # THROWAWAY COPY, asserts the check exits 1 and names the column, then
+      # removes the copy. It never touches the checked-out tree, which is why it
+      # runs after the build rather than instead of it.
+      - name: Semantic-column guard self-test (blocking)
+        run: |
+          BROKEN="$(mktemp -d)"
+          cp -a airflow/dbt "$BROKEN/dbt"
+          python ci/break_a_semantic_dimension.py \
+            --project "$BROKEN/dbt/grocery" phantom-dimension
+          # Must FAIL, and must name the column it planted.
+          if python ci/check_semantic_columns.py --project "$BROKEN/dbt/grocery" \
+               > "$BROKEN/out.txt" 2>&1; then
+            echo "::error title=guard did not bite::the semantic-column gate " \
+                 "passed on a tree with a planted phantom dimension"
+            cat "$BROKEN/out.txt"
+            exit 1
+          fi
+          grep -q 'not_a_real_column' "$BROKEN/out.txt" || {
+            echo "::error title=guard failed for the wrong reason::it went " \
+                 "non-zero but did not name the planted column"
+            cat "$BROKEN/out.txt"
+            exit 1
+          }
+          echo "guard went RED on the planted dimension and named it"
+          rm -rf "$BROKEN"
+
       # Always tear the database down: a service container persists for the rest
       # of the job, and leaving staging/mart relations behind would let a later
       # step read a stale build instead of a failure.

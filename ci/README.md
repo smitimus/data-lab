@@ -13,6 +13,8 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 | Manifest vs DAG-docs inventory | `check_manifest_vs_dag_docs.py` | yes | a model added, removed or renamed without the DAG's documentation following; a docs table naming a model the project does not have; a frozen layer **count** or a frozen per-model **name list** reappearing in `grocery_dbt.py` |
 | The guard's own suite | `ci/tests/test_check_manifest_vs_dag_docs.py` | yes | the guard itself going vacuous — a guard never seen failing is not a guard |
 | `dbt build` against a throwaway postgres | `dbt-build-ci.sh` | yes | any model error, and any **error-severity** test failure |
+| Semantic layer column contract | `check_semantic_columns.py` | yes | a `dimension` / `measure` / `entity` naming a column the mart it binds to does not project — the failure that `dbt parse`, `dbt build` and `dbt docs` all report as healthy |
+| The column guard's negative control | `break_a_semantic_dimension.py` | yes | the guard itself going vacuous — a guard never seen failing is not a guard |
 | `ruff` | workflow step | no (advisory) | style, dead imports — reported as a warning, never fails the run |
 | `shellcheck` on `ci/dbt-build-ci.sh` | workflow step | yes | quoting/word-splitting bugs in the gate itself |
 
@@ -61,6 +63,75 @@ therefore parses a manifest in the static job (`dbt parse` needs no warehouse,
 just dbt on PATH and a `dbt deps`, both of which the step now does), and
 `--no-parse` is only for a checkout where a *current* manifest is already known
 to exist.
+
+### The semantic-column check, and why it needs the job that has a warehouse
+
+`check_models_documented.py` enforces the model↔YAML contract one level up: a
+`.sql` must be documented. `check_semantic_columns.py` is the COLUMN level of
+the same idea, and it exists because of a defect nothing else in this file
+would have caught (t_d6812b2a). `sm_inventory_turnover.yml` declared
+`product_name` and `category` as categorical dimensions;
+`mart_inventory_turnover` projected neither. On that tree:
+
+* `dbt parse` — rc=0
+* `dbt build` — PASS=703, ERROR=0
+* the first query that touches either name —
+
+```
+mf query --metrics units_sold_30d --group-by inventory_turnover__product_name
+  -> ERROR: Database Error
+     column "product_name" does not exist
+```
+
+The same metric grouped by a dimension that does exist succeeds. So the whole
+semantic layer looked healthy and the failure landed in a consumer's hands.
+
+**Why it cannot be a static check.** It needs a BUILT relation, and there is no
+static reading that substitutes:
+
+* `dbt parse` writes **no** `compiled_code` into the manifest — measured, 0 of
+  98 model nodes carry it — so there is nothing to read there.
+* The model source is not a sound substitute either: `mart_attendance_summary`
+  and `mart_daily_attendance_stats` both end in `select * from final`, and six
+  more select `*` mid-CTE. A model's column set is not recoverable by reading
+  its final projection.
+* The mart's DOCUMENTED columns are not a substitute either. dbt documents a
+  SUBSET — `mart_inventory_turnover` documents 11 of the 24 columns it actually
+  projects — so a check against that subset reports 13 false phantoms on a clean
+  tree, which is how a gate gets ignored.
+
+Hence it runs in the `dbt` job after `dbt build`, which is the only place in
+this workflow with a warehouse and freshly built marts.
+
+**How it avoids being a false-positive machine.** Four `measure` entries carry an
+`expr:` that is a SQL *expression* rather than a column
+(`case when has_arrived then 1 else 0 end` and siblings). Those are accepted and
+printed, so a skipped expression can never hide a typo. An `expr:` that is a bare
+identifier is checked like any other column, which matters because 63 of the
+452 references are entities whose column differs from the entity name
+(`warehouse` → `warehouse_location_id`).
+
+**It fails closed.** A relation it cannot read is reported and fails the run; it
+does not skip it. A check that quietly ignores the relations it cannot see
+passes whenever the warehouse is misconfigured, which is the same `A == f(A)`
+trap documented above.
+
+Measured on CT107 over the whole layer: **452 column references, 28 marts
+read, 4 SQL expressions accepted, 3 unresolved** — the two the card named plus
+one it did not (`sm_supply_chain_summary`'s `warehouse` entity, whose
+`warehouse_location_id` the mart never projected; both marts now project it).
+
+To reproduce the negative control, which needs a warehouse:
+
+```bash
+python3 ci/break_a_semantic_dimension.py --project . phantom-dimension
+python3 ci/check_semantic_columns.py --project .   # expect exit 1
+python3 ci/break_a_semantic_dimension.py --project . --restore
+```
+
+On a slot, pass the dbt project dir directly — the tool accepts either a repo
+root or a dbt project, because a deployed tree is the project with no
+`airflow/` above it.
 
 ## Where it runs, and why not Gitea Actions
 

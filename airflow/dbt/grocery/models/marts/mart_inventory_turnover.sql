@@ -60,6 +60,12 @@ receipt_volume as (
 products as (
     select
         product_id,
+        -- `stg_pos_products` already renamed raw `products.name` to
+        -- `product_name` and carried `category` through, so the mart reads them
+        -- under those names. Selecting raw `name` here fails with
+        -- `column "name" does not exist` -- measured, not assumed.
+        product_name,
+        category,
         unit_cost,
         unit_price,
         margin_pct
@@ -72,6 +78,30 @@ select
     l.location_name,
     l.city,
     l.state,
+    -- Product label and category, carried from the catalogue join below.
+    --
+    -- `sm_inventory_turnover.yml` declared `product_name` and `category` as
+    -- categorical dimensions while this mart projected neither, so both
+    -- resolved to a missing column at QUERY time: `dbt parse` and `dbt build`
+    -- were both green and only
+    --   mf query --metrics units_sold_30d --group-by inventory_turnover__product_name
+    -- failed, with `column "product_name" does not exist` (t_d6812b2a).
+    --
+    -- Grain is unchanged and provably so: (product_id, location_id), and both
+    -- columns are drawn from the ONE product row the join already resolved,
+    -- which is the join key. Measured on CT107: 1485 rows = 495 products x 3
+    -- locations, 495/495 mart product_ids resolve to raw_pos.products, and
+    -- `name` is single-valued per product_id (495 ids / 494 names -- two
+    -- products share the name 'Fisher, Ham'). So these are functionally
+    -- dependent on product_id and cannot change a row count, a grain or a
+    -- fan-out.
+    --
+    -- `product_name` is a LABEL, never a key (docs/product-name-is-not-a-key.md,
+    -- t_0671339e): it is built as brand || ' ' || subcategory and is not
+    -- unique. Grouping by it merges those two real products. Join, group,
+    -- dedupe and filter on product_id; read this column for display.
+    p.product_name,
+    p.category,
     s.quantity_on_hand,
     s.quantity_available,
     s.reorder_point,
