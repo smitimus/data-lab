@@ -794,3 +794,51 @@ Two guards:
   32 view models in ~1.8 s, and step 1 reproduces the loss with dbt's own
   `Applying DROP to: …stg_pos_products__dbt_backup` in the log.
 
+## The doc counts are checked, not maintained (t_5697f5b4)
+
+Every layer size the docs quote — this file's one-liner, `AGENTS.md`, the dbt
+project's own `AGENTS.md`, and `grocery_dbt.py`'s docstring and DAG description
+— is a **snapshot**. Nothing re-derived them, so by 2026-10-01 four files each
+claimed a *different* wrong number (27/14, 29/14, 27/14, 27/29 staging/marts)
+while the project had 32 staging views and 42 mart tables. The numbers moved
+again within days (34/43/19), which is the argument for checking them rather
+than for another hand-maintained table.
+
+`dags/tests/test_manifest_vs_docs.py` derives the truth from the dbt manifest
+— what dbt itself would build — and asserts each doc claim against it:
+
+```bash
+# in the checkout, re-parsing first so the manifest matches the working tree
+python airflow/dags/tests/test_manifest_vs_docs.py --dbt-parse
+
+# already parsed (or running against a slot's project dir):
+python airflow/dags/tests/test_manifest_vs_docs.py --project /path/to/grocery
+```
+
+Run it **from the checkout**, not from inside the container: the guard locates
+the docs by walking up from its own path, so when the file is executed at
+`/opt/airflow/dags/tests/` inside `airflow-worker` those docs are not reachable
+and it reports `SKIP no doc claims checked` — a green line that checked nothing.
+On a slot, run it against the deployed project from the checkout on the host:
+
+```bash
+python airflow/dags/tests/test_manifest_vs_docs.py --project /opt/data-lab/airflow/dbt/grocery
+```
+
+It needs **no warehouse**: `dbt parse` resolves every node from the project
+files alone (verified rc=0 with the profile pointed at `127.0.0.1:1`), so a
+docs typo fails in a PR rather than on a deployed slot. Each wrong claim is
+named with the real number. Run it after adding or removing a model, a test, a
+source or a macro, and before pushing any change that touches one of those
+counts — otherwise the next person reads a number that no longer describes the
+project.
+
+`metricflow_time_spine` counts toward the marts total: it is a real model in
+`models/marts/` and `dbt run --select marts` builds it. "mart tables" here means
+"models in `models/marts/`", so the number stays checkable rather than editorial.
+
+Two numbers are globbed from the project directory rather than the manifest,
+deliberately: `custom_tests` (`tests/assert_*.sql` — the manifest rewrites each
+node's `path` to the bare filename, so matching on `path` finds none) and
+`macros` (a macro is a definition, not an executed node).
+
