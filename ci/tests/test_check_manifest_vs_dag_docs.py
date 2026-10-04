@@ -849,6 +849,25 @@ def main() -> int:
                   not any("mart" in p[4:] for p in m.MODEL_NAME_PREFIXES
                           if p.startswith("mart_")))
 
+        # The vacuity trap this file already fell into once (case 16c: the DAG
+        # module was cached in sys.modules, so the fixture generator was never
+        # consulted and the case passed with its own fix removed).
+        #
+        # Cases 18a-18i call `model_names_in_code` DIRECTLY, so they all still
+        # pass when main() stops calling it — measured: unwiring the call left
+        # this suite 66/66 green while the gate had silently stopped checking.
+        # A helper that is never invoked is not a gate. So pin the CALL, in
+        # main()'s problem-building, not just the helper.
+        wiring = CHECK_PATH.read_text()
+        check("18j main() calls the name-list check (not just the helper)",
+              "for named in model_names_in_code(str(dags)):" in wiring)
+        check("18k ...and a hit becomes a reported problem, not a warning",
+              'problems.append((' in wiring
+              and "names dbt models in executable code again" in wiring)
+        check("18l ...on the same path as the frozen-COUNT refusal it siblings",
+              wiring.index("frozen_count_literals(str(dags))")
+              < wiring.index("for named in model_names_in_code(str(dags)):"))
+
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:
         print("failed:", FAIL)
