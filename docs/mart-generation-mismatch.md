@@ -240,17 +240,38 @@ patched the generated fixture rather than the repo snapshot, because "fix the
 generator" is its own change with its own verification and it deserves its own
 card.
 
-**b. `mart_lost_sales_safety_stock` reads a column that does not exist.** Line
-131 selects `p.name` from `{{ ref('stg_pos_products') }}`, which has
-`product_name` (aliased in `stg_pos_products.sql` from `s.name`). Against any
-correctly built database this is `column "name" does not exist`.
+**b. `mart_lost_sales_safety_stock` reads two columns that do not exist.** FIXED
+(t_942182e2, commit 2cbc4de). The `products` CTE selected `name` and
+`current_price` from `{{ ref('stg_pos_products') }}`, but that view renames both:
+`s.name as product_name` and `s.current_price::numeric as unit_price`
+(`stg_pos_products.sql:15,24`). Against any correctly built database the CTE is
+`column "name" does not exist`; the fix is `product_name` / `unit_price`. Note
+`unit_cost` in that same CTE was always correct — it is the one column the view
+passes through under its own name.
 
-It does not fail on CT107 only because the mart is **empty** there (0 rows) and
-its two inputs degrade to empty sets — its own header says as much: "EMPTY ON A
-SLOT THAT PREDATES `t_959cd040`, by construction". An empty table built from a
-broken SELECT is still a broken SELECT; the first slot that feeds it will fail.
-This one belongs to whoever owns the lost-sales feed, since it is a mart that
-predates this card and this card's test does not cover it.
+Two details of the original diagnosis, both corrected by measurement:
+
+  * **It was two columns, not one.** The original write-up named only `p.name`
+    at line 131. `current_price` was wrong in the same select list, so a fix for
+    `p.name` alone would still not have built.
+  * **The "empty by construction" cover story was already false.** This section
+    said the defect hid because the mart is 0 rows on CT107 with both inputs
+    degrading to empty sets. Measured 2026-10-04 on CT107 after the slot was
+    reseeded onto a post-`t_959cd040` image: `stg_inv_sku_demand_daily` 45,100
+    rows, `stg_inv_stockout_events` 109,808 rows. The mart's own header
+    ("EMPTY ON A SLOT THAT PREDATES t_959cd040") describes a state the slot has
+    left. A dependency that empties is still a real hazard — it just was not the
+    reason this survived two days.
+
+The 0-row mart table that made the defect look harmless was itself stale: it
+carried 37 columns including `product_name` and `current_price`, a shape this
+CTE cannot emit (a failing build creates nothing). It had been built from a
+different revision, so its emptiness said nothing about this SQL.
+
+Red/green on the live slot: the pre-fix revision fails at build with
+`column "name" does not exist` (LINE 84); the fixed revision builds 45,100 rows
+and passes all 13 of its declared tests. The marts selection went from 15
+ERRORs attributable to this one absent table to zero.
 
 **c. The doc counts this card invalidated.** Adding a test moves
 `custom_tests` 40 → 41, which `test_manifest_vs_docs.py` correctly flags in four
