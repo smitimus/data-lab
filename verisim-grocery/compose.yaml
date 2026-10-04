@@ -1,5 +1,5 @@
 # Verisim Grocery — Standalone release stack
-# Pulls the pre-built image from Docker Hub (smiti/verisim-grocery).
+# Pulls the pre-built image from our own registry (gitea.afastbox.com/admin/verisim-grocery).
 # All-in-one: PostgreSQL + FastAPI + Streamlit UI + generator in one container.
 #
 # Quick start:
@@ -8,6 +8,7 @@
 # 260321 - initial setup
 # 260404 - replaced dev build with standalone release image
 # 260921 - PINNED BY DIGEST (was `:latest`). See the note on `image:` below.
+# 261004 - RE-PINNED to the published release (verisim 52a93b5). A fleet upgrade, not a re-tag.
 
 services:
 
@@ -27,44 +28,40 @@ services:
     # fails loudly at `compose up` instead of coming up behind. `latest` is also why
     # this class cost us twice (the earlier minio `:latest` namespace went unpullable).
     #
-    # The build: verisim 37c8d7d (t_01b4fe4f — promotion validity windows that
-    # cover the transactions referencing them, so the 24k coupon / 7k deal
-    # items that sat outside their promo's window are gone, plus a live
-    # pos.coupons.uses_count) on top of 80b3e0f (t_51bbc12e, an insert clock on
-    # the order-events route and a state clock on orders — the two clocks the
-    # data-lab online-order ingest needs). Built 2026-09-21T18:25-04:00 on the
-    # brain host, carried between hosts as
-    # `smiti/verisim-grocery:t_01b4fe4f-2`.
+    # 261004 - RE-PINNED TO THE PUBLISHED RELEASE. THIS IS A FLEET UPGRADE, NOT A RE-TAG.
+    # The 260921 pin (sha256:39f53c44…, verisim 37c8d7d) was built on the brain host
+    # and side-loaded. Docker Hub never served that manifest under any tag, and it
+    # reached a registry at all only on 261001, when the same bytes were relocated to
+    # our Gitea (digest unchanged). It was never a published release — correct bytes
+    # that no registry release named.
     #
-    # 261001 - THE ORPHANED PIN IS FIXED, AND THE DIGEST DID NOT MOVE.
-    # This digest used to 404 in Docker Hub: the repo was alive and publishing,
-    # but no tag named this manifest (a force-push or re-publish had dropped it),
-    # so the pin was correct and unfetchable at the same time. The same bytes are
-    # now published at gitea.afastbox.com/admin/verisim-grocery:dev-2026-09-21-0745,
-    # and because the local image was already an OCI index the manifest digest is
-    # UNCHANGED — sha256:39f53c44… is the same value it always was. Only the repo
-    # path changed. That is the proof this is a relocation and not a redeploy: a
-    # rebuild would have produced a different digest.
+    # The published release is Docker Hub tag
+    #   smiti/verisim-grocery:52a93b5d102011753ec3c41da44d52f59c48e108   (= `latest`)
+    # whose index digest is sha256:03a0692e5f5a485ee5f3a8a3cc3ed6fc654fa515b02addc38caa9105f27458e5
+    # (amd64 manifest sha256:7242e107…). It is verisim 52a93b5 — origin/main's tip,
+    # PR #3 (t_a6ecb731) — published by CI 2026-10-04T08:45Z, and it carries the
+    # timeclock writer fixes (d5d5a7a, ca5bafa) the fleet had been without.
     #
-    # So `docker pull gitea.afastbox.com/admin/verisim-grocery@sha256:39f53c44…`
-    # now returns a manifest, and a fresh slot can build this stack for the first
-    # time since the 260921 pin. The contract the DAG depends on is unchanged.
-    # A future release still re-pins this line — deliberately, in review — to
-    # whatever verisim-dev publishes (t_6543a6fe); publish there AND here, or
-    # re-mirror, so the next pin is never orphaned again.
+    # 39f53c44… != 03a0692e…, so the fleet was running a build that was never
+    # released: this is a genuine upgrade of dev, test and every fresh slot together,
+    # not a "CI is green, re-tag it" edit. That comparison was made and said out loud
+    # before this line flipped (t_eb192cb9 step 4).
     #
-    # Start-up of this build repairs the history already on disk in place
-    # (pos.reconcile_promotions): promo windows widen to cover recorded usage
-    # and pos.coupons.uses_count is recomputed from the redemptions, so the dev
-    # EDW goes green on assert_coupon_dates_valid / assert_deal_dates_valid
-    # after a re-ingest with no reseed.
+    # This line names our own registry on purpose (the why is in docs/image-pins.lock:
+    # Docker Hub and quay.io can orphan a digest without deleting anything). The
+    # published Hub release was re-mirrored into it at the SAME digest — the OCI index
+    # is copied byte-for-byte — so 03a0692e… is both the Hub release's digest and this
+    # pin's, and Gitea tag `dev-2026-10-04-0845` names it. Pulling either registry
+    # returns the identical manifest; a rebuild would have produced a different digest.
     #
-    # Previous pins: sha256:4639ee8… (verisim 37dc334, the first build of this
-    # same card — on this host as `smiti/verisim-grocery:t_01b4fe4f`) and
-    # sha256:e342aaf… (verisim e9bd295, t_51bbc12e — as `:t_51bbc12e` /
-    # `dev-2026-09-21-2147`). Rollback is re-pinning that line and
+    # Rollback is re-pinning this line to sha256:39f53c44… and
     # `compose up -d --no-deps --force-recreate verisim-grocery`.
-    image: gitea.afastbox.com/admin/verisim-grocery@sha256:39f53c449f3b2ab8dc133aa7f644b2585c6fca421e6adc8068b2478fbdd6b900
+    #
+    # Previous pins: sha256:39f53c44… (verisim 37c8d7d + 80b3e0f, built
+    # 2026-09-21T18:25-04:00 — the 260921 pin, orphaned in Docker Hub, relocated to
+    # Gitea 261001), sha256:4639ee8… (verisim 37dc334) and sha256:e342aaf…
+    # (verisim e9bd295, t_51bbc12e).
+    image: gitea.afastbox.com/admin/verisim-grocery@sha256:03a0692e5f5a485ee5f3a8a3cc3ed6fc654fa515b02addc38caa9105f27458e5
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
     # on a host that already holds the pinned image. A host that does NOT hold them

@@ -12,7 +12,7 @@ Standalone grocery store mock data generator. Runs the verisim-grocery image as 
 
 **The image is PINNED BY DIGEST** in `compose.yaml`, not by `:latest`:
 
-    image: gitea.afastbox.com/admin/verisim-grocery@sha256:39f53c449f3b…
+    image: gitea.afastbox.com/admin/verisim-grocery@sha256:03a0692e5f5a…
 
 A floating tag is not a version, and this stack's *content* is a data contract: the Airflow DAG
 reads 32 named relations out of it, so an image that serves fewer of them does not error — the
@@ -25,19 +25,23 @@ said so until the pipeline was already stuck (`t_9f544379`). The same class had 
 Moving the pin is a deliberate, reviewable edit to `compose.yaml`, made when a release exists in a
 registry. `app-layer.sh` step 6b fetches and verifies the pin before `start.sh`, reports
 `verisim=sha256:…` per slot in the deploy summary, and will not call a slot `provisioned` when its
-running image is not the pinned one. Since 2026-10-01 that release **is** in a registry, and one we
-own: the same bytes are published at
-`gitea.afastbox.com/admin/verisim-grocery:dev-2026-09-21-0745`, so `docker pull` of the pinned
-digest returns a manifest and a fresh slot can build this stack (`t_03f13a8f`). The manifest digest
-is unchanged by that relocation — only the repo path moved — which is what proves these are the same
-bytes and not a rebuild.
+running image is not the pinned one.
+
+The current pin is the published release **verisim 52a93b5** (origin/main's tip, `t_a6ecb731`),
+Docker Hub tag `smiti/verisim-grocery:52a93b5d102011753ec3c41da44d52f59c48e108` = `:latest`,
+CI-pushed 2026-10-04T08:45Z. Its OCI index digest `sha256:03a0692e…` was re-mirrored into our own
+registry byte-for-byte (tag `dev-2026-10-04-0845`), so the pin names Gitea while resolving to the
+exact published manifest (`t_eb192cb9`; the mirror is required by `docs/image-pins.lock` — a pin into
+someone else's registry is only as durable as their publishing hygiene, and Docker Hub already
+orphaned one of ours, `t_03f13a8f`). The previous pin `sha256:39f53c44…` (verisim 37c8d7d) had never
+been released at all, so `39f53c44… != 03a0692e…` makes this re-pin a fleet **upgrade**, not a re-tag.
 
 On first start, the generator auto-backfills 30 days of transaction history, then switches to real-time simulation (15-minute ticks). The Airflow pipeline reads from this database every 15 minutes.
 
 **Streamlit UI tabs:** Dashboard (live metrics, auto-refresh) · Generator Control (start/stop/backfill) · Scenarios · Promotions (coupons, weekly ads) · Distributions · Table Explorer · Data Dictionary
 
 ## Key Config Files
-- `verisim-grocery/compose.yaml` — pins the image **by digest** (`gitea.afastbox.com/admin/verisim-grocery@sha256:39f53c44…`,
+- `verisim-grocery/compose.yaml` — pins the image **by digest** (`gitea.afastbox.com/admin/verisim-grocery@sha256:03a0692e…`,
   see above), exposes ports 5499, 8010, 8501
 - **Networks:** the container sits on `verisim-grocery_default` plus `datalab_shared`.
   The Airflow worker joins `datalab_shared` to reach the source **by service name**

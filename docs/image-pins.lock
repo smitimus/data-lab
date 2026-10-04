@@ -102,4 +102,21 @@ ghcr.io/gethomepage/homepage@sha256:643bd0be730d40f69d58028a55d1a896739333e88157
 # Gitea, where a force-push is a reviewable event rather than an anonymous one.
 # Publish new verisim releases there too (t_6543a6fe) or re-mirror them, so the
 # next pin is not orphaned either.
-gitea.afastbox.com/admin/verisim-grocery@sha256:39f53c449f3b2ab8dc133aa7f644b2585c6fca421e6adc8068b2478fbdd6b900	# verisim 37c8d7d + 80b3e0f, built 2026-09-21T18:25-04:00 — was ORPHANED in Docker Hub (404, under no tag); republished 261001, digest UNCHANGED
+#
+# --- 261004: RE-PINNED to the published release, and re-mirrored here -----------
+# t_6543a6fe published the release; t_eb192cb9 landed it on the fleet. The
+# 39f53c44… pin above was never a release: Docker Hub never served that manifest
+# under any tag (it reached a registry only via the 261001 relocation). The
+# published release is Docker Hub tag
+#   smiti/verisim-grocery:52a93b5d102011753ec3c41da44d52f59c48e108   (= `latest`)
+# index digest sha256:03a0692e5f5a485ee5f3a8a3cc3ed6fc654fa515b02addc38caa9105f27458e5
+# (amd64 sha256:7242e107…), verisim 52a93b5 = origin/main's tip, CI-pushed
+# 2026-10-04T08:45Z. 39f53c44… != 03a0692e…, so the fleet had been running bytes
+# that were never released — the card's step-4 comparison, said out loud before
+# the pin flipped (this is a fleet upgrade, not a re-tag).
+#
+# It is re-mirrored into our Gitea at the SAME digest (tag dev-2026-10-04-0845):
+# the OCI index copies byte-for-byte, so the pin below names our own registry while
+# still resolving to the exact published manifest. Pulling either registry returns
+# the identical digest — the same evidence of no-rebuild the 261001 relocation used.
+gitea.afastbox.com/admin/verisim-grocery@sha256:03a0692e5f5a485ee5f3a8a3cc3ed6fc654fa515b02addc38caa9105f27458e5	# verisim 52a93b5 (origin/main tip, t_a6ecb731; carries timeclock writer fixes d5d5a7a/ca5bafa) — Docker Hub release `52a93b5…`/`latest`, re-mirrored to Gitea tag dev-2026-10-04-0845 at the SAME digest; previous pin 39f53c44… (37c8d7d, never released)
