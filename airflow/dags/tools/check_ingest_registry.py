@@ -219,17 +219,27 @@ print("the incremental branch reads the payload flag too")
 assert "pos_customers" not in gia.INCREMENTAL_LOOKBACK_DAYS, (
     "pos_customers is a full load — a reach registration would have no "
     "watermark to reach back from and would silently do nothing")
-# ...and the reverse: a flagged route must not be the one the readiness sensor
-# already blocks on. pos_customers answers 200 (it degrades, it does not 404),
-# so it is the ONLY flagged route that is not gated upstream by a 404 — which is
-# precisely why it needs the in-load guard instead of relying on the sensor.
+# ...and the reverse: a flagged route must not be one that 404s. The two classes are
+# guarded in different places, and mixing them up means one of them is unguarded.
+# pos_customers answers 200 (it degrades, it does not 404), so it needs the in-load
+# guard; the six vendor routes 404, so the readiness gate classifies them (t_8a8b798e).
+#
+# WHAT CHANGED WITH t_8a8b798e, because this comment used to be the card's own false
+# premise. It said "a route that 404s is already blocked by verisim_readiness and
+# needs no in-load payload guard". That was true while the gate hard-failed on every
+# 404, and false in the way that mattered: the gate then had NO tolerance, so those
+# six wedged the whole pipeline. The gate now warns on a 404 whose staging model
+# degrades. The separation of duties below is unchanged and still correct — a
+# flag belongs on a route that 200s-with-a-flag, not on one that 404s — but the
+# REASON moved from "the gate blocks it anyway" to "the gate classifies it by its
+# staging model, and this tool's flags are the load-side half".
 four_xx_absent = {"inv_suppliers", "inv_supplier_delivery_schedules",
                   "inv_short_ship_events", "inv_supplier_credit_memos",
                   "inv_dsd_deliveries", "inv_dsd_delivery_items"}
 assert set(flags) & four_xx_absent == set(), (
-    "a route that 404s is already blocked by verisim_readiness and needs no "
-    "in-load payload guard; the flagged set should be the degrading-200 routes")
+    "a route that 404s carries no degrading payload flag to read, so a flag on it "
+    "can never fire; the flagged set should be the degrading-200 routes")
 print(f"flagged routes {sorted(flags)} are the 200-degrading ones; "
-      f"the 404 routes stay the sensor's job")
+      f"the 404 routes are the readiness gate's classification, not this tool's")
 
 print("\nALL PARSE-TIME INVARIANTS PASS")
