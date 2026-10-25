@@ -707,9 +707,10 @@ references it.
 
 `TABLE_CONFIGS` gives every table one of two strategies. `full` TRUNCATEs the raw
 table and re-reads everything the source holds; `incremental` fetches the window
-`[MAX(watermark_col) in raw, now]` — widened by a per-table lookback where the
-watermark column is a *backdating* column (`INCREMENTAL_LOOKBACK_DAYS`, which holds
-`{"timeclock_events": 365}` today; see the next section) — and upserts it.
+`[MAX(watermark_col) in raw, now]` — widened by a per-table lookback where that
+window cannot be cut on the watermark's own clock (`INCREMENTAL_LOOKBACK_DAYS`: six
+entries today, and the next section explains both reasons — a *backdating* watermark,
+and a route whose bound parameter filters another clock altogether) — and upserts it.
 
 The trade-off, stated because it is not free: **a full reload heals any past gap on
 every run, an incremental load does not — a delta that was missed stays missed**
@@ -880,6 +881,46 @@ filters on nor returns it. The route's owner has offered
 `created_after`/`created_before` + the payload column (verisim t_a965bdb0's card);
 when it lands, this entry moves onto the insert clock and the reach comes back out.
 Until then the reach is what makes a late write land at all.
+
+### A route whose window is cut on a different clock (t_bfe3692b)
+
+The six backdated tables above were fixed by moving the *watermark* onto the insert
+clock. That is not sufficient on its own, and the vendor feeds are the counterexample:
+`inv.dsd_deliveries`, `inv.dsd_delivery_items` and `inv.short_ship_events` already
+watermark on `created_at` — an exact, immutable insert clock — but their routes' bound
+parameters filter a **business** column (`d.delivery_date` for both DSD routes,
+`se.event_dt` for shorts), so the number computed from the watermark is read as a
+business date. Serving `created_at` in the payload looked like the same thing as
+filtering on it; it is not.
+
+The loss that produces is silent and permanent. Measured on CT107 on 2026-10-25, the
+state every slot is in the moment a reseed's ingest finishes (watermark
+`2026-10-25T16:29:43-04:00`, 30-day backfill still writing):
+
+```
+window today..today   dsd_delivery_items 0     dsd_deliveries 0     short_ship_events 88
+window 365 days back  dsd_delivery_items 207   dsd_deliveries 52    short_ship_events 2022
+
+every row is above its own business date: 52/52 deliveries, 207/207 items,
+2022/2022 shorts have created_at::date > business date (max lag 30/30/27 days)
+```
+
+So the unreached window is not narrow, it is empty of history: the 25 items and 216
+shorts a run-1 full reload missed (the generator was still writing) could never be
+fetched again, `verify_raw_vs_source` logged `ok` (it is one-sided — a shortfall is not
+its failure condition), and the damage only showed downstream as 24 `empty_delivery`
+failures in `assert_dsd_delivery_reconciles_with_items` and 78 credit memos pointing at
+a `short_ship_id` raw did not hold. All three are registered in
+`INCREMENTAL_LOOKBACK_DAYS` with a 365-day reach, which is measured on the FILTER clock
+and therefore contains every business day the source can still re-write; the routes'
+pages are small enough that the re-read is one request each (207 / 52 / 2022 rows).
+
+`inv_supplier_credit_memos` is deliberately NOT registered: its route filters
+`m.created_at::date`, the same clock the table watermarks on, so its window is already
+exact (measured: the today-only window returns all 746 rows, the same as a 365-day one).
+The durable fix for the other three is verisim's: `created_after`/`created_before` on
+`created_at`, the swap `/grocery/pos/transactions` already made, after which the reach
+comes back out of those entries.
 
 Three guards stay meaningful on a partial raw table, and none of them makes the
 paragraphs above untrue:

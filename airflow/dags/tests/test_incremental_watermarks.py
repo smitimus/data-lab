@@ -37,14 +37,23 @@ What it proves, and why each part is load-bearing:
      instant without losing the row instead of delaying it. Same shape of check
      (`clock_sets()`), different clock — see section 5 for what is specific to it.
 
-  2. The bounded reach-back is registered for exactly one table — `timeclock_events`,
-     the last watermark left on a backdating date column whose route has no
-     insert clock (t_64da90fb). Any entry is a deliberate, documented heal: one
-     for a table that already has an insert clock would silently re-widen a
-     window that is now exact, and a registration whose source insert clock is
-     not declared cannot be guarded at all, so both are pinned here. The reach
-     also has to cover the source's own span of the watermark column (4e): a
-     backdated row can be stamped as old as the oldest day the source holds.
+  2. The bounded reach-back is registered for exactly the tables whose window
+     cannot be cut on their watermark's clock, and there are two ways to be one
+     of those. A BACKDATING watermark — the column itself moves backwards
+     (`timeclock_events`, `inv_stockout_events`, `inv_sku_demand_daily`,
+     t_64da90fb / t_959cd040). And a MISMATCHED CLOCK — the watermark is exact
+     and immutable but the route's bound parameter filters a different column, so
+     the window is read as a business date while the watermark walks the insert
+     clock (`inv_short_ship_events`, `inv_dsd_deliveries`,
+     `inv_dsd_delivery_items`, t_bfe3692b: measured on CT107, a today-only window
+     returned 0 dsd items / 0 deliveries / 88 shorts against the source's
+     207 / 52 / 2022). Any entry is a deliberate, documented heal: the one vendor
+     feed whose route DOES filter its watermark clock
+     (`inv_supplier_credit_memos`, `m.created_at::date`) is pinned as a non-entry,
+     and a registration whose source insert clock is not declared cannot be
+     guarded at all, so all three shapes are pinned here. The reach also has to
+     cover the source's own span of the watermark column (4e): a backdated row can
+     be stamped as old as the oldest day the source holds.
 
   3. Behaviour, driven through `ingest_table` with the DB and HTTP seams stubbed
      (no EDW, no source, nothing written):
@@ -190,6 +199,24 @@ WANT_STATE = ("incremental", "updated_at", "updated_after", "updated_before")
 
 # The backdating date columns that must NOT drive a watermark on these tables.
 BACKDATING = {"return_dt", "transaction_dt", "placed_dt"}
+
+# The reach registry, with the reason each entry needs one (t_bfe3692b):
+#   task_id                watermark      start param   end param    clock the
+#                                                                   window is CUT on
+# A reach is needed when the window's clock is not the watermark's. `event_dt` /
+# `delivery_date` are business clocks the generator writes BELOW itself, so a
+# business watermark is unreachable; the vendor feeds' insert clock is exact but
+# their routes filter the business column, so the window cannot express that clock
+# either. Same heal, two different mismatches.
+REACH_SHAPES = {
+    "timeclock_events":     ("event_dt",    "start_dt",   "end_dt",   "event_dt"),
+    "inv_stockout_events":  ("event_dt",    "start_dt",   "end_dt",   "event_dt"),
+    "inv_sku_demand_daily": ("demand_date", "start_date", "end_date", "demand_date"),
+    "inv_short_ship_events": ("created_at", "start_dt",   "end_dt",   "event_dt"),
+    "inv_dsd_deliveries":   ("created_at",  "start_date", "end_date", "delivery_date"),
+    "inv_dsd_delivery_items": ("created_at", "start_date", "end_date",
+                               "delivery_date"),
+}
 
 PASS = []
 FAIL = []
@@ -506,11 +533,17 @@ def main():
           all(len(c) == 9 for c in gia.TABLE_CONFIGS))
     check("1e no table is configured `incremental` without a watermark column",
           all(c[6] for c in gia.TABLE_CONFIGS if c[5] == "incremental"))
-    check("1f created_at is not a backdating watermark — no entry reaches back "
-          "of it", not [t for t, d in lookback.items()
-                        if configs.get(t, (None,) * 7)[6] == "created_at"],
-          str({t: d for t, d in lookback.items()
-               if configs.get(t, (None,) * 7)[6] == "created_at"}))
+    # 1f used to say "created_at is not a backdating watermark — no entry reaches
+    # back of it", and that is the assertion t_bfe3692b falsified: a registered
+    # table may watermark on `created_at` precisely BECAUSE its route's filter is
+    # on another clock. The reachable question is not which column the watermark
+    # is, it is whether the window can be cut on it — so the shape is declared per
+    # table in REACH_SHAPES and this check reads the declaration rather than
+    # guessing from the column name.
+    check("1f a registered reach is only for a table whose window is cut on "
+          "another clock than its watermark",
+          all(wm != filt for wm, _sp, _ep, filt in REACH_SHAPES.values()),
+          str({t: v for t, v in REACH_SHAPES.items() if v[0] == v[3]}))
     check("1g the as-of declaration names the config the route really has",
           all((configs.get(r, (None,) * 9)[5], configs.get(r, (None,) * 9)[6],
                configs.get(r, (None,) * 9)[7], configs.get(r, (None,) * 9)[8])
@@ -524,40 +557,49 @@ def main():
     # t_64da90fb. The registry was empty while every table with a backdating
     # watermark sat on its route's insert clock.
     #
-    # t_959cd040 added two more, and the shape of the requirement is what
-    # matters rather than the size of the set: a table qualifies when its
-    # watermark is a BACKDATING business clock the source writes below itself and
-    # whose route serves no insert clock to switch to. `timeclock_events`
-    # (event_dt), `inv_stockout_events` (event_dt) and `inv_sku_demand_daily`
-    # (demand_date) all qualify, for the same reason each time: the generator
-    # writes the row for the instant it is generating, which for a backfill hour
-    # is in the past, and neither route serves `created_at` for the window to
-    # anchor on instead.
+    # t_959cd040 added two more, and t_bfe3692b added the three vendor feeds, so
+    # the membership is now six: what matters is the shape of the requirement,
+    # not the size of the set. A table qualifies when its window cannot be cut on
+    # the clock its watermark moves on — either because that watermark is a
+    # BACKDATING business clock the source writes below itself (`timeclock_events`
+    # on event_dt, `inv_stockout_events` on event_dt, `inv_sku_demand_daily` on
+    # demand_date), or because the route's bound parameter filters a business
+    # column while the watermark is the insert clock (`inv_short_ship_events` on
+    # created_at with an event_dt filter; both DSD feeds on created_at with a
+    # delivery_date filter). In every case the generator writes the row for the
+    # instant it is generating — which for a backfill hour is in the past — so the
+    # business date sits below the watermark, and a window named in business dates
+    # cannot reach back to it.
     #
     # So this pins the RULE, not a literal member list, because the literal form
-    # fails the moment a fourth table legitimately qualifies — and a test that
+    # fails the moment another table legitimately qualifies — and a test that
     # must be edited to record a correct change is a test that will be edited to
-    # accommodate an incorrect one. What it still forbids is a registration on a
-    # table that HAS an insert clock: that would silently re-widen a window that
-    # is already exact, which is what 1f checks and what each entry's own
-    # comment in TABLE_CONFIGS has to justify.
-    BACKDATING_BUSINESS_CLOCKS = {
-        # task_id              watermark column   start param  end param
-        "timeclock_events":   ("event_dt",        "start_dt",  "end_dt"),
-        "inv_stockout_events": ("event_dt",       "start_dt",  "end_dt"),
-        "inv_sku_demand_daily": ("demand_date",   "start_date", "end_date"),
-    }
-    check("2a the reach-back is registered for exactly the backdating business "
-          "clocks, each with its route's own bound names",
-          all(configs.get(t, (None,) * 9)[5:9] == ("incremental",) + triple
-              for t, triple in BACKDATING_BUSINESS_CLOCKS.items())
-          and set(lookback) == set(BACKDATING_BUSINESS_CLOCKS),
-          f"registered={sorted(lookback)} expected={sorted(BACKDATING_BUSINESS_CLOCKS)}")
+    # accommodate an incorrect one. What it still forbids is a registration whose
+    # window IS on its watermark's clock (a reach there would re-widen a window
+    # that is already exact and re-read history for nothing): 1f reads the
+    # declared shapes, and 2e pins the one vendor feed that must stay out.
+    check("2a the reach-back is registered for exactly the tables whose window "
+          "cannot be cut on their watermark, each with its route's own bound names",
+          all(configs.get(t, (None,) * 9)[5:9] == ("incremental", wm, sp, ep)
+              for t, (wm, sp, ep, _filt) in REACH_SHAPES.items())
+          and set(lookback) == set(REACH_SHAPES),
+          f"registered={sorted(lookback)} expected={sorted(REACH_SHAPES)}")
     # ...and no table outside that set snuck in undeclared: a new entry needs a
-    # triple here and a justification in TABLE_CONFIGS, not just a dict key.
-    check("2a' every registered reach has a triple here justifying it",
-          set(lookback) <= set(BACKDATING_BUSINESS_CLOCKS),
-          str(sorted(set(lookback) - set(BACKDATING_BUSINESS_CLOCKS))))
+    # tuple here and a justification in TABLE_CONFIGS, not just a dict key.
+    check("2a' every registered reach has a tuple here justifying it",
+          set(lookback) <= set(REACH_SHAPES),
+          str(sorted(set(lookback) - set(REACH_SHAPES))))
+    # The one vendor feed whose window IS its watermark's clock, pinned as a
+    # non-entry: its route filters `m.created_at::date`, so the start bound is the
+    # watermark's own date and the day is re-read without a reach. Registering it
+    # would be the harmless-looking mistake — 365 days of a 746-row table on every
+    # run to buy nothing — and 2a would call it a missing tuple.
+    check("2e the vendor feed whose route filters its watermark clock carries no "
+          "reach",
+          "inv_supplier_credit_memos" not in lookback
+          and configs.get("inv_supplier_credit_memos", (None,) * 9)[5:9]
+          == ("incremental", "created_at", "start_date", "end_date"),
+          str(configs.get("inv_supplier_credit_memos")))
     cfg = configs.get("timeclock_events", (None,) * 9)
     check("2b the registered table is the backdating one (watermark event_dt, "
           "date-column bounds, no insert clock of its own)",

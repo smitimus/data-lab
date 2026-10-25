@@ -34,7 +34,12 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 DAG_PATH = "/opt/airflow/dags/grocery_ingest_api.py"
-TASK_ID = "timeclock_events"
+# Which registered table to probe. Default is the original one; the reach is now
+# carried by six tables (t_bfe3692b added the three vendor feeds), so name the
+# one you mean:
+#     python /tmp/probe-reach-guard.py inv_dsd_delivery_items
+DEFAULT_TASK_ID = "timeclock_events"
+TASK_ID = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_TASK_ID
 
 spec = importlib.util.spec_from_file_location("gia_reach_probe", DAG_PATH)
 assert spec is not None and spec.loader is not None, f"cannot load {DAG_PATH}"
