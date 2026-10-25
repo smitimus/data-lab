@@ -184,7 +184,38 @@ fi
 #    All-in-one container (postgres + API + UI + generator).  Uses its own
 #    internal postgres on port 5499 as the data source; independent of the
 #    shared EDW postgres.
+#
+#    The image is pinned BY DIGEST, but not in this repo's tracked file: the pin is
+#    site-local (`verisim-grocery/.env`, VERISIM_IMAGE_DIGEST), because a slot runs
+#    `git reset --hard origin/main` routinely and that reverts tracked files. On
+#    2026-10-25 that revert started an older image, which bootstrapped the data dir
+#    with the old schema.sql; the current image then could not seed against it and
+#    crash-looped in silence (t_66647bbd). `pin-image.sh` is how the pin moves.
+#
+#    `schema-gate.sh` below is the second half of that lesson, and it is why this
+#    stack has a step of its own: `bootstrap_database` only ever applies schema.sql
+#    to a FRESH dir, and the boot-time reconcile runs as the generator's role, which
+#    cannot ALTER the tables the entrypoint created as `postgres`. So a volume that
+#    predates a schema change says so in one log line and otherwise looks fine until
+#    the generator dies. The gate asks the same question out loud, after the stack is
+#    up, and fails the boot instead of leaving a slot that reads healthy.
 start_or_fail verisim-grocery
+if [ -x "$STACKS/verisim-grocery/schema-gate.sh" ]; then
+    echo ""
+    echo "--- verisim-grocery: data dir vs this image's schema.sql ---"
+    GATE_RC=0
+    bash "$STACKS/verisim-grocery/schema-gate.sh" --check || GATE_RC=$?
+    if [ "$GATE_RC" != 0 ]; then
+        echo "WARNING: the verisim-grocery data dir does not match the running image." >&2
+        echo "         AIRFLOW WILL INGEST FROM A SOURCE THAT CANNOT SEED. Repair" >&2
+        echo "         (non-destructive, adds columns/indexes only):" >&2
+        echo "             bash $STACKS/verisim-grocery/schema-gate.sh --apply" >&2
+        fail_stack "verisim-grocery schema" "$GATE_RC"
+    fi
+else
+    echo "  note: verisim-grocery/schema-gate.sh is not in this tree — the data dir's"
+    echo "        schema was NOT checked against the image (the tree predates 261025)."
+fi
 
 # 5. Airflow — workflow orchestrator.
 #    Runs grocery_ingest_api (API → EDW raw), grocery_dbt (dbt transform),

@@ -109,6 +109,27 @@ labels:
 
 - `PGID` (not `GUID`) for group ID
 - **Colon-in-label gotcha**: Values with `key: value` patterns break YAML parsing. Quote the whole label: `- "homepage.description=Grocery — UI: no auth"`
+- **An image pin that must survive a reset goes in `.env`, never in `compose.yaml`.**
+  A slot runs `git reset --hard origin/main` routinely (every dbt/DAG update, and
+  `refresh-slot-tree.sh`), and a reset restores tracked files — so a digest recorded in
+  `compose.yaml` is reverted to whatever main says, and the next `docker compose up`
+  silently starts an older image. `verisim-grocery` therefore keeps its digest in
+  `verisim-grocery/.env` as `VERISIM_IMAGE_DIGEST` (gitignored, and preserved across
+  `global-env-sync.py` under `# Service-Specific Variables`), and moves it with
+  `bash verisim-grocery/pin-image.sh sha256:<digest>` — which refuses a digest that is
+  neither on the host nor pullable, then proves the result with
+  `docker compose config --images`. On 2026-10-25 the tracked-pin version of this cost
+  a data dir: the reverted pin started an older image, that image bootstrapped the
+  volume with the old `schema.sql`, and the current image could not seed against it
+  (t_66647bbd).
+
+  A data dir that predates `schema.sql` is otherwise SILENT: `bootstrap_database` only
+  applies `schema.sql` to a fresh dir, and the boot-time `schema_reconcile` runs as the
+  generator's role, which cannot ALTER the tables the entrypoint created as `postgres`
+  (it reports `applied 30 of 91 … 61 refused` and continues). So `start.sh` runs
+  `verisim-grocery/schema-gate.sh` after that stack comes up, and the stack's
+  healthcheck asks for a recent `control.generation_stats` row instead of
+  `pg_isready` — a crash-looping generator must not read as healthy.
 
 ## Running dbt
 

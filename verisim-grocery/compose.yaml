@@ -11,6 +11,13 @@
 # 260921 - PINNED BY DIGEST (was `:latest`). See the note on `image:` below.
 # 261004 - RE-PINNED to the published release (verisim 52a93b5). A fleet upgrade, not a re-tag.
 # 261004 - RE-PINNED again, 4 hours later (verisim 416ea83). Same class, new commit.
+# 261025 - THE PIN LEAVES THIS FILE. The digest is now site-local
+#          (`verisim-grocery/.env`, gitignored) because `git reset --hard` on the
+#          slot reverted the one recorded here and the next `compose up` silently
+#          started an older image that could not run against the data dir it then
+#          bootstrapped (t_66647bbd). The healthcheck stops being `pg_isready` for
+#          the same reason: it read `healthy` through that crash-loop. See the
+#          notes on `image:` and `healthcheck:` below.
 
 services:
 
@@ -110,7 +117,39 @@ services:
     # 261001),
     # sha256:4639ee8… (verisim 37dc334) and sha256:e342aaf… (verisim e9bd295,
     # t_51bbc12e).
-    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:b1589f848a04f224449bc7af0d93cb97a990edd5e6cb0f877e8d754b569b86a8
+    # ── WHERE THE DIGEST LIVES, AND WHY IT IS NOT THIS FILE (261025) ──────────
+    #
+    # The pin used to be a literal digest on this line, which made it a TRACKED
+    # fact — and the slot's routine `git reset --hard origin/main` (part of every
+    # dbt/DAG update, and what a refresh does) reverts tracked facts. Measured on
+    # 2026-10-25 (t_66647bbd): a deploy moved the pin to 90dd8091…, a reset at
+    # 18:19:03Z put this line back to b1589f84…, and the next `docker compose up`
+    # silently started the OLD image. That image bootstrapped the data dir with the
+    # old `schema.sql` (no `inv.products.supplier_id`), and the CURRENT image could
+    # then not seed against it at all: `seed_all` crash-looped every 4 s while
+    # `docker ps` stayed `healthy`.
+    #
+    # So the digest is no longer recorded here. It is SITE-LOCAL, in the stack's
+    # own `.env`:
+    #     verisim-grocery/.env      VERISIM_IMAGE_DIGEST=sha256:<digest>
+    # `.env` is gitignored in this repo (`**/.env` in .gitignore), so `reset
+    # --hard` cannot reach it, and `global-env-sync.py` keeps a non-global key
+    # under `# Service-Specific Variables`, so a sync does not eat it either.
+    # Both measured, not assumed (t_66647bbd).
+    #
+    # Move the pin with `bash verisim-grocery/pin-image.sh sha256:<digest>`:
+    # it writes .env, backs the previous .env up, and refuses a digest that is
+    # neither on the host nor pullable — so a slot cannot be pinned to bytes
+    # nobody has. Then ask `docker compose config --images` what the slot will
+    # actually run; do not infer it from this file.
+    #
+    # The default below is the last digest THIS REPO published and verified
+    # (verisim 416ea83, 2026-10-04). It is what a clone with no `.env` pin runs,
+    # so a fresh slot still comes up on real, pullable bytes instead of failing
+    # at `compose config`. It is also what a slot silently falls back to if its
+    # `.env` is lost — which is why `start.sh` now runs `schema-gate.sh` after
+    # this stack comes up, and why the healthcheck below is not `pg_isready`.
+    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:b1589f848a04f224449bc7af0d93cb97a990edd5e6cb0f877e8d754b569b86a8}
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
     # on a host that already holds the pinned image. A host that does NOT hold them
@@ -125,12 +164,52 @@ services:
       POSTGRES_PASSWORD: ${VERISIM_POSTGRES_PASSWORD:-verisim}
       POSTGRES_DB: ${VERISIM_GROCERY_DB:-grocery}
       TZ: ${TZ}
+    # ── THE HEALTH OF THIS STACK IS ITS DATA FLOW, NOT ITS LISTENING SOCKET ───
+    #
+    # This was `pg_isready` until 2026-10-25, and that check lied for ~40 minutes:
+    # the generator crash-looped every 4 s (`psycopg2.errors.UndefinedColumn:
+    # column "supplier_id" of relation "products" does not exist`, from `seed_all`
+    # -> `suppliers.seed_supplier_assignments`) while `docker ps` reported
+    # `up (healthy)` the whole time — postgres answers `accepting connections`
+    # whether or not the process that writes to it is alive. Same class as
+    # t_f963eeb1 ("one FK violation bricked the loop while docker ps stayed green").
+    #
+    # So the probe asks the question a deploy actually cares about: has the
+    # generator recorded a tick recently? `control.generation_stats` gets a row per
+    # tick in BOTH modes — realtime writes one per `tick_interval_seconds`, the
+    # backfill writes one per simulated hour — so a backfilling generator is
+    # healthy, and a generator that is dead (crash-loop, hung, or a seed path that
+    # cannot start) has no row inside the window and the container goes
+    # `unhealthy`.
+    #
+    # 10 minutes, measured rather than guessed: the largest gap between consecutive
+    # stats rows on a working generator (CT107, 2026-10-25) is 5m06s, so the window
+    # is 2x the observed worst case. With interval 30s + retries 4 a dead
+    # generator flips to `unhealthy` in ~2 minutes.
+    #
+    # start_period is 10 minutes because a FRESH data dir has to initdb, apply
+    # schema.sql and run `seed_all` before it can write its first stats row.
+    #
+    # A deliberately stopped generator (`control.generator_state.mode='stopped'`)
+    # therefore reads unhealthy. That is intended: for this stack "healthy" means
+    # "the data is flowing", and a green light on a stopped generator is exactly
+    # the signal that hid this incident.
+    #
+    # `$$` is a compose escape for a literal `$`, so the variables are expanded by
+    # the shell INSIDE the container (POSTGRES_USER/POSTGRES_DB are in its env),
+    # not by compose on the host.
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "${VERISIM_POSTGRES_USER:-verisim}", "-d", "${VERISIM_GROCERY_DB:-grocery}"]
-      interval: 15s
-      timeout: 5s
-      retries: 10
-      start_period: 30s
+      test:
+        - CMD-SHELL
+        - >-
+          psql -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -tAc
+          "select 1 from control.generation_stats
+          where recorded_at > now() - interval '10 minutes' limit 1"
+          | grep -qx 1
+      interval: 30s
+      timeout: 10s
+      retries: 4
+      start_period: 600s
     volumes:
       - ${CONF}/verisim-grocery:/var/lib/postgresql/data
     restart: unless-stopped
