@@ -181,6 +181,23 @@ SUPERSET_WEBSERVER_TIMEOUT = 300
 # to come from the single number being large enough for the workflow.
 _SUPERSET_RL_LOGIN = os.environ.get("SUPERSET_RL_LOGIN", "10 per minute")
 _SUPERSET_RL_SQLLAB = os.environ.get("SUPERSET_RL_SQLLAB", "5 per minute")
+# CHARTS ARE NOT SQL LAB. This bucket used to include /superset/explore_json/,
+# on the theory that it is "arbitrary SQL on the EDW" — but explore_json is how
+# a SAVED chart fetches its data, and Superset 4.1.2 routes a large share of
+# dashboard charts through it. At 5/min the fifth chart on any dashboard was
+# refused: measured on CT107 after a wipe+reseed (2026-10-25), 12 dashboards
+# loaded in one browser session returned 429 "Too Many Requests: 5 per 1
+# minute" on 49 of 84 chart panels, while the three dashboards that loaded
+# before the bucket filled rendered clean. A limit that makes the product
+# unusable is not a security control, it is an outage with a status code.
+#
+# The property worth protecting is arbitrary SQL *composed by a user*
+# (/api/v1/sqllab*, /superset/sql_json/), which stays at 5/min. A saved chart's
+# query is fixed at seed time, so the cost of allowing more of them is bounded
+# by how many charts the dashboard has — a whole dashboard page is one burst of
+# ~10-50 requests. The default below covers the largest seeded dashboard with
+# headroom and still caps a runaway client at two requests a second.
+_SUPERSET_RL_EXPLORE = os.environ.get("SUPERSET_RL_EXPLORE", "120 per minute")
 # The catch-all for everything else. Kept at upstream's value deliberately: a
 # dashboard page legitimately fires dozens of small API calls on load, and
 # lowering this breaks the UI long before it defends anything.
@@ -198,6 +215,9 @@ _SUPERSET_RL_HEALTH = os.environ.get("SUPERSET_RL_HEALTH", "10000 per second")
 _SUPERSET_RL_SQLLAB_PATHS = (
     "/api/v1/sqllab",
     "/superset/sql_json/",
+)
+# Saved-chart data. Split out of the SQL Lab bucket — see _SUPERSET_RL_EXPLORE.
+_SUPERSET_RL_EXPLORE_PATHS = (
     "/superset/explore_json/",
 )
 # Every credential entry point, not just the browser form: the REST login the
@@ -226,6 +246,8 @@ def _superset_rate_limit():
         return _SUPERSET_RL_HEALTH
     if any(path.startswith(p) for p in _SUPERSET_RL_SQLLAB_PATHS):
         return _SUPERSET_RL_SQLLAB
+    if any(path.startswith(p) for p in _SUPERSET_RL_EXPLORE_PATHS):
+        return _SUPERSET_RL_EXPLORE
     if any(path.startswith(p) for p in _SUPERSET_RL_LOGIN_PATHS):
         return _SUPERSET_RL_LOGIN
     return _SUPERSET_RL_DEFAULT
