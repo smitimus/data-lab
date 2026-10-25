@@ -791,6 +791,7 @@ models:
   config:
     meta:
       grain: one row per (ad_week_start, ad_week_end, ad_name, product_id, is_ad_item, discount_pct, promoted_price)
+      row_count_guarded_by: assert_promotion_mart_matches_its_grain
   columns:
   - name: ad_week_start
     tests:
@@ -837,6 +838,30 @@ models:
   - name: is_ad_item
     tests:
     - not_null
+  - name: discount_pct
+    description: >
+      The discount the AD PUBLISHED, straight from `pricing.ad_items`, and a
+      grouping key of this mart. It stays in the grain because it cannot split a
+      row: measured CT107 2026-10-25 over 171 ad items, discount_pct is 1:1 with
+      (ad_id, product_id) — 171 items, 171 distinct pairs, 0 pairs carrying more
+      than one discount_pct or more than one promoted_price — and it is NULL on
+      every one of the 3,789 off-ad rows. Tiers present: 10/15/20/25/30/33 (%)
+      over 30/35/26/33/17/30 items.
+      What it describes is what was ADVERTISED, not what was charged: the
+      published depth averages 21.46% while `avg_shelf_vs_charged` measures
+      -0.28 on the same rows (till at or above the shelf reference), so the two
+      are not interchangeable and neither is a substitute for the other. The
+      categorical case — an ad price rung at the till not at all — is guarded by
+      assert_ad_items_were_charged_at_promoted_price; the residual spread
+      belongs to coupon / combo-deal / clearance overlap on the same SKU.
+  - name: promoted_price
+    description: >
+      The price the ad published, also straight from `pricing.ad_items` and TEXT
+      (`raw_pricing.*` is all text). Part of the grain for the same reason as
+      discount_pct: 1:1 with (ad_id, product_id), measured 0 pairs with more than
+      one value. assert_promotion_mart_matches_its_grain compares it as text
+      rather than casting, so typing the column in staging becomes a deliberate
+      change to that test instead of a silent mismatch.
   - name: total_units_sold
     tests:
     - not_null
@@ -873,9 +898,20 @@ models:
       `current_price`, so it reports historical price drift instead. Use
       discount_pct / promoted_price as the authoritative discount.
   data_tests:
+  # The 1..200,000 band this model carried is retired, its CEILING only: the
+  # invariant it was reaching for — that the rows ARE the grain recomputed from
+  # source — is asserted in both directions by
+  # assert_promotion_mart_matches_its_grain (landed with the test in t_e51d1478).
+  # A ceiling chosen from a row count that grows with both the product catalog
+  # and the number of ad flights is a constant that expires on its own (it did
+  # twice already: t_05fa0b73, t_a1870757) and it fails in the quiet direction —
+  # widening it to fit the current count also passes an all-orphan mart, because
+  # a count is exactly what an unfanned join produces.
+  # The FLOOR stays: both of that test's directions are `not exists`, so an
+  # empty mart satisfies them vacuously. Measured CT107 2026-10-25 with main's
+  # data: 3,960 rows, 3,960 source grain keys, 0 orphans each way.
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 200000
 - name: mart_shrink_analysis
   description: >
     Shrinkage by product, location and type — the PRODUCT-grain member of the
