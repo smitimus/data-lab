@@ -187,8 +187,13 @@ services:
     # is 2x the observed worst case. With interval 30s + retries 4 a dead
     # generator flips to `unhealthy` in ~2 minutes.
     #
-    # start_period is 10 minutes because a FRESH data dir has to initdb, apply
-    # schema.sql and run `seed_all` before it can write its first stats row.
+    # start_period is 3 minutes, not the 10 I first wrote: measured on CT107
+    # (2026-10-25) a FRESH data dir writes its first stats row 17 s after container
+    # start — initdb, schema.sql, seed_all and the first tick — so 180 s is ~10x the
+    # observed need on this hardware, while a 10-minute grace would have been a
+    # 10-minute blind spot for exactly the crash-loop this probe exists to catch.
+    # Nothing restarts on `unhealthy`; the cost of being early is a false alarm, the
+    # cost of being late is this incident again.
     #
     # A deliberately stopped generator (`control.generator_state.mode='stopped'`)
     # therefore reads unhealthy. That is intended: for this stack "healthy" means
@@ -209,7 +214,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 4
-      start_period: 600s
+      start_period: 180s
     volumes:
       - ${CONF}/verisim-grocery:/var/lib/postgresql/data
     restart: unless-stopped
