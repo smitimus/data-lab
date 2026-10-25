@@ -28,17 +28,38 @@ CONF="$STACKS/_conf"
 # --wipe, or at a real prompt".
 # -----------------------------------------------------------------------------
 WIPE_CONF=0
+# --seed-only: re-run ONLY the seed section (t_c469e624). This is the repair for
+# "the tree moved but _conf/ still holds the old copies" — the case where a
+# refresh of /opt/data-lab looks applied while superset keeps executing
+# _conf/superset/superset_config.py. It never wipes, never prompts, and never
+# touches anything outside the seeded set.
+SEED_ONLY=0
+# --seed-manifest: print the seeded set and exit, writing nothing. Read by
+# scripts/check-conf-drift.sh, so the report and the copy cannot disagree.
+SEED_MANIFEST=0
 for arg in "$@"; do
     case "$arg" in
         --wipe) WIPE_CONF=1 ;;
+        --seed-only) SEED_ONLY=1 ;;
+        --seed-manifest) SEED_MANIFEST=1 ;;
         -h|--help)
             sed -n '2,7p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             echo
-            echo "Usage: init.sh [--wipe]"
+            echo "Usage: init.sh [--wipe] [--seed-only] [--seed-manifest]"
             echo
             echo "  --wipe   delete existing _conf/ directories without prompting."
             echo "           Without it, a non-interactive run NEVER wipes (it keeps"
             echo "           existing data); an interactive run asks as before."
+            echo "  --seed-only     re-seed _conf/ from this tree and nothing else: no"
+            echo "                  wipe, no prompt, no runtime dirs, no TLS, no dbt"
+            echo "                  modes. Safe on a live slot. The stack reads the"
+            echo "                  COPIES in _conf/, so a repo change reaches a"
+            echo "                  container only after this runs (and, for a file"
+            echo "                  read at start-up, after the service restarts)."
+            echo "                  --wipe is ignored when --seed-only is given."
+            echo "  --seed-manifest print the seeded set (source<TAB>destination,"
+            echo "                  relative to the repo root and to _conf/) and exit."
+            echo "                  Writes nothing; used by scripts/check-conf-drift.sh."
             exit 0
             ;;
     esac
@@ -93,7 +114,12 @@ for d in airflow postgres superset cloudbeaver homepage dockhand; do
     [ -d "$CONF/$d" ] && EXISTING_DIRS+=("$CONF/$d")
 done
 
-if [ ${#EXISTING_DIRS[@]} -gt 0 ]; then
+# --seed-only and --seed-manifest are NOT init: a re-seed is the opposite of a
+# wipe, and it must be safe to run on a live slot whose _conf/ holds the EDW. So
+# neither mode even looks at this question — and `--seed-only --wipe` cannot
+# delete anything, because this guard is what gates the wipe, not the flag alone
+# (t_c469e624; a flag that only works in the intended combination is a trap).
+if [ ${#EXISTING_DIRS[@]} -gt 0 ] && [ "$SEED_ONLY" -eq 0 ] && [ "$SEED_MANIFEST" -eq 0 ]; then
     echo ""
     echo "=== Existing _conf/ directories detected ==="
     for d in "${EXISTING_DIRS[@]}"; do echo "  $d"; done
@@ -157,7 +183,11 @@ AIRFLOW_RUNTIME_UID=${AIRFLOW_RUNTIME_UID:-${PUID:-$(env_value PUID "$STACKS/air
 case ${AIRFLOW_RUNTIME_UID:-} in
     ''|*[!0-9]*) AIRFLOW_RUNTIME_UID=50000 ;;
 esac
-echo "  airflow runtime uid = ${AIRFLOW_RUNTIME_UID} (compose: \${AIRFLOW_UID:-\${PUID:-50000}}:0)"
+# The manifest is machine-readable, so this diagnostic (stdout, like the rest of
+# init.sh's progress log) is suppressed in that mode — a caller parsing pairs must
+# not have to know to skip a header line (t_c469e624).
+[ "$SEED_MANIFEST" -eq 1 ] ||
+    echo "  airflow runtime uid = ${AIRFLOW_RUNTIME_UID} (compose: \${AIRFLOW_UID:-\${PUID:-50000}}:0)"
 
 # apache/superset:4.1.2 bakes USER superset (uid 1000) into the image, and all
 # three superset services inherit it -- none of them sets `user:` in compose.
@@ -181,6 +211,136 @@ set_owner() {
     echo "           Re-run init.sh as root -- a non-root container user that" >&2
     echo "           mounts it will fail to write at start-up." >&2
 }
+
+# -----------------------------------------------------------------------------
+# The seeded set — ONE definition, read by both the copy and the report
+#
+# The running stack does not read this tree. init.sh copies a handful of files
+# into _conf/, and the containers mount _conf/: superset executes
+# _conf/superset/superset_config.py, cloudbeaver reads its workspace file,
+# homepage reads _conf/homepage/*.yaml. So a change committed to the repo can be
+# on the slot, look applied, and still be invisible to the process that consumes
+# it — 2026-10-25: a rate-limiter fix sat in superset/superset_config.py while the
+# container kept serving 429s from the old copy, and two --force-recreate changed
+# nothing because the file they re-read was the stale one (kanban t_c469e624).
+#
+# A compose-file change is obviously inert (nothing restarted it). A change to a
+# bind-mounted file looks applied, because the file IS on the slot. That
+# asymmetry is why this list is defined once and read twice: seed_conf copies it,
+# and `init.sh --seed-manifest` prints it for scripts/check-conf-drift.sh to
+# compare against _conf/. A second, hand-kept list would drift from this one —
+# the same defect one level up.
+#
+# Format: <source relative to the repo root; a glob is expanded>|<destination
+# relative to _conf/>. A destination ending in / keeps the file's own name.
+# -----------------------------------------------------------------------------
+seed_pairs() {
+    cat <<'SEED_PAIRS'
+superset/superset_config.py|superset/superset_config.py
+superset/setup.py|superset/setup.py
+superset/_superset_query_context.py|superset/_superset_query_context.py
+superset/_superset_chart_params.py|superset/_superset_chart_params.py
+superset/_superset_dataset_metadata.py|superset/_superset_dataset_metadata.py
+superset/create_missing_dashboards.py|superset/create_missing_dashboards.py
+superset/create_grocery_ops_dashboard.py|superset/create_grocery_ops_dashboard.py
+superset/create_data_quality_dashboard.py|superset/create_data_quality_dashboard.py
+cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json|cloudbeaver/workspace/GlobalConfiguration/.dbeaver/data-sources.json
+homepage/config/*|homepage/
+SEED_PAIRS
+}
+
+# seed_manifest — print the seeded set with globs expanded, one
+# "source<TAB>destination" per line, relative to the repo root and to _conf/.
+# READ-ONLY: it copies nothing and creates nothing.
+#
+# A source that is missing is reported on stderr and left out of the manifest —
+# the caller compares the pairs it was given, and a file that does not exist in
+# this tree cannot have been seeded from it.
+seed_manifest() {
+    local src dest f
+    while IFS='|' read -r src dest; do
+        [ -n "$src" ] || continue
+        for f in "$STACKS"/$src; do
+            if [ ! -e "$f" ]; then
+                echo "  note: $src is not in this tree, so it is not in the manifest" >&2
+                continue
+            fi
+            case "$dest" in
+                */) printf '%s\t%s\n' "${f#"$STACKS"/}" "$dest$(basename "$f")" ;;
+                *)  printf '%s\t%s\n' "${f#"$STACKS"/}" "$dest" ;;
+            esac
+        done
+    done <<< "$(seed_pairs)"
+}
+
+# seed_service_header SERVICE — the echo init.sh has always printed per service,
+# kept verbatim so an existing log grep still reads the same.
+seed_service_header() {
+    case "$1" in
+        superset)    echo "=== Seeding superset ===" ;;
+        cloudbeaver) echo "=== Seeding cloudbeaver workspace ===" ;;
+        homepage)    echo "=== Seeding homepage config ===" ;;
+        *)           echo "=== Seeding $1 ===" ;;
+    esac
+}
+
+# seed_conf — copy the seeded set from this tree into _conf/. THAT IS ALL: no
+# wipe, no prompt, no runtime directories, no dbt mode repair, no TLS, no
+# restart. Run on a live slot it only overwrites files whose content is derived
+# from the tree; databases, logs and every unseeded path are untouched.
+#
+# This is the body `init.sh --seed-only` runs, and it is also the seed step of a
+# normal init — one implementation, so the repair path cannot do something the
+# real one does not.
+seed_conf() {
+    local src dest svc last=""
+
+    # pip-extra: writable by the non-root superset container user (uid 1000) so
+    # it can install psycopg2-binary here at init time; PYTHONPATH in
+    # compose.yaml points here so both superset-init and the main superset
+    # container find the package. Owned by that uid, not world writable (C5).
+    mkdir -p "$CONF/superset/pip-extra"
+    set_owner "$CONF/superset/pip-extra" "${SUPERSET_UID}:${SUPERSET_UID}"
+    chmod 775 "$CONF/superset/pip-extra"
+    # minio: S3 object storage for the data-lab#35 report export.
+    # minio/compose.yaml declares no `user:`, so the container runs as root
+    # (uid 0) and is the only writer. Owned by that uid (C5).
+    mkdir -p "$CONF/minio"
+    set_owner "$CONF/minio" "${MINIO_UID}:${MINIO_UID}"
+    chmod 750 "$CONF/minio"
+
+    while IFS=$'\t' read -r src dest; do
+        [ -n "$src" ] || continue
+        svc="${dest%%/*}"
+        [ "$svc" = "$last" ] || { seed_service_header "$svc"; last="$svc"; }
+        mkdir -p "$CONF/$(dirname "$dest")"
+        cp "$STACKS/$src" "$CONF/$dest"
+    done < <(seed_manifest)
+}
+
+# -----------------------------------------------------------------------------
+# --seed-manifest and --seed-only stop here, before anything mutates
+# -----------------------------------------------------------------------------
+# Both are deliberately handled ABOVE the runtime-directory, dbt-mode and TLS
+# sections: a re-seed that also rewrote file modes across the dbt tree, or issued
+# a certificate, would be a different and much larger operation than the one the
+# operator asked for. (The wipe question is already gated on these flags above.)
+if [ "$SEED_MANIFEST" -eq 1 ]; then
+    seed_manifest
+    exit 0
+fi
+
+if [ "$SEED_ONLY" -eq 1 ]; then
+    echo ""
+    echo "=== Re-seeding _conf/ from this tree (no wipe, no restart) ==="
+    seed_conf
+    echo ""
+    echo "=== Seed complete — _conf/ holds this tree's copies ==="
+    echo "    A file the service reads at START-UP is still in the container's"
+    echo "    memory as the old copy. Restart the service that reads it, e.g."
+    echo "      docker compose -f superset/compose.yaml restart superset"
+    exit 0
+fi
 
 # -----------------------------------------------------------------------------
 # Create runtime directories
@@ -302,51 +462,11 @@ fi
 # These files live in the repo (stacks/) and are copied to _conf/ so that:
 #   1. The repo copy can be updated and re-seeded without touching live data.
 #   2. The running container has a stable, editable config it can write to.
+#
+# The set itself, and why it is defined once for both this step and the drift
+# report, is seed_pairs() above.
 
-echo "=== Seeding superset ==="
-mkdir -p $CONF/superset
-# pip-extra: writable by the non-root superset container user (uid 1000) so it
-# can install psycopg2-binary here at init time; PYTHONPATH in compose.yaml
-# points here so both superset-init and the main superset container find the
-# package. Owned by that uid, not world writable (audit C5).
-mkdir -p $CONF/superset/pip-extra
-set_owner $CONF/superset/pip-extra "${SUPERSET_UID}:${SUPERSET_UID}"
-chmod 775 $CONF/superset/pip-extra
-# minio: S3 object storage for the data-lab#35 report export. minio/compose.yaml
-# declares no `user:`, so the container runs as root (uid 0) and is the only
-# writer. Owned by that uid, not world writable (audit C5).
-mkdir -p $CONF/minio
-set_owner $CONF/minio "${MINIO_UID}:${MINIO_UID}"
-chmod 750 $CONF/minio
-# superset_config.py — main Superset configuration (DB URI, secret key, feature flags).
-cp $STACKS/superset/superset_config.py $CONF/superset/superset_config.py
-# setup.py — Python script run by the superset-setup container on first boot
-# to auto-provision the EDW database connection and import dashboards.
-cp $STACKS/superset/setup.py $CONF/superset/setup.py
-cp $STACKS/superset/_superset_query_context.py $CONF/superset/_superset_query_context.py
-# _superset_chart_params.py — the singular-metric rule for pie / big_number
-# charts, shared by the grocery-ops seed and the offline bundle repair. Without
-# it a seeded/imported pie chart renders "Unexpected error" forever.
-cp $STACKS/superset/_superset_chart_params.py $CONF/superset/_superset_chart_params.py
-# _superset_dataset_metadata.py — shared dataset-column refresh used by every seed
-# script (a dataset's column list is a snapshot; the marts are rebuilt by dbt).
-cp $STACKS/superset/_superset_dataset_metadata.py $CONF/superset/_superset_dataset_metadata.py
-cp $STACKS/superset/create_missing_dashboards.py $CONF/superset/create_missing_dashboards.py
-cp $STACKS/superset/create_grocery_ops_dashboard.py $CONF/superset/create_grocery_ops_dashboard.py
-cp $STACKS/superset/create_data_quality_dashboard.py $CONF/superset/create_data_quality_dashboard.py
-
-echo "=== Seeding cloudbeaver workspace ==="
-mkdir -p $CONF/cloudbeaver/workspace/GlobalConfiguration/.dbeaver
-# data-sources.json — pre-configures the EDW and Verisim database connections
-# in CloudBeaver so they appear automatically on first login.
-cp $STACKS/cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json \
-   $CONF/cloudbeaver/workspace/GlobalConfiguration/.dbeaver/data-sources.json
-
-echo "=== Seeding homepage config ==="
-mkdir -p $CONF/homepage
-# Homepage (gethomepage.dev) reads YAML config files for its service tiles.
-# The repo contains pre-configured tiles for every stack service.
-cp $STACKS/homepage/config/* $CONF/homepage/
+seed_conf
 
 # -----------------------------------------------------------------------------
 # Done

@@ -197,10 +197,34 @@ Each service has its own README with access details, config files, and usage not
 bash start.sh              # start all stacks
 bash stop.sh               # stop all stacks
 bash init.sh               # reseed _conf/ (prompts to wipe)
+bash init.sh --seed-only   # re-seed _conf/ from this tree ONLY: no wipe, no prompt,
+                           # no TLS, no restart — safe on a live slot (t_c469e624)
 bash setup.sh              # adopt stacks in Dockhand (first-time)
 bash generate-secrets.sh   # generate per-host secrets (replaces global.env's shipped defaults)
 python3 global-env-sync.py # sync global.env changes to all .env files
 ```
+
+### A repo change is not a running change: `_conf/` holds COPIES
+
+The containers do not read this tree. `init.sh` **copies** a fixed set into `_conf/`
+(`superset/*.py`, `cloudbeaver`'s workspace file, `homepage/*.yaml`), and compose
+mounts `_conf/`: superset executes `_conf/superset/superset_config.py`, homepage reads
+`_conf/homepage/*.yaml`. So after a `git pull` / slot refresh, the file on disk is new
+while the process keeps executing the old copy — and a `docker compose up -d
+--force-recreate` does not help, because it re-reads the same stale file.
+
+Two commands close that gap; the set itself is defined once, in `init.sh`'s
+`seed_pairs()` (both read it, so a report can never describe a different set from the
+one a seed writes):
+
+```bash
+bash scripts/check-conf-drift.sh   # report-only: STALE lines for every seeded file
+                                  # that differs from the tree; exit 1 if any
+bash init.sh --seed-only          # the repair: copy the set again, wipe nothing
+```
+
+Restart the service afterwards if the file is read at start-up (`superset_config.py`
+is: `docker compose -f superset/compose.yaml restart superset`).
 
 Reset a single stack:
 ```bash
