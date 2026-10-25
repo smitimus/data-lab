@@ -1447,8 +1447,15 @@ REFERENCING_ROUTES = [
     #     product_id and location_id, like every other inv table above.
     #   * dsd_delivery_items carries a NOT NULL dsd_delivery_id pointing at a
     #     delivery, so it reads after inv_dsd_deliveries.
-    #   * short_ship_events carries NOT NULL fulfillment_id / fulfillment_item_id,
-    #     so it reads after the fulfillment pair.
+    #   * short_ship_events carries fulfillment_id / fulfillment_item_id, which are
+    #     NULLABLE and tied to detected_source by the source's
+    #     `short_ship_requires_its_parents` CHECK: a 'receiving' short (our dock)
+    #     has BOTH, a 'dsd_delivery' short (the vendor's own truck at our shelf)
+    #     has NEITHER (verisim t_d74d67a3). The two edges below are kept for the
+    #     receiving half, and this is an ordering rule, NOT a nullability contract:
+    #     the raw landzone is built from the API payload as all-TEXT with only the
+    #     primary key NOT NULL, so a JSON null lands as NULL and must keep doing so
+    #     (measured on test 107: 289 of 2,633 rows carry neither parent, by design).
     #   * dsd_deliveries carries a NOT NULL schedule_id, so it reads after
     #     inv_supplier_delivery_schedules.
     #   * credit_memos carries a NOT NULL short_ship_id, so it reads after
