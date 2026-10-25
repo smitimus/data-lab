@@ -182,10 +182,18 @@ services:
     # cannot start) has no row inside the window and the container goes
     # `unhealthy`.
     #
-    # 10 minutes, measured rather than guessed: the largest gap between consecutive
-    # stats rows on a working generator (CT107, 2026-10-25) is 5m06s, so the window
-    # is 2x the observed worst case. With interval 30s + retries 4 a dead
-    # generator flips to `unhealthy` in ~2 minutes.
+    # 5 minutes, measured rather than guessed: with `tick_interval_seconds: 30`
+    # (config.yaml), the largest gap between consecutive stats rows on a HEALTHY
+    # generator is 30.4s at p99 (CT107, 2026-10-25, 800 gaps over 40 minutes). The
+    # only outlier in that sample — 5m06s — is the dead period this card is about
+    # (the generator was down 18:25:14→18:30:55), so it is evidence FOR the probe,
+    # not against it. 5 minutes is 10 ticks of margin; a generator that stops
+    # producing data therefore reads unhealthy in ~5 minutes plus the retry window
+    # (~2 min), where a 10-minute window — the first value here, inherited from the
+    # card — doubled that blind spot for no measured benefit.
+    #
+    # If `tick_interval_seconds` is ever raised, raise this window with it: it must
+    # stay several ticks wide or a slow-but-alive generator flaps.
     #
     # start_period is 3 minutes, not the 10 I first wrote: measured on CT107
     # (2026-10-25) a FRESH data dir writes its first stats row 17 s after container
@@ -209,7 +217,7 @@ services:
         - >-
           psql -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -tAc
           "select 1 from control.generation_stats
-          where recorded_at > now() - interval '10 minutes' limit 1"
+          where recorded_at > now() - interval '5 minutes' limit 1"
           | grep -qx 1
       interval: 30s
       timeout: 10s
