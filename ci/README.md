@@ -17,7 +17,9 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 | Semantic layer column contract | `check_semantic_columns.py` | yes | a `dimension` / `measure` / `entity` naming a column the mart it binds to does not project — the failure that `dbt parse`, `dbt build` and `dbt docs` all report as healthy |
 | The column guard's negative control | `break_a_semantic_dimension.py` | yes | the guard itself going vacuous — a guard never seen failing is not a guard |
 | `ruff` | workflow step | no (advisory) | style, dead imports — reported as a warning, never fails the run |
-| `shellcheck` on `ci/dbt-build-ci.sh` | workflow step | yes | quoting/word-splitting bugs in the gate itself |
+| Seeded-`_conf` drift report | `scripts/check-conf-drift.sh` | **not in CI — report-only, for a slot** | a repo change that is in the tree but not in the COPY the container executes (`_conf/superset/superset_config.py`, `_conf/homepage/*.yaml`, …) |
+| The seeded-`_conf` contract | `ci/tests/test_check_conf_drift.sh` | yes | the two mechanisms above going vacuous: `--seed-only` that wipes or seeds the wrong place, a drift report that stays green on a stale copy, and a destination path that no compose mount reads |
+| `shellcheck` on `ci/dbt-build-ci.sh`, `init.sh`, `scripts/check-conf-drift.sh`, `ci/tests/test_check_conf_drift.sh` | workflow step | yes | quoting/word-splitting bugs in the gate itself and in the seed path |
 
 There is no `|| true`, no `continue-on-error` and no severity bypass anywhere in
 the blocking path. `dbt_project.yml` sets `+severity: error` (t_03a3b9fd) and

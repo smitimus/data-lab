@@ -139,11 +139,36 @@ jobs:
             --project airflow/dbt/grocery
 
       # BLOCKING. The repo-level lint that keeps the shell harnesses honest.
+      #
+      # The three files added here are the seeded-_conf surface (t_c469e624):
+      # warning severity still catches the quoting/word-splitting bugs that make a
+      # script silently do nothing, while init.sh's deliberate glob expansion
+      # (`for f in "$STACKS"/$src`, which MUST word-split) is style noise at that
+      # level, not a defect.
       - name: shellcheck the CI + e2e harnesses
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
           shellcheck ci/dbt-build-ci.sh
+          shellcheck -S warning init.sh scripts/check-conf-drift.sh \
+            ci/tests/test_check_conf_drift.sh
+
+      # BLOCKING. The seeded-_conf contract (t_c469e624).
+      #
+      # The stack does not read the tree. init.sh COPIES superset/*.py, the
+      # cloudbeaver workspace file and homepage/*.yaml into _conf/, and the
+      # containers mount _conf/ — so "the tree is at main" is not "the stack is
+      # running main". On 2026-10-25 a rate-limiter fix sat on the slot while the
+      # container kept serving 429s from the old copy, and two --force-recreate
+      # changed nothing, because the file they re-read was the stale one.
+      #
+      # This is the hermetic negative control for both halves of the fix:
+      # `init.sh --seed-only` (re-seed without a wipe, safe on a live slot) and
+      # `scripts/check-conf-drift.sh` (report-only STALE lines, exit 1 on drift).
+      # It also pins the destination paths against the compose mounts, so a seeded
+      # file cannot quietly land where no container reads it.
+      - name: Seeded-_conf contract self-test (blocking)
+        run: bash ci/tests/test_check_conf_drift.sh
 
       # BLOCKING, and the answer to "why did a 51-column snapshot drift sit on
       # main undetected?" (t_a9e86db0). ci/raw_columns.py is a hand-dumped
