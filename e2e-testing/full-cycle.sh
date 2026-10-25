@@ -304,7 +304,20 @@ inflight_dag_runs() {  # [exclude_run_id]
 DRAIN_POLL_S="${DRAIN_POLL_S:-15}"      # poll interval, seconds
 DRAIN_SETTLE_S="${DRAIN_SETTLE_S:-90}"  # the slot must stay clear this long; must
                                         # exceed unpause → catch-up-created latency
-DRAIN_MAX_MIN="${DRAIN_MAX_MIN:-20}"    # give up (and fail phase 6) after this
+DRAIN_MAX_MIN="${DRAIN_MAX_MIN:-45}"    # give up (and fail phase 6) after this
+                                        # 20 was too short: on a virgin metadata
+                                        # db the catch-up run is the WHOLE pipeline
+                                        # (ingest ~5-6m + staging ~1m + intermediate
+                                        # ~2m + marts ~6-8m + tests ~3-4m), measured
+                                        # 2026-10-25 on test/107 at 18m19s before
+                                        # the cap fired, and on dev/106's 27M-row
+                                        # source it is longer still (85m ingest
+                                        # alone). A cap that expires during the
+                                        # thing it is waiting for fails a phase for
+                                        # a reason that is not a defect in the code
+                                        # under test — so it must exceed one full
+                                        # pipeline by a wide margin.
+
 DRAINED_RUN_IDS=""                      # run_ids this drain waited on ("a b c")
 COMPETING_RUNS=""                       # runs seen while the cycle's own run ran
 
