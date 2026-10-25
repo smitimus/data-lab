@@ -37,23 +37,32 @@ What it proves, and why each part is load-bearing:
      instant without losing the row instead of delaying it. Same shape of check
      (`clock_sets()`), different clock — see section 5 for what is specific to it.
 
+     The three vendor inventory feeds joined this set in t_70051ceb. They always
+     watermark on `created_at`; what they lacked was a route that could FILTER it,
+     which is item 2's business. `WANT` — the shape all eight `LIVE_ROUTES` entries
+     must carry — is the regression pin, and 1h re-states it per feed.
+
   2. The bounded reach-back is registered for exactly the tables whose window
      cannot be cut on their watermark's clock, and there are two ways to be one
-     of those. A BACKDATING watermark — the column itself moves backwards
-     (`timeclock_events`, `inv_stockout_events`, `inv_sku_demand_daily`,
-     t_64da90fb / t_959cd040). And a MISMATCHED CLOCK — the watermark is exact
-     and immutable but the route's bound parameter filters a different column, so
-     the window is read as a business date while the watermark walks the insert
-     clock (`inv_short_ship_events`, `inv_dsd_deliveries`,
-     `inv_dsd_delivery_items`, t_bfe3692b: measured on CT107, a today-only window
-     returned 0 dsd items / 0 deliveries / 88 shorts against the source's
-     207 / 52 / 2022). Any entry is a deliberate, documented heal: the one vendor
-     feed whose route DOES filter its watermark clock
-     (`inv_supplier_credit_memos`, `m.created_at::date`) is pinned as a non-entry,
-     and a registration whose source insert clock is not declared cannot be
-     guarded at all, so all three shapes are pinned here. The reach also has to
-     cover the source's own span of the watermark column (4e): a backdated row can
-     be stamped as old as the oldest day the source holds.
+     of those — only the first is registered today. A BACKDATING watermark — the
+     column itself moves backwards (`timeclock_events`, `inv_stockout_events`,
+     `inv_sku_demand_daily`, t_64da90fb / t_959cd040). And a MISMATCHED CLOCK —
+     the watermark is exact and immutable but the route's bound parameter filters
+     a different column, so the window is read as a business date while the
+     watermark walks the insert clock. The three vendor inventory feeds were that
+     second shape (t_bfe3692b: measured on CT107, a today-only window returned 0
+     dsd items / 0 deliveries / 88 shorts against the source's 207 / 52 / 2022)
+     and they were cured at the source instead: verisim `13cf437` (t_70051ceb)
+     gave all three routes `created_after`/`created_before` on their own insert
+     clock, so the reach, the backdating-clock declaration and the window-clock
+     declaration all came out together — pinned by 1h/1i and 7o, and the live
+     filter by 4c. Any entry is a deliberate, documented heal: the one vendor feed
+     whose route already filtered its watermark clock (`inv_supplier_credit_memos`,
+     `m.created_at::date`) is pinned as a non-entry, and a registration whose
+     source insert clock is not declared cannot be guarded at all, so all three
+     shapes are pinned here. The reach also has to cover the source's own span of
+     the watermark column (4e): a backdated row can be stamped as old as the
+     oldest day the source holds.
 
   3. Behaviour, driven through `ingest_table` with the DB and HTTP seams stubbed
      (no EDW, no source, nothing written):
@@ -79,7 +88,10 @@ What it proves, and why each part is load-bearing:
      checked against the source DB, not against the spec: for a CLOSED window
      (`*_before` in the past) the route's advertised `total` must equal the
      source's own SQL count of that window, which a route that ignored the bounds
-     cannot match.
+     cannot match. For the three vendor inventory feeds this is the claim the
+     whole change rests on — the route filters its OWN `created_at` — and the
+     second window in 4c (`[max-30m, max-15m]`, expected 0) is the one the old
+     routes fail, because they accepted the pair and ignored it.
 
   5. As-of behaviour (t_5a16129f). A route whose rows mutate is bounded by the read
      instant of the child that shares its clock — the cut of the route named in
@@ -103,7 +115,10 @@ What it proves, and why each part is load-bearing:
      registered table's load — and only that one (7f-7g). The live case it exists
      for was a MATCHED clock_in/clock_out pair that left raw two rows short while
      `assert_timeclock_pairs` passed in both layers: pairing cannot see it, a row
-     count can.
+     count can. 7l-7m drive the mismatched-clock form of the guard directly (its
+     one shipped instance retired in t_70051ceb), 7n that the load passes the
+     registry's clock, and 7o what the three vendor feeds do instead of reaching:
+     fetch `[MAX(created_at), now]` unshifted with no business-date bound at all.
 
   8. The as-of tail repair (t_e20c65d8). An as-of bound is an EXCLUSION on a clock
      that moves, so the rows it excludes have to be loaded straight afterwards or
@@ -132,8 +147,10 @@ sys.path.insert(0, DAGS_DIR)
 SOURCE_URL = os.environ.get("VERISIM_API_URL", "http://verisim-grocery:8000")
 
 # task_id -> the route the live checks hit, and the source SQL the window is
-# counted with. The header relation's `created_at` is the clock for all five;
-# the two item routes join it (neither table has a timestamp of its own).
+# counted with. The header relation's `created_at` is the clock for the five
+# POS/online entries; the two item routes join it (neither table has a timestamp
+# of its own). The three vendor inventory feeds count their OWN `created_at`,
+# which is exactly what their routes filter since t_70051ceb.
 # `online_orders` left this set in t_5a16129f — its clock is the STATE clock
 # (`updated_at`), see STATE_CLOCK_ROUTES below; it is still configured
 # incremental on a clock the generator writes in the same statement as the row.
@@ -174,6 +191,34 @@ LIVE_ROUTES = {
         " where o.created_at >= %(a)s::timestamptz and o.created_at <= %(b)s::timestamptz",
         "online.order_items",
     ),
+    # The vendor inventory feeds (t_70051ceb). Their routes cut the window on the
+    # row's OWN insert clock — `d.created_at`, the ITEM's `i.created_at`,
+    # `se.created_at` — so each count is a plain filter on its own table, with no
+    # parent join: the item feed's clock is the line's, not the drop's. Before
+    # that commit these three were windowed on the BUSINESS date
+    # (`d.delivery_date`, `se.event_dt`), which is what made a late-inserted row
+    # unreachable and what 4c below proves is no longer the case.
+    "inv_dsd_deliveries": (
+        "/grocery/inventory/dsd-deliveries",
+        "select max(created_at) from inv.dsd_deliveries",
+        "select count(*) from inv.dsd_deliveries"
+        " where created_at >= %(a)s::timestamptz and created_at <= %(b)s::timestamptz",
+        "inv.dsd_deliveries",
+    ),
+    "inv_dsd_delivery_items": (
+        "/grocery/inventory/dsd-delivery-items",
+        "select max(created_at) from inv.dsd_delivery_items",
+        "select count(*) from inv.dsd_delivery_items"
+        " where created_at >= %(a)s::timestamptz and created_at <= %(b)s::timestamptz",
+        "inv.dsd_delivery_items",
+    ),
+    "inv_short_ship_events": (
+        "/grocery/inventory/short-ship-events",
+        "select max(created_at) from inv.short_ship_events",
+        "select count(*) from inv.short_ship_events"
+        " where created_at >= %(a)s::timestamptz and created_at <= %(b)s::timestamptz",
+        "inv.short_ship_events",
+    ),
 }
 
 # The routes whose rows MUTATE after insert watermark on the clock that moves
@@ -191,7 +236,11 @@ STATE_CLOCK_ROUTES = {
     ),
 }
 
-# The insert-clock shape every one of the five must be configured with.
+# The insert-clock shape every entry in LIVE_ROUTES must be configured with —
+# including the three vendor inventory feeds, whose routes only started serving
+# it in verisim 13cf437 (t_70051ceb). This is the regression pin: a table whose
+# route offers an insert-clock window and is configured back onto
+# `start_date`/`start_dt` has traded an exact delta for a reach again.
 WANT = ("incremental", "created_at", "created_after", "created_before")
 
 # The state-clock shape the mutating tables must be configured with.
@@ -199,6 +248,18 @@ WANT_STATE = ("incremental", "updated_at", "updated_after", "updated_before")
 
 # The backdating date columns that must NOT drive a watermark on these tables.
 BACKDATING = {"return_dt", "transaction_dt", "placed_dt"}
+
+# The business-date window each route still offers, which the insert-clock move
+# did NOT take away: verisim added the pair additively, and a caller may still
+# ask for `delivery_date` / `event_dt`. The DAG no longer sends it (its window is
+# the insert clock), but the route must keep declaring it — dropping it would be
+# a source-contract change nobody asked for. Checked live as 4b.
+BUSINESS_BOUNDS = {
+    "inv_short_ship_events": ("start_dt", "end_dt"),
+    "inv_dsd_deliveries": ("start_date", "end_date"),
+    "inv_dsd_delivery_items": ("start_date", "end_date"),
+}
+DEFAULT_BUSINESS_BOUNDS = ("start_dt", "end_dt")
 
 # The reach registry with the reason each entry needs one (t_bfe3692b):
 #   task_id                watermark    start param   end param     clock the      kind
@@ -211,6 +272,12 @@ BACKDATING = {"return_dt", "transaction_dt", "placed_dt"}
 #                  parameter filters a DIFFERENT column, so the number computed
 #                  from the watermark is read as a business date.
 # Both need the same heal; neither is expressible as "the watermark is created_at".
+#
+# EVERY entry below is 'backdating' today. The three vendor inventory feeds were
+# the only 'mismatched' instance, and they left this registry when their routes
+# gained the insert-clock window (verisim 13cf437 / t_70051ceb) — see 1h/1i. The
+# 'mismatched' machinery (the pair form in REACH_WINDOW_CLOCKS and the guard's
+# `window_clock`) stays: the shape has recurred twice, and 7l/7m still drive it.
 REACH_SHAPES = {
     "timeclock_events":     ("event_dt",    "start_dt",   "end_dt",   "event_dt",
                              "backdating"),
@@ -218,13 +285,16 @@ REACH_SHAPES = {
                              "backdating"),
     "inv_sku_demand_daily": ("demand_date", "start_date", "end_date", "demand_date",
                              "backdating"),
-    "inv_short_ship_events": ("created_at", "start_dt",   "end_dt",   "event_dt",
-                              "mismatched"),
-    "inv_dsd_deliveries":   ("created_at",  "start_date", "end_date", "delivery_date",
-                             "mismatched"),
-    "inv_dsd_delivery_items": ("created_at", "start_date", "end_date", "delivery_date",
-                               "mismatched"),
 }
+
+# The three vendor inventory feeds that used to register a reach, named so the
+# retirement is checked directly rather than inferred from an empty set
+# (t_70051ceb). `INCREMENTAL_LOOKBACK_DAYS`, `BACKDATING_SOURCE_CLOCKS` and
+# `REACH_WINDOW_CLOCKS` are cross-checked at DAG parse time, so a *partial*
+# re-registration fails there — but a fully re-added 365-day reach would parse
+# fine, and 2a would only notice the missing justification tuple. 1i names them.
+RETIRED_REACHES = ("inv_dsd_deliveries", "inv_dsd_delivery_items",
+                   "inv_short_ship_events")
 
 PASS = []
 FAIL = []
@@ -526,7 +596,7 @@ def main():
     sets = clock_sets()
 
     # ------------------------------------------------------------------
-    # 1. configuration — five tables on the insert clock, one on the state clock
+    # 1. configuration — eight tables on the insert clock, one on the state clock
     # ------------------------------------------------------------------
     for label, routes, want in sets:
         for task_id in routes:
@@ -565,6 +635,37 @@ def main():
               == ("incremental", d.get("state_clock"), *d.get("bounds", ()))
               for r, d in (getattr(gia, "AS_OF_ROUTES", {}) or {}).items()),
           str(getattr(gia, "AS_OF_ROUTES", None)))
+    # 1h. THE REGRESSION THIS CHANGE EXISTS FOR (t_70051ceb): the three vendor
+    # inventory feeds cut their window on the insert clock, because that is what
+    # their routes now offer. A window named `start_date` / `start_dt` there goes
+    # back to filtering a BUSINESS date while the watermark walks the insert
+    # clock — a row inserted late for an earlier business day then sits below the
+    # watermark forever, which is the loss t_bfe3692b measured (25 items / 216
+    # shorts) and the reason a 365-day reach had to be paid for. Reverting any one
+    # of these tuples fails here.
+    for task_id in RETIRED_REACHES:
+        cfg = configs.get(task_id, (None,) * 9)
+        check(f"1h {task_id} cuts its window on the insert clock "
+              f"(strategy, watermark, bounds) == {WANT}",
+              tuple(cfg[5:9]) == WANT, f"got={tuple(cfg[5:9])}")
+
+    # 1i. ...and with the window exact, the reach and its two supporting
+    # registrations are gone together. The three dicts are cross-checked at parse
+    # time, so this is also the statement that the DAG parses because they were
+    # removed as a set rather than one at a time.
+    leaked = [f"{task_id}:{dict_name}"
+              for task_id in RETIRED_REACHES
+              for dict_name, registry in (
+                  ("INCREMENTAL_LOOKBACK_DAYS",
+                   getattr(gia, "INCREMENTAL_LOOKBACK_DAYS", {})),
+                  ("BACKDATING_SOURCE_CLOCKS",
+                   getattr(gia, "BACKDATING_SOURCE_CLOCKS", {})),
+                  ("REACH_WINDOW_CLOCKS",
+                   getattr(gia, "REACH_WINDOW_CLOCKS", {})),
+              )
+              if task_id in registry]
+    check("1i no vendor inventory feed carries a reach, a backdating clock or a "
+          "window clock any more", not leaked, str(leaked))
 
     # ------------------------------------------------------------------
     # 2. the bounded reach-back: registered for exactly the tables that need it
@@ -572,19 +673,17 @@ def main():
     # t_64da90fb. The registry was empty while every table with a backdating
     # watermark sat on its route's insert clock.
     #
-    # t_959cd040 added two more, and t_bfe3692b added the three vendor feeds, so
-    # the membership is now six: what matters is the shape of the requirement,
-    # not the size of the set. A table qualifies when its window cannot be cut on
-    # the clock its watermark moves on — either because that watermark is a
-    # BACKDATING business clock the source writes below itself (`timeclock_events`
-    # on event_dt, `inv_stockout_events` on event_dt, `inv_sku_demand_daily` on
-    # demand_date), or because the route's bound parameter filters a business
-    # column while the watermark is the insert clock (`inv_short_ship_events` on
-    # created_at with an event_dt filter; both DSD feeds on created_at with a
-    # delivery_date filter). In every case the generator writes the row for the
-    # instant it is generating — which for a backfill hour is in the past — so the
-    # business date sits below the watermark, and a window named in business dates
-    # cannot reach back to it.
+    # t_959cd040 added two more and t_bfe3692b added the three vendor feeds; those
+    # three LEFT again in t_70051ceb, when verisim gave their routes the
+    # insert-clock window (`created_after`/`created_before`), so the membership is
+    # three: what matters is the shape of the requirement, not the size of the set.
+    # A table qualifies when its window cannot be cut on the clock its watermark
+    # moves on — today that means a BACKDATING business clock the source writes
+    # below itself (`timeclock_events` on event_dt, `inv_stockout_events` on
+    # event_dt, `inv_sku_demand_daily` on demand_date). The other qualifying shape
+    # — watermark on the insert clock while the route's bound parameter filters a
+    # business column — is what the vendor feeds were, and the fix for it is
+    # source-side: a route that can name its own clock needs no reach at all.
     #
     # So this pins the RULE, not a literal member list, because the literal form
     # fails the moment another table legitimately qualifies — and a test that
@@ -623,11 +722,12 @@ def main():
     # so the guard would report ok over the exact rows no window can carry
     # (t_bfe3692b). The declaration is what the load passes in.
     # The declaration is a PAIR: (the expression the source is compared on, the raw
-    # column that carries the same value). They differ for one table —
-    # inv.dsd_delivery_items has no delivery_date of its own, so its source side is
-    # a correlated lookup of the parent's — and a bare column name there is a hard
-    # UndefinedColumn at load time rather than a quiet mis-measure, which is what
-    # 4f proves against the live source.
+    # column that carries the same value). They differed for one of the retired
+    # entries — inv.dsd_delivery_items has no delivery_date of its own, so its
+    # source side was a correlated lookup of the parent's — and a bare column name
+    # there was a hard UndefinedColumn at load time rather than a quiet
+    # mis-measure, which is what 4f proves against the live source for whichever
+    # expressions are registered.
     check("2f every registered reach declares the clock its window is cut on, the "
           "raw column that carries it matches the registry, and the source side is "
           "either that column or an expression",
@@ -755,9 +855,10 @@ def main():
     for label, routes, want in sets:
         a_param, b_param = want[2], want[3]
         for task_id, (path, mx_sql, cnt_sql, rel) in routes.items():
+            biz_start, biz_end = BUSINESS_BOUNDS.get(task_id, DEFAULT_BUSINESS_BOUNDS)
             if spec is None:
                 check(f"4a {path} declares {a_param}/{b_param}", False, spec_err)
-                check(f"4b {path} still declares start_dt/end_dt", False, spec_err)
+                check(f"4b {path} still declares {biz_start}/{biz_end}", False, spec_err)
                 continue
             names = None
             for spec_path, methods in spec.get("paths", {}).items():
@@ -773,8 +874,9 @@ def main():
             check(f"4a {path} declares {a_param}/{b_param}",
                   names is not None and {a_param, b_param} <= names,
                   str(sorted(names)) if names else "route not in the spec")
-            check(f"4b {path} still declares start_dt/end_dt (the date-column window)",
-                  names is not None and {"start_dt", "end_dt"} <= names,
+            check(f"4b {path} still declares {biz_start}/{biz_end} (the "
+                  f"business-date window, unchanged by the insert-clock move)",
+                  names is not None and {biz_start, biz_end} <= names,
                   str(sorted(names)) if names else "route not in the spec")
             if label == "state clock":
                 # The insert clock stays on the route even though the window
@@ -868,12 +970,15 @@ def main():
               days >= span_days, f"reach={days}d span={span_days:.1f}d")
 
     # 4f. The reach's source-side expression must be QUERYABLE on the live source.
-    # It is a column name for five of the six tables and a correlated lookup of the
-    # parent's business date for `inv_dsd_delivery_items`, which has no
-    # `delivery_date` of its own. The first shipping run of that expression raised
-    # `column "delivery_date" does not exist` and failed the task, so "the guard
-    # measures the right clock" is only true if the clock can be read at all —
-    # assert the shape here rather than discovering it on the next reseed.
+    # It was a column name for five of the six entries the vendor feeds were in,
+    # and a correlated lookup of the parent's business date for
+    # `inv_dsd_delivery_items`, which has no `delivery_date` of its own. The first
+    # shipping run of that expression raised `column "delivery_date" does not
+    # exist` and failed the task, so "the guard measures the right clock" is only
+    # true if the clock can be read at all — assert the shape here rather than
+    # discovering it on the next reseed. All three entries today are plain
+    # columns, so this is cheap; it is kept because the pair form is still
+    # supported (7l drives the expression case directly).
     for task_id in sorted(lookback):
         if conn is None:
             check(f"4f {task_id}'s window clock is queryable on the source", False,
@@ -1086,11 +1191,14 @@ def main():
           not cap.get("guard_calls"), str(cap.get("guard_calls")))
 
     # 7l-7m: WHICH clock the guard measures (t_bfe3692b). This is the difference
-    # between a guard and a decoration on the three vendor feeds: their watermark is
-    # `created_at` while the reach was subtracted in `delivery_date` / `event_dt`
-    # space, so a source row dated below the reach but inserted this morning is
-    # invisible to a `created_at < window_start` test and obvious to a
-    # `delivery_date < window_start` one.
+    # between a guard and a decoration on a mismatched-clock table: there the
+    # watermark is `created_at` while the reach is subtracted in `delivery_date` /
+    # `event_dt` space, so a source row dated below the reach but inserted this
+    # morning is invisible to a `created_at < window_start` test and obvious to a
+    # `delivery_date < window_start` one. No shipped entry is that shape any more
+    # (t_70051ceb moved the vendor feeds onto the insert clock), so this drives the
+    # guard directly: it is the executable spec for the pair form that
+    # REACH_WINDOW_CLOCKS keeps for the next route of that shape.
     src = _ScriptedConn([(1,), [("2026-10-22", "2026-10-25 20:00:00-04", "k9")]])
     edw = _ScriptedConn([(0,), []])
     saved = getattr(gia, "_source_conn")
@@ -1120,24 +1228,31 @@ def main():
           err is not None and "delivery_date <" in err and "dsd_item_id=k9" in err,
           str(err)[:240])
 
-    # 7n: the wiring hands the registered clock to the guard, for a table whose
-    # two clocks differ.
+    # 7n: the wiring hands the registered clock to the guard. Every registration
+    # left is a backdating one, so the value equals the watermark column — and
+    # that is the assertion: the load passes the REGISTRY's clock, not a
+    # hardcoded one.
     cap = {}
-    drive(gia, "inv_dsd_delivery_items", wm, capture=cap)
-    check("7n a mismatched-clock load hands the guard its registered window clock",
+    drive(gia, "timeclock_events", wm, capture=cap)
+    check("7n a registered load hands the guard its registered window clock",
           bool(cap.get("guard_kwargs"))
           and cap["guard_kwargs"][0].get("window_clock")
-          == gia.REACH_WINDOW_CLOCKS["inv_dsd_delivery_items"],
+          == gia.REACH_WINDOW_CLOCKS["timeclock_events"],
           str(cap.get("guard_kwargs")))
-    # ...and for the table whose source side is a correlated lookup, the wiring
-    # carries that expression rather than a column the relation does not have.
-    check("7o the item feed's source-side clock is the parent's delivery_date, "
-          "looked up — not a delivery_date the relation does not carry",
-          "SELECT dd.delivery_date FROM inv.dsd_deliveries dd" in
-          gia.REACH_WINDOW_CLOCKS["inv_dsd_delivery_items"][0]
-          and "dd.dsd_delivery_id = inv.dsd_delivery_items.dsd_delivery_id" in
-          gia.REACH_WINDOW_CLOCKS["inv_dsd_delivery_items"][0],
-          str(gia.REACH_WINDOW_CLOCKS["inv_dsd_delivery_items"]))
+    # 7o: what REPLACED the reach on the three vendor feeds (t_70051ceb). Each
+    # fetches [MAX(created_at), now] on the insert-clock bound names with nothing
+    # subtracted, and sends no business-date parameter at all: the window is cut
+    # on the clock the watermark moves on, which is the property the 365-day reach
+    # was standing in for. This is the behavioural half of 1h — 1h pins the tuple
+    # in TABLE_CONFIGS, this pins what the tuple makes the loader do.
+    for task_id in RETIRED_REACHES:
+        got = drive(gia, task_id, wm)
+        check(f"7o {task_id} fetches [MAX(created_at), now] on created_after/"
+              f"created_before, unshifted, sending no business-date bound",
+              got.get("created_after") == wm and "created_before" in got
+              and not ({"start_date", "end_date", "start_dt", "end_dt"} & set(got))
+              and task_id not in gia.INCREMENTAL_LOOKBACK_DAYS,
+              str(got))
 
     # ------------------------------------------------------------------
     # 8. the composite key (t_959cd040) — inv.sku_demand_daily

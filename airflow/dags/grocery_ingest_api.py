@@ -319,44 +319,46 @@ INCREMENTAL_LOOKBACK_DAYS: dict[str, int] = {
     "timeclock_events": 365,
     "inv_stockout_events": 365,
     "inv_sku_demand_daily": 365,
-    # ── The vendor feeds whose window is a BUSINESS date (t_bfe3692b) ────────
+    # ── The vendor inventory feeds: the reach RETIRED here (t_bfe3692b) ───────
     #
-    # These three are registered for the SECOND shape at the top of this section,
-    # not the first. Their watermark is the insert clock — `created_at`,
-    # `DEFAULT NOW()`, immutable — so the delta they compute is exact; what is not
-    # exact is the window the route applies it to:
+    # Until 2026-10-25 these three were the SECOND shape at the top of this
+    # section, and they are worth keeping on the record because the shape recurs:
+    # their watermark was the insert clock (`created_at`, exact and immutable),
+    # while the route's bound params filtered a BUSINESS column —
     #
     #   route                  bound params          the filter those params hit
     #   short-ship-events      start_dt/end_dt       se.event_dt
     #   dsd-deliveries         start_date/end_date   d.delivery_date
     #   dsd-delivery-items     start_date/end_date   d.delivery_date (parent join)
     #
-    # MEASURED on CT107, 2026-10-25, with raw's watermark at
-    # 2026-10-25T16:29:43-04:00 — the state every slot is in the moment a reseed's
-    # ingest finishes, because the 30-day backfill writes a month of history at the
-    # wall clock it ran at:
+    # — so the number computed from the watermark was read as a business date.
+    # Because the 30-day backfill writes a month of history at the wall clock it
+    # ran at, EVERY row sat above its own business date, and the unreached window
+    # was therefore EMPTY of history rather than merely narrow. MEASURED on CT107,
+    # 2026-10-25, watermark 2026-10-25T16:29:43-04:00:
     #
-    #   window today..today (what this table computed without a reach)
-    #       dsd_delivery_items 0    dsd_deliveries 0    short_ship_events 88
-    #   window 2025-10-25..2026-10-26 (the reach)
-    #       dsd_delivery_items 207  dsd_deliveries 52   short_ship_events 2022
+    #   window today..today       dsd_delivery_items 0    dsd_deliveries 0   shorts 88
+    #   window 365 days back      dsd_delivery_items 207  dsd_deliveries 52  shorts 2022
     #
-    # Every row of all three sits above its business date — 52/52 deliveries,
-    # 207/207 items, 2022/2022 shorts have created_at::date > business date (max
-    # lag 30 / 30 / 27 days). So the unreached window is not merely narrow, it is
-    # EMPTY of history, and the 25 items and 216 shorts a run-1 full reload missed
-    # while the generator was still writing were unreachable from run 2 onward:
-    # permanently, silently, and with `verify_raw_vs_source` green, because that
-    # check is one-sided by design and a shortfall is not a failure to it.
+    # with 52/52 deliveries, 207/207 items and 2022/2022 shorts having
+    # `created_at::date > business date` (max lag 30 / 30 / 27 days). The 25 items
+    # and 216 shorts a run-1 full reload missed while the generator was still
+    # writing were then unreachable from run 2 onward — permanently, silently, and
+    # with `verify_raw_vs_source` green, because that check is one-sided by design
+    # and a shortfall is not a failure to it.
     #
-    # The cost is one re-read of a small table per run — 207 / 52 / 2022 rows, one
-    # request each at the route's probed page size. That is what a window which can
-    # name its clock costs. The source-side fix (`created_after`/`created_before`
-    # on `created_at` for these three, the swap `/grocery/pos/transactions` already
-    # made) is carded upstream; when it lands all three come back out of this dict.
-    "inv_short_ship_events": 365,
-    "inv_dsd_deliveries": 365,
-    "inv_dsd_delivery_items": 365,
+    # The 365-day reach was the compensating control. It is GONE as of verisim
+    # `13cf437` (t_70051ceb), which gives all three routes `created_after` /
+    # `created_before` filtering the row's OWN insert clock — `d.created_at`, the
+    # ITEM's `i.created_at`, `se.created_at` — additive to the business windows and
+    # applied in both the count and the page query. The window is now cut on the
+    # clock the watermark moves on, so `[MAX(created_at), now]` is exact and there
+    # is nothing to reach back to. Their TABLE_CONFIGS entries carry the new bound
+    # names; tests/test_incremental_watermarks.py 1h pins them, and 4c measures the
+    # live route's `total` against the source's own SQL for the same window.
+    #
+    # Do not re-register them: a reach would re-read 207 / 52 / 2022 rows on every
+    # run to buy a guarantee the window already gives, and check 2a forbids it.
     #
     # ── ...and the FOURTH vendor feed stays out, deliberately ────────────────
     #
@@ -367,8 +369,8 @@ INCREMENTAL_LOOKBACK_DAYS: dict[str, int] = {
     # reach. Measured on CT107 2026-10-25: the today-only window returns all 746
     # rows, the same count a 365-day window returns, because the backfill wrote
     # every memo at the wall clock it ran at. tests/test_incremental_watermarks.py
-    # 2a/2a' pin both halves of this split — the three that need a reach and the
-    # one that does not.
+    # 2e pins this as a NON-entry: a reach here would re-read the whole table to
+    # buy nothing.
 }
 
 # The source relation's INSERT clock for every table registered above, as a
@@ -392,17 +394,12 @@ BACKDATING_SOURCE_CLOCKS: dict[str, str] = {
     # 365-day reach. Until then the reach is what makes a late write land.
     "inv_stockout_events": "created_at",
     "inv_sku_demand_daily": "last_updated",
-    # The three vendor feeds whose window is cut on a business date (t_bfe3692b).
-    # Their watermark is already the insert clock, so each entry names the same
-    # column twice — the guard asks "is a source row older than my reach" and "was
-    # it already written when this run read", and `created_at` answers both. Not
-    # redundant: the reach is measured on the FILTER clock (365 days of
-    # delivery_date / event_dt), so a source that has outgrown the reach is exactly
-    # a row whose created_at is older than the window start, and this guard is the
-    # only thing in the DAG that would name it.
-    "inv_short_ship_events": "created_at",
-    "inv_dsd_deliveries": "created_at",
-    "inv_dsd_delivery_items": "created_at",
+    # The three vendor inventory feeds left this dict with their reach (t_bfe3692b
+    # → verisim t_70051ceb): their routes now cut the window on `created_at`, the
+    # watermark's own clock, so the "is a source row older than my reach" question
+    # no longer exists for them. Every entry left is the backdating shape — a
+    # watermark column the source writes BELOW itself — which is the only reason a
+    # reach, and therefore this guard, is still registered anywhere.
     # inv_supplier_credit_memos stays out of both dicts: its route filters
     # `m.created_at::date`, so its window already sits on the watermark's clock and
     # a reach would only re-read history the exact window returns.
@@ -412,38 +409,40 @@ BACKDATING_SOURCE_CLOCKS: dict[str, str] = {
 # stranded row sits below, and therefore the clock `_assert_no_stranded_rows` has
 # to measure with. One entry per registered table, enforced at parse time below.
 #
-# It is not the watermark column in general, and that is the whole point
-# (t_bfe3692b). `_assert_no_stranded_rows` counts source rows `clock <
-# window_start`, where `window_start = watermark - N days`. For the three
-# backdating tables the window is cut on the watermark column itself (event_dt,
-# demand_date), so the two coincide and the guard's original `watermark_col`
-# measure was right. For the three vendor feeds the watermark is `created_at` but
-# the reach was subtracted in `delivery_date` / `event_dt` space, because that is
-# what the route filters — so measuring `created_at < watermark - 365d` asks
-# whether the SOURCE is more than a year old (never, on a fresh seed) while the
-# loss the reach exists for is a row whose BUSINESS date fell below the window.
-# Reading the wrong clock there turned the guard into a no-op for exactly the
-# tables that had just lost 25 items and 216 shorts.
+# It is not the watermark column in general (t_bfe3692b). `_assert_no_stranded_rows`
+# counts source rows `clock < window_start`, where `window_start = watermark - N
+# days`. For a table the source writes BELOW its own watermark column — the
+# backdating shape, which is all that is registered today — the two coincide and
+# the guard's original `watermark_col` measure is right. For a table whose
+# watermark is exact but whose route filtered a DIFFERENT column they did not:
+# subtracting the reach in `delivery_date` / `event_dt` space while measuring
+# `created_at < watermark - 365d` asks whether the SOURCE is more than a year old
+# (never, on a fresh seed) while the loss the reach exists for is a row whose
+# BUSINESS date fell below the window. Reading the wrong clock there turned the
+# guard into a no-op for exactly the tables that had just lost rows.
+#
+# Today every entry names the same column twice. The only instance of the other
+# shape was the three vendor inventory feeds, and they now cut their window on
+# `created_at` — their routes serve `created_after`/`created_before` (verisim
+# `13cf437`, t_70051ceb) — so their reach came out of INCREMENTAL_LOOKBACK_DAYS
+# and their entry came out of here. The pair form and the guard's `window_clock`
+# argument are KEPT on purpose: the shape has now recurred twice, this is the
+# tested implementation of it, and a future route that filters something other
+# than its insert clock needs the registration rather than a redesign.
+#
 # Each entry is (source SQL expression, raw column). The two are not always the
-# same string, and `inv_dsd_delivery_items` is why: the items relation carries no
-# `delivery_date` of its own — the route joins the parent to filter on it — so the
-# source side is a correlated lookup of the parent's date, while the raw side reads
-# the `delivery_date` the payload carries. A bare column name there is a hard
-# `UndefinedColumn` at load time (measured: the first run of this failed the items
-# task on `column "delivery_date" does not exist`), which is why tests/
+# same string: `inv.dsd_delivery_items` has no `delivery_date` of its own — the
+# route joins the parent to filter on it — so its source side was a correlated
+# lookup of the parent's date while the raw side read the `delivery_date` the
+# payload carried. A bare column name there is a hard `UndefinedColumn` at load
+# time (measured: the first run of that failed the items task on `column
+# "delivery_date" does not exist`), which is why tests/
 # test_incremental_watermarks.py 4f runs every expression against the live source
 # instead of trusting it.
 REACH_WINDOW_CLOCKS: dict[str, tuple[str, str]] = {
     "timeclock_events": ("event_dt", "event_dt"),
     "inv_stockout_events": ("event_dt", "event_dt"),
     "inv_sku_demand_daily": ("demand_date", "demand_date"),
-    "inv_short_ship_events": ("event_dt", "event_dt"),
-    "inv_dsd_deliveries": ("delivery_date", "delivery_date"),
-    "inv_dsd_delivery_items": (
-        "(SELECT dd.delivery_date FROM inv.dsd_deliveries dd"
-        " WHERE dd.dsd_delivery_id = inv.dsd_delivery_items.dsd_delivery_id)",
-        "delivery_date",
-    ),
 }
 
 _missing_window_clocks = sorted(t for t in INCREMENTAL_LOOKBACK_DAYS
@@ -731,7 +730,8 @@ TABLE_CONFIGS = [
     # the 80 returns in the source's 2026-09-21T07:08:27Z batch, and the 21-day
     # lookback t_4788529f put under it re-read ~16k rows a night to reach them.
     # Read INCREMENTAL_LOOKBACK_DAYS' comment before reaching for that shape
-    # again: it is empty now, and this is why.
+    # again: every entry left there is a route with no insert clock to move to,
+    # and this is why.
     #
     # Known caveat, read off the code and pinned by the suite rather than
     # discovered in production: the DAG-param branch reads the hardcoded
@@ -1060,23 +1060,27 @@ TABLE_CONFIGS = [
     # has to anchor on the business clock and buy a 365-day reach to cover the gap
     # (INCREMENTAL_LOOKBACK_DAYS).
     #
-    # THIS route serves `created_at` and watermarks on it, and STILL needs the
-    # reach — the correction t_bfe3692b made to this comment, which used to claim
-    # that serving the insert clock made the window exact. It does not: the params
-    # are `start_dt`/`end_dt` because that is the route's filter, and that filter
-    # reads `se.event_dt`, so the window is cut on the business clock whatever the
-    # watermark says. The watermark walks forward on the insert clock while the
-    # window's start is compared against `event_dt`, so a short written late for an
-    # earlier day falls below it for good — measured on CT107 2026-10-25 at
-    # watermark 16:29:43Z: an event_dt-today window returns 88 of the 2022 rows, a
-    # 365-day window returns 2022. Serving a clock is not filtering on it.
+    # THIS route serves `created_at` AND filters on it since verisim `13cf437`
+    # (t_70051ceb): `created_after`/`created_before` cut the window on
+    # `se.created_at`, the row's own insert clock, which is also the watermark
+    # column — so `[MAX(created_at), now]` is exact and there is no reach.
     #
-    # The window params are `start_dt`/`end_dt` because that is what the route's
-    # filter is called — it filters on event_dt — so the params name the filter,
-    # while the watermark column says which clock bounds the walk.
+    # Before that commit the window was `start_dt`/`end_dt`, and those filter
+    # `se.event_dt` — a business clock, and one the generator backdates: a realtime
+    # tick stamps the simulated minute and a backfill hour stamps the hour it is
+    # generating. The watermark walked forward on the insert clock while the
+    # window's start was compared against `event_dt`, so a short written late for
+    # an earlier day fell below it for good — measured on CT107 2026-10-25 at
+    # watermark 16:29:43Z: an event_dt-today window returned 88 of the 2022 rows, a
+    # 365-day window returned all 2022. Serving a clock is not filtering on it, and
+    # that is why the 365-day reach existed. Both went when the route could name
+    # its own clock. `start_dt`/`end_dt` remain on the route (a business-date
+    # window a caller may still ask for); the DAG does not send them, because a
+    # window on a clock the watermark does not move on is exactly the mismatch this
+    # entry used to compensate for.
     ("inv_short_ship_events", "/grocery/inventory/short-ship-events",
      "raw_inv", "short_ship_events", "short_ship_id",
-     "incremental", "created_at", "start_dt", "end_dt"),
+     "incremental", "created_at", "created_after", "created_before"),
 
     # Credit claims. Events, incremental on the INSERT clock.
     #
@@ -1108,17 +1112,19 @@ TABLE_CONFIGS = [
      "raw_inv", "supplier_credit_memos", "credit_memo_id",
      "incremental", "created_at", "start_date", "end_date"),
 
-    # DSD drops and their lines. Events, incremental on the INSERT clock. The
-    # route's own start_date/end_date filters read the BUSINESS `delivery_date`,
-    # which is why the bound params are named `start_date`/`end_date` while the
-    # watermark is `created_at` — the params name the filter, the watermark says
-    # which clock bounds the walk. The reach IS registered (t_bfe3692b) precisely
-    # because those two clocks differ: a drop the source inserts late for an earlier
-    # delivery day sits below a start bound that is read as a delivery date, and the
-    # insert-clock watermark never looks back at it.
+    # DSD drops and their lines. Events, incremental on the INSERT clock —
+    # `created_after`/`created_before` filter `d.created_at` since verisim
+    # `13cf437` (t_70051ceb), the same clock the watermark moves on, so the delta
+    # is exact with no reach. Before that commit the bound params were
+    # `start_date`/`end_date` (the business `delivery_date`), and the 365-day
+    # reach existed because those two clocks differ: a drop the source inserts
+    # late for an earlier delivery day sat below a start bound read as a delivery
+    # date, and the insert-clock watermark never looked back at it (t_bfe3692b).
+    # The route still offers `start_date`/`end_date`; the DAG no longer sends
+    # them, and does not need to.
     ("inv_dsd_deliveries", "/grocery/inventory/dsd-deliveries",
      "raw_inv", "dsd_deliveries", "dsd_delivery_id",
-     "incremental", "created_at", "start_date", "end_date"),
+     "incremental", "created_at", "created_after", "created_before"),
 
     # DSD LINES. Composite key at the SOURCE? No — dsd_item_id is the primary key
     # and UNIQUE (dsd_delivery_id, product_id) is a separate constraint. So a
@@ -1126,13 +1132,18 @@ TABLE_CONFIGS = [
     # case that inv_sku_demand_daily is. Narrowing it to the pair would be wrong in
     # the other direction: two rows sharing a (delivery, product) cannot exist.
     #
-    # The route's date filter reads the PARENT's `d.delivery_date`, joined in, so
-    # this route is windowed on the same business filter as its parent. Combined
-    # with the declared read order (items after deliveries), that is what keeps a
-    # line from arriving without the delivery it belongs to.
+    # The window is cut on the LINE's own insert clock — `i.created_at`, not the
+    # parent's — which is what verisim `13cf437` (t_70051ceb) added to this route;
+    # it is also the parameterised fixture the parent card measured against. The
+    # business filter on this route is the PARENT's `d.delivery_date`, joined in,
+    # which is why the two clocks differed at all: a line inserted late for an
+    # older drop used to be unreachable (t_bfe3692b registered a 365-day reach for
+    # it). Now the watermark and the window name the same clock and that reach is
+    # gone. The declared read order (items after deliveries) still keeps a line
+    # from arriving without the delivery it belongs to.
     ("inv_dsd_delivery_items", "/grocery/inventory/dsd-delivery-items",
      "raw_inv", "dsd_delivery_items", "dsd_item_id",
-     "incremental", "created_at", "start_date", "end_date"),
+     "incremental", "created_at", "created_after", "created_before"),
 
     # ── Pricing ──────────────────────────────────────────────────────────────
     ("pricing_weekly_ads", "/grocery/pricing/weekly-ads",
@@ -2788,13 +2799,16 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
     # The clock to compare against `window_start` is the one the reach was
     # SUBTRACTED on, which is the watermark column only when the route's window is
     # cut there (`window_clock`, REACH_WINDOW_CLOCKS). Passing the watermark column
-    # unconditionally is the bug this argument exists to close: on the vendor feeds
-    # it asks "is the source older than a year" instead of "is this row's business
-    # date below the reach", and answers `ok` either way (t_bfe3692b).
+    # unconditionally is the bug this argument exists to close: on the three vendor
+    # inventory feeds it asked "is the source older than a year" instead of "is this
+    # row's business date below the reach", and answered `ok` either way
+    # (t_bfe3692b). Those three no longer register a reach at all — their routes
+    # gained the insert-clock window in t_70051ceb — so every registration today
+    # passes a clock equal to its watermark; the argument stays because the shape
+    # recurs and this is the tested implementation of it.
     #
     # That clock is a TIMESTAMPTZ on timeclock.events and stockout_events but a
-    # DATE on sku_demand_daily (`demand_date`) and dsd_deliveries
-    # (`delivery_date`, TEXT in raw), and comparing a DATE against
+    # DATE on sku_demand_daily (`demand_date`), and comparing a DATE against
     # `%s::timestamptz` is a Postgres error rather than a comparison. Cast both
     # sides to timestamptz on the way into the comparison instead, which is
     # correct for both: a DATE at midnight cast to timestamptz is still that day,
@@ -3340,18 +3354,17 @@ def ingest_table(
                 start = _get_watermark(conn, raw_schema, raw_table, watermark_col)
                 end = read_cut or now_iso
                 if lookback_days:
-                    # The watermark alone cannot bound this table's window: either
-                    # the column is backdated by the generator, or the route's
-                    # bound parameter filters a different clock altogether. The
-                    # rows that decide the delta may therefore sit *below* the
-                    # watermark, so the window reaches back past it (see the
-                    # constant's comment and REACH_WINDOW_CLOCKS). Re-upserting
-                    # the trailing window is deliberate — the PK upsert makes it
-                    # idempotent, and it is what heals a partial load left by an
-                    # earlier run, or a row the source wrote late for an earlier
-                    # business day. Six tables carry a reach today; the residue it
-                    # cannot reach is what `_assert_no_stranded_rows` fails on
-                    # after the load.
+                    # The watermark alone cannot bound this table's window: the
+                    # column is backdated by the generator, so the rows that
+                    # decide the delta may sit *below* the watermark and the
+                    # window reaches back past it (see the constant's comment and
+                    # REACH_WINDOW_CLOCKS). Re-upserting the trailing window is
+                    # deliberate — the PK upsert makes it idempotent, and it is
+                    # what heals a partial load left by an earlier run, or a row
+                    # the source wrote late for an earlier day. Three tables carry
+                    # a reach today, all of them on a backdated date column; the
+                    # residue it cannot reach is what `_assert_no_stranded_rows`
+                    # fails on after the load.
                     wm_dt, date_only = _parse_window(start)
                     start = _fmt_window(wm_dt - timedelta(days=lookback_days),
                                         date_only)

@@ -791,9 +791,11 @@ references it.
 `TABLE_CONFIGS` gives every table one of two strategies. `full` TRUNCATEs the raw
 table and re-reads everything the source holds; `incremental` fetches the window
 `[MAX(watermark_col) in raw, now]` — widened by a per-table lookback where that
-window cannot be cut on the watermark's own clock (`INCREMENTAL_LOOKBACK_DAYS`: six
-entries today, and the next section explains both reasons — a *backdating* watermark,
-and a route whose bound parameter filters another clock altogether) — and upserts it.
+window cannot be cut on the watermark's own clock (`INCREMENTAL_LOOKBACK_DAYS`: three
+entries today, all of them the *backdating* shape the next section explains; the other
+reason a window cannot reach a row — a route whose bound parameter filters another
+clock — has no entry left, because the three vendor inventory feeds were cured at the
+source instead, see below) — and upserts it.
 
 The trade-off, stated because it is not free: **a full reload heals any past gap on
 every run, an incremental load does not — a delta that was missed stays missed**
@@ -886,22 +888,26 @@ Three things to know before copying this shape onto another table:
 
 The bounded reach-back that `pos_returns` and `pos_return_items` used between
 t_4788529f and t_b474c79e (21 days of `return_dt` — the generator's own maximum
-offset) is still implemented and tested, and one table is registered on it today:
-`timeclock_events`, the one route left whose watermark is a backdating date column
-with no insert clock on the route (see the next subsection). Register a table there
-rather than inventing a second mechanism if another such route turns up.
+offset) is still implemented and tested, and three tables are registered on it today:
+`timeclock_events`, `inv_stockout_events` and `inv_sku_demand_daily`, the routes left
+whose watermark is a backdating date column with no insert clock on the route (see the
+next subsection). Register a table there rather than inventing a second mechanism if
+another such route turns up.
 
-`dags/tests/test_incremental_watermarks.py` pins all of it: all six tables on the
-insert clock with the right bound names, the one reach-back registration
-(`timeclock_events`, its source insert clock declared, and the reach covering the
-source's own span of the watermark column), the transition fallback (with its
-WARNING), the param window landing on the `created_at` bounds, the reach guard's
-decision table and its wiring, and — against the
-running source — that all six routes really declare `created_after`/`created_before`
+`dags/tests/test_incremental_watermarks.py` pins all of it: all eight incremental
+routes on the insert clock with the right bound names (the five POS/online ones, plus
+the three vendor inventory feeds whose routes gained `created_after`/`created_before` in
+verisim `13cf437`), the three reach-back registrations (`timeclock_events`,
+`inv_stockout_events`, `inv_sku_demand_daily` — each with its source insert clock
+declared, and the reach covering the source's own span of the watermark column), the
+transition fallback (with its WARNING), the param window landing on the `created_at`
+bounds, the reach guard's decision table and its wiring, and — against the
+running source — that all eight routes really declare `created_after`/`created_before`
 *and* really filter on them (FastAPI ignores an unknown query parameter *silently*,
 so a config naming a bound the route does not implement reads as a windowed fetch
 while returning the whole table — the failure mode `online_order_items` spent a run
-on; the filter check compares the route's `total` for a one-batch window against the
+on, and the one the three vendor feeds had until `13cf437`; the filter check compares
+the route's `total` for a one-batch window against the
 source's own SQL count for it):
 
 ```bash
@@ -965,14 +971,18 @@ filters on nor returns it. The route's owner has offered
 when it lands, this entry moves onto the insert clock and the reach comes back out.
 Until then the reach is what makes a late write land at all.
 
-### A route whose window is cut on a different clock (t_bfe3692b)
+### A route whose window is cut on a different clock (t_bfe3692b → t_70051ceb)
 
-The six backdated tables above were fixed by moving the *watermark* onto the insert
-clock. That is not sufficient on its own, and the vendor feeds are the counterexample:
+**Status: cured at the source on 2026-10-25.** Kept on the record because the shape
+recurs and because these numbers are what justified the source change; the registration
+it describes no longer exists.
+
+The backdated tables above were fixed by moving the *watermark* onto the insert clock.
+That is not sufficient on its own, and the vendor inventory feeds were the counterexample:
 `inv.dsd_deliveries`, `inv.dsd_delivery_items` and `inv.short_ship_events` already
-watermark on `created_at` — an exact, immutable insert clock — but their routes' bound
-parameters filter a **business** column (`d.delivery_date` for both DSD routes,
-`se.event_dt` for shorts), so the number computed from the watermark is read as a
+watermarked on `created_at` — an exact, immutable insert clock — but their routes' bound
+parameters filtered a **business** column (`d.delivery_date` for both DSD routes,
+`se.event_dt` for shorts), so the number computed from the watermark was read as a
 business date. Serving `created_at` in the payload looked like the same thing as
 filtering on it; it is not.
 
@@ -988,36 +998,46 @@ every row is above its own business date: 52/52 deliveries, 207/207 items,
 2022/2022 shorts have created_at::date > business date (max lag 30/30/27 days)
 ```
 
-So the unreached window is not narrow, it is empty of history: the 25 items and 216
+So the unreached window was not narrow, it was empty of history: the 25 items and 216
 shorts a run-1 full reload missed (the generator was still writing) could never be
 fetched again, `verify_raw_vs_source` logged `ok` (it is one-sided — a shortfall is not
 its failure condition), and the damage only showed downstream as 24 `empty_delivery`
 failures in `assert_dsd_delivery_reconciles_with_items` and 78 credit memos pointing at
-a `short_ship_id` raw did not hold. All three are registered in
-`INCREMENTAL_LOOKBACK_DAYS` with a 365-day reach, which is measured on the FILTER clock
-and therefore contains every business day the source can still re-write; the routes'
-pages are small enough that the re-read is one request each (207 / 52 / 2022 rows).
+a `short_ship_id` raw did not hold. `t_bfe3692b` registered all three in
+`INCREMENTAL_LOOKBACK_DAYS` with a 365-day reach measured on the FILTER clock, as the
+compensating control: 207 / 52 / 2022 rows, one request each.
 
-`inv_supplier_credit_memos` is deliberately NOT registered: its route filters
+**The cure (verisim `13cf437`, t_70051ceb)** is the durable one: `created_after` /
+`created_before` on the row's own insert clock — `d.created_at`, the ITEM's
+`i.created_at`, `se.created_at` — additive to the business windows and applied in both
+the count and the page query. `TABLE_CONFIGS` names that pair for all three now, the DAG
+sends them no business-date bound at all, and the reach came out of
+`INCREMENTAL_LOOKBACK_DAYS` together with its `BACKDATING_SOURCE_CLOCKS` and
+`REACH_WINDOW_CLOCKS` declarations (they are cross-checked at DAG parse time, so they
+have to move as a set). `dags/tests/test_incremental_watermarks.py` pins the config and
+the retirement (1h/1i), the live filter (4c — it is the second, empty window in that
+check that the old routes fail, because they accepted the pair and ignored it) and that
+nothing is subtracted from the watermark any more (7o).
+
+`inv_supplier_credit_memos` was never registered: its route filters
 `m.created_at::date`, the same clock the table watermarks on, so its window is already
 exact (measured: the today-only window returns all 746 rows, the same as a 365-day one).
-The durable fix for the other three is verisim's: `created_after`/`created_before` on
-`created_at`, the swap `/grocery/pos/transactions` already made, after which the reach
-comes back out of those entries.
+Its remaining defect is a different one — the STATUS mutates — and needs an
+`updated_after`/`updated_before` window, carded separately.
 
-Two things follow from the reach being subtracted on the *filter* clock rather than on
-the watermark:
+Two things the retired registration left behind, deliberately:
 
-- `_assert_no_stranded_rows` has to measure the same clock, or it reports `ok` over
-  exactly the rows no window can carry. `REACH_WINDOW_CLOCKS` declares it per table
-  (a source expression plus the raw column that carries it, because
-  `inv.dsd_delivery_items` has no `delivery_date` of its own — its window is cut on
-  the parent's, so the source side is a correlated lookup), and the load passes it to
-  the guard. Test 4f runs every expression against the live source: a bare column
-  name there is a hard `UndefinedColumn` that fails the task, which is how the first
-  run of this change found it.
-- the reach log line names the clock, so a 365-day window says which shape it is:
-  `reaching 365 day(s) back of the created_at watermark — window 2025-10-25T… →
+- `_assert_no_stranded_rows` still takes the clock the reach was subtracted on
+  (`REACH_WINDOW_CLOCKS`, a source expression plus the raw column that carries it) and
+  the load still passes it. Every entry left is a backdating one, so the two clocks
+  coincide today — but measuring the wrong clock is exactly what made the guard report
+  `ok` over the rows the reach could not carry (t_bfe3692b), and the pair form is the
+  tested implementation for the next route of that shape (7l/7m drive it directly).
+  4f runs every registered expression against the live source: a bare column name where
+  the relation has none is a hard `UndefinedColumn` that fails the task, which is how
+  the first run of that registration found it.
+- the reach log line names the clock, so a mismatched registration says which shape it
+  is: `reaching 365 day(s) back of the created_at watermark — window 2025-10-25T… →
   2026-10-25T… (the window is cut on delivery_date)`.
 
 Three guards stay meaningful on a partial raw table, and none of them makes the
