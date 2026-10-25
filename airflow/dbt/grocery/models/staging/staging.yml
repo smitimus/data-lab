@@ -1312,32 +1312,45 @@ models:
               field: location_id
               config:
                 severity: warn
-      # t_57b1a1ab: the vendor became a real FK on receipts too. Same two
-      # deliberate omissions as stg_inv_products.supplier_id — NULL is a legitimate
-      # state (a receipt that did not come from a known vendor, which for a
-      # warehouse load carrying our own stock is the NORMAL case), and the API does
-      # not serve the column on a pre-card slot, so a `relationships` test here
-      # would be vacuous there and load-bearing here.
+      # NO HEADER VENDOR (t_8fd2e8ae, following verisim t_7d966a37). Measured on
+      # a fresh 30-day backfill against image sha256:3436724c: 78 receipts, 0 with
+      # supplier_id, 0 with supplier_name, 78 with load_id. Keep the two deliberate
+      # omissions from stg_inv_products.supplier_id — no not_null, no
+      # relationships test — but for a stronger reason: the value is a constant
+      # NULL, so either test would report a defect on every row rather than
+      # nothing at all.
       - name: supplier_id
         description: >
-          The vendor this receipt came from (verisim t_57b1a1ab). New real FK to
-          inv.suppliers; NULL legitimately for a receipt with no known vendor, and
-          NULL on every row of a slot whose source predates the card, where
-          supplier_id_available is false. JOIN THIS, not supplier_name.
+          PERMANENTLY NULL, and not a gap. inv.receipts has no header vendor and
+          none is coming: the only writer (transport.receive_delivered_loads)
+          inserts no vendor column, a DSD drop writes no receipt by design, and 75
+          of 78 receipts span 2-5 product vendors, so a single header vendor would
+          be a wrong answer on 96% of rows rather than a missing one. Present as a
+          typed NULL only so this model keeps its shape for existing readers. DO
+          NOT JOIN THIS and do not filter on it.
       - name: supplier_name
         description: >
-          The denormalised display copy, KEPT for every existing reader, written
-          from the vendor row in the same INSERT as supplier_id so the two can
-          never disagree (verisim SEMA-27). A receipt carrying a supplier_name but
-          a NULL supplier_id is therefore a real inconsistency worth asserting —
-          see assert_inv_receipt_supplier_name_matches.sql.
-      - name: supplier_id_available
-        description: "False when supplier_id came from the degradation branch rather than the source. Not business data; nothing filters on it."
+          The denormalised display copy the route serves. NULL on EVERY grocery
+          row, so grouping receipts by it puts the whole estate in one NULL bucket.
+          It is NOT written from the vendor row and is NOT paired with supplier_id:
+          no INSERT into inv.receipts sets either column (the "same INSERT" claim
+          this entry used to carry was false, and the receipt-supplier-name
+          assertion it pointed at existed in no dbt commit at all).
       - name: line_items
         description: >
           The route's COUNT of the receipt's own loaded lines — NOT a column of
           inv.receipts. Kept because it was always here; 0 on a receipt whose
           lines have not been ingested is a fact about the load, not the receipt.
+
+  # Vendor attribution for received goods is per LINE, not per receipt. Every
+  # receipt line reaches a vendor — 100% on both the verisim 30-day measurement
+  # (18,539 of 18,539 lines) and on test 107's own ingest at adoption (17,943 of
+  # 17,943): join
+  #   stg_inv_receipt_items.product_id -> stg_inv_products.supplier_id
+  # for "which vendors' goods arrived on this receipt". Note the id-space hop —
+  # receipt_items carries the catalog product_id, and stg_inv_products is the
+  # model that reconciles product_id with inv_product_id. stg_inv_stock_levels
+  # already carries supplier_name for the per-product-per-location view.
 
   - name: stg_inv_receipt_items
     description: >
@@ -1365,6 +1378,12 @@ models:
               config:
                 severity: warn
       - name: product_id
+        description: >
+          The catalog product on this receipt line. THIS is the vendor attribution
+          path for received goods — join stg_inv_products on product_id to reach
+          supplier_id — because the receipt header carries no vendor at all (see
+          stg_inv_receipts.supplier_id). Every line resolved to a vendor on both
+          measured populations (18,539/18,539 verisim, 17,943/17,943 on test 107).
         tests:
           - not_null
           - relationships:

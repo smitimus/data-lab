@@ -1017,7 +1017,9 @@ TABLE_CONFIGS = [
      "incremental", "demand_date", "start_date", "end_date"),
 
     # ── Vendor tables (verisim t_57b1a1ab) ───────────────────────────────────
-    # Six new relations plus a supplier_id FK on inv.products / inv.receipts.
+    # Six new relations plus a supplier_id FK on inv.products. NOT on inv.receipts:
+    # that column does not exist in the grocery schema and never will (verisim
+    # t_7d966a37 — see stg_inv_receipts.sql and the NOT-declared note further down).
     # These are the first inv tables where the VENDOR is the subject: before this
     # card a short pick was silently dropped from every receipt
     # (`transport.receive_delivered_loads` selects `WHERE fi.pick_status =
@@ -1472,9 +1474,16 @@ REFERENCING_ROUTES = [
     #   * credit_memos carries a NOT NULL short_ship_id, so it reads after
     #     inv_short_ship_events.
     #
-    # NOT declared here: anything pointing at inv.suppliers FROM products or
-    # receipts. Those two routes do not serve supplier_id at all (see
-    # stg_inv_products.sql / stg_inv_receipts.sql), so there is nothing to order.
+    # NOT declared here: anything pointing at inv.suppliers FROM receipts. That
+    # route has no header vendor and never will (verisim t_7d966a37: 0 of 78 rows
+    # carry supplier_id or supplier_name, every receipt is one of our own loads, and
+    # 75 of 78 span 2-5 product vendors), so there is nothing to order.
+    #
+    # inv.products is not listed either, and that is now a GAP rather than a fact:
+    # since t_ed802fa6 the products route DOES serve supplier_id, so a product can
+    # land in raw citing a supplier that the older of two reads did not carry. The
+    # edge is (inv_products, inv_suppliers) in the child-first convention. Tracked
+    # separately rather than changed under this receipts card.
     ("inv_short_ship_events",           "inv_suppliers"),
     ("inv_short_ship_events",           "pos_products"),
     ("inv_short_ship_events",           "hr_locations"),

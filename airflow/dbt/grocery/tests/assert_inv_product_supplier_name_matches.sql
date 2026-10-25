@@ -24,12 +24,38 @@
 --     dropping those products out of every vendor report while they still carry a
 --     name in a legacy one.
 --
--- `supplier_id_available` gates both branches. On a slot predating t_57b1a1ab the
+-- `supplier_id_available` gates every branch. On a slot predating t_57b1a1ab the
 -- API does not serve supplier_id at all, so EVERY product has a typed NULL id and
 -- an unbacked name — which is a fact about the slot, not a finding about the data.
 -- Asserting without the gate would take the staging suite red on both current
 -- slots for a condition that is exactly as true as "the vendor table has not been
 -- generated yet". That is the false-alarm rule this whole block obeys.
+--
+-- WHY THERE IS NO RECEIPT HALF (removed in t_8fd2e8ae, following verisim
+-- t_7d966a37). Two branches used to sit below this one,
+-- `receipt_supplier_name_disagrees` and `receipt_supplier_id_unresolvable`. Both
+-- were DOUBLY unreachable: they were gated on stg_inv_receipts.supplier_id_available
+-- (which no receipt row could ever satisfy, since the route never served the key)
+-- and on stg_inv_receipts.supplier_id being non-null (which it never was). The
+-- premise they encoded — "a receipt carries its own supplier_name display copy and
+-- its own supplier_id, written in the same INSERT" — is false for grocery, and it
+-- is the premise that produced the file's earlier dangling reference to a
+-- receipt-supplier-name assertion that existed in no commit.
+--
+-- Measured (verisim image sha256:3436724c, fresh 30-day backfill): 78 receipts, 0
+-- with supplier_id, 0 with supplier_name, 78 with load_id; 75 of 78 span 2-5
+-- product vendors. Re-measured on test 107's own ingest at adoption: the same 78
+-- receipts and the same 75-of-78 shape, with 17,943 of 17,943 lines resolving to
+-- a vendor. There is no header vendor to drift, so a branch asserting one
+-- can only ever agree or never run. The only writer,
+-- transport.receive_delivered_loads, inserts no vendor column, and a DSD drop
+-- writes no receipt at all by design. They are deleted rather than kept as a dead
+-- guard: a branch that cannot fire adds a way to be read as coverage it does not
+-- provide. Vendor attribution for received goods is per line —
+-- stg_inv_receipt_items.product_id -> stg_inv_products.supplier_id (18,539 of
+-- 18,539 lines) — and the source-side guard against a header vendor reappearing
+-- lives in verisim: grocery/api/tests/test_inventory_receipts_no_header_vendor.py
+-- (five tests).
 
 with products as (
     select * from {{ ref('stg_inv_products') }}
@@ -99,38 +125,3 @@ where c.supplier_id is null
         from suppliers s2
         where s2.supplier_name = c.supplier_name
   )
-
-union all
-
--- The same two facts on RECEIPTS. A receipt carries its own supplier_name display
--- copy and its own supplier_id, written in the same INSERT, so the same drift is
--- possible — and a drifted receipt supplier_name is what an older mart that still
--- groups by name would keep reporting.
-select
-    'receipt_supplier_name_disagrees',
-    r.receipt_id,
-    r.location_id,
-    r.supplier_name,
-    'receipt says ''' || r.supplier_name || ''' but the vendor row says '''
-        || s.supplier_name || ''''
-from {{ ref('stg_inv_receipts') }} r
-join {{ ref('stg_inv_suppliers') }} s
-  on s.supplier_id = r.supplier_id
-where r.supplier_id_available = true
-  and r.supplier_id is not null
-  and r.supplier_name is distinct from s.supplier_name
-
-union all
-
-select
-    'receipt_supplier_id_unresolvable',
-    r.receipt_id,
-    r.location_id,
-    r.supplier_id,
-    'receipt names a supplier that is not in stg_inv_suppliers'
-from {{ ref('stg_inv_receipts') }} r
-left join {{ ref('stg_inv_suppliers') }} s
-  on s.supplier_id = r.supplier_id
-where r.supplier_id_available = true
-  and r.supplier_id is not null
-  and s.supplier_id is null
