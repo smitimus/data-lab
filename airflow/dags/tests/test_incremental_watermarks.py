@@ -200,22 +200,30 @@ WANT_STATE = ("incremental", "updated_at", "updated_after", "updated_before")
 # The backdating date columns that must NOT drive a watermark on these tables.
 BACKDATING = {"return_dt", "transaction_dt", "placed_dt"}
 
-# The reach registry, with the reason each entry needs one (t_bfe3692b):
-#   task_id                watermark      start param   end param    clock the
-#                                                                   window is CUT on
-# A reach is needed when the window's clock is not the watermark's. `event_dt` /
-# `delivery_date` are business clocks the generator writes BELOW itself, so a
-# business watermark is unreachable; the vendor feeds' insert clock is exact but
-# their routes filter the business column, so the window cannot express that clock
-# either. Same heal, two different mismatches.
+# The reach registry with the reason each entry needs one (t_bfe3692b):
+#   task_id                watermark    start param   end param     clock the      kind
+#                                                                window is CUT on
+# There are exactly two reasons a window cannot reach a row the source wrote:
+#   'backdating' — the watermark IS the clock the window is cut on, and that clock
+#                  moves backwards (the generator stamps a batch with the instant it
+#                  is simulating, which for a backfill hour is in the past);
+#   'mismatched' — the watermark is exact and immutable, but the route's bound
+#                  parameter filters a DIFFERENT column, so the number computed
+#                  from the watermark is read as a business date.
+# Both need the same heal; neither is expressible as "the watermark is created_at".
 REACH_SHAPES = {
-    "timeclock_events":     ("event_dt",    "start_dt",   "end_dt",   "event_dt"),
-    "inv_stockout_events":  ("event_dt",    "start_dt",   "end_dt",   "event_dt"),
-    "inv_sku_demand_daily": ("demand_date", "start_date", "end_date", "demand_date"),
-    "inv_short_ship_events": ("created_at", "start_dt",   "end_dt",   "event_dt"),
-    "inv_dsd_deliveries":   ("created_at",  "start_date", "end_date", "delivery_date"),
-    "inv_dsd_delivery_items": ("created_at", "start_date", "end_date",
-                               "delivery_date"),
+    "timeclock_events":     ("event_dt",    "start_dt",   "end_dt",   "event_dt",
+                             "backdating"),
+    "inv_stockout_events":  ("event_dt",    "start_dt",   "end_dt",   "event_dt",
+                             "backdating"),
+    "inv_sku_demand_daily": ("demand_date", "start_date", "end_date", "demand_date",
+                             "backdating"),
+    "inv_short_ship_events": ("created_at", "start_dt",   "end_dt",   "event_dt",
+                              "mismatched"),
+    "inv_dsd_deliveries":   ("created_at",  "start_date", "end_date", "delivery_date",
+                             "mismatched"),
+    "inv_dsd_delivery_items": ("created_at", "start_date", "end_date", "delivery_date",
+                               "mismatched"),
 }
 
 PASS = []
@@ -401,7 +409,11 @@ def drive(mod, task_id, watermark, params=None, raw_cols=None, log_capture=None,
     guard_calls = []
 
     def fake_guard(*args, **kwargs):
+        # `args` keeps the existing positional assertions readable; the keyword
+        # `window_clock` is the clock the reach was subtracted on and is checked
+        # in 7m, because passing it is what makes the guard measure the right one.
         guard_calls.append(args)
+        captured.setdefault("guard_kwargs", []).append(dict(kwargs))
 
     def fake_fetch_all(path, params, start_key, end_key, single_limit=None):
         captured["fetch_params"] = dict(params)
@@ -540,10 +552,13 @@ def main():
     # is, it is whether the window can be cut on it — so the shape is declared per
     # table in REACH_SHAPES and this check reads the declaration rather than
     # guessing from the column name.
-    check("1f a registered reach is only for a table whose window is cut on "
-          "another clock than its watermark",
-          all(wm != filt for wm, _sp, _ep, filt in REACH_SHAPES.values()),
-          str({t: v for t, v in REACH_SHAPES.items() if v[0] == v[3]}))
+    check("1f every registered reach declares one of the two reasons a window "
+          "cannot reach a row, and its columns match that reason",
+          all(kind in ("backdating", "mismatched")
+              and (filt != wm if kind == "mismatched" else filt == wm)
+              for wm, _sp, _ep, filt, kind in REACH_SHAPES.values()),
+          str({t: v for t, v in REACH_SHAPES.items()
+               if (v[3] != v[0]) != (v[4] == "mismatched")}))
     check("1g the as-of declaration names the config the route really has",
           all((configs.get(r, (None,) * 9)[5], configs.get(r, (None,) * 9)[6],
                configs.get(r, (None,) * 9)[7], configs.get(r, (None,) * 9)[8])
@@ -581,7 +596,7 @@ def main():
     check("2a the reach-back is registered for exactly the tables whose window "
           "cannot be cut on their watermark, each with its route's own bound names",
           all(configs.get(t, (None,) * 9)[5:9] == ("incremental", wm, sp, ep)
-              for t, (wm, sp, ep, _filt) in REACH_SHAPES.items())
+              for t, (wm, sp, ep, _filt, _kind) in REACH_SHAPES.items())
           and set(lookback) == set(REACH_SHAPES),
           f"registered={sorted(lookback)} expected={sorted(REACH_SHAPES)}")
     # ...and no table outside that set snuck in undeclared: a new entry needs a
@@ -600,6 +615,33 @@ def main():
           and configs.get("inv_supplier_credit_memos", (None,) * 9)[5:9]
           == ("incremental", "created_at", "start_date", "end_date"),
           str(configs.get("inv_supplier_credit_memos")))
+    # Every registered reach must name the column its window is cut on. The guard
+    # subtracts the reach from a watermark and then compares source rows against
+    # `window_start`; comparing the WATERMARK column there is only right when the
+    # window is cut on it. On the vendor feeds it is not, and measuring the
+    # watermark clock instead asks "is the source older than a year" — always no —
+    # so the guard would report ok over the exact rows no window can carry
+    # (t_bfe3692b). The declaration is what the load passes in.
+    # The declaration is a PAIR: (the expression the source is compared on, the raw
+    # column that carries the same value). They differ for one table —
+    # inv.dsd_delivery_items has no delivery_date of its own, so its source side is
+    # a correlated lookup of the parent's — and a bare column name there is a hard
+    # UndefinedColumn at load time rather than a quiet mis-measure, which is what
+    # 4f proves against the live source.
+    check("2f every registered reach declares the clock its window is cut on, the "
+          "raw column that carries it matches the registry, and the source side is "
+          "either that column or an expression",
+          all(isinstance(gia.REACH_WINDOW_CLOCKS.get(t), tuple)
+              and len(gia.REACH_WINDOW_CLOCKS[t]) == 2
+              and gia.REACH_WINDOW_CLOCKS[t][1] == shape[3]
+              and gia.REACH_WINDOW_CLOCKS[t][0]
+              for t, shape in REACH_SHAPES.items())
+          and set(gia.REACH_WINDOW_CLOCKS) == set(REACH_SHAPES),
+          str({t: (gia.REACH_WINDOW_CLOCKS.get(t), REACH_SHAPES[t][3])
+               for t in REACH_SHAPES
+               if not isinstance(gia.REACH_WINDOW_CLOCKS.get(t), tuple)
+               or len(gia.REACH_WINDOW_CLOCKS[t]) != 2
+               or gia.REACH_WINDOW_CLOCKS[t][1] != REACH_SHAPES[t][3]}))
     cfg = configs.get("timeclock_events", (None,) * 9)
     check("2b the registered table is the backdating one (watermark event_dt, "
           "date-column bounds, no insert clock of its own)",
@@ -825,6 +867,37 @@ def main():
               f"{wm_col} span ({lo} → {hi} = {span_days:.1f}d)",
               days >= span_days, f"reach={days}d span={span_days:.1f}d")
 
+    # 4f. The reach's source-side expression must be QUERYABLE on the live source.
+    # It is a column name for five of the six tables and a correlated lookup of the
+    # parent's business date for `inv_dsd_delivery_items`, which has no
+    # `delivery_date` of its own. The first shipping run of that expression raised
+    # `column "delivery_date" does not exist` and failed the task, so "the guard
+    # measures the right clock" is only true if the clock can be read at all —
+    # assert the shape here rather than discovering it on the next reseed.
+    for task_id in sorted(lookback):
+        if conn is None:
+            check(f"4f {task_id}'s window clock is queryable on the source", False,
+                  db_err)
+            continue
+        expr = gia.REACH_WINDOW_CLOCKS[task_id][0]
+        rel = gia.SOURCE_RELATIONS[task_id]
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT min(({expr})), max(({expr})) FROM {rel}")
+                lo, hi = cur.fetchone()
+        except Exception as exc:  # noqa: BLE001
+            conn.rollback()
+            if type(exc).__name__ == "UndefinedTable":
+                print(f"SKIP 4f {task_id}'s window clock — {rel} does not exist on "
+                      f"this source (the slot predates the table)")
+                continue
+            check(f"4f {task_id}'s window clock is queryable on the source", False,
+                  f"{type(exc).__name__}: {exc}")
+            continue
+        check(f"4f {task_id}'s window clock is queryable on the source "
+              f"({expr[:48]}{'…' if len(expr) > 48 else ''}) — span {lo} → {hi}",
+              lo is not None or hi is None, f"{lo} → {hi}")
+
     # ------------------------------------------------------------------
     # 5. as-of behaviour (t_5a16129f) — a route whose rows mutate is bounded by
     #    the read instant of the child that shares its clock, and refuses to run
@@ -1011,6 +1084,60 @@ def main():
     drive(gia, "pos_price_history", wm, capture=cap)
     check("7k a table with no registration does not run it",
           not cap.get("guard_calls"), str(cap.get("guard_calls")))
+
+    # 7l-7m: WHICH clock the guard measures (t_bfe3692b). This is the difference
+    # between a guard and a decoration on the three vendor feeds: their watermark is
+    # `created_at` while the reach was subtracted in `delivery_date` / `event_dt`
+    # space, so a source row dated below the reach but inserted this morning is
+    # invisible to a `created_at < window_start` test and obvious to a
+    # `delivery_date < window_start` one.
+    src = _ScriptedConn([(1,), [("2026-10-22", "2026-10-25 20:00:00-04", "k9")]])
+    edw = _ScriptedConn([(0,), []])
+    saved = getattr(gia, "_source_conn")
+    setattr(gia, "_source_conn", lambda: src)
+    try:
+        try:
+            gia._assert_no_stranded_rows(
+                "inv_dsd_delivery_items", "inv.dsd_delivery_items", "created_at", edw,
+                "raw_inv", "dsd_delivery_items", "dsd_item_id", "created_at",
+                win_start, win_end,
+                window_clock=("delivery_date", "delivery_date"))
+            err = None
+        except Exception as exc:  # noqa: BLE001 — a refusal is the pass condition
+            err = f"{type(exc).__name__}: {exc}"
+    finally:
+        setattr(gia, "_source_conn", saved)
+    src_sql = src.queries[0][0] if src.queries else ""
+    raw_sql = edw.queries[0][0] if edw.queries else ""
+    check("7l the guard compares the clock the reach was subtracted on, not the "
+          "watermark column — delivery_date on both sides, never created_at",
+          "(delivery_date)::timestamptz <" in src_sql
+          and "(created_at)::timestamptz <" not in src_sql
+          and "\"delivery_date\"::timestamptz" in raw_sql,
+          f"source={src_sql[:120]} raw={raw_sql[:120]}")
+    check("7m ... and it names the loss on that clock, so the message an operator "
+          "reads points at the business date the window could not reach",
+          err is not None and "delivery_date <" in err and "dsd_item_id=k9" in err,
+          str(err)[:240])
+
+    # 7n: the wiring hands the registered clock to the guard, for a table whose
+    # two clocks differ.
+    cap = {}
+    drive(gia, "inv_dsd_delivery_items", wm, capture=cap)
+    check("7n a mismatched-clock load hands the guard its registered window clock",
+          bool(cap.get("guard_kwargs"))
+          and cap["guard_kwargs"][0].get("window_clock")
+          == gia.REACH_WINDOW_CLOCKS["inv_dsd_delivery_items"],
+          str(cap.get("guard_kwargs")))
+    # ...and for the table whose source side is a correlated lookup, the wiring
+    # carries that expression rather than a column the relation does not have.
+    check("7o the item feed's source-side clock is the parent's delivery_date, "
+          "looked up — not a delivery_date the relation does not carry",
+          "SELECT dd.delivery_date FROM inv.dsd_deliveries dd" in
+          gia.REACH_WINDOW_CLOCKS["inv_dsd_delivery_items"][0]
+          and "dd.dsd_delivery_id = inv.dsd_delivery_items.dsd_delivery_id" in
+          gia.REACH_WINDOW_CLOCKS["inv_dsd_delivery_items"][0],
+          str(gia.REACH_WINDOW_CLOCKS["inv_dsd_delivery_items"]))
 
     # ------------------------------------------------------------------
     # 8. the composite key (t_959cd040) — inv.sku_demand_daily

@@ -922,6 +922,21 @@ The durable fix for the other three is verisim's: `created_after`/`created_befor
 `created_at`, the swap `/grocery/pos/transactions` already made, after which the reach
 comes back out of those entries.
 
+Two things follow from the reach being subtracted on the *filter* clock rather than on
+the watermark:
+
+- `_assert_no_stranded_rows` has to measure the same clock, or it reports `ok` over
+  exactly the rows no window can carry. `REACH_WINDOW_CLOCKS` declares it per table
+  (a source expression plus the raw column that carries it, because
+  `inv.dsd_delivery_items` has no `delivery_date` of its own — its window is cut on
+  the parent's, so the source side is a correlated lookup), and the load passes it to
+  the guard. Test 4f runs every expression against the live source: a bare column
+  name there is a hard `UndefinedColumn` that fails the task, which is how the first
+  run of this change found it.
+- the reach log line names the clock, so a 365-day window says which shape it is:
+  `reaching 365 day(s) back of the created_at watermark — window 2025-10-25T… →
+  2026-10-25T… (the window is cut on delivery_date)`.
+
 Three guards stay meaningful on a partial raw table, and none of them makes the
 paragraphs above untrue:
 

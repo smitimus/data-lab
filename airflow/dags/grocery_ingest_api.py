@@ -408,6 +408,54 @@ BACKDATING_SOURCE_CLOCKS: dict[str, str] = {
     # a reach would only re-read history the exact window returns.
 }
 
+# The column on the SOURCE relation that the reach window is CUT on — the clock a
+# stranded row sits below, and therefore the clock `_assert_no_stranded_rows` has
+# to measure with. One entry per registered table, enforced at parse time below.
+#
+# It is not the watermark column in general, and that is the whole point
+# (t_bfe3692b). `_assert_no_stranded_rows` counts source rows `clock <
+# window_start`, where `window_start = watermark - N days`. For the three
+# backdating tables the window is cut on the watermark column itself (event_dt,
+# demand_date), so the two coincide and the guard's original `watermark_col`
+# measure was right. For the three vendor feeds the watermark is `created_at` but
+# the reach was subtracted in `delivery_date` / `event_dt` space, because that is
+# what the route filters — so measuring `created_at < watermark - 365d` asks
+# whether the SOURCE is more than a year old (never, on a fresh seed) while the
+# loss the reach exists for is a row whose BUSINESS date fell below the window.
+# Reading the wrong clock there turned the guard into a no-op for exactly the
+# tables that had just lost 25 items and 216 shorts.
+# Each entry is (source SQL expression, raw column). The two are not always the
+# same string, and `inv_dsd_delivery_items` is why: the items relation carries no
+# `delivery_date` of its own — the route joins the parent to filter on it — so the
+# source side is a correlated lookup of the parent's date, while the raw side reads
+# the `delivery_date` the payload carries. A bare column name there is a hard
+# `UndefinedColumn` at load time (measured: the first run of this failed the items
+# task on `column "delivery_date" does not exist`), which is why tests/
+# test_incremental_watermarks.py 4f runs every expression against the live source
+# instead of trusting it.
+REACH_WINDOW_CLOCKS: dict[str, tuple[str, str]] = {
+    "timeclock_events": ("event_dt", "event_dt"),
+    "inv_stockout_events": ("event_dt", "event_dt"),
+    "inv_sku_demand_daily": ("demand_date", "demand_date"),
+    "inv_short_ship_events": ("event_dt", "event_dt"),
+    "inv_dsd_deliveries": ("delivery_date", "delivery_date"),
+    "inv_dsd_delivery_items": (
+        "(SELECT dd.delivery_date FROM inv.dsd_deliveries dd"
+        " WHERE dd.dsd_delivery_id = inv.dsd_delivery_items.dsd_delivery_id)",
+        "delivery_date",
+    ),
+}
+
+_missing_window_clocks = sorted(t for t in INCREMENTAL_LOOKBACK_DAYS
+                                if t not in REACH_WINDOW_CLOCKS)
+if _missing_window_clocks:
+    raise ValueError(
+        "REACH_WINDOW_CLOCKS is missing the column each reach window is cut on "
+        "for lookback-registered table(s): " + ", ".join(_missing_window_clocks)
+        + " — without it the guard measures the wrong clock and reports 'ok' over "
+          "the rows the reach cannot carry (t_bfe3692b)."
+    )
+
 _missing_clocks = sorted(t for t in INCREMENTAL_LOOKBACK_DAYS
                          if t not in BACKDATING_SOURCE_CLOCKS)
 if _missing_clocks:
@@ -2691,7 +2739,8 @@ def _stranded_rows(candidates: list, present: set) -> list:
 def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: str,
                              conn, raw_schema: str, raw_table: str, pk_col,
                              watermark_col: str, window_start: str,
-                             window_end: str) -> None:
+                             window_end: str,
+                             window_clock: tuple | None = None) -> None:
     """Fail the load when a source row sits below the reach it just read.
 
     A registered table's window is `[watermark - N days, now]`
@@ -2706,7 +2755,10 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
     So it is measured here, against the source's own table:
 
       * how many source rows sit below the reach and were already written when
-        this run's reads ended (`<insert_clock> < window_end`);
+        this run's reads ended (`<window clock> < window_start` and
+        `<insert_clock> < window_end`). The window clock is the one the reach was
+        subtracted on — a column of the relation, or a correlated lookup of the
+        parent's when the relation has none (REACH_WINDOW_CLOCKS);
       * how many raw rows sit below the reach;
       * and, over the newest `STRANDED_REPORT_MAX` of those source rows, which
         primary keys raw does not hold.
@@ -2726,13 +2778,25 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
     both layers while raw was two rows short of the source. The unit a loss shows
     up in is a row, so the check counts rows.
     """
-    # The watermark column is a TIMESTAMPTZ on timeclock.events and stockout_events
-    # but a DATE on sku_demand_daily (`demand_date`), and comparing a DATE against
+    # The clock to compare against `window_start` is the one the reach was
+    # SUBTRACTED on, which is the watermark column only when the route's window is
+    # cut there (`window_clock`, REACH_WINDOW_CLOCKS). Passing the watermark column
+    # unconditionally is the bug this argument exists to close: on the vendor feeds
+    # it asks "is the source older than a year" instead of "is this row's business
+    # date below the reach", and answers `ok` either way (t_bfe3692b).
+    #
+    # That clock is a TIMESTAMPTZ on timeclock.events and stockout_events but a
+    # DATE on sku_demand_daily (`demand_date`) and dsd_deliveries
+    # (`delivery_date`, TEXT in raw), and comparing a DATE against
     # `%s::timestamptz` is a Postgres error rather than a comparison. Cast both
     # sides to timestamptz on the way into the comparison instead, which is
     # correct for both: a DATE at midnight cast to timestamptz is still that day,
     # and the reach is measured in days anyway.
-    wm = f"{watermark_col}::timestamptz"
+    # `(source expression, raw column)`: the expression is what the SOURCE is
+    # compared on (it may be a correlated lookup when the relation has no such
+    # column), the raw column is what the EDW table carries from the payload.
+    source_clock, raw_clock = window_clock or (watermark_col, watermark_col)
+    wm = f"({source_clock})::timestamptz"
     src = _source_conn()
     try:
         with src.cursor() as cur:
@@ -2775,7 +2839,7 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
     with conn.cursor() as cur:
         cur.execute(
             f'SELECT COUNT(*) FROM "{raw_schema}"."{raw_table}" '
-            f'WHERE ("{watermark_col}"::timestamptz) < %s::timestamptz',
+            f'WHERE ("{raw_clock}"::timestamptz) < %s::timestamptz',
             [window_start],
         )
         raw_below = cur.fetchone()[0]
@@ -2800,7 +2864,7 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
         f"[{task_id}] the source is {shortfall} row(s) SHORT of raw below this "
         f"load's reach ({len(missing)} of the newest {len(candidates)} missing): "
         f"{source_relation} holds {source_below} row(s) with "
-        f"{watermark_col} < {window_start} already written when this run's reads "
+        f"{raw_clock} < {window_start} already written when this run's reads "
         f"ended ({window_end}), and {raw_schema}.{raw_table} holds {raw_below} "
         f"below that bound. The reach is "
         f"{INCREMENTAL_LOOKBACK_DAYS.get(task_id)} day(s) "
@@ -3269,21 +3333,25 @@ def ingest_table(
                 start = _get_watermark(conn, raw_schema, raw_table, watermark_col)
                 end = read_cut or now_iso
                 if lookback_days:
-                    # The watermark is a backdating column: the rows that were
-                    # inserted since the last run may sit *below* it, so the
-                    # window has to reach back past it (see the constant's
-                    # comment). Re-upserting the trailing window is deliberate —
-                    # the PK upsert makes it idempotent, and it is what heals a
-                    # partial load left by an earlier run. One entry is
-                    # configured today (`timeclock_events`); the residue it
+                    # The watermark alone cannot bound this table's window: either
+                    # the column is backdated by the generator, or the route's
+                    # bound parameter filters a different clock altogether. The
+                    # rows that decide the delta may therefore sit *below* the
+                    # watermark, so the window reaches back past it (see the
+                    # constant's comment and REACH_WINDOW_CLOCKS). Re-upserting
+                    # the trailing window is deliberate — the PK upsert makes it
+                    # idempotent, and it is what heals a partial load left by an
+                    # earlier run, or a row the source wrote late for an earlier
+                    # business day. Six tables carry a reach today; the residue it
                     # cannot reach is what `_assert_no_stranded_rows` fails on
                     # after the load.
                     wm_dt, date_only = _parse_window(start)
                     start = _fmt_window(wm_dt - timedelta(days=lookback_days),
                                         date_only)
-                    log.info("[%s] watermark on %s is a backdating column — "
-                             "reaching %d days back of it: window %s → %s",
-                             task_id, watermark_col, lookback_days, start, end)
+                    log.info("[%s] reaching %d day(s) back of the %s watermark — "
+                             "window %s → %s (the window is cut on %s)",
+                             task_id, lookback_days, watermark_col, start, end,
+                             REACH_WINDOW_CLOCKS[task_id][1])
                 else:
                     log.info("[%s] watermark window: %s → %s%s", task_id, start, end,
                              f" [read cut from {', '.join(cut_from)}]" if read_cut else "")
@@ -3505,6 +3573,7 @@ def ingest_table(
                 task_id, SOURCE_RELATIONS[task_id],
                 BACKDATING_SOURCE_CLOCKS[task_id], conn,
                 raw_schema, raw_table, pk_col, watermark_col, start, end,
+                window_clock=REACH_WINDOW_CLOCKS[task_id],
             )
 
         # As-of completeness (see AS_OF_CHILD_KEYS). The window above is bounded

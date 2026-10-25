@@ -52,6 +52,12 @@ cfg = {c[0]: c for c in gia.TABLE_CONFIGS}[TASK_ID]
 relation = gia.SOURCE_RELATIONS[TASK_ID]
 clock = gia.BACKDATING_SOURCE_CLOCKS[TASK_ID]
 reach = gia.INCREMENTAL_LOOKBACK_DAYS[TASK_ID]
+# The clock the reach was SUBTRACTED on = the clock a stranded row sits below.
+# Not the watermark column in general: on the vendor feeds the watermark is
+# created_at and the window is cut on delivery_date/event_dt (t_bfe3692b), so a
+# probe that measured the watermark clock would report "silent" over rows no
+# window can carry.
+window_clock = gia.REACH_WINDOW_CLOCKS[TASK_ID]
 
 edw = gia._edw_conn()
 try:
@@ -72,7 +78,8 @@ try:
 
     print(f"{TASK_ID}: raw {raw_n} rows / watermark {wm_dt.isoformat()} · "
           f"source {src_n} rows · delta {src_n - raw_n}")
-    print(f"shipped reach: {reach}d, so the window starts at "
+    print(f"shipped reach: {reach}d on {window_clock[1]} (source: "
+          f"{window_clock[0]}), so the window starts at "
           f"{(wm_dt - timedelta(days=reach)).isoformat()}")
 
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -82,7 +89,8 @@ try:
         try:
             gia._assert_no_stranded_rows(TASK_ID, relation, clock, edw,
                                          raw_schema, raw_table, pk_col,
-                                         wm_col, start, now_iso)
+                                         wm_col, start, now_iso,
+                                         window_clock=window_clock)
             print(f"[{label}] silent — window start {start}")
         except Exception as exc:  # noqa: BLE001 — the verdict is the point
             print(f"[{label}] FIRED — window start {start}")
