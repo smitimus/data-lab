@@ -1782,7 +1782,6 @@ models:
           - dbt_expectations.expect_column_values_to_not_be_null:
               arguments:
                 row_condition: "detected_source = 'receiving'"
-                condition_operator: and
           - relationships:
               to: ref('stg_fulfillment_orders')
               field: fulfillment_id
@@ -1798,7 +1797,6 @@ models:
           - dbt_expectations.expect_column_values_to_not_be_null:
               arguments:
                 row_condition: "detected_source = 'receiving'"
-                condition_operator: and
           - relationships:
               to: ref('stg_fulfillment_items')
               field: item_id
