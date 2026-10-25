@@ -1107,12 +1107,16 @@ def main():
         return 7
 
     setattr(gia, "_load_gap_window", fake_gap)
+    saved_cols = getattr(gia, "_raw_columns")
+    setattr(gia, "_raw_columns", lambda *a, **k: ["order_id"])
     tail_cut = "2026-10-25T19:18:53.753696+00:00"
     try:
         stats = gia._repair_as_of_gap(
-            "online_orders", as_of["online_orders"], tail_cut, None)
+            "online_orders", as_of["online_orders"], tail_cut,
+            _ScriptedConn([(0, None, None)] * 3))
     finally:
         setattr(gia, "_load_gap_window", saved_gap)
+        setattr(gia, "_raw_columns", saved_cols)
     parent_call = gap_calls[0] if gap_calls else {}
     child_call = gap_calls[1] if len(gap_calls) > 1 else {}
     check("9c the parent tail is read from the snapshot instant with NO upper "
@@ -1171,6 +1175,25 @@ def main():
           "degrade rule makes absence a classified condition, and an absent table "
           "has no rows to orphan",
           err is None and not edw.queries, str(edw.queries)[:200])
+
+    # 9k: the number the repair logs is the cost of the bound, measured BEFORE it
+    # loads the tail — the figure an operator can line up against the dbt errors.
+    gap_calls.clear()
+    setattr(gia, "_load_gap_window", fake_gap)
+    setattr(gia, "_raw_columns", lambda *a, **k: ["order_id"])
+    try:
+        stats = gia._repair_as_of_gap(
+            "online_orders", as_of["online_orders"], tail_cut,
+            _ScriptedConn([(2, "e653efce-4819-48f2-a000-0b8e33e5a038",
+                            "e653efce-4819-48f2-a000-0b8e33e5a038")] * 3))
+    finally:
+        setattr(gia, "_load_gap_window", saved_gap)
+        setattr(gia, "_raw_columns", saved_cols)
+    before = stats.get("orphans_before") or {}
+    check("9k the repair reports how many child rows the bound left dangling, "
+          "before it fixes them — the cost of the instant, not an assumption",
+          len(before) == 3 and sum(v[0] for v in before.values()) == 6,
+          str(before)[:240])
 
     # 9i/9j: the wiring — the repair runs on the as-of route's load and nowhere else.
     cap = {}

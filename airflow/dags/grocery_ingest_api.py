@@ -2829,6 +2829,19 @@ def _repair_as_of_gap(task_id: str, as_of: dict, read_cut: str | None, conn) -> 
     state_clock = as_of["state_clock"]
     child_route = as_of["bounded_by"]
 
+    # What the bound actually cost, measured before the tail is loaded — every
+    # child row counted here is a row this run would otherwise ship dangling.
+    # It is a log line, not a decision: the repair runs either way (a stale
+    # dangling row from an earlier run is healed by the same pass).
+    orphans_before = _as_of_orphan_counts(task_id, conn)
+    if orphans_before:
+        log.warning(
+            "[%s] the as-of instant %s left %d child row(s) naming a parent this "
+            "load excluded (%s) — loading the tail", task_id, read_cut,
+            sum(v[0] for v in orphans_before.values()),
+            ", ".join(f"{c}:{v[0]}" for c, v in sorted(orphans_before.items())),
+        )
+
     parents = _load_gap_window(
         task_id, read_cut, WINDOW_FAR_FUTURE, conn,
         f"{state_clock} past the snapshot instant {read_cut}")
@@ -2840,21 +2853,24 @@ def _repair_as_of_gap(task_id: str, as_of: dict, read_cut: str | None, conn) -> 
         child_route, read_cut, child_end, conn,
         f"written after the instant its parent state was read at {read_cut}")
 
-    return {"parents": parents, "children": children, "child_route": child_route}
+    return {"parents": parents, "children": children, "child_route": child_route,
+            "orphans_before": orphans_before}
 
 
-def _assert_as_of_children_resolve(task_id: str, conn) -> None:
-    """Fail the load when a child of an as-of route names a parent raw lacks.
+def _as_of_orphan_counts(task_id: str, conn) -> dict:
+    """Every child row of an as-of route that names a parent raw does not hold.
 
-    The repair above is a claim; this is the measurement of it, in the same shape
-    as `_assert_no_stranded_rows`: the number is what fails the task, the keys are
-    what names the loss. It is the assertion that would have caught the CT107
-    defect on the run that created it (17 child rows, one order, exit 0).
+    Returns `{child route: (rows, fk column, min key, max key)}`, empty when the
+    load is consistent. One query per declared edge (see AS_OF_CHILD_KEYS), and a
+    child relation absent from this slot is skipped with a log line rather than
+    treated as a failure — the degrade rule (t_d46546ec) makes an absent relation a
+    classified condition, and staging models degrade for exactly those. It cannot
+    hide a broken edge here: an absent child table has no rows to orphan.
 
-    A child relation absent from this slot is skipped with a log line rather than
-    treated as a failure — the degrade rule (t_d46546ec) means an absent relation
-    is a classified condition, and staging models degrade for exactly those. It
-    cannot hide a broken edge here: an absent child table has no rows to orphan.
+    Two callers, deliberately: `_repair_as_of_gap` logs the count BEFORE it loads
+    the excluded tail (so the log says how much the bound actually cost, rather
+    than implying zero), and `_assert_as_of_children_resolve` fails the load when
+    it is still non-zero afterwards.
     """
     parent = _route_config[task_id]
     p_schema, p_table, p_pk = parent[2], parent[3], parent[4]
@@ -2876,8 +2892,21 @@ def _assert_as_of_children_resolve(task_id: str, conn) -> None:
             n, lo, hi = cur.fetchone()
         if n:
             missing[child_route] = (n, fk_col, lo, hi)
+    return missing
 
+
+def _assert_as_of_children_resolve(task_id: str, conn) -> None:
+    """Fail the load when a child of an as-of route names a parent raw lacks.
+
+    The repair above is a claim; this is the measurement of it, in the same shape
+    as `_assert_no_stranded_rows`: the number is what fails the task, the keys are
+    what names the loss. It is the assertion that would have caught the CT107
+    defect on the run that created it (17 child rows, one order, exit 0).
+    """
+    missing = _as_of_orphan_counts(task_id, conn)
     if missing:
+        parent = _route_config[task_id]
+        p_schema, p_table = parent[2], parent[3]
         detail = "; ".join(
             f"{c} holds {n} row(s) whose {fk} is not in "
             f"{p_schema}.{p_table} (e.g. {lo}{'…' + str(hi) if hi != lo else ''})"
@@ -3422,9 +3451,11 @@ def ingest_table(
         if as_of:
             repair = _repair_as_of_gap(task_id, as_of, read_cut, conn)
             log.info("[%s] as-of gap repair — %d row(s) with %s past the snapshot "
-                     "instant %s, %d %s row(s) explaining them",
+                     "instant %s, %d %s row(s) explaining them; %d child row(s) "
+                     "were dangling before the repair",
                      task_id, repair["parents"], as_of["state_clock"], read_cut,
-                     repair["children"], repair["child_route"])
+                     repair["children"], repair["child_route"],
+                     sum(v[0] for v in repair["orphans_before"].values()))
             _assert_as_of_children_resolve(task_id, conn)
             written += repair["parents"] + repair["children"]
 
