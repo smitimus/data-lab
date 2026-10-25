@@ -53,6 +53,12 @@ What it proves, and why each part is load-bearing:
      not carry — the orphan class t_7e427ee6 closed, on the insert-clock side.
      6a–6d assert the declaration, the cut, the provider being windowed and the
      one instant being shared with the as-of route.
+  7. Run state (t_17137bf4). `verify_raw_vs_source` is the only leaf and carries
+     `trigger_rule="all_done"`, and Airflow 3.3.0 derives a run's state from its
+     leaf task instances only — so that leaf's state IS the run's state. 7a–7d
+     hold that structure: one leaf, the rule still `all_done` (never
+     `all_success`, which would skip the invariant exactly when a partial load
+     needs measuring), every route feeding it, and the guarded callable on it.
 """
 from __future__ import annotations
 
@@ -458,6 +464,44 @@ def main():
               f"(one instant for the cluster)",
               instant_route in as_of_providers,
               f"as-of providers={sorted(p for p in as_of_providers if p)}")
+
+    # ------------------------------------------------------------------
+    # 7. run state (t_17137bf4) — a failed load must not leave the run green
+    #
+    # Airflow 3.3.0 derives a DAG run's terminal state from its LEAF task
+    # instances only (airflow/models/dagrun.py -> `_tis_for_dagrun_state` ->
+    # `is_effective_leaf` -> `leaf_tis`). This DAG has exactly one leaf, so that
+    # leaf's state IS the run's state — which is why `all_done` on it once let a
+    # failed ingest task report `success` (measured on CT107 2026-10-25: 1 failed
+    # + 6 upstream_failed, dag_run.state = success, raw_inv.dsd_deliveries 46/52).
+    # 7a-7d hold the structure the fix relies on: if a later change adds a second
+    # leaf or flips the rule to all_success, run state stops being decided by a
+    # task that knows about the loads. The guard's behaviour is proved in
+    # test_verify_raw_vs_source.py section 9.
+    # ------------------------------------------------------------------
+    leaves = sorted(t.task_id for t in gia.dag.tasks if not t.downstream_task_ids)
+    check("7a verify_raw_vs_source is the DAG's only leaf, so its state IS the run state",
+          leaves == [gia._VERIFY_TASK_ID], str(leaves))
+
+    verify_task = gia.dag.get_task(gia._VERIFY_TASK_ID)
+    # Compared on the enum's VALUE, not str(): Airflow 3.3 keeps trigger_rule as a
+    # TriggerRule enum whose str() is `<TriggerRule.ALL_DONE: 'all_done'>`.
+    rule = getattr(verify_task, "trigger_rule", None)
+    check("7b verify keeps trigger_rule=all_done — it must RUN when a sibling fails "
+          "(all_success would skip the invariant exactly when a partial load needs it)",
+          getattr(rule, "value", rule) == "all_done", f"trigger_rule={rule!r}")
+
+    # The guard can only see, and only speaks for, tasks that feed this leaf. A route
+    # wired anywhere else would fail without touching the run state.
+    stray = [t for t in route_tasks
+             if reachable(downstream, t, goal=gia._VERIFY_TASK_ID) is None]
+    check("7c every ingest route task feeds the verify leaf", not stray, str(stray)[:300])
+
+    # ... and the leaf must run the GUARDED callable: swapping in another callable
+    # keeps 7a/7b true while the run-state channel disappears.
+    check("7d the leaf runs the guarded callable",
+          verify_task.python_callable is gia.verify_raw_vs_source,
+          str(getattr(verify_task, "python_callable", None)))
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:

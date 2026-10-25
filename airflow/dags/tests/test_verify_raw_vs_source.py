@@ -31,6 +31,15 @@ Tests:
   8. The key comparison END-TO-END against the live source: a raw table whose
      keys are all different from the source's, at the SAME row count, must fail
      with the skew message and name a key. This is the case no count can catch.
+  9. t_17137bf4 RUN STATE: a sibling task that is `failed`/`upstream_failed` fails
+     this leaf even when every data channel passes — because this leaf is the
+     DAG's only one and Airflow 3.3.0 derives run state from leaves, so a partial
+     load used to report `success`. Also: an unreadable task-instance list fails
+     CLOSED, and a failed load plus an excess row arrive in ONE message. 9j/9k cover
+     the shape the production context actually hands over: the task SDK's DagRun
+     (no `get_task_instances`) plus `ti.get_task_states(run_ids=[...])`, the only
+     read Airflow 3 permits from inside a task — and the fail-closed arm when
+     neither path is available.
 """
 from __future__ import annotations
 
@@ -423,6 +432,222 @@ def main():
           raised6 or "no raise")
 
     psql(f'DROP SCHEMA IF EXISTS "{SCHEMA}" CASCADE')
+
+    # ------------------------------------------------------------------
+    # 9. t_17137bf4 RUN STATE — a failed load must not leave the DAG run green
+    #
+    # `verify_raw_vs_source` is the only leaf and carries trigger_rule=all_done,
+    # and Airflow 3.3.0 derives a run's terminal state from its leaf task
+    # instances ONLY. So when a sibling fails, `all_done` still runs this task,
+    # its own checks pass (a shortfall is not its failure condition), and the run
+    # reports `success` over a short table. Measured on CT107 2026-10-25
+    # (manual__2026-10-25T21:01:59.854076+00:00: 1 failed + 6 upstream_failed,
+    # dag_run.state = success, raw_inv.dsd_deliveries 46/52).
+    #
+    # This section pins the guard that closes it. The `all_done` property itself
+    # is pinned structurally in test_load_order.py 7a/7b, because it is a DAG
+    # attribute, not a behaviour of this callable.
+    # ------------------------------------------------------------------
+    class _FakeTI:
+        def __init__(self, task_id, state):
+            self.task_id = task_id
+            self.state = state
+
+    class _FakeDagRun:
+        """Just enough DagRun for the guard: run_id + get_task_instances()."""
+
+        run_id = "manual__probe_t_17137bf4"
+
+        def __init__(self, tis):
+            self._tis = tis
+
+        def get_task_instances(self):
+            return list(self._tis)
+
+    # 9a: the direct-callable escape hatch. Every real execution context carries a
+    # dag_run; the rest of this suite calls the callable with no context at all, so
+    # "no dag_run" has to stay a non-fatal, loud warning rather than a raise.
+    no_ctx = gia._run_task_failures({}, gia._VERIFY_TASK_ID)
+    check("9a no dag_run in the context is tolerated (direct call, not a task run)",
+          no_ctx == [], str(no_ctx))
+
+    # 9b: the shape measured on CT107 — one task failed, six upstream_failed, the
+    # rest success. The guard names the failures and nothing else, and never its
+    # own (running) task instance.
+    failures = gia._run_task_failures(
+        {"dag_run": _FakeDagRun([
+            _FakeTI("ingest_inv.inv_dsd_delivery_items", "failed"),
+            _FakeTI("ingest_inv.inv_dsd_deliveries", "upstream_failed"),
+            _FakeTI("ingest_inv.inv_short_ship_events", "success"),
+            _FakeTI("ingest_inv.inv_supplier_credit_memos", "success"),
+            _FakeTI(gia._VERIFY_TASK_ID, "running"),
+        ])},
+        gia._VERIFY_TASK_ID,
+    )
+    check("9b the guard names failed and upstream_failed tasks, and not itself",
+          failures == [("ingest_inv.inv_dsd_deliveries", "upstream_failed"),
+                       ("ingest_inv.inv_dsd_delivery_items", "failed")],
+          str(failures))
+
+    # 9c: the state arrives as Airflow's TaskInstanceState enum, whose str() is not
+    # the bare value on 3.3 — the same trap test_freshness_history.py hits on
+    # trigger_rule. Compare on the value, or the guard silently sees nothing.
+    from airflow.utils.state import TaskInstanceState
+    enum_failures = gia._run_task_failures(
+        {"dag_run": _FakeDagRun([_FakeTI("ingest_pos.pos_transactions",
+                                         TaskInstanceState.FAILED)])},
+        gia._VERIFY_TASK_ID,
+    )
+    check("9c TaskInstanceState.FAILED is recognised (state enum, not a string)",
+          enum_failures == [("ingest_pos.pos_transactions", "failed")],
+          f"{enum_failures} — state normalised via .value")
+
+    # 9d: a run whose task instances cannot be read must FAIL CLOSED. "I could not
+    # check" is not "everything was fine", and this is the one arm where a silent
+    # return would recreate the very bug (a green run knowing nothing).
+    class _BrokenDagRun:
+        run_id = "manual__probe_unreadable"
+
+        def get_task_instances(self):
+            raise RuntimeError("connection already closed")
+
+    broken = None
+    try:
+        gia._run_task_failures({"dag_run": _BrokenDagRun()}, gia._VERIFY_TASK_ID)
+    except RuntimeError as e:
+        broken = str(e)
+    check("9d an unreadable task-instance list fails closed, naming the run",
+          broken is not None and "cannot read the task instances" in broken
+          and "manual__probe_unreadable" in broken, broken or "no raise")
+
+    # 9e-9g: end-to-end through the callable. `raw` and the source MATCH, so every
+    # data channel passes — the run is failed by the load alone. This is exactly
+    # the CT107 shape (a short/absent table, green reconciliation).
+    psql(f'DROP SCHEMA IF EXISTS "{SCHEMA}" CASCADE')
+    psql(f'CREATE SCHEMA "{SCHEMA}"')
+    psql(f'CREATE TABLE "{SCHEMA}"."locations" ("location_id" TEXT, '
+         f'"synthetic" TEXT, '
+         f'PRIMARY KEY ("location_id"))')
+    src_conn = psycopg2.connect(**gia.VERISIM_DB)
+    with src_conn.cursor() as cur:
+        cur.execute("SELECT location_id::text FROM hr.locations ORDER BY location_id")
+        keys9 = [r[0] for r in cur.fetchall()]
+    src_conn.close()
+    for k in keys9:
+        psql(f'INSERT INTO "{SCHEMA}"."locations" (location_id) VALUES (\'{k}\')')
+
+    gia.TABLE_CONFIGS = [
+        ("hr_locations", "/grocery/hr/locations", SCHEMA, "locations", "location_id",
+         "full", None, None, None)
+    ]
+    gia.SOURCE_RELATIONS = {"hr_locations": "hr.locations"}
+
+    def _probe(tis):
+        try:
+            gia.verify_raw_vs_source(dag_run=_FakeDagRun(tis), ti=None)
+            return None
+        except RuntimeError as e:
+            return str(e)
+
+    clean = _probe([_FakeTI("hr_locations", "success"),
+                    _FakeTI(gia._VERIFY_TASK_ID, "running")])
+    check("9e all-siblings-success is unchanged: the clean path still passes",
+          clean is None, clean or "no raise")
+
+    one_failed = _probe([_FakeTI("ingest_inv.inv_dsd_delivery_items", "failed"),
+                         _FakeTI("ingest_inv.inv_dsd_deliveries", "upstream_failed"),
+                         _FakeTI("hr_locations", "success"),
+                         _FakeTI(gia._VERIFY_TASK_ID, "running")])
+    check("9f a failed sibling fails the leaf even though every data check passed",
+          one_failed is not None
+          and "ingest_inv.inv_dsd_delivery_items" in one_failed
+          and "FAILED" in one_failed, one_failed or "no raise")
+    check("9g the failure says the run failed by the load, not the reconciliation",
+          one_failed is not None and "failed by the load" in one_failed,
+          one_failed or "no raise")
+
+    # 9h: a task whose route HAS a registry entry gets its `raw` counts attached, so
+    # the message carries evidence (`raw_verify_test.locations 4/4`) and not just a
+    # task name. The fixture matches the source, so this is the "load left the table
+    # short" reading an operator needs at 3am.
+    with_evidence = _probe([_FakeTI("ingest_hr.hr_locations", "failed"),
+                            _FakeTI(gia._VERIFY_TASK_ID, "running")])
+    check("9h the run-state channel carries the table evidence (raw rows / source rows) "
+          "for the tables it names",
+          with_evidence is not None and f"{SCHEMA}.locations {len(keys9)}/{len(keys9)}"
+          in with_evidence, with_evidence or "no raise")
+
+    # 9i: both channels in ONE message. An excess row (a real data finding) plus a
+    # failed sibling must not mask each other — the class t_fff49913 fixed for the
+    # data channels, applied to the new one.
+    psql(f'INSERT INTO "{SCHEMA}"."locations" (location_id) VALUES (\'loc-extra\')')
+    both = _probe([_FakeTI("ingest_inv.inv_dsd_delivery_items", "failed"),
+                   _FakeTI(gia._VERIFY_TASK_ID, "running")])
+    check("9i a failed load AND an excess row are reported in the same failure",
+          both is not None and "ingest_inv.inv_dsd_delivery_items" in both
+          and f"{SCHEMA}.locations" in both
+          and "rows that are not in the source" in both,
+          both or "no raise")
+
+    psql(f'DROP SCHEMA IF EXISTS "{SCHEMA}" CASCADE')
+
+    # 9j: THE PRODUCTION SHAPE. A task's execution context carries the task SDK's
+    # DagRun (no get_task_instances) and an SDK task instance, whose only sanctioned
+    # read is `get_task_states(dag_id=..., run_ids=[...])` -> {run_id: {task_id:
+    # state}} — the call ExternalTaskSensor itself makes on Airflow 3. Measured
+    # 3.3.0: the ORM is refused inside a task ("Direct database access via the ORM
+    # is not allowed in Airflow 3.0"), so this is the shape that must work. The
+    # states here are the ENUM, so the normalisation is exercised on this path too.
+    class _SdkShapedDagRun:
+        def __init__(self, run_id):
+            self.run_id = run_id
+
+    class _SdkShapedTI:
+        def __init__(self, dag_id, run_id, payload):
+            self.dag_id = dag_id
+            self.run_id = run_id
+            self._payload = payload
+            self.calls = []
+
+        def get_task_states(self, dag_id, run_ids):
+            self.calls.append((dag_id, run_ids))
+            return self._payload
+
+    sdk_ti = _SdkShapedTI(
+        "grocery_ingest_api", "manual__probe_sdk",
+        {"manual__probe_sdk": {
+            "ingest_inv.inv_dsd_delivery_items": TaskInstanceState.FAILED,
+            "ingest_inv.inv_dsd_deliveries": TaskInstanceState.UPSTREAM_FAILED,
+            "ingest_inv.inv_short_ship_events": TaskInstanceState.SUCCESS,
+            gia._VERIFY_TASK_ID: TaskInstanceState.RUNNING,
+        }},
+    )
+    sdk_failures = gia._run_task_failures(
+        {"dag_run": _SdkShapedDagRun("manual__probe_sdk"), "ti": sdk_ti},
+        gia._VERIFY_TASK_ID,
+    )
+    check("9j the SDK-shaped context is read through ti.get_task_states(run_ids=[...])",
+          sdk_failures == [("ingest_inv.inv_dsd_deliveries", "upstream_failed"),
+                           ("ingest_inv.inv_dsd_delivery_items", "failed")]
+          and sdk_ti.calls == [("grocery_ingest_api", ["manual__probe_sdk"])],
+          f"{sdk_failures} calls={sdk_ti.calls}")
+
+    # 9k: a context offering NEITHER read path must fail closed, not report green.
+    class _NoPathTI:
+        dag_id = "grocery_ingest_api"
+        run_id = "manual__probe_nopath"
+
+    nopath = None
+    try:
+        gia._run_task_failures(
+            {"dag_run": _SdkShapedDagRun("manual__probe_nopath"), "ti": _NoPathTI()},
+            gia._VERIFY_TASK_ID,
+        )
+    except RuntimeError as e:
+        nopath = str(e)
+    check("9k a context with no way to list its task instances fails closed",
+          nopath is not None and "cannot list this run's task instances" in nopath,
+          nopath or "no raise")
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:

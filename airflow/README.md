@@ -206,6 +206,24 @@ cannot drift: it resolves inside the stack or the task fails loudly.
 `all_done`) that compares every raw table's row count against its source relation
 and **fails the run when the EDW holds more rows than the source**.
 
+- **It also fails when a sibling task failed** (t_17137bf4). Airflow derives a DAG
+  run's terminal state from its **leaf** task instances only — measured on
+  **3.3.0** (`airflow/models/dagrun.py` → `DagRun._tis_for_dagrun_state()` →
+  `is_effective_leaf()` → `leaf_tis`). `verify_raw_vs_source` is this DAG's only
+  leaf, and `all_done` is what makes a failed sibling leave it running, so
+  without this channel the leaf's own state (and therefore the **run's** state)
+  read `success` over a short table: measured CT107 2026-10-25,
+  `manual__2026-10-25T21:01:59.854076+00:00` — 1 `failed`, 6 `upstream_failed`,
+  35 `success` → `dag_run.state = success` with `raw_inv.dsd_deliveries` at 46 of
+  52. The failure names the failed/`upstream_failed` tasks and the `raw` row
+  counts they left behind, **alongside** any data finding, so neither channel
+  hides the other. Do not "simplify" this by switching the task to
+  `all_success`: that would skip the invariant exactly when a partial load most
+  needs measuring. Pinned by `dags/tests/test_load_order.py` 7a–7d (one leaf,
+  `all_done`, every route feeding it, the guarded callable) and
+  `dags/tests/test_verify_raw_vs_source.py` section 9 (the behaviour, including
+  fail-closed on an unreadable task-instance list).
+
 - One-sided by design: the source only grows while a run is in flight, and the raw
   load is a primary-key upsert, so a faithful load can never exceed the source
   count. Any excess means a foreign instance, a reloaded source, or an append where

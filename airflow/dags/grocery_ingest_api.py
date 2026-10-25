@@ -3904,17 +3904,206 @@ def _combined_message(excess: list, skew: list, missing: list, src_errors: dict,
     return " | ".join(parts)
 
 
+# ---------------------------------------------------------------------------
+# Run state: a failed load must not leave the run GREEN
+# ---------------------------------------------------------------------------
+# Airflow derives a DAG run's terminal state from its LEAF task instances only.
+# Measured on **Airflow 3.3.0**: airflow/models/dagrun.py,
+# `DagRun._tis_for_dagrun_state()` -> `is_effective_leaf()` -> `leaf_tis`, and
+# `dag_run.state` is computed from what that returns. Every ingest task in this
+# DAG feeds `verify_raw_vs_source`, which is therefore the ONLY leaf — so this
+# task's own state IS the run's state. It must keep trigger_rule="all_done" (the
+# invariant has to measure `raw` precisely when a sibling failed), and that is
+# what makes the shape possible: one ingest task fails, `all_done` still runs the
+# invariant, the invariant's own checks pass (a short COUNT is not its failure
+# condition, by design), and the run reports `success` over a short table.
+#
+# Measured on CT107, 2026-10-25, run manual__2026-10-25T21:01:59.854076+00:00:
+# 1 task `failed`, 6 `upstream_failed`, 35 `success` -> dag_run.state = success,
+# with raw_inv.dsd_deliveries left at 46 of 52 rows. `grocery_complete_pipeline`
+# triggers the transform phase on this DAG's success and `pipeline_alerts` reports
+# this bit, so the wrong state propagated into both.
+#
+# The fix is one extra channel in this leaf, not a change to the graph: a sibling
+# that did not finish its work is a failed run, reported together with the
+# invariant's own findings. The guard stays correct if a later Airflow changes
+# the derivation (a run with a failed task should never be green) — it just stops
+# being the only thing holding the run state up, so re-measure before removing it.
+AIRFLOW_LEAF_ONLY_RUN_STATE_DERIVATION = "3.3.0"
+
+# Terminal task states that mean the task did not do its job. `upstream_failed`
+# is included because its table therefore never loaded either. `skipped` is NOT:
+# no route in this DAG is on a branch that skips, so a skipped ingest task would
+# be a different defect, and calling it a failed run would be a guess.
+_FAILED_RUN_STATES = ("failed", "upstream_failed")
+
+# How many task names each list carries before it is summarised. The counts stay
+# exact either way; this only keeps a 42-task failure message readable.
+_FAILED_RUN_NAME_MAX = 8
+
+# The id this module gives the leaf task. The guard skips its own task instance by
+# this id, and the operator below is built from it, so the two cannot drift.
+_VERIFY_TASK_ID = "verify_raw_vs_source"
+
+
+def _state_name(state) -> str:
+    """A task-state value as its bare name, whatever shape Airflow hands over.
+
+    Airflow 3.3 stores `TaskInstanceState`; `str()` on that enum can render as
+    `TaskInstanceState.FAILED`, and `.value` is the spelling every comparison
+    here means. The same normalisation test_freshness_history.py needed for
+    `trigger_rule`.
+    """
+    return str(getattr(state, "value", state) or "")
+
+
+def _run_task_failures(context, self_task_id: str) -> list:
+    """[(task_id, state)] for the tasks in THIS run that did not do their job.
+
+    Reads the run's own task instances rather than the source: the question is
+    "did every sibling load its table on this run", and the task instances are
+    the only record of that. Valid to read at any point in this task, because
+    `trigger_rule="all_done"` means every sibling is already terminal when it
+    starts — which is also why the state cannot change underneath the read.
+
+    Returns [] when the context carries no `dag_run`: that is a direct callable
+    invocation (the unit suite calls it with no context at all), not a task run —
+    every real execution context has one. Raises if the run exists but its task
+    instances cannot be read, because "I could not check" must never be reported
+    as "everything was fine".
+    """
+    dag_run = (context or {}).get("dag_run")
+    if dag_run is None:
+        log.warning(
+            "[verify] no dag_run in the execution context, so the run-state guard "
+            "cannot check whether a sibling task failed. This is a direct callable "
+            "invocation, not a task run (a real execution context always carries one)."
+        )
+        return []
+
+    failures = []
+    for task_id, state in _run_task_states(context, dag_run):
+        if task_id == self_task_id:
+            continue
+        name = _state_name(state)
+        if name in _FAILED_RUN_STATES:
+            failures.append((task_id, name))
+    return sorted(failures)
+
+
+def _run_task_states(context, dag_run) -> list:
+    """[(task_id, state)] for every task instance of this run.
+
+    THREE facts measured on Airflow 3.3.0 decide this shape, in this order:
+
+      1. the execution context's `dag_run` is the **task SDK's** DagRun and has no
+         `get_task_instances` — `AttributeError` on CT107, run
+         `manual__2026-10-25T22:24:28.376833+00:00`;
+      2. the ORM cannot be touched from inside a task at all: importing
+         `airflow.models.taskinstance` + `create_session` and querying raises
+         `RuntimeError: Direct database access via the ORM is not allowed in
+         Airflow 3.0` — measured on the next run,
+         `manual__2026-10-25T22:32:18.371220+00:00`;
+      3. the SDK's own client read is `context["ti"].get_task_states(dag_id=…,
+         run_ids=[…])`, the call `ExternalTaskSensor` itself makes on Airflow 3
+         (`airflow/providers/standard/sensors/external_task.py:335`). It returns
+         `{run_id: {task_id: state}}` over the API server, so no ORM is involved.
+
+    So: ask an object that can answer (the ORM DagRun an Airflow 2 context — or the
+    unit suite — hands over), then the SDK client, and fail closed if neither can.
+    A guard that cannot read the run must never report green.
+    """
+    getter = getattr(dag_run, "get_task_instances", None)
+    if callable(getter):
+        try:
+            return [(ti.task_id, getattr(ti, "state", None)) for ti in getter()]
+        except Exception as exc:  # a read failure must not read as a green run
+            raise RuntimeError(
+                f"[verify] cannot read the task instances of run "
+                f"{getattr(dag_run, 'run_id', '?')!r} ({exc!r}), so it cannot prove "
+                f"that every load in this run succeeded. Failing closed: a run state "
+                f"derived from this task would be a guess."
+            ) from exc
+
+    ti = (context or {}).get("ti")
+    run_id = getattr(dag_run, "run_id", None) or getattr(ti, "run_id", None)
+    dag_id = getattr(ti, "dag_id", None) or getattr(dag_run, "dag_id", None)
+    client = getattr(ti, "get_task_states", None)
+    if callable(client) and dag_id and run_id:
+        try:
+            per_run = client(dag_id=dag_id, run_ids=[run_id])
+        except Exception as exc:  # a read failure must not read as a green run
+            raise RuntimeError(
+                f"[verify] the task SDK could not list the task instances of run "
+                f"{run_id!r} ({exc!r}), so this task cannot prove that every load in "
+                f"this run succeeded. Failing closed: a run state derived from this "
+                f"task would be a guess."
+            ) from exc
+        return [(task_id, _state_name(state))
+                for task_id, state in ((per_run or {}).get(run_id) or {}).items()]
+
+    raise RuntimeError(
+        f"[verify] cannot list this run's task instances: the context's dag_run has "
+        f"no get_task_instances() and its task instance has no get_task_states() "
+        f"(dag_id={dag_id!r}, run_id={run_id!r}). Failing closed: a run state derived "
+        f"from this task would be a guess."
+    )
+
+
+def _name_list(names: list) -> str:
+    """The names, capped at _FAILED_RUN_NAME_MAX with the remainder counted."""
+    shown = names[:_FAILED_RUN_NAME_MAX]
+    more = len(names) - len(shown)
+    return ", ".join(shown) + (f" (+{more} more)" if more else "")
+
+
+def _failed_run_message(failures: list, table_state: dict, rows_checked: int) -> str:
+    """The run-state channel: who failed, what it left in `raw`, and why this task says so.
+
+    `table_state` maps a route name to `(raw_relation, raw_rows, source_rows)` as
+    read by this very run, so the failure carries the evidence an operator needs
+    (`raw_inv.dsd_deliveries 46/52`) instead of only a task name.
+    """
+    failed = [t for t, s in failures if s == "failed"]
+    upstream = [t for t, s in failures if s == "upstream_failed"]
+
+    parts = []
+    if failed:
+        parts.append(f"{len(failed)} ingest task(s) FAILED: {_name_list(failed)}")
+    if upstream:
+        parts.append(
+            f"{len(upstream)} task(s) are upstream_failed and never loaded their "
+            f"table: {_name_list(upstream)}"
+        )
+
+    evidence = []
+    for task_id, _state in failures:
+        entry = table_state.get(task_id.rsplit(".", 1)[-1])
+        if entry is None:
+            continue
+        raw_rel, raw_n, src_n = entry
+        if raw_n is None:
+            evidence.append(f"{raw_rel} ABSENT")
+        else:
+            evidence.append(f"{raw_rel} {raw_n}/{'?' if src_n is None else src_n}")
+    if evidence:
+        parts.append("raw after this run: " + ", ".join(evidence))
+
+    return (
+        "; ".join(parts)
+        + ". This task is the DAG's only leaf, so Airflow "
+        f"{AIRFLOW_LEAF_ONLY_RUN_STATE_DERIVATION} derives the whole run's state from "
+        "it — leaf task instances only — and its trigger_rule=all_done deliberately "
+        "runs it even after a sibling fails. Without this check the run would report "
+        "success over a partial load. Fix the task(s) above and re-run; the DAG run is "
+        "failed by the load, not by the reconciliation."
+    )
+
+
 def verify_raw_vs_source(**context) -> None:
     """Fail the ingest when a raw table disagrees with its source relation.
 
     THREE channels, all reported in one failure (t_fff49913):
-
-    1. EXCESS — the raw table holds MORE rows than its source. The rule is
-       one-sided on purpose. The source is live: it only ever grows while a run
-       is in flight, so the source count read *after* the load is always >= the
-       count that was available to fetch, and a faithful load can never exceed
-       it. Re-reading a page cannot inflate a raw table either — the upsert is
-       keyed on the primary key. An excess therefore means exactly one of:
 
     1. EXCESS — the raw table holds MORE rows than its source. The rule is
        one-sided on purpose. The source is live: it only ever grows while a run
@@ -3951,8 +4140,37 @@ def verify_raw_vs_source(**context) -> None:
     compares rows written against the API's own total — but note that is inert
     for a route returning a bare list rather than a {data, total} envelope,
     which both promo routes do.
+
+    Plus a fourth, orthogonal channel — RUN STATE (t_17137bf4). A task instance
+    in this run that is `failed` or `upstream_failed` is checked first and, when
+    present, fails this task with the task names and the row counts they left
+    behind. It is not a data check: it exists because this task is the DAG's only
+    leaf and carries `trigger_rule="all_done"`, so Airflow (3.3.0) derives the
+    whole run's state from IT — and a green run over a table that never loaded is
+    the one verdict that outranks every finding below. See
+    `_run_task_failures` / `_failed_run_message`. The three data channels still
+    all run and are still reported in the same failure, so the guard adds a
+    message, never a blind spot.
     """
     _assert_api_is_this_source()
+
+    # Read the run's own task instances FIRST, before any data work: with
+    # `all_done` every sibling is already terminal, so the answer cannot change
+    # while the checks below run — and a run that did not load every table is the
+    # reason it will fail, even if every data check passes.
+    ti = (context or {}).get("ti")
+    run_failures = _run_task_failures(
+        context, getattr(ti, "task_id", None) or _VERIFY_TASK_ID
+    )
+    if run_failures:
+        log.error(
+            "[verify] RUN STATE: %d task(s) did not complete — %s. This task is the "
+            "DAG's only leaf (Airflow %s derives run state from leaves), so it must "
+            "fail for the run to report the partial load.",
+            len(run_failures),
+            "; ".join(f"{tid}={state}" for tid, state in run_failures),
+            AIRFLOW_LEAF_ONLY_RUN_STATE_DERIVATION,
+        )
 
     edw = _edw_conn()
     rows = []
@@ -4039,10 +4257,27 @@ def verify_raw_vs_source(**context) -> None:
                   raw_rel, rel, raw_d, src_d, len(raw_only),
                   sorted(raw_only)[:KEY_SKEW_NAME_MAX])
 
-    if excess or missing or skew:
-        raise RuntimeError(
-            _combined_message(excess, skew, missing, src_errors, len(rows))
-        )
+    if run_failures or excess or missing or skew:
+        # One failure, every channel — the run-state guard first (it names the cause
+        # and the tables it left short), then the invariant's own findings. Neither
+        # arm hides the other: a failed load on an otherwise-reconciled raw layer
+        # says so explicitly instead of reading as a data problem.
+        table_state = {
+            task_id: (f"{raw_schema}.{raw_table}", raw_n, src.get(relation))
+            for task_id, raw_schema, raw_table, relation, raw_n in rows
+        }
+        parts = []
+        if run_failures:
+            parts.append(_failed_run_message(run_failures, table_state, len(rows)))
+        if excess or missing or skew:
+            parts.append(_combined_message(excess, skew, missing, src_errors, len(rows)))
+        else:
+            parts.append(
+                f"The invariant's own checks (excess, key skew, contract break) passed "
+                f"over all {len(rows)} registry relation(s): this run is failed by the "
+                f"load, not by the reconciliation."
+            )
+        raise RuntimeError(" | ".join(parts))
 
     if degraded_rels:
         # Loud, and not a failure. An operator reading a green DAG needs to know
@@ -4171,8 +4406,16 @@ with build_dag(
     # fail loudly, so it must not be skipped because a sibling already failed.
     # trigger_rule is a string to avoid importing TriggerRule from a path that
     # moved between Airflow 2 and 3.
+    #
+    # This task is also the DAG's ONLY leaf, which makes its state the run's state
+    # (Airflow 3.3.0 derives run state from leaf task instances). `all_done` is
+    # what creates the hole the callable now closes: a failed sibling does not skip
+    # this task, so without the run-state channel inside it a failed load leaves the
+    # run GREEN (t_17137bf4). Keep `all_done` — an all_success rule would skip the
+    # invariant exactly when a partial load most needs measuring — and keep this
+    # task the only leaf, or run state stops being decided here.
     verify = PythonOperator(
-        task_id="verify_raw_vs_source",
+        task_id=_VERIFY_TASK_ID,
         python_callable=verify_raw_vs_source,
         trigger_rule="all_done",
         execution_timeout=timedelta(minutes=15),
