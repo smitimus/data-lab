@@ -428,6 +428,18 @@ sources:
             No source-level tests by design — the relation does not exist on a slot
             predating t_57b1a1ab and a source test cannot degrade. Asserted on
             stg_inv_suppliers instead.
+        # FRESHNESS IS A RAW-RELATION QUERY, exactly like a source test, so it
+        # fails the same way and for the same reason. Measured 2026-10-25 on a
+        # freshly wiped slot: `dbt source freshness` raised `relation
+        # "raw_inv.suppliers" does not exist` for all six vendor tables and
+        # exited 1, which gates the entire transform layer — while the readiness
+        # sensor in the very same DAG had already declared the run READY,
+        # because "their staging models degrade to typed empty sets". Two gates
+        # disagreeing about one absence is a bug; this makes freshness agree with
+        # the gate that owns the decision. The 404 is still reported (readiness),
+        # still ingested as absent, and every dependent mart is still EMPTY.
+        config:
+          freshness: null
 
       # vendor x store x weekday (UNIQUE on all three): when a DSD vendor visits.
       # `delivery_weekday` is 0..6 with Monday = 0, matching Python's
@@ -439,6 +451,8 @@ sources:
             No source-level tests by design — the relation does not exist on a slot
             predating t_57b1a1ab and a source test cannot degrade. Asserted on
             stg_inv_supplier_delivery_schedules instead.
+        config:
+          freshness: null   # see suppliers above — raw-relation query, same absence
 
       # ONE ROW PER SHORT LINE: the vendor could not fill this line of this order.
       # The counterpart to inv.stockout_events, which is what the SHOP could not
@@ -453,6 +467,8 @@ sources:
             No source-level tests by design — the relation does not exist on a slot
             predating t_57b1a1ab and a source test cannot degrade. Asserted on
             stg_inv_short_ship_events instead.
+        config:
+          freshness: null   # see suppliers above — raw-relation query, same absence
 
       # ONE ROW PER CLAIM, lifecycle open -> submitted -> paid/rejected/expired/
       # written_off. `short_ship_id` is UNIQUE, so at most one memo per short
@@ -463,6 +479,8 @@ sources:
             No source-level tests by design — the relation does not exist on a slot
             predating t_57b1a1ab and a source test cannot degrade. Asserted on
             stg_inv_supplier_credit_memos instead.
+        config:
+          freshness: null   # see suppliers above — raw-relation query, same absence
 
       # One row per DSD drop — the vendor's own truck at the store. Deliberately
       # NOT an inv.receipts row: a DSD pallet never rides a transport.loads and
@@ -474,6 +492,8 @@ sources:
             No source-level tests by design — the relation does not exist on a slot
             predating t_57b1a1ab and a source test cannot degrade. Asserted on
             stg_inv_dsd_deliveries instead.
+        config:
+          freshness: null   # see suppliers above — raw-relation query, same absence
 
       # One row per DSD line. `quantity_delivered = 0` is a MISSED DROP, not a
       # missing row — that is why the source column is CHECK (>= 0) rather than
@@ -484,6 +504,8 @@ sources:
             No source-level tests by design — the relation does not exist on a slot
             predating t_57b1a1ab and a source test cannot degrade. Asserted on
             stg_inv_dsd_delivery_items instead.
+        config:
+          freshness: null   # see suppliers above — raw-relation query, same absence
 
   # ---------------------------------------------------------------------------
   # raw_pricing — Promotions / weekly ads schema (weekly_ads, ad_items)
