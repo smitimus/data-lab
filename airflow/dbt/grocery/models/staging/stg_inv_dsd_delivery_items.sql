@@ -87,7 +87,11 @@ renamed as (
         -- note above; the parent-agreement test owns their correctness.
         supplier_id,
         location_id,
-        delivery_date,
+        -- ::date, because the degraded branch declares null::date and the raw
+        -- landzone holds TEXT. Left bare, the two branches would publish different
+        -- types for the same column, and a test comparing it to a date would fail
+        -- only on the branch nobody had run.
+        delivery_date::date,
         supplier_name,
         location_name,
         product_name,
@@ -100,7 +104,13 @@ renamed as (
         -- for every consumer to re-derive from `quantity_delivered = 0`, because
         -- the distinction it protects (a missed drop vs. an unpopulated column)
         -- is exactly the one a `coalesce(quantity_delivered, 0)` would erase.
-        (quantity_delivered = 0)                   as is_missed_drop,
+        --
+        -- ::numeric IS ON THE OPERAND, not implied by the alias above. Postgres
+        -- does not expose a SELECT-list alias to a SIBLING expression, so a bare
+        -- `quantity_delivered` here resolves to the raw TEXT column and the
+        -- comparison becomes text = integer. That compiled only on the degraded
+        -- branch, where the source column is already numeric (t_e242247b).
+        (quantity_delivered::numeric = 0)          as is_missed_drop,
         -- line_total should be quantity * unit_cost. The source computes it, so
         -- this is a mirror and the invariant belongs in a test — but the gap is
         -- carried so a mart can price the shortfall without re-doing it.

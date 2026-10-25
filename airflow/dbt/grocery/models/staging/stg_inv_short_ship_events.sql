@@ -147,26 +147,47 @@ renamed as (
         -- Signed: negative means the vendor was FAST, positive means late. Carried
         -- as its own column rather than left to every consumer to subtract, so the
         -- sign convention is stated once.
-        (realized_lead_time_days - promised_lead_time_days)::int
+        --
+        -- BOTH OPERANDS ARE CAST because the aliases two lines up are SIBLINGS in
+        -- this SELECT list and Postgres does not expose them to this expression:
+        -- bare names resolve to the raw TEXT columns and the subtraction becomes
+        -- text - text. That is the same trap as is_missed_drop on
+        -- stg_inv_dsd_delivery_items, and it also only appeared on the branch where
+        -- the source is really TEXT (t_e242247b).
+        (realized_lead_time_days::int - promised_lead_time_days::int)
                                                       as lead_time_slippage_days,
-        is_creditable,
+        -- ::boolean, because the degraded branch declares null::boolean and the raw
+        -- landzone holds TEXT. The cast is repeated in the CASE below for the same
+        -- sibling-alias reason — `is_creditable` there does NOT see this alias.
+        is_creditable::boolean                        as is_creditable,
         event_dt::timestamptz                      as event_dt,
         event_dt::date                             as event_date,
         scenario_tag,
         created_at::timestamptz                    as created_at,
         -- The source's own CHECK is
         --   quantity_short = quantity_requested - quantity_picked
-        -- so this is a mirror, and the invariant belongs in the singular test
+        -- so this is a MIRROR OF THE CHECK'S ERROR — the GAP, not the shortfall.
+        -- The invariant belongs in the singular test
         -- (assert_short_ship_quantities_balance.sql) rather than here. Recomputed
         -- here at 3dp — the scale the generator rounds at, so an exact-at-source
         -- row is exactly 0 and a real defect shows its full magnitude.
-        round(quantity_requested::numeric - quantity_picked::numeric, 3)
+        --
+        -- The subtraction below was the SHORTFALL (requested - picked) rather than
+        -- the gap (short - (requested - picked)), contradicting this comment and
+        -- the test that reads it: every correct row carried a non-zero "gap" and
+        -- `abs(quantity_balance_gap) > 0.0005` went red on all 143 real rows the
+        -- first time this model had any (t_e242247b). The degraded branch has no
+        -- rows, so no earlier run could see it. Measured after the fix: 0 rows
+        -- with a non-zero gap, while the independent reconciliation branch of the
+        -- same test (quantity_short vs requested - picked) was already 0.
+        round(quantity_short::numeric
+              - (quantity_requested::numeric - quantity_picked::numeric), 3)
                                                       as quantity_balance_gap,
         -- The vendor's share vs ours. A creditable short is recoverable money; a
         -- non-creditable one is our cost. Splitting it here is what makes
         -- `recoverable_value` in the mart a real number.
         case
-            when is_creditable then short_value::numeric(12,2)
+            when is_creditable::boolean then short_value::numeric(12,2)
             else 0::numeric(12,2)
         end                                         as recoverable_value,
         _sdc_extracted_at                          as _extracted_at,

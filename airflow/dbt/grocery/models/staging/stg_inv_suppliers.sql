@@ -87,16 +87,12 @@ with source as (
            null::boolean as is_active,
            null::bigint as product_count,
            null::bigint as short_ship_count,
-           -- Carried on the empty branch too, and it is FALSE here rather than
-           -- absent: mart_vendor_performance selects it off this model, so
-           -- omitting it from the degraded shape makes the mart fail to compile on
-           -- exactly the slots the degradation exists to protect. Found by
-           -- `dbt run --select mart_vendor_performance` on test CT107, not by a
-           -- YAML parse — the schema of a degraded branch is invisible to every
-           -- static check in this project, which is the same lesson the
-           -- `_sdc_extracted_at` note on stg_inv_stockout_events records.
-           {{ 'true' if relation_exists else 'false' }} as source_relation_available,
-           {{ "'inv.suppliers'" if relation_exists else "'absent'" }} as _extract_source,
+           -- NOT here: `source_relation_available` / `_extract_source` are computed
+           -- in `renamed` below, after the if/else block. Emitting them only
+           -- on this branch is the defect this file was fixed for (t_e242247b) —
+           -- `renamed` selects them unconditionally, so the model compiled ONLY on
+           -- the degraded path and failed on the real one with
+           --   column "source_relation_available" does not exist
            null::text   as _sdc_extracted_at
     where 1 = 0
 
@@ -129,11 +125,17 @@ renamed as (
         lead_time_mean_days::numeric                 as lead_time_mean_days,
         lead_time_stddev_days::numeric               as lead_time_stddev_days,
         short_ship_rate::numeric                     as short_ship_rate,
-        credit_eligible,
+        -- BOOLEAN, because the degraded branch above declares null::boolean and
+        -- because mart_vendor_performance reads these as terms, not strings. The
+        -- raw landzone holds TEXT (grocery_ingest_api._ensure_table builds every
+        -- raw column from the API JSON), and the source sends lowercase
+        -- 'true'/'false', so the cast is exact. Without it the two branches of
+        -- this model would disagree on the published type.
+        credit_eligible::boolean                     as credit_eligible,
         credit_window_days::int                      as credit_window_days,
         credit_settle_mean_days::int                 as credit_settle_mean_days,
         credit_settle_stddev_days::int               as credit_settle_stddev_days,
-        is_active,
+        is_active::boolean                           as is_active,
         -- Route-level convenience counts, NOT columns of inv.suppliers. Carried
         -- because the API serves them and a BI consumer may want them, but the
         -- mart counts its own products from stg_inv_products: this tally is
@@ -144,8 +146,15 @@ renamed as (
         -- Which branch produced this row. NOT business data; nothing should filter
         -- on it, but mart_vendor_performance carries it so a populated mart can
         -- say which inputs were live when it was built.
-        source_relation_available,
-        _extract_source,
+        --
+        -- COMPUTED HERE, after the if/else block, and not inside the degraded
+        -- branch. These are Jinja literals, not columns, so they need no source
+        -- reference and are valid on both branches. The other three guarded inv
+        -- models already had this shape (see stg_inv_dsd_delivery_items); this one
+        -- did not, which is why it was the only guarded model that failed with
+        --   column "source_relation_available" does not exist
+        {{ 'true' if relation_exists else 'false' }} as source_relation_available,
+        {{ "'inv.suppliers'" if relation_exists else "'absent'" }} as _extract_source,
         _sdc_extracted_at                           as _extracted_at
     from source
 )

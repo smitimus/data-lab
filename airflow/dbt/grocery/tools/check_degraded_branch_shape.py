@@ -117,11 +117,14 @@ def main():
     # 2. Each model, broken in its DEGRADED BRANCH, must be reported.
     #
     # The break must be a column that is genuinely FORWARDED from the degraded
-    # branch — not one a model computes in `renamed`. Of the six, only
-    # stg_inv_suppliers forwards `source_relation_available` as a bare name
-    # (the other five derive their provenance columns with a Jinja expression
-    # inside `renamed`, so they have nothing to forward and the branch does not
-    # need to spell it — which is correct SQL, not a gap).
+    # branch — not one a model computes in `renamed`. All six guard-aware models
+    # now derive their provenance columns (`source_relation_available` /
+    # `_extract_source`) with a Jinja expression inside `renamed`, so there is
+    # nothing for the degraded arm to spell for those and the branch does not need
+    # to — which is correct SQL, not a gap. (stg_inv_suppliers used to forward
+    # `source_relation_available` bare from the degraded arm, which is what made the
+    # mart fail on a pre-card slot; t_e242247b moved it into `renamed` like the
+    # other five, so no model is special-cased here any more.)
     #
     # So the break is chosen per model: the first column the degraded branch
     # actually spells with a typed NULL alias AND `renamed` forwards bare.
@@ -144,21 +147,36 @@ def main():
                 f"(forwarded={sorted(forwarded)}, spelled={sorted(spelled)})")
             continue
 
-        column = breakable[0]
-        # Remove just that one spelling from the degraded arm. It can be spelled
-        # two ways: a typed NULL alias (`null::text as x`) or a Jinja expression
-        # (`{{ ... }} as x`) — the provenance columns are the Jinja case, which is
-        # why both must be tried before giving up.
-        m = re.search(r"^\s*null::[a-z0-9 ()]+\s+as\s+" + column + r"\s*,\s*$",
-                      degraded, re.M | re.I) \
-            or re.search(r"^\s*\{\{.*?\}\}\s*as\s+" + column + r"\s*,\s*$",
-                         degraded, re.M | re.I | re.S)
-        if not m:
+        # Try EVERY breakable column rather than only the alphabetically first.
+        # The first version broke `breakable[0]` and gave up if it could not find
+        # that column's spelling — which coupled the control to column NAMES and to
+        # column ORDER. It passed for months on luck: stg_inv_dsd_deliveries only
+        # worked because `delivery_date` sorted first and happened to be a bare
+        # forward. Casting that column (`delivery_date::date`, t_e242247b) moved
+        # breakable[0] to `dsd_delivery_id`, and the control reported "could not
+        # locate its degraded-branch spelling" on a genuinely healthy model.
+        #
+        # Two spellings to look for, and the typed-NULL one may follow `select`:
+        # the degraded arm's FIRST column is spelled `select null::text as x,`, not
+        # `null::text as x,`, so anchoring on `^\s*null::` misses exactly the column
+        # the loop reaches first.
+        column = None
+        broken = None
+        for candidate in breakable:
+            m = re.search(
+                r"^\s*(?:select\s+)?null::[a-z0-9 ()]+\s+as\s+" + candidate + r"\s*,\s*$",
+                degraded, re.M | re.I) \
+                or re.search(r"^\s*\{\{.*?\}\}\s+as\s+" + candidate + r"\s*,\s*$",
+                             degraded, re.M | re.I | re.S)
+            if m:
+                column = candidate
+                broken = good.replace(m.group(0), "", 1)
+                break
+        if broken is None:
             failures.append(
-                f"{vendor}: found {column} forwardable+spellable but could not "
-                f"locate its degraded-branch spelling to remove")
+                f"{vendor}: found {breakable} forwardable+spellable but could not "
+                f"locate any of their degraded-branch spellings to remove")
             continue
-        broken = good.replace(m.group(0), "")
         assert broken != good, f"{vendor}: negative control did not modify the file"
         got = unspelled(broken)
         if column not in got:

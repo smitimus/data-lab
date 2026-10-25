@@ -83,7 +83,12 @@ renamed as (
         -- width arithmetically.
         nullif(window_start, '')::time             as delivery_window_start,
         nullif(window_end, '')::time               as delivery_window_end,
-        is_active,
+        -- ::boolean, because the degraded branch declares null::boolean and the
+        -- raw landzone holds TEXT. mart_vendor_performance uses this column as a
+        -- PREDICATE (`count(*) filter (where s.is_active)`), so an uncast TEXT here
+        -- compiles as a view and then fails the mart — the two-branch type
+        -- disagreement again (t_e242247b).
+        is_active::boolean                        as is_active,
         supplier_name,
         supplier_code,
         location_name,

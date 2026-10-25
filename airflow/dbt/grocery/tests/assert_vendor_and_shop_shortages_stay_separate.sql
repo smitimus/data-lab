@@ -60,13 +60,6 @@ shop_stockouts as (
 
 ),
 
-vendor_short_products as (
-
-    select distinct product_id
-    from {{ ref('stg_inv_short_ship_events') }}
-
-),
-
 reconciled as (
 
     select
@@ -126,21 +119,34 @@ union all
 -- feed's own total. The mart is built only from the vendor feed, so
 -- `units_short` can never exceed `sum(quantity_short)` for that supplier — and if
 -- someone joins stockout_events in, this is the line that goes red.
+--
+-- AT SUPPLIER GRAIN, and the restriction to vendors whose product also appears in
+-- the stockout feed is an EXISTS, not a join. The first version grouped by
+-- `s.shop_lost_units` — a PER-PRODUCT value — which split each vendor into one
+-- group per distinct product lost-quantity and then compared the vendor's
+-- SUPPLIER-level `units_short` against the shortfall of that one product group.
+-- A vendor's whole-book shortfall is nearly always the larger number, so it
+-- reported 113 violations on real data while the three reconciliation branches
+-- above reported 0 and the data was clean (measured on test CT107, t_e242247b).
+-- A grain mistake inside the assertion, not a defect it caught: compare like
+-- grains or the test invents the leak it exists to detect.
 select
     'vendor_measure_absorbs_shop_stockouts',
     m.supplier_id,
     m.units_short::text,
-    s.shop_lost_units::text,
+    vs.vendor_units_short::text,
     'vendor shortfall exceeds the vendor feed — a shop stockout has leaked in'
 from mart m
-join {{ ref('stg_inv_short_ship_events') }} sh
-  on sh.supplier_id = m.supplier_id
-join vendor_short_products vsp
-  on vsp.product_id = sh.product_id
-join shop_stockouts s
-  on s.product_id = sh.product_id
-group by m.supplier_id, m.units_short, s.shop_lost_units
-having m.units_short > sum(sh.quantity_short) + 0.0005
+join vendor_shorts vs
+  on vs.supplier_id = m.supplier_id
+where exists (
+        select 1
+        from {{ ref('stg_inv_short_ship_events') }} sh
+        join shop_stockouts s
+          on s.product_id = sh.product_id
+        where sh.supplier_id = m.supplier_id
+      )
+  and m.units_short > vs.vendor_units_short + 0.0005
 
 union all
 

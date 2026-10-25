@@ -6,6 +6,38 @@ that reproduce a build without a deployable slot.
 
 Run from the repo root.
 
+## Probes (need a live slot: docker + the EDW)
+
+```bash
+# Does every raw_relation_exists()-guarded staging model build the branch its slot
+# actually supports? Runs `dbt run --select staging` and classifies each guarded
+# model as real or degraded from its compiled SQL.
+python3 airflow/dbt/grocery/tools/probe_guarded_real_branches.py \
+  --project /opt/data-lab/airflow/dbt/grocery \
+  --dbt-project-dir /opt/airflow/dbt/grocery \
+  --profiles-dir /opt/airflow/dbt
+```
+
+`probe_guarded_real_branches.py` is the only check in this directory that catches a
+defect in a guarded model's REAL branch. Every static check here reads the degraded
+arm, because that is the arm that spells its columns; the real arm is
+`select * from <source>`, so there is nothing to compare textually. The break it
+exists for (t_e242247b) was four models that had never compiled their real branch:
+flags emitted in the wrong arm, a raw TEXT column compared to `0`, `text - text`, and
+a column no route serves. All four are Database Errors — invisible to `dbt parse`
+and to `dbt compile` — and they took `run_staging`, every mart and the whole
+downstream pipeline down. Two failure modes are reported, because the second is
+silent:
+
+| verdict | meaning |
+|---|---|
+| `FAIL relation exists but the model did not build` | the real branch is broken; dbt run is already red |
+| `FAIL relation exists but the DEGRADED branch compiled` | **dbt run is GREEN** and the model is publishing an empty set over a relation that has rows — the coverage loss that hid these defects for weeks |
+
+Both controls were exercised: restoring the pre-fix `stg_inv_suppliers` makes it
+report the first, and breaking its guard's probe column (a compile-time false
+negative) makes it report the second while `dbt run` stays at PASS=41 ERROR=0.
+
 ## Static checks (no database, seconds)
 
 ```bash

@@ -1917,12 +1917,31 @@ models:
     config:
       meta:
         grain: one row per dsd_delivery_id
+    # Replaces a bare `unique` on delivery_date, which asserted an impossible
+    # invariant: a DATE repeats once per (vendor, store) that visits, so it went red
+    # on 2 of the 12 rows the first time this model had data (t_e242247b). This is
+    # the grain inv.supplier_delivery_schedules encodes — one visit per scheduled
+    # weekday — and it is measured unique at the source (12 rows, 0 duplicates).
+    #
+    # MODEL level, not under a column: a column-level generic test is passed
+    # `column_name`, which this dbt_expectations macro does not accept
+    # ("takes no keyword argument 'column_name'"). And dbt_expectations, NOT
+    # dbt_utils — dbt_utils is not in packages.yml.
+    data_tests:
+      - dbt_expectations.expect_compound_columns_to_be_unique:
+          arguments:
+            column_list: [schedule_id, delivery_date]
     columns:
       - name: dsd_delivery_id
         tests: [unique, not_null]
       - name: schedule_id
-        description: "The schedule this drop answers to."
-        tests:
+        description: >-
+          The schedule this drop answers to. With delivery_date this is the model's
+          real grain: inv.supplier_delivery_schedules is one row per
+          (supplier, location, delivery_weekday), so a vendor's truck visits a given
+          store at most once per scheduled day. Measured on the source 2026-10-25:
+          12 deliveries, 0 duplicates on (schedule_id, delivery_date).
+        data_tests:
           - not_null
           - relationships:
               to: ref('stg_inv_supplier_delivery_schedules')
@@ -1940,7 +1959,14 @@ models:
               to: ref('stg_locations')
               field: location_id
       - name: delivery_date
-        tests: [unique, not_null]
+        description: >
+          The date the drop was scheduled for. NOT unique on its own — a date
+          repeats once per (vendor, store) that visits, so the `unique` test this
+          column used to carry was asserting an impossible invariant and went red on
+          2 of the 12 rows the first time this model had data (t_e242247b). The
+          uniqueness the source guarantees is asserted on schedule_id above, as
+          (schedule_id, delivery_date).
+        tests: [not_null]
       - name: delivered_at
         tests: [not_null]
       - name: delivered_date
@@ -1966,9 +1992,27 @@ models:
       - name: line_count
         description: "Must equal the number of items — SEMA-24, same test."
         tests: [not_null]
-      # scheduled_window is NULLABLE: the generator does not always set it, and a
-      # NULL means "no window recorded", not "arrived outside every window". No
-      # not_null, deliberately.
+      # scheduled_window is NULLABLE, and there are TWO reasons a row is NULL:
+      #   1. the route served the column and the generator did not set it —
+      #      "no window recorded";
+      #   2. the route does not serve the column at all — the state on every slot
+      #      measured so far, because /inventory/dsd-deliveries omits
+      #      scheduled_window even though inv.dsd_deliveries has it.
+      # `scheduled_window_available` is the discriminator and MUST be read before
+      # the NULL is interpreted. No not_null here, deliberately.
+      - name: scheduled_window
+        description: >
+          The window the drop was scheduled into, as a TIME. NULL when no window
+          was recorded OR when the route did not serve the column — check
+          scheduled_window_available to tell the two apart.
+      - name: scheduled_window_available
+        description: >
+          Whether this slot's source served scheduled_window at all. FALSE means
+          every scheduled_window value on this slot is NULL because the column is
+          absent from the raw payload, NOT because the vendor recorded no window.
+          A source-contract gap on the route side, guarded at compile time rather
+          than dropped — see the model header.
+        tests: [not_null]
 
   - name: stg_inv_dsd_delivery_items
     description: >
