@@ -632,6 +632,77 @@ select count(*) from raw_online.order_items i
 -- is inside the events window that both the orders window and this one end at.
 ```
 
+### The tail the as-of bound EXCLUDES (t_e20c65d8)
+
+An as-of bound is an exclusion on a clock that keeps moving, and that has a second
+consequence the table above does not show: an order whose status ticks *after* the
+shared instant is filtered out of the parent load, while the children already
+written against it — its earlier events, its items, its stockout rows — were read
+before that instant and are in raw. The FK then dangles in the EDW until the next
+run re-reads the order, and the EDW is judged at rest, between the ingest and the
+dbt suite.
+
+Measured on CT107, 2026-10-25, first load of a fresh `raw_online` (DAG run
+`manual__2026-10-25T19:18:49.878145+00:00`):
+
+| | |
+|---|---|
+| shared instant (`online_order_events` read instant) | `2026-10-25T19:18:53.753696Z` |
+| order 6380 `e653efce-4819-48f2-a000-0b8e33e5a038` `updated_at` | `2026-10-25T19:19:23.518891Z` (**+30s**) |
+| that order's child rows in raw | 2 `order_events`, 2 `order_items`, 13 `inv.stockout_events` |
+| that order's row in raw | **absent** |
+
+The task reported success (its own window reconciled exactly: 6389 distinct rows
+landed of 6389 advertised) and three staging `relationships` tests went red. It is
+not a paging defect — the log shows the whole last window returned in one request —
+and the row is placed 18 minutes before the fetch, so it is not a window edge
+either. It is the state bound doing exactly what it says.
+
+**The fix.** The bound stays (it is what keeps `assert_online_orders_reconcile`
+green) and the excluded tail is loaded immediately after the load, by
+`_repair_as_of_gap`, in this order:
+
+1. the as-of route from the shared instant to **no upper bound at all** on its
+   state clock (`[instant, ∞)`). Any finite end re-creates the same exclusion one
+   instant later, so there is none: every order whose state has moved since the
+   instant lands, which is exactly the set the loaded children can reference;
+2. the child that shares the state clock (`online_order_events`) from the same
+   instant to an instant captured **after** (1). Because a status change and its
+   event are written in one transaction, an order (1) loaded as `completed` has its
+   terminal event below that bound, so the reconcile invariant survives; the bound
+   is on an insert clock, so a row above it is delayed to the next run, not lost.
+
+Afterwards the run measures the claim instead of assuming it:
+`_assert_as_of_children_resolve` walks `AS_OF_CHILD_KEYS` (the three FK edges into
+`online_orders`, on the columns raw really holds — `online_order_id` for the
+stockout feed) and **fails the task** when any child row still names a parent raw
+does not hold. That is the check that would have caught the run above.
+
+Trade this accepts, stated because it is a real one: after the repair raw holds a
+few orders whose state is seconds NEWER than the shared instant. A foreign key that
+resolves is worth one order's state being ahead of its neighbours'; the reverse —
+an exact bound and a dangling child — is the red suite this card was.
+
+Same check by hand, after any run:
+
+```sql
+-- child rows naming an order raw does not hold: 0 expected
+select 'order_items' as child, count(*) from raw_online.order_items i
+  where not exists (select 1 from raw_online.orders o where o.order_id = i.order_id)
+union all
+select 'order_events', count(*) from raw_online.order_events e
+  where not exists (select 1 from raw_online.orders o where o.order_id = e.order_id)
+union all
+select 'stockout_events', count(*) from raw_inv.stockout_events s
+  where s.online_order_id is not null
+    and not exists (select 1 from raw_online.orders o where o.order_id = s.online_order_id);
+```
+
+The insert-clock routes do not need this: their bound is on an immutable column, and
+the row it excludes has no children either — the item and its order are inserted by
+the same transaction, so an excluded order is excluded together with everything that
+references it.
+
 ## Incremental loads, and forcing a full reload
 
 `TABLE_CONFIGS` gives every table one of two strategies. `full` TRUNCATEs the raw

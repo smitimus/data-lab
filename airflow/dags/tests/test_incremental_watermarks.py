@@ -95,6 +95,16 @@ What it proves, and why each part is load-bearing:
      for was a MATCHED clock_in/clock_out pair that left raw two rows short while
      `assert_timeclock_pairs` passed in both layers: pairing cannot see it, a row
      count can.
+
+  8. The as-of tail repair (t_e20c65d8). An as-of bound is an EXCLUSION on a clock
+     that moves, so the rows it excludes have to be loaded straight afterwards or
+     the children already read against them dangle. Section 9 pins the two windows
+     the repair uses — the parent from the snapshot instant with NO upper bound,
+     then the child that shares its clock bounded by an instant captured after that
+     read — the FK map it walks, and the guard that fails the load when a child
+     still names a parent raw lacks. Measured on CT107 2026-10-25: cut
+     19:18:53.753696Z, order 6380 `updated_at` 19:19:23.518891Z, 17 child rows in
+     raw naming an order raw did not hold, task exit 0.
 """
 from __future__ import annotations
 
@@ -354,7 +364,8 @@ def drive(mod, task_id, watermark, params=None, raw_cols=None, log_capture=None,
         "_edw_conn", "_acquire_table_lock", "_ensure_schema",
         "_raw_columns", "_get_watermark", "_route_query_params",
         "_effective_limit", "_probe_window", "_fetch_all", "_fetch_pages",
-        "_assert_no_stranded_rows",
+        "_assert_no_stranded_rows", "_repair_as_of_gap",
+        "_assert_as_of_children_resolve",
     )}
 
     # The reach guard is stubbed, not skipped: whether a load runs it at all is
@@ -412,6 +423,20 @@ def drive(mod, task_id, watermark, params=None, raw_cols=None, log_capture=None,
     mod._fetch_all = fake_fetch_all
     mod._fetch_pages = fake_fetch_pages
     mod._assert_no_stranded_rows = fake_guard
+
+    # The as-of tail repair (section 9) runs after the load, i.e. after the
+    # `fetch_params` above were captured. Sections 5/6 measure the main window, so
+    # the repair is stubbed here and driven on its own below — otherwise the fake
+    # `_fetch_all` would report the repair's window as the load's.
+    repair_calls = []
+
+    def fake_repair(task_id, as_of, read_cut, conn):
+        repair_calls.append({"task_id": task_id, "as_of": dict(as_of),
+                             "read_cut": read_cut})
+        return {"parents": 0, "children": 0, "child_route": as_of["bounded_by"]}
+
+    mod._repair_as_of_gap = fake_repair
+    mod._assert_as_of_children_resolve = lambda *a, **k: None
     if log_capture is not None:
         logging.getLogger("gia_watermarks").addHandler(log_capture)
     try:
@@ -434,6 +459,7 @@ def drive(mod, task_id, watermark, params=None, raw_cols=None, log_capture=None,
         for name, fn in saved.items():
             setattr(mod, name, fn)
     captured["guard_calls"] = guard_calls
+    captured["repair_calls"] = repair_calls
     if capture is not None:
         capture.update(captured)
     return captured.get("fetch_params", {})
@@ -1039,6 +1065,129 @@ def main():
           composite_err is not None and "does not exist" not in composite_err
           and "L1\u241fP1\u241f2026-10-01" in composite_err,
           str(composite_err)[:300])
+
+    # ------------------------------------------------------------------
+    # 9. the as-of tail repair (t_e20c65d8) — what the state bound excludes
+    # ------------------------------------------------------------------
+    # An as-of window is bounded at the children's read instant, and that bound is
+    # an EXCLUSION on the clock that moves: a row whose state ticks after the
+    # instant is filtered out of the parent load while the child rows already
+    # written against it stay in raw. Measured on CT107, 2026-10-25: the cut was
+    # 19:18:53.753696Z, order 6380 e653efce-... ticked `updated_at` at
+    # 19:19:23.518891Z (+30s), and the run ended with 2 order_events + 2
+    # order_items + 13 stockouts in raw naming an order raw did not hold — 3
+    # staging `relationships` tests red on an ingest that reported success.
+    #
+    # The bound is kept (it is what protects `assert_online_orders_reconcile`) and
+    # the excluded tail is loaded straight after it: the parent with NO upper bound
+    # — any bound re-creates the same exclusion one instant later — then the child
+    # that shares its clock, bounded by an instant captured AFTER that read, so a
+    # state loaded as 'completed' still has its terminal event below the bound.
+    fk_map = dict(getattr(gia, "AS_OF_CHILD_KEYS", {}) or {})
+    check("9a every as-of route declares the FK set the guard walks",
+          set(fk_map) == set(as_of),
+          f"{sorted(fk_map)} vs {sorted(as_of)}")
+    online_fk = dict(fk_map.get("online_orders", ()))
+    check("9b the online FK set names exactly the three child routes the staging "
+          "suite asserts, on the columns raw really holds",
+          sorted(online_fk) == ["inv_stockout_events", "online_order_events",
+                                "online_order_items"]
+          and online_fk.get("online_order_items") == "order_id"
+          and online_fk.get("online_order_events") == "order_id"
+          and online_fk.get("inv_stockout_events") == "online_order_id",
+          str(online_fk))
+
+    # 9c/9d: the two windows and the order they are read in.
+    gap_calls = []
+    saved_gap = getattr(gia, "_load_gap_window")
+
+    def fake_gap(route, start, end, conn, why):
+        gap_calls.append({"route": route, "start": start, "end": end,
+                          "saw_parent": bool(gap_calls)})
+        return 7
+
+    setattr(gia, "_load_gap_window", fake_gap)
+    tail_cut = "2026-10-25T19:18:53.753696+00:00"
+    try:
+        stats = gia._repair_as_of_gap(
+            "online_orders", as_of["online_orders"], tail_cut, None)
+    finally:
+        setattr(gia, "_load_gap_window", saved_gap)
+    parent_call = gap_calls[0] if gap_calls else {}
+    child_call = gap_calls[1] if len(gap_calls) > 1 else {}
+    check("9c the parent tail is read from the snapshot instant with NO upper "
+          "bound — using now as the end would exclude the row that ticks between "
+          "that instant and the fetch, which is the same dangling child again",
+          parent_call.get("route") == "online_orders"
+          and parent_call.get("start") == tail_cut
+          and parent_call.get("end") == gia.WINDOW_FAR_FUTURE,
+          str(parent_call)[:240])
+    check("9d the child that shares the state clock is read SECOND, from the same "
+          "instant, ending at a bound captured after the parent read",
+          child_call.get("route") == "online_order_events"
+          and child_call.get("start") == tail_cut
+          and child_call.get("saw_parent") is True
+          and child_call.get("end") not in (None, tail_cut, gia.WINDOW_FAR_FUTURE)
+          and datetime.fromisoformat(child_call["end"])
+              > datetime.fromisoformat(tail_cut)
+          and stats.get("child_route") == "online_order_events",
+          str(child_call)[:240])
+    check("9e the repair refuses rather than widening when the load has no "
+          "snapshot instant to start from",
+          raises(gia._repair_as_of_gap, "online_orders",
+                 as_of["online_orders"], None, None))
+
+    # 9f-9h: the measurement. The guard is what would have failed the CT107 run
+    # instead of shipping 17 dangling child rows and a green task.
+    def fk_guard_with(answers, cols=("order_id",)):
+        edw = _ScriptedConn(answers)
+        saved_cols = getattr(gia, "_raw_columns")
+        setattr(gia, "_raw_columns", lambda *a, **k: list(cols))
+        try:
+            gia._assert_as_of_children_resolve("online_orders", edw)
+        except Exception as exc:  # noqa: BLE001 — the caller decides
+            return f"{type(exc).__name__}: {exc}", edw
+        finally:
+            setattr(gia, "_raw_columns", saved_cols)
+        return None, edw
+
+    err, edw = fk_guard_with([(0, None, None)] * 3)
+    check("9f a resolved set passes, one query per declared child",
+          err is None and len(edw.queries) == 3, str(err)[:200])
+    err, edw = fk_guard_with([(13, "e653efce-4819-48f2-a000-0b8e33e5a038",
+                            "e653efce-4819-48f2-a000-0b8e33e5a038"),
+                           (2, "e653efce-4819-48f2-a000-0b8e33e5a038",
+                            "e653efce-4819-48f2-a000-0b8e33e5a038"),
+                           (2, "e653efce-4819-48f2-a000-0b8e33e5a038",
+                            "e653efce-4819-48f2-a000-0b8e33e5a038")])
+    check("9g the CT107 shape fails the load, naming the child, the count and the "
+          "order — not a green task over 17 dangling rows",
+          err is not None and "17 child row(s)" in err
+          and "inv_stockout_events" in err
+          and "e653efce-4819-48f2-a000-0b8e33e5a038" in err,
+          str(err)[:300])
+    err, edw = fk_guard_with([(0, None, None)], cols=())
+    check("9h a child relation absent from this slot is skipped, not queried — the "
+          "degrade rule makes absence a classified condition, and an absent table "
+          "has no rows to orphan",
+          err is None and not edw.queries, str(edw.queries)[:200])
+
+    # 9i/9j: the wiring — the repair runs on the as-of route's load and nowhere else.
+    cap = {}
+    drive(gia, "online_orders", wm, capture=cap,
+          **as_of_kwargs(gia, "online_orders", tail_cut))
+    repair_calls = cap.get("repair_calls") or []
+    check("9i the as-of route's load runs the repair, with the same instant it "
+          "bounded its own window at",
+          len(repair_calls) == 1
+          and repair_calls[0]["read_cut"] == tail_cut
+          and repair_calls[0]["task_id"] == "online_orders",
+          str(repair_calls)[:240])
+    cap = {}
+    drive(gia, "pos_transactions", wm, capture=cap)
+    check("9j a route that is not as-of does not run it (its window has no "
+          "exclusion to repair)",
+          not cap.get("repair_calls"), str(cap.get("repair_calls"))[:200])
 
     if conn is not None:
         conn.close()

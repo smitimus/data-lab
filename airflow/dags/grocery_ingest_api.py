@@ -27,7 +27,12 @@ after it would sit below the next insert-clock watermark, i.e. lost, not
 delayed). Such a route is declared in `AS_OF_ROUTES`, anchored on the clock that
 moves with the mutation, and bounded by the instant its referencing route read
 to — `[MAX(<state clock>), the child's cut]`, both ends from one instant, so the
-state the parent holds matches the snapshot boundary the child was read at.
+state the parent holds matches the snapshot boundary the child was read at. That
+bound is an EXCLUSION on a clock that keeps moving, so the rows it excludes are
+loaded immediately after the load (`_repair_as_of_gap`) and the outcome is
+measured (`_assert_as_of_children_resolve`): without it, every order that ticked
+between the child's read and its own would leave children in raw with no parent —
+see AS_OF_CHILD_KEYS.
 
 The source (Verisim HTTP API + source DB) is addressed by Docker service name on
 the shared network — see the `datalab_shared` network in
@@ -1365,6 +1370,11 @@ REFERENCING_ROUTES = [
 ]
 
 _routes = {c[0] for c in TABLE_CONFIGS}
+# The registry entry by route name. The post-load repairs below address a route
+# by name (the same name REFERENCING_ROUTES and AS_OF_ROUTES use) and need its
+# path, raw relation, primary key and window bounds, so they read this rather
+# than re-declaring any of it.
+_route_config = {c[0]: c for c in TABLE_CONFIGS}
 _unknown_routes = sorted({t for pair in REFERENCING_ROUTES for t in pair} - _routes)
 if _unknown_routes:
     raise ValueError(
@@ -1475,6 +1485,73 @@ if _unknown_instant_routes:
         "SNAPSHOT_BOUND_ROUTES names task(s) that TABLE_CONFIGS does not "
         "declare: " + ", ".join(_unknown_instant_routes)
     )
+
+
+# ---------------------------------------------------------------------------
+# As-of completeness — the foreign keys INTO an as-of route
+# ---------------------------------------------------------------------------
+# `AS_OF_ROUTES` bounds the parent load at its children's read instant, and that
+# bound is an EXCLUSION on the one clock that moves: an order whose status ticks
+# after the instant is filtered out of the parent read. Its children are not
+# filtered that way — `online.order_events` / `online.order_items` rows are
+# insert-clock rows, immutable, so the ones written before the instant are
+# loaded — and the run can therefore end holding child rows whose parent it
+# deliberately did not load. That is a dangling foreign key in raw, which is
+# exactly what the staging `relationships` tests fail on.
+#
+# Measured on CT107, 2026-10-25 (ingest manual__2026-10-25T19:18:49Z, first load
+# of a fresh raw table):
+#
+#   cut (`online_order_events` read instant)  2026-10-25T19:18:53.753696Z
+#   order 6380 e653efce-... `updated_at`      2026-10-25T19:19:23.518891Z (+30s)
+#   its rows in raw    2 order_events, 2 order_items, 13 stockout_events
+#   its row in raw                                     — ABSENT
+#
+# The next run heals it (a state-clock watermark re-reads anything that moved
+# after the previous bound), but the EDW is judged at rest, between the ingest
+# and the dbt tests, so "delayed by one run" is a red suite. On a fresh table it
+# is worse than delayed: an order that exists at the cut and ticks after it is
+# absent entirely, and every child row it already had stays.
+#
+# So the bound is kept — it is what protects `assert_online_orders_reconcile` —
+# and the tail it excluded is loaded immediately afterwards by
+# `_repair_as_of_gap`, whose result is MEASURED, not assumed, by
+# `_assert_as_of_children_resolve`. This map is the FK list that guard walks:
+# as-of route -> (child route, the column in the child's RAW table holding the
+# parent key). Only declared referencing edges can appear here; an edge nothing
+# pins the read order of would be a guard measuring scheduling luck.
+AS_OF_CHILD_KEYS = {
+    "online_orders": (
+        ("online_order_events", "order_id"),
+        ("online_order_items", "order_id"),
+        ("inv_stockout_events", "online_order_id"),
+    ),
+}
+
+_undeclared_fk_edges = sorted(
+    {(child, parent) for parent, keys in AS_OF_CHILD_KEYS.items()
+     for child, _col in keys} - set(REFERENCING_ROUTES)
+)
+if _undeclared_fk_edges:
+    raise ValueError(
+        "AS_OF_CHILD_KEYS names FK edge(s) REFERENCING_ROUTES does not declare "
+        "(child, parent): "
+        + ", ".join(f"{c}->{p}" for c, p in _undeclared_fk_edges)
+    )
+_unknown_fk_parents = sorted(set(AS_OF_CHILD_KEYS) - set(AS_OF_ROUTES))
+if _unknown_fk_parents:
+    raise ValueError(
+        "AS_OF_CHILD_KEYS names route(s) that AS_OF_ROUTES does not declare: "
+        + ", ".join(_unknown_fk_parents)
+    )
+for _parent in AS_OF_CHILD_KEYS:
+    _pk = _route_config[_parent][4]
+    if not isinstance(_pk, str):
+        raise ValueError(
+            f"AS_OF_CHILD_KEYS cannot guard {_parent}: its primary key is "
+            f"{_pk!r}, and the guard compares one column against one column"
+        )
+
 
 
 # Schema prefix → TaskGroup label
@@ -2676,6 +2753,151 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
 
 
 # ---------------------------------------------------------------------------
+# As-of gap repair — the tail the snapshot bound excluded
+# ---------------------------------------------------------------------------
+
+def _load_gap_window(route: str, start: str, end: str, conn, why: str) -> int:
+    """Fetch one already-bounded window of `route` and upsert it.
+
+    Used only by `_repair_as_of_gap`, so it is deliberately narrow: the window is
+    given, the table must already exist (the main load of the same route created
+    it), and the returned count is what landed in raw, not what was fetched. It
+    shares the loader's own primitives — `_effective_limit`, `_fetch_all`,
+    `_detect_schema_drift`, `_upsert_rows` — so a repair cannot drift into a
+    second, differently-behaved load path.
+    """
+    (_tid, path, schema, table, pk_col,
+     _strategy, _clock, start_param, end_param) = _route_config[route]
+    params = {start_param: _fmt_param(start, start_param),
+              end_param: _fmt_param(end, end_param)}
+    raw_cols = _raw_columns(conn, schema, table)
+    if not raw_cols:
+        raise RuntimeError(
+            f"[{route}] gap repair refused: {schema}.{table} does not exist, so "
+            f"there is no main load for the {why} window to extend. The repair "
+            "runs after the load of the same route — a missing table here means "
+            "the main load never created it."
+        )
+    limit = _effective_limit(path, params)
+    expected = _probe_window(path, params)
+    written = 0
+    for page in _fetch_all(path, params, start_param, end_param, single_limit=limit):
+        raw_cols = _detect_schema_drift(
+            conn, schema, table, list(page[0].keys()), raw_cols, route)
+        written += _upsert_rows(conn, schema, table, page, pk_col, raw_cols,
+                                datetime.now(timezone.utc).isoformat())
+    log.info("[%s] gap repair: %s%s..%s (%s) — %d row(s) landed, %s advertised",
+             route, path, params[start_param], params[end_param], why,
+             written, "nothing" if expected is None else str(expected))
+    return written
+
+
+def _repair_as_of_gap(task_id: str, as_of: dict, read_cut: str | None, conn) -> dict:
+    """Load what the as-of bound excluded, in the order that makes it consistent.
+
+    The bound `[MAX(<state clock>), the child's read instant]` is an exclusion on
+    a clock that keeps moving, so the parent load can omit a row its children
+    already reference (see AS_OF_CHILD_KEYS). Two things are needed, in this
+    order:
+
+      1. **The parent, with no upper bound at all.** Any bound here re-creates
+         the same exclusion one instant later, so the window is
+         `[read_cut, ∞)` on the state clock: every row whose state has moved
+         since the snapshot is in it, which is precisely the set the children's
+         rows can reference. Using `<now>` as the end would leave a row that
+         ticks between that instant and the fetch excluded-but-referenced again.
+      2. **The child that shares the state clock, bounded by an instant captured
+         AFTER (1).** The generator writes a status change and the event that
+         explains it in one transaction (`updated_at == MAX(order_events.
+         created_at)` per order), so an order loaded in (1) as 'completed' has
+         its terminal event below this instant and the row lands with it. The
+         bound is an insert clock, so a row above it is DELAYED to the next run
+         (immutable clock, above the next watermark) rather than lost.
+
+    Note what this does to the route's coverage: after the repair raw holds
+    states NEWER than the snapshot instant. That is the trade this design picks —
+    a foreign key that resolves, paid for by one order's state being a few seconds
+    ahead of its neighbours' — and the alternative (a bound that is honoured
+    exactly) is the dangling child this repair exists to remove. `assert_online_
+    orders_reconcile` stays satisfied because (2) follows (1); that pairing, not
+    the bound alone, is what makes it true.
+    """
+    if not read_cut:
+        raise RuntimeError(
+            f"[{task_id}] as-of gap repair has no snapshot instant to start from"
+        )
+    state_clock = as_of["state_clock"]
+    child_route = as_of["bounded_by"]
+
+    parents = _load_gap_window(
+        task_id, read_cut, WINDOW_FAR_FUTURE, conn,
+        f"{state_clock} past the snapshot instant {read_cut}")
+
+    # Captured AFTER the parent read: everything (1) loaded has its state change
+    # at or below the parent read, and therefore its event below this bound.
+    child_end = datetime.now(timezone.utc).isoformat()
+    children = _load_gap_window(
+        child_route, read_cut, child_end, conn,
+        f"written after the instant its parent state was read at {read_cut}")
+
+    return {"parents": parents, "children": children, "child_route": child_route}
+
+
+def _assert_as_of_children_resolve(task_id: str, conn) -> None:
+    """Fail the load when a child of an as-of route names a parent raw lacks.
+
+    The repair above is a claim; this is the measurement of it, in the same shape
+    as `_assert_no_stranded_rows`: the number is what fails the task, the keys are
+    what names the loss. It is the assertion that would have caught the CT107
+    defect on the run that created it (17 child rows, one order, exit 0).
+
+    A child relation absent from this slot is skipped with a log line rather than
+    treated as a failure — the degrade rule (t_d46546ec) means an absent relation
+    is a classified condition, and staging models degrade for exactly those. It
+    cannot hide a broken edge here: an absent child table has no rows to orphan.
+    """
+    parent = _route_config[task_id]
+    p_schema, p_table, p_pk = parent[2], parent[3], parent[4]
+    missing = {}
+    for child_route, fk_col in AS_OF_CHILD_KEYS.get(task_id, ()):
+        child = _route_config[child_route]
+        c_schema, c_table = child[2], child[3]
+        if not _raw_columns(conn, c_schema, c_table):
+            log.info("[%s] as-of FK guard: %s.%s is absent on this slot, nothing "
+                     "to resolve", task_id, c_schema, c_table)
+            continue
+        with conn.cursor() as cur:
+            cur.execute(
+                f'SELECT count(*), min("{fk_col}"), max("{fk_col}") '
+                f'FROM "{c_schema}"."{c_table}" '
+                f'WHERE "{fk_col}" IS NOT NULL AND "{fk_col}" NOT IN '
+                f'(SELECT "{p_pk}" FROM "{p_schema}"."{p_table}")'
+            )
+            n, lo, hi = cur.fetchone()
+        if n:
+            missing[child_route] = (n, fk_col, lo, hi)
+
+    if missing:
+        detail = "; ".join(
+            f"{c} holds {n} row(s) whose {fk} is not in "
+            f"{p_schema}.{p_table} (e.g. {lo}{'…' + str(hi) if hi != lo else ''})"
+            for c, (n, fk, lo, hi) in sorted(missing.items())
+        )
+        raise RuntimeError(
+            f"[{task_id}] {sum(v[0] for v in missing.values())} child row(s) name "
+            f"a parent this load did not land: {detail}. The as-of bound excludes "
+            "every row whose state clock moved after the children's read instant, "
+            "so the repair in `_repair_as_of_gap` has to load that tail; a "
+            "shortfall here means it did not (or that a child route read further "
+            "than the repair covered). Refusing to report a load with dangling "
+            "foreign keys as success — the staging `relationships` tests would "
+            "fail on this data."
+        )
+    log.info("[%s] as-of FK guard ok — every child row resolves to a loaded "
+             "parent", task_id)
+
+
+# ---------------------------------------------------------------------------
 # Core callable — one PythonOperator per table calls this
 # ---------------------------------------------------------------------------
 
@@ -3192,6 +3414,19 @@ def ingest_table(
                 BACKDATING_SOURCE_CLOCKS[task_id], conn,
                 raw_schema, raw_table, pk_col, watermark_col, start, end,
             )
+
+        # As-of completeness (see AS_OF_CHILD_KEYS). The window above is bounded
+        # by the children's read instant, which EXCLUDES every row whose state
+        # clock moved after it — while those rows' already-written children are
+        # in raw. Load that tail now, then measure that nothing is left dangling.
+        if as_of:
+            repair = _repair_as_of_gap(task_id, as_of, read_cut, conn)
+            log.info("[%s] as-of gap repair — %d row(s) with %s past the snapshot "
+                     "instant %s, %d %s row(s) explaining them",
+                     task_id, repair["parents"], as_of["state_clock"], read_cut,
+                     repair["children"], repair["child_route"])
+            _assert_as_of_children_resolve(task_id, conn)
+            written += repair["parents"] + repair["children"]
 
         log.info("[%s] done — %d total rows written to %s.%s", task_id, written, raw_schema, raw_table)
 
