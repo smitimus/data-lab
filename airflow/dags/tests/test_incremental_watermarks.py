@@ -1154,11 +1154,11 @@ def main():
     err, edw = fk_guard_with([(0, None, None)] * 3)
     check("9f a resolved set passes, one query per declared child",
           err is None and len(edw.queries) == 3, str(err)[:200])
-    err, edw = fk_guard_with([(13, "e653efce-4819-48f2-a000-0b8e33e5a038",
+    err, edw = fk_guard_with([(2, "e653efce-4819-48f2-a000-0b8e33e5a038",
                             "e653efce-4819-48f2-a000-0b8e33e5a038"),
                            (2, "e653efce-4819-48f2-a000-0b8e33e5a038",
                             "e653efce-4819-48f2-a000-0b8e33e5a038"),
-                           (2, "e653efce-4819-48f2-a000-0b8e33e5a038",
+                           (13, "e653efce-4819-48f2-a000-0b8e33e5a038",
                             "e653efce-4819-48f2-a000-0b8e33e5a038")])
     check("9g the CT107 shape fails the load, naming the child, the count and the "
           "order — not a green task over 17 dangling rows",
