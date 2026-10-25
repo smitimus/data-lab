@@ -126,7 +126,11 @@ renamed as (
         credit_amount::numeric(12,2)             as credit_amount,
         short_reason,
         memo_status,
-        claim_deadline,
+        -- ::date, because the degraded arm above declares `null::date` and the raw
+        -- landzone holds TEXT. Left bare, the two branches publish different types
+        -- for the same column and `assert_credit_memo_timeline_is_coherent` dies on
+        -- `date > text` (measured on CT107, t_06cd2ec6).
+        claim_deadline::date                     as claim_deadline,
         submitted_dt::timestamptz                as submitted_dt,
         resolved_dt::timestamptz                 as resolved_dt,
         resolved_by,
@@ -134,7 +138,15 @@ renamed as (
         scenario_tag,
         created_at::timestamptz                 as created_at,
         updated_at::timestamptz                 as updated_at,
-        claim_deadline - created_at::date        as days_to_claim_deadline,
+        -- CAST ON THE OPERAND, EVERY TIME (t_06cd2ec6). Postgres does not expose a
+        -- SELECT-list alias to a SIBLING expression, so `claim_deadline` here is the
+        -- raw landzone's TEXT column, not the `claim_deadline` emitted on line 129 —
+        -- and `text - date` does not exist. Same for `resolved_dt - submitted_dt`
+        -- below. This is the t_e242247b shape: the real arm only compiles once the
+        -- slot's raw relation exists, and on test CT107 it did not until the
+        -- 2026-10-25 reseed, so this file's first real run failed with
+        -- `operator does not exist: text - date`.
+        claim_deadline::date - created_at::date   as days_to_claim_deadline,
         submitted_dt::date                       as submitted_date,
         created_at::date                         as claim_created_date,
 
@@ -152,7 +164,7 @@ renamed as (
         -- exist, so AVG() over it can only ever average real resolutions.
         case
             when submitted_dt is not null and resolved_dt is not null
-                then round(extract(epoch from (resolved_dt - submitted_dt)) / 86400.0, 2)
+                then round(extract(epoch from (resolved_dt::timestamptz - submitted_dt::timestamptz)) / 86400.0, 2)
         end                                       as days_to_resolve,
 
         -- The store's clock: memo raised -> claim filed. Measured against the
@@ -162,13 +174,13 @@ renamed as (
         -- is 0-or-positive on any row that was actually submitted).
         case
             when submitted_dt is not null
-                then claim_deadline - submitted_dt::date
+                then claim_deadline::date - submitted_dt::date
         end                                       as days_to_submit,
 
         -- The whole window we were given, whether or not we used it. Carried so a
         -- mart can report "this vendor gives us 14 days" without joining back to
         -- stg_inv_suppliers for a constant.
-        claim_deadline - created_at::date         as credit_window_days,
+        claim_deadline::date - created_at::date   as credit_window_days,
 
         -- Recoverable money by who caused the shortfall. A warehouse_shortage /
         -- out_of_stock / delivery_missed is the vendor's side; a quality_reject is
