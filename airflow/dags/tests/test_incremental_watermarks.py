@@ -433,7 +433,8 @@ def drive(mod, task_id, watermark, params=None, raw_cols=None, log_capture=None,
     def fake_repair(task_id, as_of, read_cut, conn):
         repair_calls.append({"task_id": task_id, "as_of": dict(as_of),
                              "read_cut": read_cut})
-        return {"parents": 0, "children": 0, "child_route": as_of["bounded_by"]}
+        return {"parents": 0, "children": 0, "child_route": as_of["bounded_by"],
+                "orphans_before": {}}
 
     mod._repair_as_of_gap = fake_repair
     mod._assert_as_of_children_resolve = lambda *a, **k: None
