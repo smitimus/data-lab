@@ -1,1 +1,25 @@
+# .airflowignore — what the DagBag must NOT parse (t_e6b60a6b)
+#
+# Airflow 3.3 reads these as GLOB patterns, gitignore-style: `[core]
+# dag_ignore_file_syntax` defaults to "glob" (airflow/_shared/module_loading/
+# file_discovery.py). A pattern with no separator matches the BASENAME at any
+# depth; a pattern naming a directory prunes the whole subtree.
+
+# Not a DAG: a helper module imported by grocery_complete_pipeline. Parsing it
+# costs a full DagBag import for nothing.
 verisim_readiness.py
+
+# Not DAG files, and parsing them is actively harmful. Airflow 3 attributes a DAG
+# to the file whose import CONSTRUCTED it, so a parsed test script adopts the DAG
+# it loaded by path. Measured CT107 2026-10-25, before these lines existed:
+#
+#   dag_id=grocery_ingest_api  fileloc=/opt/airflow/dags/tests/test_schema_drift.py
+#
+# The tasks were the right ones (the test exec'd the real module), but every
+# parse-path line in the worker log, the code view and the `dag_code` snapshot
+# named a test file — which is exactly the signal an operator reads to answer
+# "did my deploy take?". tools/check_ingest_registry.py does the same thing with
+# stubbed airflow, and tools/check_dag_registry.py fails the e2e verify phase if
+# this drifts back.
+tests/
+tools/

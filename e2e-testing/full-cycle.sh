@@ -745,6 +745,30 @@ phase_verify() {
   [ "$gp_rc" -eq 0 ] && pass "guarded staging models built the arm their slot supports" \
     || fail "a guarded staging model built the wrong arm (probe exit $gp_rc)"
 
+  # 8a-v: the DAG bundle must hold only files the repo tracks, and the DagBag must
+  # attribute each dag_id to the file that DECLARES it. CT107 held an untracked,
+  # four-week-old copy of grocery_ingest_api.py under dags/_t_b332c9f7/ that declared
+  # the same dag_id; a fix deployed to the tracked file, the worker filled its DagBag
+  # from the stale copy (`Filling up the DagBag from /opt/airflow/dags/_t_b332c9f7/…`),
+  # the run executed old code and reported success. Nothing else in this script can
+  # see that: the copy is untracked, it lives under the DAG mount, and Airflow raises
+  # no error for a duplicate dag_id — whichever file it parses last owns the id.
+  # The second shape is the same blindness: a parsed test script that loads a DAG
+  # module by path ADOPTS that DAG (dag.fileloc said tests/test_schema_drift.py for
+  # grocery_ingest_api), so the parse path in every log line names the wrong file.
+  # A green pipeline running old code is indistinguishable from a green pipeline
+  # running the fix — which is what this whole script exists to tell apart. Exit 3
+  # from the check means it could not read the live DagBag: that certifies nothing,
+  # so it fails the cycle rather than passing it.
+  local dr_out dr_rc
+  dr_out="$(python3 "$DATALAB/airflow/dags/tools/check_dag_registry.py" \
+      --dags-dir "$DATALAB/airflow/dags" --airflow 2>&1)"; dr_rc=$?
+  printf '%s\n' "$dr_out" >> "$LOG_DIR/verify_seed.out"
+  printf '%s\n' "  --- DAG bundle: tracked files only, attributed to their declarer ---"
+  printf '%s\n' "$dr_out" | grep -E "^(dags dir|repo |tracked \.py|untracked \.py|declared dag_ids|defects|FAIL|NOTE)|^  LIVE" | sed 's/^/  /'
+  [ "$dr_rc" -eq 0 ] && pass "DAG bundle clean (no shadow DAG file, attribution matches the declarer)" \
+    || fail "a file the repo does not track can win the DAG parse (check exit $dr_rc)"
+
   # 8b: data actually flowed through (raw loaded, mart layer populated).
   # The numbers come from measure_edw, taken before the guard decided the
   # platform was at rest — raw_* is loaded by ingest COPY/INSERT, which IS

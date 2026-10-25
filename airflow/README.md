@@ -417,6 +417,71 @@ The staging and `mart*` schemas are rebuilt by `grocery_dbt` too; if an excess w
 ever *aggregated* into a mart, drop those schemas as well rather than trusting an
 incremental re-run of the transform.
 
+## The DAG bundle: only tracked files, attributed to the file that declares them (t_e6b60a6b)
+
+`/opt/airflow/dags` is a bind mount of `airflow/dags`, and the DagBag parses every
+`*.py` under it that `.airflowignore` does not prune. Two consequences, both silent,
+both capable of making a green pipeline run the wrong code:
+
+**1. A stale copy wins the parse.** A probe that leaves a copy of a DAG file behind —
+the `_t_<task>` directories under `dags/` are that pattern — registers the same
+`dag_id` from a second path, and Airflow hands the id to whichever file it parses
+last, with no error. Measured CT107 2026-10-25: a fix was deployed to the tracked
+`grocery_ingest_api.py` and the DAG triggered; the worker log said
+
+```
+"event":"Filling up the DagBag from /opt/airflow/dags/_t_b332c9f7/grocery_ingest_api.py"
+```
+
+a four-week-old, 164 KB copy. The run executed that code, reported success, and the
+fix under test never ran. `git log`, `git status` on tracked files, dbt and the
+ingest's own reconciliation are all blind to it: the copy is untracked and lives
+under the DAG mount, so the only signal is that one log line.
+
+**2. A parsed file that *loads* a DAG adopts it.** Airflow 3 attributes a DAG to the
+file whose import **constructed** it, so a parsed test script that execs a DAG module
+by path becomes that DAG's owner. Measured the same day, before the ignore list was
+fixed:
+
+```
+dag_id=grocery_ingest_api   fileloc=/opt/airflow/dags/tests/test_schema_drift.py
+```
+
+The tasks were the right ones, but the parse path in every log line, the code view
+and the `dag_code` snapshot all named a test file — the exact signal an operator
+reads to answer "did my deploy take?".
+
+Both shapes are gated:
+
+```bash
+python3 /opt/data-lab/airflow/dags/tools/check_dag_registry.py            # static, no Airflow
+python3 /opt/data-lab/airflow/dags/tools/check_dag_registry.py --airflow  # + dag.fileloc per dag_id
+docker exec airflow-worker python /opt/airflow/dags/tests/test_dag_registry_guard.py   # 20 cases
+```
+
+`full-cycle.sh` phase_verify (8a-v) fails a cycle on either finding, and fails it when
+the live DagBag cannot be read at all (exit 3 — that certifies nothing). Exit 1 names
+the path, the `dag_id` and the tracked file it collides with; untracked files that name
+a live `dag_id` without building a DAG are reported as `MENTION` and only promoted to a
+defect by `--strict`.
+
+Repair for a copy — `mv`, never `rm` (the copy is the evidence):
+
+```bash
+mv /opt/data-lab/airflow/dags/_t_b332c9f7 /tmp/retired_dags_$(date +%s)/
+docker exec airflow-scheduler airflow dags reserialize   # makes dag.fileloc current
+```
+
+`.airflowignore` holds the ignore list; Airflow 3 reads it as **glob** patterns
+(`[core] dag_ignore_file_syntax` defaults to glob — a pattern with no separator matches
+the basename at any depth, and naming a directory prunes the subtree). `tests/` and
+`tools/` are pruned there because they are not DAG files and pruning them is what stops
+a test script from adopting the DAG it loads.
+
+Rule: keep probe copies **outside** `airflow/dags` (e.g. `/tmp/probe_dags/`), and if one
+is found under it, retire it before believing any deploy. A deploy that "changed
+nothing" is usually this.
+
 ## Read order: a referencing route is read before the route it references
 
 `grocery_ingest_api` runs one task per route, four at a time, so **the order the
