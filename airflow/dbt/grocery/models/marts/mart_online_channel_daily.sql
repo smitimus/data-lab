@@ -17,8 +17,19 @@
 -- that was earned, so this mart separates the two explicitly:
 --   * `placed_order_value`    — the booked value of every order placed that day
 --   * `completed_revenue`     — the value of orders that actually completed
---   * `cancelled_order_value` / `no_show_order_value` — the rest, so the three sum
---     back to the booked value and nothing is lost between them.
+--   * `cancelled_order_value` / `no_show_order_value` / `in_flight_order_value`
+--     — the rest, so the four sum back to the booked value and nothing is lost
+--     between them.
+--
+-- `in_flight_order_value` IS NOT OPTIONAL (t_ceea76bc, measured 2026-10-25). The
+-- partition used to be three columns, on the reading that every order on a
+-- closed day has reached a terminal state. That is true of a closed day and
+-- false of TODAY: on the virgin reseed the 2026-10-25 grain rows carried 73
+-- orders still in `confirmed` / `picking` worth $132,056 that fell into none of
+-- the three buckets, and `assert_online_channel_daily_money_partition` failed on
+-- 6 of 6 rows for exactly that reason. A live dashboard reads this mart, so the
+-- in-progress day cannot be dropped from it — it has to be *named* instead. With
+-- the fourth bucket the partition is exact on every day, open or closed.
 -- A reader who wants "online revenue" takes `completed_revenue`. A reader who
 -- wants demand takes `placed_order_value`. Confusing the two is the single
 -- easiest way to overstate this channel by ~11% (measured: cancelled + no-show
@@ -123,6 +134,12 @@ select
     count(*) filter (where is_completed)                         as orders_completed,
     count(*) filter (where is_cancelled)                         as orders_cancelled,
     count(*) filter (where is_no_show)                           as orders_no_show,
+    -- Orders with no terminal outcome YET: placed / confirmed / picking / … .
+    -- On a closed day this is 0; on today's grain row it is the orders the
+    -- partition below would otherwise lose. See the header.
+    count(*) filter (where not is_completed
+                       and not is_cancelled
+                       and not is_no_show)                       as orders_in_flight,
     round(100.0 * count(*) filter (where is_completed) / count(*), 2) as completion_rate_pct,
     round(100.0 * count(*) filter (where is_cancelled) / count(*), 2) as cancellation_rate_pct,
     round(100.0 * count(*) filter (where is_no_show)   / count(*), 2) as no_show_rate_pct,
@@ -153,6 +170,12 @@ select
     coalesce(sum(total) filter (where is_completed), 0)           as completed_revenue,
     coalesce(sum(total) filter (where is_cancelled), 0)           as cancelled_order_value,
     coalesce(sum(total) filter (where is_no_show), 0)             as no_show_order_value,
+    -- The fourth bucket of the booked value (see the header). COALESCEd for the
+    -- same reason as its siblings: on a closed day the filtered sum is NULL, and
+    -- a consumer summing this column across days would silently lose rows.
+    coalesce(sum(total) filter (where not is_completed
+                                  and not is_cancelled
+                                  and not is_no_show), 0)         as in_flight_order_value,
     coalesce(sum(subtotal) filter (where is_completed), 0)        as completed_subtotal,
     coalesce(sum(service_fee) filter (where is_completed), 0)     as completed_service_fee,
     coalesce(sum(tax) filter (where is_completed), 0)             as completed_tax,

@@ -987,17 +987,30 @@ models:
     tests:
     - not_null
   data_tests:
-  # DO NOT WIDEN THIS BAND TO MAKE IT PASS (t_092c1d97). Reported as a stale band
-  # sized for a smaller dataset; it is not. Measured on CT107 2026-10-04 this
-  # model has 11,961 rows when built correctly, comfortably inside 1-300,000.
-  # It was reading 384,440 because the intermediate layer had not been rebuilt
-  # after the raw purge and every one of those rows was an orphan of a dead
-  # generation. The real invariant (orphan rows == 0, and the count matching
-  # stg_inv_shrinkage_events exactly, since this model LEFT-joins everything)
-  # is asserted by tests/assert_intermediate_layer_is_not_stale.sql.
+  # THE BAND'S CEILING WAS STALE AND IS NOW RE-MEASURED — the invariant it
+  # protects is asserted elsewhere, exactly (t_ceea76bc, 2026-10-25).
+  #
+  # t_092c1d97 said "do not widen this to make it pass" and it was right at the
+  # time: 384,440 rows was a stale LAYER (every row an orphan of a dead
+  # generation), and assert_intermediate_layer_is_not_stale.sql names that
+  # defect. On the 2026-10-25 virgin reseed the layer is correct and the band is
+  # wrong: measured 548,745 rows with ZERO duplicate event_ids, ZERO rows whose
+  # key is absent from stg_inv_shrinkage_events, and an exact match to both
+  # stg_inv_shrinkage_events (548,745) and the source's own inv.shrinkage_events
+  # (548,745, 548,745 distinct ids over 2026-09-04..10-25 ≈ 33k/day). Nothing is
+  # double-counted; this generator simply writes ~46x more shrinkage than the
+  # 2026-10-04 sample the ceiling was sized from.
+  #
+  # So the ceiling moves to a runaway-fan-out guard (a duplicated join here would
+  # multiply by the product/location count, i.e. orders of magnitude, not 1.8x),
+  # and the REAL invariant — count equality with staging, zero orphans, one row
+  # per event_id — stays asserted by assert_intermediate_layer_is_not_stale.sql
+  # (`int_shrinkage_attributed.row_count`) plus the unique/not_null tests on
+  # event_id above. Widening this band cannot hide a stale layer any more,
+  # because the equality test fails first.
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 300000
+      max_value: 5000000
 - name: mart_inventory_valuation
   description: >
     On-hand inventory valued AT COST, rolled up per location per department.
@@ -2413,9 +2426,16 @@ models:
       min_value: 0
   # The mart's own split, restated at the mart so a change to either staging
   # model's casting cannot make this table quietly stop reconciling.
-  - dbt_expectations.expect_column_values_to_be_between:
-      column_name: ledger_vs_event_unit_gap
-      min_value: -0.001
+  #
+  # MOVED OUT OF THIS FILE to tests/assert_lost_sales_ledger_matches_event_feed.sql
+  # (t_ceea76bc). The inline band had no way to say "on a COMPLETED day", and it
+  # needs to: the demand ledger and the stockout event feed are read at different
+  # instants inside the run, so on the day still in progress the gap is a
+  # freshness artefact, not a divergence. Measured on the 2026-10-25 virgin
+  # reseed: 3 violations, all demand_date = 2026-10-25, with demand_last_updated
+  # 12:01:56 and last_short_event_dt 11:42:50 — the ledger's snapshot is 19
+  # minutes newer than the event feed's. The singular test carries the day
+  # exclusion and the evidence.
 
 # ── mart_vendor_performance (t_57b1a1ab) ───────────────────────────────────
 # Grain: one row per supplier_id.
@@ -2738,6 +2758,14 @@ models:
         collected. Measured on CT107: 723 rows, pickup only, and they carry a
         full `total` that was never earned.
       tests: [not_null]
+    - name: orders_in_flight
+      description: >
+        Orders that have reached NO terminal outcome yet — `placed`, `confirmed`,
+        `picking`, `shipping`, … . Structural 0 on a closed day; non-zero on the
+        current day, where it is the count `placed_order_value` would otherwise
+        lose. Added by t_ceea76bc: 73 such orders ($132,056) sat in no bucket on
+        the 2026-10-25 grains of a virgin reseed.
+      tests: [not_null]
     - name: completion_rate_pct
       description: "`orders_completed / orders_placed * 100`. Do not read this as revenue capture: the cancelled and no-show orders still hold booked value."
     - name: cancellation_rate_pct
@@ -2769,7 +2797,9 @@ models:
       description: >
         `sum(total)` over EVERY order placed that day — the booked value of demand,
         including orders that were later cancelled or never collected. Reconciles
-        with `completed_revenue + cancelled_order_value + no_show_order_value`.
+        with `completed_revenue + cancelled_order_value + no_show_order_value +
+        in_flight_order_value` (four parts, not three — the in-flight bucket was
+        added by t_ceea76bc; see `in_flight_order_value`).
       tests: [not_null]
     - name: completed_revenue
       description: >
@@ -2781,6 +2811,14 @@ models:
       tests: [not_null]
     - name: no_show_order_value
       description: "`sum(total)` over no-show orders — booked value from baskets never collected."
+      tests: [not_null]
+    - name: in_flight_order_value
+      description: >
+        `sum(total)` over orders with NO terminal outcome yet — the fourth part of
+        the booked-value partition, and the one that makes the partition exact on
+        the CURRENT day (t_ceea76bc: 73 orders / $132,056 on the 2026-10-25 grains
+        of a virgin reseed). 0 on every closed day. Do not read it as revenue:
+        these orders are still moving and may complete, cancel or no-show.
       tests: [not_null]
     - name: completed_subtotal
       description: "`sum(subtotal)` over completed orders, i.e. merchandise value before the service fee and tax."

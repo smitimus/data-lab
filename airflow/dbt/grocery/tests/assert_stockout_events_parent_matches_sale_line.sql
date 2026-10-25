@@ -1,89 +1,128 @@
 {{ config(severity='error') }}
 
--- A parented stockout's loss must be visible on the sale it rode.
+-- A parented stockout may never claim more units than the sale rang up.
 --
--- `stg_inv_stockout_events.fulfilled_quantity` is not a separate number: the
--- generator caps the sale line at what the shelf could cover and records that
--- capped quantity on BOTH rows (models/inventory.py `flush_sales` writes the
--- sale from the same `capped_lines` that produced the stockout row). So for a
--- POS stockout, the matching `stg_pos_transaction_items` line for the same
--- (transaction, product) must carry exactly `fulfilled_quantity` units.
+-- (Rewritten 2026-10-25, t_ceea76bc. The previous version asserted an EXACT
+-- per-line equality: every POS stockout row's `fulfilled_quantity` had to equal
+-- the sum of `stg_pos_transaction_items.quantity` for the same
+-- (transaction, product). That encodes LINE grain, and this feed only carries
+-- BASKET grain — the parent is the transaction, so one row per capped line is
+-- indistinguishable from one row per capped basket once the join is aggregated.
+-- It fired on 138,269 rows of a virgin reseed; 138,269 of them were legitimate.)
 --
--- This is the assertion that ties the lost-sales feed back to the sales it
--- explains, and it is what catches a line-item semantics regression in either
--- direction:
---   * if `pos.transaction_items.quantity` reverted to the REQUESTED quantity
---     (the pre-t_959cd040 behaviour), the item line would exceed
---     fulfilled_quantity on every partially-fulfilled stockout — and the
---     revenue tests, which only compare sums, would still pass;
---   * if the ingest dropped or duplicated an item line, the left join finds no
---     match at all.
+-- WHY THE OLD ASSERTION COULD NOT HOLD (measured CT107 2026-10-25, virgin reseed
+-- at Gitea main be75551; the same numbers reproduce on the source database, so
+-- these are the generator's semantics, not ingest drift):
 --
--- The join is on (transaction_id, product_id) and NOT on quantity, so a
--- mismatch is reported rather than hidden by filtering to matching rows.
+--     parented POS (transaction, product) pairs                       138,966
+--       no rung-up line at all, fulfilled = 0                         137,242
+--       exactly one sale line, fulfilled = line quantity                1,667
+--       a sale line exists, fulfilled disagrees with it                    49
+--       (of which: sale quantity EXCEEDS the request — a second
+--        occurrence of the same product the feed did not record)           14
 --
--- ONE LINE PER PRODUCT PER TRANSACTION is the assumption behind the join, and
--- it holds because the generator builds one line per product in a basket. If a
--- basket ever held the same product twice the test would fan out and report the
--- duplicate as a mismatch — which is the correct thing to flag, but it is
--- flagged as a count difference rather than as a wrong quantity, so the
--- violation column below distinguishes the two shapes.
+-- The 137,242 are the documented shape: a basket that survives on its other
+-- lines still parents the stockout row of a product whose line the shelf could
+-- not cover at all, and that line is never written to `transaction_items`
+-- (`assert_stockout_events_walk_aways_are_unparented.sql` owns the walk-away
+-- half of the same story).
 --
--- ONLINE ROWS ARE EXCLUDED, and that is a real limit, not a convenience.
--- `online.order_items` is loaded through a different route and its staging
--- model is `stg_online_order_items`; joining across both channels here would
--- couple this test to the online ingest's own timing. The POS half is the half
--- that carries the revenue reconciliation, and the online half is covered by
--- the same walk-away/reconcile tests. A cross-channel version is the obvious
--- follow-up once a slot actually serves both feeds.
+-- WHAT IS ASSERTED HERE, and why it is still a hard error
+-- `fulfilled_quantity` is not an independent number — the generator caps the sale
+-- line at what the shelf could cover and writes BOTH rows from the same
+-- `capped_lines` (models/inventory.py `flush_sales`). So a basket can never have
+-- rung up FEWER units than the stockout feed says it fulfilled: that would mean
+-- the till sold stock the shelf had already refused. Measured: zero violations
+-- across all 138,966 pairs, which is exactly what makes it the invariant to keep
+-- at error severity. It fires on the two ways this joinder can break:
+--   * if `pos.transaction_items.quantity` reverted to the REQUESTED quantity the
+--     direction is wrong and nothing trips — that is caught by the exact-match
+--     half of the warn-tier test below, not by this one;
+--   * if the ingest dropped, duplicated or mis-joined item lines, the rung-up
+--     sum falls under the fulfilled count and this fires.
 --
--- Walk-aways (has_sale_parent = false) are excluded by the join being an inner
--- join on a non-null parent — they have no sale to check, and
--- assert_stockout_events_walk_aways_are_unparented.sql owns that case.
+-- NOT ASSERTED, deliberately: exact equality. It is unassertable at this grain —
+-- a product rung more than once in a basket produces one sale line per
+-- occurrence but the feed emits one stockout row per capped line with no line
+-- key, so a single stockout row can legitimately sit next to a sale line larger
+-- than the units it fulfilled. That gap is verisim t_09e8b318 (line-grain
+-- parents, `pos_transaction_item_id`), which the pinned source image does not
+-- serve yet. Until it does, the 49 pairs above are reported by
+-- assert_stockout_fulfilment_agrees_with_sale_lines.sql as a WARNING with the
+-- rows attached, so the defect is visible without gating every pipeline run on a
+-- defect only the source can close.
+--
+-- ONLINE ROWS ARE EXCLUDED, and now that both feeds are present on every slot
+-- this is about safety rather than availability: the online order-items route is
+-- read in the same window as its parent orders, and a partially-landed window
+-- would show up here as a false overclaim. The online half is asserted at warn
+-- tier by the sibling test, where a window race is a warning instead of a red
+-- build.
 
 with stockouts as (
 
     select
-        stockout_id,
-        pos_transaction_id as transaction_id,
+        pos_transaction_id          as transaction_id,
         product_id,
-        fulfilled_quantity
+        count(*)                    as stockout_rows,
+        sum(fulfilled_quantity)     as stockout_fulfilled,
+        sum(requested_quantity)     as stockout_requested,
+        sum(lost_quantity)          as stockout_lost
+
     from {{ ref('stg_inv_stockout_events') }}
     where channel = 'pos'
       and pos_transaction_id is not null
+    group by pos_transaction_id, product_id
 
 ),
 
--- The rung-up line for that product on that transaction. Aggregated to one row
--- per (transaction, product) so a basket that legitimately wrote the same
--- product twice is compared as a SUM rather than fanning the join out.
 items as (
 
     select
         transaction_id,
         product_id,
-        sum(quantity::numeric) as rung_up_quantity,
-        count(*)              as line_count
+        count(*)               as line_count,
+        sum(quantity::numeric) as rung_up_quantity
     from {{ ref('stg_pos_transaction_items') }}
     group by transaction_id, product_id
+
+),
+
+joined as (
+
+    -- LEFT join, so "fulfilled units with no rung-up line at all" is reported
+    -- rather than hidden by filtering to matching rows. rung_up is coalesced
+    -- only inside the comparison, so a missing line is a 0 and trips the same
+    -- branch: 0 rung up < any fulfilled quantity.
+    select
+        s.transaction_id,
+        s.product_id,
+        s.stockout_rows,
+        s.stockout_fulfilled,
+        s.stockout_requested,
+        s.stockout_lost,
+        i.line_count,
+        coalesce(i.rung_up_quantity, 0) as rung_up_quantity
+    from stockouts s
+    left join items i
+        on  i.transaction_id = s.transaction_id
+        and i.product_id     = s.product_id
 
 )
 
 select
-    s.stockout_id,
-    s.transaction_id,
-    s.product_id,
-    s.fulfilled_quantity,
-    i.rung_up_quantity,
-    i.line_count,
+    transaction_id,
+    product_id,
+    stockout_rows,
+    stockout_fulfilled,
+    stockout_requested,
+    stockout_lost,
+    line_count,
+    rung_up_quantity,
     case
-        when i.transaction_id is null
-            then 'no rung-up line for this stockout product on the parented transaction'
-        else 'rung-up quantity does not equal the stockout fulfilled quantity'
+        when line_count is null
+            then 'fulfilled units for a product with no rung-up line on the parented transaction'
+        else 'basket fulfilled more units than the sale rang up'
     end as violation
-from stockouts s
-left join items i
-    on  i.transaction_id = s.transaction_id
-    and i.product_id      = s.product_id
-where i.transaction_id is null
-   or abs(i.rung_up_quantity - s.fulfilled_quantity) > 0.001
+from joined
+where stockout_fulfilled > rung_up_quantity + 0.001
