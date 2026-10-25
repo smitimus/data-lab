@@ -16,9 +16,9 @@ What it proves, and why each part is load-bearing:
      `REFERENCING_ROUTES` declares nothing the dbt suite does not assert. That
      suite is the source of truth here: adding an FK test without declaring its
      read order fails this test, which is the point — the FK is only assertable
-     because the read order makes it true. One edge is asserted by a singular
-     test rather than a `relationships` test and is credited through
-     SINGULAR_TEST_EDGES; 1g holds that credit to the file that earns it.
+     because the read order makes it true. An edge asserted by a singular test
+     rather than a `relationships` test is credited through SINGULAR_TEST_EDGES;
+     1g holds that credit to the file that earns it.
   2. Structure. Every declared pair is actually wired in the DAG: a path exists
      from the child route to the parent route, and none from the parent to the
      child, so the referenced route can never read first. Checked transitively,
@@ -97,7 +97,7 @@ MODEL_ROUTE_ALIASES = {
 # An FK edge the dbt suite asserts through a SINGULAR test rather than a
 # `relationships` test, as (singular test name, (child route, parent route)).
 #
-# One edge today. `stg_pos_loyalty_members.customer_id` really is an FK to
+# Two edges today. `stg_pos_loyalty_members.customer_id` really is an FK to
 # `stg_pos_customers.customer_id` (verisim schema.sql, asserted at the source as
 # HARD-29 / SEMA-15), but a `relationships` test on it is VACUOUS AND MISLEADING
 # on a pre-card slot: measured on CT107, stg_pos_customers is EMPTY while
@@ -118,6 +118,17 @@ MODEL_ROUTE_ALIASES = {
 # assertion that was renamed, deleted, or superseded (t_86f02ee8).
 SINGULAR_TEST_EDGES = [
     ("assert_customer_households_resolve", ("pos_loyalty_members", "pos_customers")),
+    # The products → vendors FK (t_21e1d7c0). `stg_inv_products.supplier_id` has no
+    # `relationships` test in staging.yml, deliberately: on a slot whose source
+    # predates verisim t_57b1a1ab, stg_inv_suppliers is EMPTY while the products'
+    # supplier_id is a typed NULL from the compile-time probe, so that test would
+    # pass without checking anything. The FK is asserted instead by the
+    # `supplier_id_unresolvable` branch of this singular test, which states its own
+    # precondition (`supplier_id_available`). Declaring the read-order edge is what
+    # makes that branch able to fire for the right reason: child first, so a product
+    # can never cite a vendor the same run's suppliers window missed. The other two
+    # branches of the same file carry the name-agreement half of SEMA-27.
+    ("assert_inv_product_supplier_name_matches", ("inv_products", "inv_suppliers")),
 ]
 
 PASS = []

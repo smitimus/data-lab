@@ -1479,11 +1479,28 @@ REFERENCING_ROUTES = [
     # carry supplier_id or supplier_name, every receipt is one of our own loads, and
     # 75 of 78 span 2-5 product vendors), so there is nothing to order.
     #
-    # inv.products is not listed either, and that is now a GAP rather than a fact:
-    # since t_ed802fa6 the products route DOES serve supplier_id, so a product can
-    # land in raw citing a supplier that the older of two reads did not carry. The
-    # edge is (inv_products, inv_suppliers) in the child-first convention. Tracked
-    # separately rather than changed under this receipts card.
+    # inv.products IS declared (t_21e1d7c0). It was not, and that was a defect, not
+    # a fact: since verisim t_ed802fa6 the products route serves `supplier_id`, so a
+    # product can land in raw citing a vendor that the older of two reads did not
+    # carry. Child first, like every other edge into inv_suppliers: the products
+    # route reads, then suppliers re-mirrors, so every supplier_id a product could
+    # have picked up is already in raw when the products are staged.
+    #
+    # Why it matters even though `suppliers` is a `full` load: undeclared, the two
+    # routes' order is task-creation order, and when suppliers happened to read
+    # first a product created in the gap cited a vendor absent from that run's
+    # raw_inv.suppliers. dbt then reports that product as `supplier_id_unresolvable`
+    # in assert_inv_product_supplier_name_matches — a red caused purely by the walk
+    # order, not by a data gap (the t_e20c65d8 class), plus a window in which the
+    # products→vendors join silently drops it. The next run heals the raw, so the
+    # only durable harm is the spurious red; the edge is what removes it.
+    #
+    # The dbt-side assertion this edge makes true is that SINGULAR test, not a
+    # `relationships` test on stg_inv_products.supplier_id — staging.yml has none
+    # there deliberately (it would be vacuous on a pre-card slot). Hence
+    # test_load_order.py credits this edge through SINGULAR_TEST_EDGES, and 1g holds
+    # that credit to the test file that earns it: it must ref BOTH staging models.
+    ("inv_products",                    "inv_suppliers"),
     ("inv_short_ship_events",           "inv_suppliers"),
     ("inv_short_ship_events",           "pos_products"),
     ("inv_short_ship_events",           "hr_locations"),
