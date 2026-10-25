@@ -36,6 +36,12 @@ Cases:
      yet (the documented first-run race)               first-run failure, now for any
                                                        table instead of two)
  11. the same endpoint empty but already loaded    -> still ready, reported
+ 11b. empty + a DEGRADING staging model (t_f1012e61) -> still ready, reported (absence
+                                                       and emptiness are one condition to
+                                                       that model; blocking stalls the
+                                                       whole pipeline for nothing)
+ 11c. empty + a NON-degrading model (control)      -> still not ready (11b must not have
+                                                       simply stopped blocking)
  12. EDW raw-table inventory unreadable + empty    -> still ready (the gate must not
      endpoint                                          block on its own blindness)
  13. a probe rejected with HTTP 422 (not 404)      -> still ready, and reported
@@ -263,6 +269,56 @@ def main() -> int:
         r.fail("empty-but-loaded relation is reported in the reason", reason)
     else:
         print(f"PASS  empty but already-loaded relation does not block, and is reported — {reason}")
+
+    # 11b. t_f1012e61 — case 10's shape, but the relation's staging model is WRITTEN to
+    #      survive its relation's absence (raw_relation_exists). To that model, absence
+    #      and emptiness are the same condition: it compiles to a typed empty set either
+    #      way, so blocking cannot prevent a staging failure — it only stalls the whole
+    #      pipeline on a route the source keeps answering 200/total=0 for as long as the
+    #      generator lives. Must be reported loudly, not blocking.
+    #      Measured on CT107 2026-10-25: inv.supplier_credit_memos served 0 rows with the
+    #      generator in realtime and its backfill complete, the run sat on this sensor
+    #      for 50+ minutes, the EDW stayed empty, and the Superset seed aborted (exit 1)
+    #      on a restart loop.
+    degraded_set, _degrade_note = vr.degrading_raw_relations()
+    memo_probe = next((p for p in vr.required_probes()
+                       if p[2] == "inv.supplier_credit_memos"), None)
+    if memo_probe is None:
+        r.fail("empty + degrading staging model does not block",
+               "inv.supplier_credit_memos is not in the ingest registry "
+               "(grocery_ingest_api.TABLE_CONFIGS) — the t_f1012e61 case cannot run")
+    elif "raw_inv.supplier_credit_memos" not in degraded_set:
+        r.fail("empty + degrading staging model does not block",
+               "raw_inv.supplier_credit_memos is not in the DERIVED degrade set — the "
+               "raw_relation_exists guard has gone from stg_inv_supplier_credit_memos, "
+               "so the gate is right to block again")
+    else:
+        memo_path, _p, memo_rel, memo_raw, memo_task = memo_probe
+        ev = healthy_evidence()
+        ev["probes"][memo_path] = probe(200, 0, memo_rel, memo_raw, memo_task)
+        ev["raw_tables"].discard(memo_raw)
+        ready, reason = vr.evaluate_readiness(ev, INDUSTRY)
+        if not ready:
+            r.fail("empty + degrading staging model does not block", reason)
+        elif "supplier_credit_memos" not in reason:
+            r.fail("empty+degrading relation is named in the reason", reason)
+        elif "ZERO rows" not in reason:
+            r.fail("empty+degrading relation says the dependent marts will be empty",
+                   reason)
+        else:
+            print("PASS  empty + degrading staging model does not block, and is "
+                  f"reported — {reason}")
+
+    # 11c. the CONTROL for 11b: the same emptiness on a relation whose staging model
+    #      does NOT degrade must still block. Without this, 11b could be satisfied by
+    #      an implementation that simply stopped blocking on every empty page.
+    ev = healthy_evidence()
+    ev["probes"][LOYALTY] = probe(200, 0, "pos.loyalty_point_transactions",
+                                  "raw_pos.loyalty_point_transactions",
+                                  "pos_loyalty_point_transactions")
+    ev["raw_tables"].discard("raw_pos.loyalty_point_transactions")
+    r.expect(False, ev, "empty + NON-degrading staging model still blocks",
+             ["loyalty-point-transactions", "total=0"])
 
     # 12. EDW inventory unreadable: the gate cannot tell "not loaded yet" from "loaded",
     #     and its own blindness must not be what halts the pipeline.

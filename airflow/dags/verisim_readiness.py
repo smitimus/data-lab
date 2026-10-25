@@ -76,6 +76,13 @@ Failure-mode rules (deliberate, see ``evaluate_readiness``)
   on it would stall the pipeline forever). The raw-table inventory is read once per
   poke from the EDW; if that read fails the gate does **not** block on emptiness,
   because the gate's own inability to probe must never be what halts the pipeline.
+  **The empty-and-not-loaded case carries the same degrade exemption as the 404 case**
+  (t_f1012e61): a staging model written to survive its relation's absence necessarily
+  survives its emptiness, so blocking on a route that answers 200/total=0 stalls the
+  whole pipeline for a relation the dbt layer was built to tolerate — and waiting can
+  never help, because a generator in ``realtime`` with its backfill complete has
+  nothing left to write. It is reported as a warning instead, named in the verdict
+  reason, exactly like the 404-at-a-degrading-model case.
 * A **4xx other than 404** (e.g. a required query param this module forgot) → **not a
   block**. It means *this module asked wrongly*, which is a defect here, not evidence
   about the source. It is logged loudly and reported in the verdict reason, and the
@@ -641,7 +648,8 @@ def evaluate_readiness(evidence: Mapping[str, Any],
     missing: list[str] = []          # 404, staging model does NOT degrade -> blocks
     degrading_absent: list[str] = []  # 404, staging model degrades -> warning
     unreachable: list[str] = []
-    empty_new: list[str] = []
+    empty_new: list[str] = []        # total=0, no raw table, does NOT degrade -> blocks
+    empty_degrading: list[str] = []  # total=0, no raw table, staging model degrades
     empty_loaded: list[str] = []
     rejected: list[str] = []
     populated: list[str] = []
@@ -680,14 +688,36 @@ def evaluate_readiness(evidence: Mapping[str, Any],
         elif total is None:
             unreachable.append(f"{relation} ({api_path} → 200 with no row count)")
         elif total <= 0:
-            # Empty + no raw table yet = the ingest creates nothing and dbt staging
-            # fails on a missing relation (the original first-run failure). Empty +
-            # table already loaded = a fact about the source; waiting cannot change it
-            # and blocking on it would stall the pipeline, so it is reported instead.
-            # (raw_tables is None when the EDW could not be read → do not block.)
+            # Empty + no raw table yet = the ingest creates nothing. Whether that
+            # blocks is decided by the staging layer, EXACTLY as in the 404 branch
+            # above — the same exemption has to apply, because "the raw table does
+            # not exist" is the one condition a degrading staging model is written
+            # to survive:
+            #
+            #   * their staging model DEGRADES -> `raw_relation_exists()` is false,
+            #     the model compiles to a typed empty set, and `dbt run --select
+            #     staging` passes whether the raw table is absent or present and
+            #     empty. Blocking cannot make rows appear: an empty page is a fact
+            #     about the source, and a generator in `realtime` with its backfill
+            #     complete will keep answering 200/total=0 forever. Held here, the
+            #     ENTIRE pipeline never leaves this sensor — measured on CT107
+            #     2026-10-25, `inv.supplier_credit_memos` (200, total=0, staging
+            #     model degrades) blocked ingest for 50+ minutes and left the EDW
+            #     with zero tables, which is what made the Superset seed abort.
+            #   * their staging model does NOT degrade -> the raw table is never
+            #     created and dbt staging fails on a missing relation (the original
+            #     first-run failure): block, unchanged.
+            #   * table already loaded -> a fact about the source; report, don't block.
+            # (raw_tables is None when the EDW could not be read → do not block.
+            # A probe with no raw_table name cannot be checked against the degrade
+            # set, so it takes the blocking branch — this fails CLOSED.)
             if raw_tables is not None and raw_table not in raw_tables:
-                empty_new.append(f"source relation {relation} serving no rows yet "
-                                 f"({api_path} → total=0, {raw_table} not loaded yet)")
+                entry = (f"source relation {relation} serving no rows yet "
+                         f"({api_path} → total=0, {raw_table} not loaded yet)")
+                if raw_table and raw_table in degrade_set:
+                    empty_degrading.append(entry)
+                else:
+                    empty_new.append(entry)
             else:
                 empty_loaded.append(f"{relation} ({api_path} → total=0)")
         else:
@@ -728,6 +758,24 @@ def evaluate_readiness(evidence: Mapping[str, Any],
             "blocking, but every dependent mart will be EMPTY, not wrong — %s",
             len(degrading_absent), detail)
 
+    # An EMPTY relation the staging layer is BUILT to survive — the 404 exemption
+    # above applied to a source that serves the route but no rows. Same rule: loud
+    # in the log and named in the verdict reason, because "the gate passed" must
+    # never be readable as "the source has everything" (these marts will be empty).
+    empty_degrading_note = ""
+    if empty_degrading:
+        detail = ", ".join(empty_degrading)
+        empty_degrading_note = (
+            f"; source relation(s) this DAG ingests serve NO ROWS and their staging "
+            f"models degrade to typed empty sets, so the load proceeds (not blocking) "
+            f"— every mart built on them will hold ZERO rows until the source produces "
+            f"rows: {detail}")
+        log.warning(
+            "[readiness] %d source relation(s) this DAG ingests serve NO ROWS and "
+            "their staging models degrade to typed empty sets: NOT blocking, but every "
+            "dependent mart will be EMPTY, not wrong — %s",
+            len(empty_degrading), detail)
+
     problems: list[str] = []
     if missing:
         problems.append(
@@ -745,14 +793,15 @@ def evaluate_readiness(evidence: Mapping[str, Any],
             f"relation): {_capped(empty_new)}"
         )
     if problems:
-        return False, ("; ".join(problems) + degraded_note + rejected_note)
+        return False, ("; ".join(problems) + degraded_note
+                       + empty_degrading_note + rejected_note)
 
     # Ready. The wording counts only the relations actually probed non-empty, so a
     # pass can never be misread as "the source serves everything" when some relations
-    # degraded — the degraded_note right after it says exactly which and what they
-    # cost downstream.
+    # degraded — the notes right after it say exactly which and what they cost
+    # downstream.
     served = f"all {len(populated)} source relations this DAG ingests are served and non-empty"
-    if degrading_absent:
+    if degrading_absent or empty_degrading:
         served = (
             f"{len(populated)} of {len(probes)} source relations this DAG ingests are "
             f"served and non-empty "
@@ -760,7 +809,7 @@ def evaluate_readiness(evidence: Mapping[str, Any],
         )
     return True, (
         f"mode=realtime, backfill complete — {served}"
-        + degraded_note + empty_note + rejected_note
+        + degraded_note + empty_degrading_note + empty_note + rejected_note
     )
 
 

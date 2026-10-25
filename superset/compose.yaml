@@ -138,7 +138,23 @@ services:
     depends_on:
       superset:
         condition: service_healthy
-    restart: on-failure
+    # NOT `on-failure`. This is a one-shot JOB: it seeds datasets/charts/dashboards
+    # and exits. `on-failure` restarts it the instant it exits non-zero, forever and
+    # with no backoff, so a seed that legitimately cannot run (EDW has no marts yet,
+    # a chart's dataset missing) becomes an endless `Restarting (1)` — measured on
+    # CT107 at 70 restarts, hiding real failures behind a status that looks identical
+    # to a crash loop, and burning a `pip install` per attempt.
+    #
+    # It also breaks this repo's own e2e contract: `e2e-testing/full-cycle.sh`
+    # `phase_seed_superset` waits for `State.Status == "exited"` and then asserts
+    # `exit=0` and zero `✗` lines, which `on-failure` can never satisfy; and
+    # `superset_seed_in_flight()` treats `restarting` as a seed in flight, so
+    # `verify_at_rest` refuses to emit any verdict for as long as the loop runs.
+    #
+    # `exited (1)` is the honest end state for a failed seed — visible, terminal, and
+    # re-run deliberately once the marts exist (the documented reseed recipe:
+    # `docker rm superset-setup && docker compose up -d --force-recreate superset-setup`).
+    restart: "no"
     networks:
       - superset_network
       - postgres_network
