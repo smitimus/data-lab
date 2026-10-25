@@ -2763,7 +2763,7 @@ models:
         Orders that have reached NO terminal outcome yet — `placed`, `confirmed`,
         `picking`, `shipping`, … . Structural 0 on a closed day; non-zero on the
         current day, where it is the count `placed_order_value` would otherwise
-        lose. Added by t_ceea76bc: 73 such orders ($132,056) sat in no bucket on
+        lose. Added by t_ceea76bc: 73 such orders ($131,025.16) sat in no bucket on
         the 2026-10-25 grains of a virgin reseed.
       tests: [not_null]
     - name: completion_rate_pct
@@ -2816,7 +2816,7 @@ models:
       description: >
         `sum(total)` over orders with NO terminal outcome yet — the fourth part of
         the booked-value partition, and the one that makes the partition exact on
-        the CURRENT day (t_ceea76bc: 73 orders / $132,056 on the 2026-10-25 grains
+        the CURRENT day (t_ceea76bc: 73 orders / $131,025.16 on the 2026-10-25 grains
         of a virgin reseed). 0 on every closed day. Do not read it as revenue:
         these orders are still moving and may complete, cancel or no-show.
       tests: [not_null]

@@ -15,7 +15,7 @@
 -- a virgin reseed): the three-way version assumed every order on a mart row has
 -- reached a terminal state. True for a closed day, false for the current one —
 -- the 2026-10-25 grain rows carried 73 orders in `confirmed` / `picking` worth
--- $132,056 in no bucket at all, and this test failed on all 6 of them. The mart
+-- $131,025.16 in no bucket at all, and this test failed on all 6 of them. The mart
 -- must keep the in-progress day (a live dashboard reads it), so the day is
 -- carried and the fourth bucket closes the partition on every day, open or shut.
 --

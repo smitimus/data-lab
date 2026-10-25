@@ -25,7 +25,7 @@
 -- partition used to be three columns, on the reading that every order on a
 -- closed day has reached a terminal state. That is true of a closed day and
 -- false of TODAY: on the virgin reseed the 2026-10-25 grain rows carried 73
--- orders still in `confirmed` / `picking` worth $132,056 that fell into none of
+-- orders still in `confirmed` / `picking` worth $131,025.16 that fell into none of
 -- the three buckets, and `assert_online_channel_daily_money_partition` failed on
 -- 6 of 6 rows for exactly that reason. A live dashboard reads this mart, so the
 -- in-progress day cannot be dropped from it — it has to be *named* instead. With
