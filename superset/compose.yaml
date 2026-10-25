@@ -18,6 +18,10 @@ x-superset-env: &superset-env
   # throttled health probe reports the container DOWN.
   SUPERSET_RL_LOGIN: ${SUPERSET_RL_LOGIN:-10 per minute}
   SUPERSET_RL_SQLLAB: ${SUPERSET_RL_SQLLAB:-5 per minute}
+  # Saved-chart data (/superset/explore_json/). Split out of the SQL Lab bucket:
+  # dashboards fetch every chart through that path, so sharing 5/min made any
+  # dashboard with more than five charts unrenderable (measured on CT107).
+  SUPERSET_RL_EXPLORE: ${SUPERSET_RL_EXPLORE:-120 per minute}
   SUPERSET_RL_DEFAULT: ${SUPERSET_RL_DEFAULT:-50 per second}
   SUPERSET_RL_HEALTH: ${SUPERSET_RL_HEALTH:-10000 per second}
   # Empty = flask-limiter's in-memory store, which is per gunicorn worker.
