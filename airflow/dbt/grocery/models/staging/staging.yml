@@ -1767,16 +1767,38 @@ models:
               to: ref('stg_locations')
               field: location_id
       - name: fulfillment_id
-        description: "The warehouse fulfillment order this line rode."
-        tests:
-          - not_null
+        description: >
+          The warehouse fulfillment order a RECEIVING short rode. NULL for
+          detected_source = 'dsd_delivery': a vendor's own truck carries no pallet
+          on our loads and the source writes no fulfillment.orders row behind it
+          (verisim t_d74d67a3, CHECK `short_ship_requires_its_parents`). A consumer
+          joining stg_fulfillment_orders on this column silently drops the DSD half
+          of the short-ship book. Measured on CT107 (2026-10-25, 30-day reseed on
+          the t_d59b551f image): 2,633 shorts, of which 2,344 `receiving` carry
+          both parents and all 289 `dsd_delivery` carry neither. The relationships
+          test below ignores NULLs by design, so it stays correct for the receiving
+          half and no-ops for the DSD half — do not tighten it into a not-null.
+        data_tests:
+          - dbt_expectations.expect_column_values_to_not_be_null:
+              arguments:
+                row_condition: "detected_source = 'receiving'"
+                condition_operator: and
           - relationships:
               to: ref('stg_fulfillment_orders')
               field: fulfillment_id
       - name: fulfillment_item_id
-        description: "The fulfillment line this shortfall came from."
-        tests:
-          - not_null
+        description: >
+          The fulfillment LINE this shortfall came from. NULL on the same terms as
+          fulfillment_id above — a DSD short is found at the shelf after the
+          vendor's truck left, so it has no line on one of our loads. The
+          conditional test is what keeps the guarantee for the warehouse half: it
+          fails the run if a `receiving` row loses either parent, which is the one
+          direction the source CHECK cannot express through dbt.
+        data_tests:
+          - dbt_expectations.expect_column_values_to_not_be_null:
+              arguments:
+                row_condition: "detected_source = 'receiving'"
+                condition_operator: and
           - relationships:
               to: ref('stg_fulfillment_items')
               field: item_id

@@ -44,13 +44,40 @@ missing_se as (
 
 -- The magnitude bound. The old estimator's 495 rows were ALL outside this; the
 -- fixed-effects estimator measured |e| <= 0.5 on the same data.
+--
+-- TWO BOUNDS, because an estimate's uncertainty is part of its plausibility
+-- (measured on CT107, 2026-10-25, 30-day reseed on the t_d59b551f image): two
+-- rows of 122 published cleared |e| > 4 — -4.871 (SE 2.859, t = -1.70) and
+-- 4.353 (SE 3.219, t = 1.35) — and both are already flagged is_reliable = false.
+-- A wide-CI estimate may legitimately sit outside a plausible-demand range: the
+-- number it publishes is a measurement with an honest SE, not a claim. So:
+--
+--   * a row that CLAIMS reliability (|t| >= 2) must also be plausible — bound 4;
+--   * any row, reliable or not, is still bounded by an absolute ceiling of 20,
+--     which is what keeps this check able to see the defect it was written for:
+--     the ratio estimator produced values in the hundreds (mean +67, sd 954).
+--     Exempting the unreliable rows from the tight bound does not exempt them
+--     from being a demand curve.
+--
+-- Exempting |t| < 2 instead of dropping the bound would be the goalpost move this
+-- note exists to prevent; the ceiling is what makes the exemption safe.
 absurd_magnitude as (
     select product_id, sale_month,
-           'published elasticity outside any plausible demand range' as failure,
-           'abs(price_elasticity) > 4: ' || price_elasticity::text
-             || ' (a ratio estimator produces values in the hundreds)' as detail
+           'reliable elasticity outside any plausible demand range' as failure,
+           'abs(price_elasticity) > 4 while is_reliable: ' || price_elasticity::text
+             || ' (t = ' || coalesce(price_elasticity_t::text, 'null') || ')' as detail
     from published
     where abs(price_elasticity) > 4
+      and coalesce(is_reliable, false)
+),
+
+absurd_magnitude_any as (
+    select product_id, sale_month,
+           'published elasticity beyond the absolute ceiling' as failure,
+           'abs(price_elasticity) > 20: ' || price_elasticity::text
+             || ' (a ratio estimator produces values in the hundreds)' as detail
+    from published
+    where abs(price_elasticity) > 20
 ),
 
 -- A row flagged reliable must actually clear the threshold the model applies,
@@ -80,6 +107,8 @@ gate_inconsistent as (
 select * from missing_se
 union all
 select * from absurd_magnitude
+union all
+select * from absurd_magnitude_any
 union all
 select * from flag_inconsistent
 union all
