@@ -78,6 +78,20 @@
 {% set min_off_ad_days = 3 %}
 {% set reliability_t_threshold = 2.0 %}
 
+{# -- The date verisim's `price_of_record` shipped (62d16c6 / t_08deeddf,
+   -- 2026-09-30 23:16Z). Before it, the generator priced every line at the live
+   -- shelf price, so an advertised price existed in `pricing.ad_items` and
+   -- nowhere else. Everything the mart measures about AD RESPONSE — the lift, its
+   -- t statistic, `is_reliable` — is computed from units, and units do respond to
+   -- `unit_price`, so on a pre-deploy window the mart is measuring a price move
+   -- the till never made.
+   --
+   -- It is a VAR rather than a literal so the model and
+   -- tests/assert_ad_windows_predate_ad_pricing_are_not_read_as_a_discount.sql
+   -- read the SAME boundary. A boundary copied into two files is a boundary that
+   -- will be edited in one of them. #}
+{% set ad_pricing_live_from = var('ad_pricing_live_from', '2026-09-30') %}
+
 with ads as (
     select * from {{ ref('stg_pricing_weekly_ads') }}
 ),
@@ -317,6 +331,42 @@ naive_baseline as (
 select
     w.ad_week_start,
     w.ad_week_end,
+    -- ------------------------------------------------------------------
+    -- DID THE ADVERTISED PRICE REACH THE TILL DURING THIS WINDOW?
+    -- ------------------------------------------------------------------
+    -- `is_reliable` answers "is the estimate big relative to its standard
+    -- error" and NOTHING ELSE. It is not, and must not be made into, a claim
+    -- that the advertised price was ever charged: it is computed from units and
+    -- a t statistic, and on a window that closed before t_08deeddf the
+    -- advertised price was never rung at all. A reader who filters
+    -- `is_reliable = true` alone therefore gets pre-deploy windows presented as
+    -- measured ad response. This column is what lets them tell.
+    --
+    -- The distinction is kept in TWO columns on purpose rather than folded into
+    -- is_reliable. "The sample was big enough" and "the discount was applied"
+    -- are different facts about a row, and the second one is a property of the
+    -- source's HISTORY, not of this row's arithmetic. Overloading is_reliable
+    -- would silently change what an already-published boolean means to every
+    -- consumer and would break assert_promo_lift_is_measurable, which pins it to
+    -- |t| >= 2.
+    --
+    -- THREE values, not a boolean, and the reason is measured: the deploy sits
+    -- INSIDE an ad week. Ad weeks here are Mon..Sun and 2026-09-30 is a
+    -- Wednesday, so window 2026-09-28..2026-10-04 contains it — 3 of its 7 days
+    -- were priced by pre-deploy code and 4 by post-deploy code. A boolean
+    -- `ad_week_end >= deploy` would call that week fully live while more than a
+    -- third of it was not, which is the same mis-report this column exists to
+    -- prevent. Measured CT107 2026-10-25, 8 ad weeks: 4 pre_deploy, 1
+    -- straddles_deploy (24 ad rows, 7 of them is_reliable), 3 post_deploy.
+    --
+    -- STRICT on both comparisons, so a window is 'post_deploy' only when it
+    -- starts AFTER the deploy date and 'pre_deploy' only when it ENDS BEFORE it.
+    -- Anything touching the boundary is 'straddles_deploy'.
+    case
+        when w.ad_week_end   <  date '{{ ad_pricing_live_from }}' then 'pre_deploy'
+        when w.ad_week_start >  date '{{ ad_pricing_live_from }}' then 'post_deploy'
+        else 'straddles_deploy'
+    end                                                     as ad_pricing_era,
     w.ad_name,
     w.product_id,
     w.product_name,

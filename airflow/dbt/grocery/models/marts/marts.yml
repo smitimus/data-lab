@@ -781,6 +781,13 @@ models:
     `promo_lift_naive_pct` for audit and is never tested.
     The lift is NULL (not 0) when a product has fewer than 3 off-ad days to
     compare against; `is_reliable` additionally requires |t| >= 2.
+
+    `is_reliable` says ONLY that the estimate is big relative to its standard
+    error. It is not a claim that the advertised price was honoured at the till:
+    see `ad_pricing_era`, which dates each ad window against verisim's
+    `price_of_record` deploy (62d16c6 / t_08deeddf) and is what a reader needs
+    before interpreting a lift on a window that closed before that commit
+    (t_50b80fd1).
   config:
     meta:
       grain: one row per (ad_week_start, ad_week_end, ad_name, product_id, is_ad_item, discount_pct, promoted_price)
@@ -788,6 +795,42 @@ models:
   - name: ad_week_start
     tests:
     - not_null
+  - name: ad_pricing_era
+    description: >
+      Whether the price this ad advertised could have reached the till at all:
+      'pre_deploy' when the window CLOSED before verisim shipped `price_of_record`
+      (62d16c6 / t_08deeddf, 2026-09-30 23:16Z), 'post_deploy' when it OPENED
+      after that date, and 'straddles_deploy' when it contains it. Before
+      `price_of_record` the till priced every line at the live shelf price, so a
+      pre-deploy window's `discount_pct` advertises a discount that was never
+      rung, and the lift in that row measures a price move that never happened.
+
+      `is_reliable` is NOT a substitute for this column and is deliberately not
+      gated on it: `is_reliable` answers "is the estimate big relative to its
+      standard error", which is arithmetic on the row, while the era is a
+      property of the source's history. Read the two together — filter
+      `is_reliable and ad_pricing_era = 'post_deploy'` for ad response you can
+      interpret, and read a pre-deploy or straddling row as a record of what was
+      PUBLISHED rather than what was charged.
+
+      Three values rather than a boolean because the deploy falls inside an ad
+      week: ad weeks are Mon..Sun and 2026-09-30 is a Wednesday, so window
+      2026-09-28..2026-10-04 has 3 pre-deploy days and 4 post-deploy ones
+      (measured CT107 2026-10-25). A boolean on `ad_week_end` would call that
+      week fully live. Measured split on the same run: 4 pre_deploy weeks (76 ad
+      rows, 7 is_reliable), 1 straddling week (24 ad rows, 7 is_reliable), 3
+      post_deploy weeks.
+
+      Boundary comes from the `ad_pricing_live_from` dbt var, default
+      2026-09-30, which assert_ad_windows_predate_ad_pricing_are_not_read_as_a_discount
+      reads too — one boundary, not two.
+    tests:
+    - not_null
+    - accepted_values:
+        values:
+        - pre_deploy
+        - straddles_deploy
+        - post_deploy
   - name: product_id
     tests:
     - not_null
