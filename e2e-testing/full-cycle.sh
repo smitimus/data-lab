@@ -719,6 +719,32 @@ phase_verify() {
   [ "$dg_rc" -eq 0 ] && pass "dbt models documented (descriptions, grains, exposures)" \
     || fail "dbt documentation floor not met (gate exit $dg_rc)"
 
+  # 8a-iv: every raw_relation_exists()-guarded staging model must have built the arm
+  # its slot actually supports. A guarded model's REAL arm is only compiled where the
+  # raw landzone holds the relation, so on any other slot that arm is never exercised
+  # — and a broken real arm is a DATABASE Error, which `dbt parse` and `dbt compile`
+  # both accept, so no static check sees it. `run_staging` is ONE dbt invocation, so
+  # one bad arm takes staging and every mart built on it down (t_e242247b: four broken
+  # arms, staging 37/41, mart=0, seeder exiting 1).
+  #
+  # `--no-build`: the pipeline phase already ran dbt, and the probe reads
+  # target/run/. The verdict that matters is
+  #   "relation exists but the DEGRADED branch compiled"
+  # which is reported while `dbt run` stays GREEN — the model silently publishes an
+  # empty set over a table that has rows. That is the state this gate exists for; the
+  # "did not build" verdict is only an earlier-stated version of a failure the run
+  # already has.
+  local gp_out gp_rc
+  gp_out="$(python3 "$DATALAB/airflow/dbt/grocery/tools/probe_guarded_real_branches.py" \
+      --project "$DATALAB/airflow/dbt/grocery" \
+      --dbt-project-dir /opt/airflow/dbt/grocery \
+      --profiles-dir /opt/airflow/dbt --no-build 2>&1)"; gp_rc=$?
+  printf '%s\n' "$gp_out" >> "$LOG_DIR/verify_seed.out"
+  printf '%s\n' "  --- guarded staging branches ---"
+  printf '%s\n' "$gp_out" | grep -E "^stg_|^FAIL|^all " | sed 's/^/  /'
+  [ "$gp_rc" -eq 0 ] && pass "guarded staging models built the arm their slot supports" \
+    || fail "a guarded staging model built the wrong arm (probe exit $gp_rc)"
+
   # 8b: data actually flowed through (raw loaded, mart layer populated).
   # The numbers come from measure_edw, taken before the guard decided the
   # platform was at rest — raw_* is loaded by ingest COPY/INSERT, which IS
