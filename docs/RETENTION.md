@@ -5,23 +5,33 @@ Decided 2026-11-15 (kanban `t_bfeb43d3`, from the space half of
 and `airflow/dags/tools/apply_retention.py`.
 
 **The one-line rule: the raw layer is the only layer retention touches, and it keeps
-30 days.** Everything else either has no storage of its own or is derived from raw and
+32 days.** Everything else either has no storage of its own or is derived from raw and
 inherits that window by construction.
 
 ## Windows
 
 | layer | materialisation | kept | who enforces it |
 |---|---|---|---|
-| `raw_*` (41 tables, of which 26 are dated facts) | dlt-landed tables | **30 days** (business date) | `grocery_retention` DAG — deletes |
+| `raw_*` (41 tables, of which 26 are dated facts) | dlt-landed tables | **32 days** (business date) | `grocery_retention` DAG — deletes, children first, holding a parent whose child still lives |
 | `staging` (41 views) | view | n/a — no storage | nothing to enforce |
-| `intermediate` (9 tables) | table, rebuilt every `dbt run` | **inherits raw** (30 days) | implicit: the build is bounded by raw |
+| `intermediate` (9 tables) | table, rebuilt every `dbt run` | **inherits raw** (32 days) | implicit: the build is bounded by raw |
 | `mart` (47 tables) | table, rebuilt every `dbt run` | **all history the raw layer still holds** | implicit |
 | `snapshot` (3 SCD2 tables) | table, `dbt snapshot`, append-only | **forever** (tens of MB) | nothing — see below |
 | verisim source DB (9 schemas, mirrors the EDW) | source of truth for ingest | **≥ the generator's window + 1** (`min_source_retention_days`, 31 today) | `--target source --apply --allow-source-delete`; the tool refuses below the published minimum — see below |
 
 The window is operational, not hard-coded: Airflow Variable
-`grocery_retention_raw_days` (default `30`, read by the DAG on every run), and
+`grocery_retention_raw_days` (default `32`, read by the DAG on every run), and
 `grocery_retention_source_days` (default `31`) for the source DB.
+
+**The two windows are ordered, and the order is the opposite of the obvious one**
+(t_dcc91646). The EDW must keep MORE than the source, not less: the ingest can re-read
+anything the source still holds (a backdating reach, a full reload, a DAG-param
+window), so with EDW 30 against source 31 there is a band in which a child the source
+still serves is older than the EDW cutoff while its parent is not — and the parent is
+never re-read, so the orphan is permanent. `apply_retention.py` refuses an EDW
+`--apply`/`--verify` below `min_source_retention_days + 1`, and the ingest floors every
+window it builds at the same number (`grocery_ingest_api.RETENTION_FLOOR_DAYS`, one
+knob, two consumers).
 
 ### What actually bounds raw today (measured 2026-11-15)
 
@@ -78,27 +88,33 @@ entity, and every fact that joins to it loses its dimension — and their `creat
 is when the entity was created, not when anything happened, so a date cutoff over it
 is meaningless.
 
-## Why 30 days
+## Why 32 days
 
 Measured in the audit: the EDW grows ~40 MB/day at the current generator rate
 (test: 1.97 GB over 52 days), but a *backfill burst* is what actually fills a disk —
 September ran at 28.5 POS transactions per tick instead of 1.1 and put ~75 % of
 dev's 15 GB in ten days.
 
-* 30 days of raw + intermediate is ~1.2 GB on test's measured rate. A repeat of the
+* 32 days of raw + intermediate is ~1.2 GB on test's measured rate. A repeat of the
   September burst then costs ~1/5 of what it did, which is the difference between
   "dev has 8 GB free and a week of runway" and a slot that recovers on its own.
+* The two extra days over the old 30 are not a rounding choice: they are the ordering
+  constraint above (the EDW must keep at least the source's 31 plus one, so that a
+  child the source can still serve is never older than the EDW cutoff). The space cost
+  of 2 days at the measured rate is ~80 MB.
 * The reporting history lives in the marts. `mart_*` aggregates stay as long as the
   raw window lets the build reach back, and the aggregate tables are small (148 MB
   for the whole mart layer on dev against 15 GB of EDW), so the business-facing
   question — "what did we sell last quarter" — is answered by extending *this
   window*, not by keeping raw detail.
-* 30 days is also comfortably longer than anything that reads recent raw: the ingest
+* 32 days is also comfortably longer than anything that reads recent raw: the ingest
   watermark is forward-only, `dbt source freshness` warns at 24 h / errors at 48 h,
   and the e2e assertions compare the last few days.
 
-If a longer raw history is ever needed, raising the Variable is the only change —
-but measure first: raw at 90 days returns a burst's worth of space to the disk.
+If a longer raw history is ever needed, raising the Variable is the only change — and
+raising it widens the ingest's floor with it, so the loader follows the policy rather
+than the other way round. Measure first: raw at 90 days returns a burst's worth of
+space to the disk.
 
 ## Verification (how to know it worked)
 
@@ -185,13 +201,16 @@ when a slot does set it, and `--dsn` wins over both.
 A bare `--target source` with no `--days` uses the contract's own
 `min_source_retention_days`, so the safest window is the default rather than a refusal;
 `--days 30` is refused on a generator with the default window, and the two Variables are
-deliberately separate (`grocery_retention_raw_days` = 30 for the EDW,
-`grocery_retention_source_days` = 31 for the source) because the EDW has no writer to race
-and the source does.
+deliberately separate (`grocery_retention_raw_days` = 32 for the EDW,
+`grocery_retention_source_days` = 31 for the source). They are not interchangeable: the
+EDW's must be the LARGER one (the ingest can re-read down to the source's floor), and the
+source's must never go below the generator's published minimum. Both directions are
+refusals in the tool, not conventions.
 
-**The schedule** (t_6159aa95): the DAG runs six tasks, EDW first —
+**The schedule** (t_6159aa95, extended by t_dcc91646): the DAG runs seven tasks, EDW
+first —
 
-    plan → apply_raw → verify → report_source_window → apply_source_retention → verify_source
+    plan → apply_raw → prune_orphans → verify → report_source_window → apply_source_retention → verify_source
 
 — because once the EDW has dropped a day, the origin holds the only copy of it, so the EDW
 must have deleted *and verified clean* before the source loses anything. The two source
@@ -269,12 +288,13 @@ running it for the first time (2026-11-15):
 column the source does not have, or when the FK graph has a cycle — both were silent
 tracebacks before this.
 
-## The EDW half does NOT hold the FK contract (measured 2026-11-15)
+## The EDW half holds the same FK contract (shipped in t_dcc91646)
 
-The source half is guarded because its schema has foreign keys. The **raw** layer has
-none, so the EDW delete is per-relation by date and a parent can go while a child that is
-inside the window stays. That is not hypothetical: the first EDW retention run on test/107
-(`scheduled__2026-11-15T05:00:00+00:00`, window 30, 579,073 rows at 14:43:44) left
+The **raw** layer has no foreign keys, so unlike the source half nothing in the
+database stops a per-relation date delete from orphaning a child whose own date is
+inside the window while its parent's is not. It did exactly that: the first EDW
+retention run on test/107 (`scheduled__2026-11-15T05:00:00+00:00`, window 30, 579,073
+rows at 14:43:44) left
 
 | child → parent | orphans |
 |---|---|
@@ -285,28 +305,93 @@ inside the window stays. That is not hypothetical: the first EDW retention run o
 
 and the next `grocery_ingest_api` run **refused** (`ingest_online.online_orders`:
 `806 child row(s) name a parent this load did not land`, naming exactly the 639 + 167),
-with `verify_raw_vs_source` retrying and `ingest_hr.hr_locations` upstream-failed.
+with `verify_raw_vs_source` retrying and `ingest_hr.hr_locations` upstream-failed. Two
+structural mechanisms were behind it — a child that outlives its parent by more than
+the window, and an ingest that re-reads below the cutoff — and both are now closed.
 
-Two mechanisms, both structural:
+### 1. The edges are declared, and the order is derived
 
-* **A child can outlive its parent by more than the window.** A return may be up to 21
-  days newer than the sale it refunds; an order event is hours after the order was placed.
-  Both are aged by their own date, so the parent goes first and the child is orphaned.
-* **The ingest re-reads below the cutoff.** `raw_inv.stockout_events` is a BACKDATING
-  reach, so a load fetches source rows dated days before the run — the 639 stockout rows
-  are dated Oct 15/16 (older than the 30-day cutoff) and re-entered raw ~25 minutes after
-  retention deleted them. The source still holds their parents, so this is not a source
-  defect: the EDW keeps 30 days while the source keeps 31, so there is always a one-day
-  band in which the source can serve a child whose parent the EDW has dropped.
+`apply_retention.RAW_FK_EDGES` is the raw layer's edge list (23 edges), and
+`apply_raw_graph` turns it into the same two things the source half gets from
+`pg_constraint`: a `NOT EXISTS (<surviving child>)` guard on every parent, and a
+children-first delete order. The edge list is not a second hand-kept copy of the dbt
+`relationships` tests — `airflow/dags/tests/test_retention_registry.py` derives those
+tests from `models/staging/*.yml` and fails if the two disagree in either direction.
+Two edges have no dbt test and are listed with their reason in
+`EDGES_WITHOUT_DBT_TEST` (one of them is `return_items` → `transactions`, i.e. the
+9,736-row class: `pos.return_items` has no `transaction_id` at the source, so there is
+no FK for dbt to test).
 
-**Consequence for the policy: the EDW window must be ≥ the source window** (32 vs 31
-gives the margin a run-order cannot eat), and the EDW half needs the same
-`NOT EXISTS (<surviving child>)` guard and children-first order the source half has —
-derived from the `relationships` tests, not hand-kept. Both are filed as **t_dcc91646**
-(`[data-lab] raw-layer retention breaks the FK contract`); until it lands, expect
-`grocery_ingest_api` to go red on the runs after a retention run has pruned a parent that
-a backdating reach still serves, and read the dbt staging `relationships` tests as the
-detector for the classes the ingest does not assert.
+A parent that a living child still names is **not deleted**; it is HELD, and
+`apply()` reports the count and the relation that held it. From the live suite's
+run on dev/106 (a scratch schema at the real 32-day window):
+
+```
+  retention_selftest.return_items        0 (nothing older than the window)
+  retention_selftest.transactions        0 deleted, 1 HELD by a surviving child (retention_selftest.return_items)
+```
+
+The next run takes it once the child ages out, so the window converges instead of
+leaking.
+
+### 2. The ingest cannot land a row below the window
+
+`grocery_ingest_api` floors **every** window it builds at `now - grocery_retention_raw_days`
+(32): the watermark delta, the 365-day backdating reach, the two fallback windows, a
+full reload's start param and a DAG-param window. Measured in the worker on dev/106:
+
+```
+[inv_stockout_events] retention floor: the reach window start 2025-11-15T18:43:04-05
+  is below the 32 day(s) raw keeps (oldest kept 2026-10-14T23:45:13+00:00) — reading
+  from 2026-10-14T23:45:13+00:00 instead, so no row older than the policy's window can
+  re-enter raw with its parent already deleted
+[inv_stockout_events] reaching 365 day(s) back of the event_dt watermark — window
+  2026-10-14T23:45:13+00:00 → 2026-11-15T23:45:13+00:00
+… done — 144086 total rows written to raw_inv.stockout_events
+```
+
+Nothing below the floor landed (the table holds 0 rows older than the cutoff), while
+the source on test/107 still holds 437 stockout events below it — exactly the rows
+the unclamped reach used to re-read. `_assert_no_stranded_rows` is scoped to
+`[floor, window start)`: rows below the floor are retention's business, not a loss,
+and the band in between keeps the teeth that caught the original defect.
+
+A `full` route that declares no window cannot be floored at the fetch (it truncates
+and reloads whatever the source holds). That is safe only because both ends of every
+full edge are full — a full child over an incremental parent would reload deeper than
+its pruned parent — and the suite pins that property.
+
+### 3. What is left dangling is repaired, and reported
+
+`--prune-orphans` deletes child rows whose parent this policy has already dropped.
+The scheduled DAG runs it between `apply_raw_retention` and `verify`, and records it
+in `ops.retention_runs` with `window_days = 0` so a prune is distinguishable from a
+window delete. A non-zero count from here on is a **load defect**, not history: the
+guard and the floor are supposed to make new orphans impossible, and the task says so
+on stderr.
+
+The 10,561 measured on test/107 no longer exist there: that slot was reseeded at
+18:21 ET on 2026-11-15 (a full-cycle run) and its raw layer came back consistent, so
+the original repair target is gone. On both slots the prune reports **0 rows across
+all 23 edges** today, which is the mode's live measurement; its ability to find and
+delete them is proven on a scratch schema (below).
+
+### Proving the guard fires
+
+Two suites, both plain scripts (no pytest):
+
+```bash
+# offline: the edges, the derived order, the window floor, the dbt drift
+python3 airflow/dags/tests/test_retention_registry.py
+
+# live: the guard FIRES — a scratch schema, a parent outside the window and a child
+# inside it, HELD and named in the report; then the child ages out and both go; then
+# an orphan is found and pruned
+docker exec airflow-worker python /opt/airflow/dags/tests/test_retention_guard_live.py
+```
+
+The live suite prints the held line and asserts on it, and it touches only
+`retention_selftest` (created and dropped in the run).
 
 ## Load time is not event time (the trap this policy has already hit)
 
@@ -332,7 +417,12 @@ cannot come back. When adding a table: use a column that is an *event* time
 * `--max-rows` (default 5,000,000) refuses a plan larger than it: a window typo that
   would take a whole table is a failure, not a delete. `--days 0` is refused outright.
 * Dry-run any change to the registry first:
-  `docker exec airflow-worker python /opt/airflow/dags/tools/apply_retention.py --profiles-dir /opt/airflow/dbt --dry-run --days 30`
+  `docker exec airflow-worker python /opt/airflow/dags/tools/apply_retention.py --profiles-dir /opt/airflow/dbt --dry-run --days 32`
+  (a dry run below the floor is allowed and reports what that policy would take; only
+  `--apply`/`--verify` are refused below it)
 * Adding a table to the registry is a policy change: it needs a `date_col` that is
-  genuinely a business event time, the relation must be a fact table, and it must
-  come before its parent in the list (children first).
+  genuinely a business event time and the relation must be a fact table. Its position in
+  the list does not matter for correctness — both halves derive the delete order from
+  their FK graph (the source from `pg_constraint`, the EDW from `RAW_FK_EDGES`) — but a
+  new table with children needs its edges added there, or the EDW deletes the parent
+  first and the suite's drift check fails (t_dcc91646).

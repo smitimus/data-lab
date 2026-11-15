@@ -204,6 +204,8 @@ WINDOW_FAR_FUTURE = "2100-01-01"  # end bound for a full load: history tables ho
 # case and for a cut taken on a task that started while this one was parsing.
 CUT_FUTURE_SLACK = timedelta(minutes=5)
 INCREMENTAL_FALLBACK_DAYS = 365  # lookback when raw table is empty
+RETENTION_FLOOR_DAYS = 32  # oldest date raw may hold — grocery_retention's window (t_dcc91646)
+RETENTION_DAYS_VARIABLE = "grocery_retention_raw_days"
 FETCH_RETRIES = 4  # attempts per page request before failing the task (no partial-load-on-error)
 FETCH_RETRY_BACKOFF = 2.0  # seconds; exponential per attempt, capped at 30s
 
@@ -319,6 +321,14 @@ FETCH_RETRY_BACKOFF = 2.0  # seconds; exponential per attempt, capped at 30s
 # this table's whole history is ~11k rows, so the window walk takes 2 requests
 # (measured on dev 106: the pre-change run fetched 3 rows in 1 request, the
 # post-change run 11008 rows in 2, 0.9s of the task's ~2s).
+#
+# THE REACH IS CLAMPED AT THE RETENTION FLOOR (t_dcc91646). 365 days is wider than
+# the raw layer is allowed to keep, so unclamped it re-reads rows the policy has
+# deleted — including children whose parents it deleted, which is how 639 stockout
+# events and 167 order events re-entered raw after the first EDW retention run and
+# made the next load refuse. `_retention_floor_start` raises the start to
+# `now - grocery_retention_raw_days`, which is still months more than the watermark
+# alone can bound.
 #
 # What the reach still cannot take is guarded, not assumed:
 # `_assert_no_stranded_rows` runs after every load of a registered table and
@@ -2235,6 +2245,85 @@ def _fmt_window(dt: datetime, date_only: bool) -> str:
     return dt.strftime("%Y-%m-%d") if date_only else dt.isoformat()
 
 
+# ---------------------------------------------------------------------------
+# The retention floor — the oldest date raw may hold (t_dcc91646)
+# ---------------------------------------------------------------------------
+# `grocery_retention` deletes raw rows older than its window (32 days by default)
+# and the raw layer has NO foreign keys, so a load that reads below that window
+# re-creates rows whose parent the policy has already dropped. Measured on
+# test/107: 639 `inv.stockout_events` dated Oct 15/16 re-entered raw 25 minutes
+# after the 30-day run deleted them, 167 `online.order_events` joined them, and the
+# next `ingest_online.online_orders` refused with "806 child row(s) name a parent
+# this load did not land". The reach below is what crossed the line
+# (`inv_stockout_events` reaches 365 days back), so the fix is a FLOOR on every
+# window this DAG builds rather than a new rule per route: nothing older than the
+# EDW's retention window is requested, so nothing older can land.
+#
+# It is ONE knob with two consumers — the retention DAG's
+# `grocery_retention_raw_days` Variable — so the loader cannot read deeper than the
+# policy keeps. Every window this DAG builds is floored: the watermark delta, the
+# 365-day reach, the two fallback windows, a full reload's start param and a
+# DAG-param window. A `full` route that declares NO window cannot be floored at the
+# fetch (it truncates and reloads whatever the source holds, today 44 days against a
+# 32-day policy), and it does not need to be: both ends of every full edge are full,
+# so the reload restores parents and children at the same depth — a property
+# `test_retention_registry.py` pins, because a full CHILD over an incremental parent
+# is exactly the shape that would orphan. The window it leaves above raw is deleted
+# by the next retention run.
+#
+# The floor is not a ceiling on correctness: `verify_raw_vs_source` fails on EXCESS
+# only, and `_assert_no_stranded_rows` is scoped to `[floor, window start)`, so a
+# load that lands less than the source holds is the policy working, not a loss.
+_RETENTION_FLOOR_CACHE: int | None = None
+
+
+def _retention_floor_days() -> int:
+    """`grocery_retention_raw_days`, or the pinned constant when unreachable.
+
+    Read at run time so a slot that widens the policy widens the loader with it.
+    Cached per process: 41 tasks would otherwise each open a metadata connection.
+    """
+    global _RETENTION_FLOOR_CACHE
+    if _RETENTION_FLOOR_CACHE is None:
+        try:
+            from airflow.models import Variable
+            _RETENTION_FLOOR_CACHE = int(
+                Variable.get(RETENTION_DAYS_VARIABLE, default_var=RETENTION_FLOOR_DAYS))
+        except Exception:                                  # noqa: BLE001 - diagnostic
+            _RETENTION_FLOOR_CACHE = RETENTION_FLOOR_DAYS
+    return _RETENTION_FLOOR_CACHE
+
+
+def _retention_floor() -> datetime:
+    return datetime.now(timezone.utc) - timedelta(days=_retention_floor_days())
+
+
+def _retention_floor_start(task_id: str, start: str, what: str) -> str:
+    """Raise a window start to the retention floor, and say so when it bites.
+
+    `start` keeps its shape (date-only stays date-only: some routes take
+    `*_date` params), because the floor is a BOUND, not a reformat. An unparseable
+    start is returned unchanged — `_fmt_param`/the route will reject it with its own
+    message, and guessing a window here would hide that.
+    """
+    floor = _retention_floor()
+    try:
+        start_dt, date_only = _parse_window(start)
+    except (TypeError, ValueError):
+        return start
+    if start_dt.tzinfo is None:
+        start_dt = start_dt.replace(tzinfo=timezone.utc)
+    if start_dt >= floor:
+        return start
+    clamped = _fmt_window(floor, date_only)
+    log.info(
+        "[%s] retention floor: the %s start %s is below the %d day(s) raw keeps "
+        "(oldest kept %s) — reading from %s instead, so no row older than the "
+        "policy's window can re-enter raw with its parent already deleted "
+        "(t_dcc91646)", task_id, what, start, _retention_floor_days(), clamped, clamped)
+    return clamped
+
+
 def _effective_limit(path: str, params: dict | None = None) -> int:
     """Largest `limit` this endpoint accepts — probed once per route, then cached.
 
@@ -2894,7 +2983,8 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
                              conn, raw_schema: str, raw_table: str, pk_col,
                              watermark_col: str, window_start: str,
                              window_end: str,
-                             window_clock: tuple | None = None) -> None:
+                             window_clock: tuple | None = None,
+                             retention_floor=None) -> None:
     """Fail the load when a source row sits below the reach it just read.
 
     A registered table's window is `[watermark - N days, now]`
@@ -2952,23 +3042,36 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
     # `(source expression, raw column)`: the expression is what the SOURCE is
     # compared on (it may be a correlated lookup when the relation has no such
     # column), the raw column is what the EDW table carries from the payload.
+    #
+    # THE BAND THIS GUARDS IS [retention floor, window_start) — not `everything
+    # below the window`. Rows below the retention floor are not a loss: retention
+    # DELETED them on purpose, and the reach is now clamped to the floor precisely
+    # so the loader cannot put them back (t_dcc91646). Counting them would make
+    # every load of a floored table fail for the policy working — measured on
+    # test/107, where raw held nothing older than the 30-day cutoff while the
+    # source still held 14 days of it. The teeth stay: a row between the floor and
+    # the window start is one the reach SHOULD have covered and did not.
     source_clock, raw_clock = window_clock or (watermark_col, watermark_col)
     wm = f"({source_clock})::timestamptz"
+    floor = retention_floor if retention_floor is not None else _retention_floor()
+    floor_iso = floor.isoformat() if isinstance(floor, datetime) else str(floor)
     src = _source_conn()
     try:
         with src.cursor() as cur:
             cur.execute(
                 f"SELECT COUNT(*) FROM {source_relation} "
                 f"WHERE {wm} < %s::timestamptz "
+                f"  AND {wm} >= %s::timestamptz "
                 f"  AND {insert_clock} < %s::timestamptz",
-                [window_start, window_end],
+                [window_start, floor_iso, window_end],
             )
             source_below = cur.fetchone()[0]
             if not source_below:
                 # The steady state for a source younger than the reach: nothing
                 # sits below it at all, so there is nothing to compare or name.
-                log.info("[%s] reach guard ok — no %s row below the window start %s",
-                         task_id, source_relation, window_start)
+                log.info("[%s] reach guard ok — no %s row between the retention "
+                         "floor %s and the window start %s", task_id, source_relation,
+                         floor_iso, window_start)
                 return
             # One key expression for the source row and for the raw row, so the
             # two sides are joined on the same thing. Composite keys are joined
@@ -2980,9 +3083,10 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
                 f"SELECT {wm}::text, {insert_clock}::text, {key_expr} "
                 f"FROM {source_relation} "
                 f"WHERE {wm} < %s::timestamptz "
+                f"  AND {wm} >= %s::timestamptz "
                 f"  AND {insert_clock} < %s::timestamptz "
                 f"ORDER BY {wm} DESC LIMIT %s",
-                [window_start, window_end, STRANDED_REPORT_MAX],
+                [window_start, floor_iso, window_end, STRANDED_REPORT_MAX],
             )
             candidates = cur.fetchall()
     finally:
@@ -2996,8 +3100,9 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
     with conn.cursor() as cur:
         cur.execute(
             f'SELECT COUNT(*) FROM "{raw_schema}"."{raw_table}" '
-            f'WHERE ("{raw_clock}"::timestamptz) < %s::timestamptz',
-            [window_start],
+            f'WHERE ("{raw_clock}"::timestamptz) < %s::timestamptz '
+            f'  AND ("{raw_clock}"::timestamptz) >= %s::timestamptz',
+            [window_start, floor_iso],
         )
         raw_below = cur.fetchone()[0]
         cur.execute(
@@ -3010,8 +3115,9 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
     missing = _stranded_rows(candidates, present)
     shortfall = max(0, source_below - raw_below)
     if not missing and not shortfall:
-        log.info("[%s] reach guard ok — %d row(s) below the window start %s, all "
-                 "present in raw", task_id, source_below, window_start)
+        log.info("[%s] reach guard ok — %d row(s) between the retention floor %s and "
+                 "the window start %s, all present in raw", task_id, source_below,
+                 floor_iso, window_start)
         return
 
     key_names = "/".join(_pk_cols(pk_col))
@@ -3021,9 +3127,10 @@ def _assert_no_stranded_rows(task_id: str, source_relation: str, insert_clock: s
         f"[{task_id}] the source is {shortfall} row(s) SHORT of raw below this "
         f"load's reach ({len(missing)} of the newest {len(candidates)} missing): "
         f"{source_relation} holds {source_below} row(s) with "
-        f"{raw_clock} < {window_start} already written when this run's reads "
-        f"ended ({window_end}), and {raw_schema}.{raw_table} holds {raw_below} "
-        f"below that bound. The reach is "
+        f"{raw_clock} < {window_start} and >= the retention floor {floor_iso} "
+        f"already written when this run's reads ended ({window_end}), and "
+        f"{raw_schema}.{raw_table} holds {raw_below} "
+        f"in that band. The reach is "
         f"{INCREMENTAL_LOOKBACK_DAYS.get(task_id)} day(s) "
         f"(INCREMENTAL_LOOKBACK_DAYS) and the watermark only moves forward, so no "
         f"later run will fetch them either. Missing row(s): "
@@ -3238,7 +3345,11 @@ def _assert_as_of_children_resolve(task_id: str, conn) -> None:
             "shortfall here means it did not (or that a child route read further "
             "than the repair covered). Refusing to report a load with dangling "
             "foreign keys as success — the staging `relationships` tests would "
-            "fail on this data."
+            "fail on this data. NOTE: a child row OLDER than the retention floor "
+            f"({_retention_floor_days()} days, `{RETENTION_DAYS_VARIABLE}`) cannot "
+            "be explained this way — no read goes below that floor — so a key in "
+            "that generation is either a pre-floor row or a defect in the floor "
+            "itself (t_dcc91646)."
         )
     log.info("[%s] as-of FK guard ok — every child row resolves to a loaded "
              "parent", task_id)
@@ -3640,10 +3751,18 @@ def ingest_table(
                 # future-dated rows — hr.schedules keeps a week of shifts ahead,
                 # and a `today` bound silently dropped 631 of its 2094 rows
                 # (t_7c88f2f9).
-                fetch_params: dict = {api_start_param: "2000-01-01",
+                #
+                # The START is floored at the retention window, because "every row
+                # the source holds" is deeper than the raw layer is allowed to keep
+                # (t_dcc91646): this branch truncates first, so an unfloored reload
+                # refills the table with history the policy already deleted — and
+                # with children whose parents it deleted.
+                fetch_params: dict = {api_start_param:
+                                      _retention_floor_start(task_id, "2000-01-01",
+                                                             "full reload"),
                                       api_end_param: WINDOW_FAR_FUTURE}
-                log.info("[%s] full reload with date window 2000-01-01 → %s",
-                         task_id, WINDOW_FAR_FUTURE)
+                log.info("[%s] full reload with date window %s → %s",
+                         task_id, fetch_params[api_start_param], WINDOW_FAR_FUTURE)
             else:
                 fetch_params = {}
 
@@ -3660,6 +3779,14 @@ def ingest_table(
             if params_conf.get("start_dt") and params_conf.get("end_dt"):
                 start = params_conf["start_dt"]
                 end = params_conf["end_dt"]
+                # A DAG-param window is an operator's "re-read this period", and the
+                # period may reach below the retention window — which is exactly the
+                # history the policy deleted and the ingest must not put back
+                # (t_dcc91646). Floored here rather than refused: the request is
+                # still served for everything inside the window.
+                start_was = start
+                start = _retention_floor_start(task_id, start, "param window")
+                floored = start != start_was
                 if as_of or instant:
                     # Even a param-driven reload keeps an as-of or snapshot-bound
                     # route's END at the instant the route it shares the cluster
@@ -3686,7 +3813,8 @@ def ingest_table(
                     # 42/42 reload. The window below still sends `end_dt`; only
                     # the cut differs (see the return at the end of this task).
                     operator_bound = True
-                log.info("[%s] param window: %s → %s%s", task_id, start, end,
+                log.info("[%s] param window: %s → %s%s%s", task_id, start, end,
+                         " (start floored at the retention window)" if floored else "",
                          " (end held at the cluster instant; the cut stays this "
                          "task's read instant)" if (as_of or instant)
                          else " (end_dt is a coverage bound — the read cut this "
@@ -3709,11 +3837,18 @@ def ingest_table(
                     wm_dt, date_only = _parse_window(start)
                     start = _fmt_window(wm_dt - timedelta(days=lookback_days),
                                         date_only)
+                    # The floor is the final word on the start, in BOTH branches: a
+                    # 365-day reach crosses the retention window by construction, and
+                    # that is the measured mechanism that re-landed 806 orphaned child
+                    # rows (t_dcc91646). Applied before the log so the line names the
+                    # window this load will actually request.
+                    start = _retention_floor_start(task_id, start, "reach window")
                     log.info("[%s] reaching %d day(s) back of the %s watermark — "
-                             "window %s → %s (the window is cut on %s)",
-                             task_id, lookback_days, watermark_col, start, end,
+                             "window %s → %s (the window is cut on %s)", task_id,
+                             lookback_days, watermark_col, start, end,
                              REACH_WINDOW_CLOCKS[task_id][1])
                 else:
+                    start = _retention_floor_start(task_id, start, "watermark window")
                     log.info("[%s] watermark window: %s → %s%s", task_id, start, end,
                              f" [read cut from {', '.join(cut_from)}]" if read_cut else "")
             elif table_exists:
@@ -3746,7 +3881,8 @@ def ingest_table(
                 # Verify an adoption against the source key-for-key rather than
                 # by row count.
                 fb = datetime.now(timezone.utc) - timedelta(days=INCREMENTAL_FALLBACK_DAYS)
-                start = fb.isoformat()
+                start = _retention_floor_start(
+                    task_id, fb.isoformat(), f"{INCREMENTAL_FALLBACK_DAYS}-day fallback")
                 end = read_cut or now_iso
                 log.warning(
                     "[%s] %s.%s has rows but no %s column to watermark on — "
@@ -3759,7 +3895,8 @@ def ingest_table(
                 )
             else:
                 fb = datetime.now(timezone.utc) - timedelta(days=INCREMENTAL_FALLBACK_DAYS)
-                start = fb.isoformat()
+                start = _retention_floor_start(
+                    task_id, fb.isoformat(), f"{INCREMENTAL_FALLBACK_DAYS}-day fallback")
                 end = read_cut or now_iso
                 log.info("[%s] no table yet — fallback window: %s → %s", task_id, start, end)
 
@@ -3935,6 +4072,7 @@ def ingest_table(
                 BACKDATING_SOURCE_CLOCKS[task_id], conn,
                 raw_schema, raw_table, pk_col, watermark_col, start, end,
                 window_clock=REACH_WINDOW_CLOCKS[task_id],
+                retention_floor=_retention_floor(),
             )
 
         # As-of completeness (see AS_OF_CHILD_KEYS). The window above is bounded

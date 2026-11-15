@@ -14,14 +14,20 @@ intermediate/mart need no task of their own — is `docs/RETENTION.md`.
 
 Both halves run every night, EDW first:
 
-    EDW      plan (dry run) → apply_raw → verify
+    EDW      plan (dry run) → apply_raw → prune_orphans → verify
     SOURCE   report (dry run) → apply_source → verify_source
 
 The window is an Airflow **Variable**, not a constant in this file, because it is
 an operational decision that differs per slot:
 
-    airflow variables set grocery_retention_raw_days 30        # EDW
+    airflow variables set grocery_retention_raw_days 32        # EDW
     airflow variables set grocery_retention_source_days 31     # source DB
+
+…and the EDW's must stay ABOVE the source's (32 vs 31 today, enforced by the tool:
+`--apply`/`--verify` refuse a window below `min_source_retention_days + 1`). The
+ingest can re-read anything the source still holds, so a tighter EDW window leaves
+a permanent band in which a child the source can still serve is older than the EDW
+cutoff while its parent is not — and the parent is never re-read (t_dcc91646).
 
 Answering "what did retention take, and when?" — the two halves audit into two
 databases, because a run writes to the DB it deleted from:
@@ -36,20 +42,27 @@ databases, because a run writes to the DB it deleted from:
       from ops.retention_runs where target = 'source'
      order by recorded_at desc;
 
+Rows with `window_days = 0` are orphan prunes (see `prune_orphans` below), not
+window deletes.
+
 The source half is safe to schedule because the generator BOUNDS ITSELF (verisim
 t_6bd8199e): it never backfills a day older than `today - backfill_window_days`,
 and it publishes that bound — plus the ordering rule derived from it — in the
 source DB's `control.generator_contract`. `apply_retention.py --target source`
 reads `min_source_retention_days` (= window + 1) and REFUSES a smaller window
 (fail-closed when the contract is unreadable), so this DAG cannot schedule a
-delete the next backfill would undo. The two variables are deliberately separate,
-and the EDW's may be the smaller one: the EDW has no writer to race, and it is
-the layer under disk pressure.
+delete the next backfill would undo. The two variables are deliberately separate —
+they encode opposite orderings, and neither is derivable from the other: the EDW
+must keep MORE than the source (t_dcc91646), and the source must not go below its
+generator's published minimum (t_6bd8199e).
 
-Why the EDW half goes FIRST: the EDW window (30) is the tighter one, so anything
+Why the EDW half goes FIRST: the EDW window (32) is the tighter one, so anything
 the source half removes (older than 31 days) the EDW half has already dropped —
 the origin is never the only copy of a row that something downstream might still
-read.
+read. The two windows are also ORDERED the other way for a different reason: the
+ingest can re-read what the source still holds, so the EDW must keep MORE than the
+source does or the band between them re-creates children whose parents it deleted
+(t_dcc91646).
 """
 from __future__ import annotations
 
@@ -62,7 +75,7 @@ from pipeline_dag import build_dag
 # `{{ var.value.get(...) }}` rather than a required Variable: an unset Variable on
 # a freshly provisioned slot must fall back to the documented policy default, not
 # fail the DAG on its first tick.
-WINDOW_DAYS = "{{ var.value.get('grocery_retention_raw_days', 30) }}"
+WINDOW_DAYS = "{{ var.value.get('grocery_retention_raw_days', 32) }}"
 # The generator's contract minimum today (`min_source_retention_days` = 30 + 1).
 # A slot that widens `generator.backfill_window_days` must widen this too; if it
 # does not, the tool refuses with both numbers instead of racing the backfill.
@@ -78,6 +91,14 @@ APPLY = (f"{TOOL} {PROFILES} --apply --json {REPORT_DIR}/retention-apply.json "
          f"--days {WINDOW_DAYS} --run-id '{{{{ run_id }}}}'")
 VERIFY = (f"{TOOL} {PROFILES} --verify --json {REPORT_DIR}/retention-verify.json "
           f"--days {WINDOW_DAYS}")
+
+# The repair for rows the pre-guard runs orphaned (10,561 measured on test/107,
+# t_dcc91646). Deliberately unconditional and scheduled: after `apply_raw_graph` a
+# parent is held while a child lives and the ingest floors its windows at this
+# window's cutoff, so a NON-ZERO prune count from here on is a load defect — which
+# is why the task says so on stderr rather than reporting a tidy number.
+PRUNE = (f"{TOOL} {PROFILES} --prune-orphans --apply "
+         f"--json {REPORT_DIR}/retention-orphans.json --run-id '{{{{ run_id }}}}'")
 
 # The source half. `--allow-source-delete` is the tool's second switch on purpose
 # (the first is the contract read): a scheduled delete of somebody else's database
@@ -114,6 +135,13 @@ with build_dag(
     apply_raw = BashOperator(task_id="apply_raw_retention", bash_command=APPLY,
                              execution_timeout=timedelta(minutes=60))
 
+    # After the window delete, before the verify: what is left dangling cannot be
+    # created by this policy any more (a parent with a living child is HELD, and
+    # the ingest floors its reads at the same cutoff), so the only orphans here are
+    # the ones the pre-guard runs left behind.
+    prune = BashOperator(task_id="prune_orphans", bash_command=PRUNE,
+                         execution_timeout=timedelta(minutes=30))
+
     verify = BashOperator(task_id="verify", bash_command=VERIFY,
                           execution_timeout=timedelta(minutes=30))
 
@@ -137,4 +165,4 @@ with build_dag(
     # The EDW chain is a prerequisite of the source chain: once the EDW has
     # dropped a day, the origin holds the only copy of it, so the EDW must have
     # (a) deleted and (b) verified clean before the source loses anything.
-    plan >> apply_raw >> verify >> source_report >> source_apply >> source_verify
+    plan >> apply_raw >> prune >> verify >> source_report >> source_apply >> source_verify

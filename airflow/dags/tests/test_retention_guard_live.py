@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""
+Retention guard, against a live EDW (t_dcc91646)
+================================================
+    docker exec airflow-worker python /opt/airflow/dags/tests/test_retention_guard_live.py
+    python3 airflow/dags/tests/test_retention_guard_live.py     # host: skips, no driver
+
+The offline suite (`test_retention_registry.py`) proves the guard is BUILT: the
+edges are declared, the order is derived children-first, and `NOT EXISTS
+(<surviving child>)` is in the SQL. This proves it FIRES, end to end, through the
+same `apply()` the nightly DAG calls — because "the clause is in the string" and
+"the parent survives the delete" are different claims, and only the second one is
+the defect that put 10,561 orphans in the raw layer.
+
+The scenario is the measured one, in a scratch schema so it touches no real data:
+
+  1. a parent dated OUTSIDE the window whose child is dated INSIDE it
+     (a return dated after the sale it refunds) — the child must survive, and the
+     parent must be HELD and named in the report rather than deleted;
+  2. the same pair once the child has aged out — both must go, in one run,
+     children first;
+  3. an orphan (a child whose parent is already gone) — `plan_orphans` must find
+     it and `prune_orphans` must delete it, and only it.
+
+Why a scratch SCHEMA and not a scratch database: the tool's SQL is built from
+`rel` strings that name a schema, so remapping the two registry entries onto
+`retention_selftest` exercises the real `delete_sql`/`count_sql`/`apply` with no
+`--dsn` gymnastics and no second database to clean up. The entries are copied, never
+mutated — `resolve_registry` returns fresh dicts for exactly this reason.
+
+Nothing here needs Airflow: it is a plain script with asserts, like the offline
+suite, so it can be run from the worker (`python`) or a host shell.
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TOOL_PATH = HERE.parent / "tools" / "apply_retention.py"
+SCRATCH = "retention_selftest"
+PARENT = f"{SCRATCH}.transactions"
+CHILD = f"{SCRATCH}.return_items"
+PARENT_SRC = "raw_pos.transactions"
+CHILD_SRC = "raw_pos.return_items"
+
+
+def stamp(days_ago: float) -> str:
+    """A raw-layer date: TEXT, exactly like everything dlt lands."""
+    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
+
+
+def load_tool():
+    spec = importlib.util.spec_from_file_location("apply_retention", TOOL_PATH)
+    if spec is None or spec.loader is None:                # pragma: no cover
+        raise SystemExit(f"cannot load {TOOL_PATH}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["apply_retention"] = mod
+    tools_dir = str(TOOL_PATH.parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Result:
+    def __init__(self):
+        self.failures: list[str] = []
+        self.checks = 0
+
+    def ok(self, name, detail=""):
+        self.checks += 1
+        print(f"  PASS  {name}" + (f"  ({detail})" if detail else ""))
+
+    def fail(self, name, detail):
+        self.checks += 1
+        self.failures.append(f"{name}: {detail}")
+        print(f"  FAIL  {name}\n          {detail}")
+
+
+def scratch_registry(ar) -> tuple[list[dict], list[dict]]:
+    """The two real registry entries, remapped onto the scratch schema.
+
+    The guard comes from `RAW_FK_EDGES` — the edge is copied, not invented — and
+    the order is child first, which is what `apply_raw_graph` derives for these two.
+    The edge is remapped too (parent/child schema), because the orphan pass takes
+    the same declared edge rather than re-deriving one from the relation names.
+    """
+    rels = {e["rel"]: e for e in ar.RELATION_REGISTRY}
+    edge = next(e for e in ar.RAW_FK_EDGES
+                if e["child"] == CHILD_SRC and e["parent"] == PARENT_SRC)
+    child = dict(rels[CHILD_SRC])
+    parent = dict(rels[PARENT_SRC])
+    child["rel"] = CHILD
+    parent["rel"] = PARENT
+    parent["blocking_children"] = [
+        {"rel": CHILD, "fk_col": edge["fk_col"], "pk_col": edge["parent_key"]}]
+    child["blocking_children"] = []
+    scratch_edge = {"child": CHILD, "fk_col": edge["fk_col"],
+                    "parent": PARENT, "parent_key": edge["parent_key"]}
+    return [child, parent], [scratch_edge]
+
+
+def main() -> int:
+    ar = load_tool()
+    try:
+        conn = ar.connect(profiles_dir=ar.PROFILES_DIR, profile_name=ar.PROFILE_NAME)
+    except Exception as exc:                              # noqa: BLE001 - diagnostic
+        print(f"SKIPPED: no EDW connection here ({type(exc).__name__}: {exc}).")
+        print("This suite mutates a scratch schema — run it in the worker:")
+        print("  docker exec airflow-worker python "
+              "/opt/airflow/dags/tests/test_retention_guard_live.py")
+        return 0
+    conn.autocommit = False
+    r = Result()
+    days = ar.DEFAULT_RAW_DAYS
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"DROP SCHEMA IF EXISTS {SCRATCH} CASCADE")
+            cur.execute(f"CREATE SCHEMA {SCRATCH}")
+            cur.execute(f"CREATE TABLE {PARENT} (transaction_id text PRIMARY KEY, "
+                        f"transaction_dt text)")
+            cur.execute(f"CREATE TABLE {CHILD} (return_item_id text PRIMARY KEY, "
+                        f"return_id text, transaction_id text, return_dt text)")
+            # 1. the measured shape: parent outside the window, child inside it.
+            cur.execute(f"INSERT INTO {PARENT} VALUES ('t-old', %s)", [stamp(days + 8)])
+            cur.execute(f"INSERT INTO {CHILD} VALUES ('r-inside', 'ret-1', 't-old', %s)",
+                        [stamp(5)])
+            # 3. an orphan the policy cannot explain: its parent never existed here.
+            cur.execute(f"INSERT INTO {CHILD} VALUES ('r-orphan', 'ret-2', 't-gone', %s)",
+                        [stamp(5)])
+        conn.commit()
+        print(f"retention guard — scratch schema {SCRATCH}, window {days}d\n")
+
+        registry, scratch_edge_list = scratch_registry(ar)
+
+        # ── 1. the parent is HELD, and the report names the child that held it ──
+        rows = ar.apply(conn, registry, days, ar.DEFAULT_MAX_ROWS)
+        parent_row = next(x for x in rows if x["relation"] == PARENT)
+        child_row = next(x for x in rows if x["relation"] == CHILD)
+        if parent_row["deleted"]:
+            r.fail("a parent with a child inside the window is not deleted",
+                   f"deleted {parent_row['deleted']} row(s) of {PARENT}")
+        elif parent_row.get("held") != 1:
+            r.fail("a parent with a child inside the window is held",
+                   f"held={parent_row.get('held')!r} (planned "
+                   f"{parent_row['planned']}, deleted {parent_row['deleted']})")
+        elif parent_row.get("held_by") != [CHILD]:
+            r.fail("the held parent names the child that held it",
+                   f"held_by={parent_row.get('held_by')!r}")
+        else:
+            r.ok("a parent with a child inside the window is held",
+                 f"{PARENT} held=1 by {CHILD}")
+        if child_row["deleted"]:
+            r.fail("a child inside the window is not deleted",
+                   f"deleted {child_row['deleted']} row(s)")
+        else:
+            r.ok("a child inside the window is not deleted",
+                 "return_dt is inside the cutoff")
+
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT count(*) FROM {PARENT}")
+            parent_left = cur.fetchone()[0]
+        r.ok("the parent row is still there", f"{parent_left} row(s) in {PARENT}") \
+            if parent_left == 1 else r.fail("the parent row is still there",
+                                            f"{parent_left} row(s)")
+
+        # ── 2. age the child out: the next run takes the child AND the parent ──
+        with conn.cursor() as cur:
+            cur.execute(f"UPDATE {CHILD} SET return_dt = %s WHERE return_item_id = %s",
+                        [stamp(days + 6), "r-inside"])
+        conn.commit()
+        rows = ar.apply(conn, registry, days, ar.DEFAULT_MAX_ROWS)
+        parent_row = next(x for x in rows if x["relation"] == PARENT)
+        taken = {x["relation"]: x["deleted"] for x in rows}
+        if taken.get(CHILD) != 1 or parent_row["deleted"] != 1:
+            r.fail("once the child ages out the run takes both",
+                   f"deleted={taken}")
+        elif parent_row.get("held"):
+            r.fail("once the child ages out nothing is held",
+                   f"held={parent_row.get('held')}")
+        else:
+            r.ok("once the child ages out the run takes both",
+                 f"{CHILD} 1 deleted, then {PARENT} 1 deleted (children first)")
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT count(*) FROM {PARENT}")
+            gone = cur.fetchone()[0]
+        r.ok("both rows are gone", f"{gone} row(s) left in {PARENT}") if gone == 0 \
+            else r.fail("both rows are gone", f"{gone} row(s) left")
+
+        # ── 3. the orphan repair finds exactly the orphan ──────────────────────
+        found = ar.plan_orphans(conn, registry, edges=scratch_edge_list)
+        child_found = next(x for x in found if x["child"] == CHILD)
+        if child_found["orphans"] != 1:
+            r.fail("plan_orphans finds the orphan", f"found {child_found['orphans']}")
+        else:
+            r.ok("plan_orphans finds the orphan",
+                 f"{CHILD}.transaction_id not in {PARENT}: 1")
+        pruned = ar.prune_orphans(conn, registry, ar.DEFAULT_MAX_ROWS,
+                                  edges=scratch_edge_list)
+        child_pruned = next(x for x in pruned if x["child"] == CHILD)
+        if child_pruned["deleted"] != 1:
+            r.fail("prune_orphans deletes the orphan",
+                   f"deleted {child_pruned['deleted']}")
+        else:
+            r.ok("prune_orphans deletes the orphan", "1 row, one pass")
+        found_after = ar.plan_orphans(conn, registry, edges=scratch_edge_list)
+        left = sum(x["orphans"] for x in found_after)
+        r.ok("nothing dangling is left", f"{left} orphan(s)") if left == 0 \
+            else r.fail("nothing dangling is left", f"{left} orphan(s)")
+    finally:
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"DROP SCHEMA IF EXISTS {SCRATCH} CASCADE")
+            conn.commit()
+        except Exception as exc:                          # noqa: BLE001 - diagnostic
+            print(f"cleanup: could not drop {SCRATCH} ({exc})")
+        conn.close()
+
+    print()
+    if r.failures:
+        print(f"FAILED ({len(r.failures)} of {r.checks} checks):")
+        for f in r.failures:
+            print(f"  - {f}")
+        return 1
+    print(f"All {r.checks} retention-guard checks passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

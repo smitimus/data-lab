@@ -65,6 +65,23 @@ SAFETY
   from the `VERISIM_DB_*` variables the ingest already uses (same defaults, same
   service name), so no separate DSN has to be configured on a slot; `--dsn` and
   `VERISIM_SOURCE_DSN` override it.
+
+THE FOREIGN-KEY CONTRACT (t_dcc91646)
+-------------------------------------
+Both halves delete children before parents and hold a parent back while a child
+still names it. The source half reads that graph from `pg_constraint`; the raw
+layer has no constraints at all, so `RAW_FK_EDGES` declares the same edges and
+the order is DERIVED from it (`apply_raw_graph`) rather than hand-kept. Two
+window rules go with it:
+
+* the EDW's window must stay ABOVE the source's (`--days 32` against the source's
+  31). The ingest can re-read anything the source still holds, so a tighter EDW
+  window leaves a permanent band in which a child the source can still serve is
+  older than the cutoff while its parent is not. `--apply`/`--verify` REFUSE a
+  window below that floor;
+* `--prune-orphans` repairs what the pre-guard runs already broke (10,561 rows on
+  test/107): child rows whose parent this policy has deleted. It deletes nothing
+  by date and is reported, like every other mode, per relation.
 """
 from __future__ import annotations
 
@@ -73,6 +90,7 @@ import json
 import os
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from urllib.parse import quote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -101,13 +119,20 @@ except Exception:  # pragma: no cover - the static-check path
             "/opt/airflow/dags/tools/apply_retention.py …`)")
 
 
-DEFAULT_RAW_DAYS = 30
+DEFAULT_RAW_DAYS = 32
 # The smallest window that cannot race the generator's own backfill (its published
 # `min_source_retention_days` today). Used only when `--target source` is given no
 # `--days` AND the contract is unreadable — in which case an --apply run refuses
 # anyway; a dry run then prints a plan at the documented minimum instead of at the
-# EDW's 30, which would be refused.
+# EDW's 32, which would be refused.
 DEFAULT_SOURCE_DAYS = 31
+# …and the EDW's window must stay ABOVE the source's (t_dcc91646). The ingest can
+# re-read anything the source still holds, so a tighter EDW window leaves a band in
+# which a child the source can still serve is older than the EDW cutoff while its
+# parent is not — permanently, because the parent is never re-read. Measured on
+# test/107: EDW 30 against source 31, and 639 stockout events dated Oct 15/16
+# re-entered raw 25 minutes after the 30-day run had deleted their parents.
+MIN_EDW_OVER_SOURCE_DAYS = 1
 DEFAULT_MAX_ROWS = 5_000_000
 AUDIT_SCHEMA = "ops"
 AUDIT_TABLE = "retention_runs"
@@ -235,6 +260,116 @@ SOURCE_OVERRIDES: dict[str, dict] = {
 }
 
 
+# --------------------------------------------------------------------------- #
+# The raw layer's foreign keys (t_dcc91646)
+# --------------------------------------------------------------------------- #
+# dlt lands the raw layer as TABLES WITH NO CONSTRAINTS, so no catalog in the EDW
+# can tell this tool which relation holds which — and retention is the only thing
+# that deletes rows there, so it is the only thing that can break an edge. A
+# per-relation date delete orphans a child whose own date is inside the window
+# while its parent's is not: a return may be dated up to 21 days after the sale it
+# refunds, and an order event is hours after the order was placed. Measured on
+# test/107 2026-11-15, one 30-day EDW run left 9,736 `raw_pos.return_items` ->
+# `raw_pos.transactions`, 639 `raw_inv.stockout_events` -> `raw_online.orders`,
+# 167 `raw_online.order_events` -> `raw_online.orders` and 19
+# `raw_inv.supplier_credit_memos` -> `raw_inv.short_ship_events`; the next
+# `grocery_ingest_api` run then REFUSED the 806 online ones as "a parent this load
+# did not land", and nothing about it was timing-specific.
+#
+# WHAT THIS TUPLE IS. The raw payload IS the verisim schema, flattened: same
+# relations, same key column names, plus each child's copy of its parent's business
+# date. So the authoritative edge list is that schema's foreign keys, restricted to
+# the relations this registry deletes — and that is what
+# `airflow/dags/tests/test_retention_registry.py` checks this tuple against, in both
+# directions, deriving the committed statement of the same edges from the dbt
+# staging `relationships` tests (`models/staging/*.yml`). A new FK there without a
+# decision here fails the suite; an edge here that dbt does not test is listed in
+# `EDGES_WITHOUT_DBT_TEST` with its reason and fails the suite the moment dbt gains
+# the test.
+#
+# WHY A MAP AND NOT THE REGISTRY ORDER. On the source half the running order was
+# hand-kept and wrong — `pos.transaction_items` was listed before `pos.return_items`
+# and the first delete raised ForeignKeyViolation (t_6159aa95). The EDW has no FK
+# to raise, so the same mistake there is silent: a parent deleted before its child
+# leaves an orphan instead of an error. The order is therefore DERIVED from this
+# tuple by `apply_raw_graph`, and the tuple itself is checked against the catalog.
+RAW_FK_EDGES: tuple[dict, ...] = (
+    # --- POS ---------------------------------------------------------------
+    {"child": "raw_pos.transaction_items", "fk_col": "transaction_id",
+     "parent": "raw_pos.transactions", "parent_key": "transaction_id"},
+    {"child": "raw_pos.return_items", "fk_col": "return_id",
+     "parent": "raw_pos.returns", "parent_key": "return_id"},
+    {"child": "raw_pos.return_items", "fk_col": "transaction_item_id",
+     "parent": "raw_pos.transaction_items", "parent_key": "item_id"},
+    # Not an FK at the source — `pos.return_items` has no `transaction_id` — but the
+    # payload flattens the return's transaction onto the line, and the 9,736-row
+    # class above is exactly this edge.
+    {"child": "raw_pos.return_items", "fk_col": "transaction_id",
+     "parent": "raw_pos.transactions", "parent_key": "transaction_id"},
+    {"child": "raw_pos.returns", "fk_col": "transaction_id",
+     "parent": "raw_pos.transactions", "parent_key": "transaction_id"},
+    {"child": "raw_pos.loyalty_point_transactions", "fk_col": "transaction_id",
+     "parent": "raw_pos.transactions", "parent_key": "transaction_id"},
+    # --- online ------------------------------------------------------------
+    {"child": "raw_online.order_items", "fk_col": "order_id",
+     "parent": "raw_online.orders", "parent_key": "order_id"},
+    {"child": "raw_online.order_events", "fk_col": "order_id",
+     "parent": "raw_online.orders", "parent_key": "order_id"},
+    # --- store ordering ----------------------------------------------------
+    {"child": "raw_ordering.store_order_items", "fk_col": "order_id",
+     "parent": "raw_ordering.store_orders", "parent_key": "order_id"},
+    # --- fulfillment -------------------------------------------------------
+    {"child": "raw_fulfillment.items", "fk_col": "fulfillment_id",
+     "parent": "raw_fulfillment.orders", "parent_key": "fulfillment_id"},
+    {"child": "raw_fulfillment.orders", "fk_col": "store_order_id",
+     "parent": "raw_ordering.store_orders", "parent_key": "order_id"},
+    # --- transport ---------------------------------------------------------
+    {"child": "raw_transport.load_items", "fk_col": "load_id",
+     "parent": "raw_transport.loads", "parent_key": "load_id"},
+    {"child": "raw_transport.load_items", "fk_col": "fulfillment_id",
+     "parent": "raw_fulfillment.orders", "parent_key": "fulfillment_id"},
+    {"child": "raw_transport.load_items", "fk_col": "store_order_id",
+     "parent": "raw_ordering.store_orders", "parent_key": "order_id"},
+    # `inv.receipts.load_id` is not an FK at the source (a receipt can arrive
+    # without a load), but when it is populated the load row is its parent.
+    {"child": "raw_inv.receipts", "fk_col": "load_id",
+     "parent": "raw_transport.loads", "parent_key": "load_id"},
+    # --- inventory ---------------------------------------------------------
+    {"child": "raw_inv.receipt_items", "fk_col": "receipt_id",
+     "parent": "raw_inv.receipts", "parent_key": "receipt_id"},
+    {"child": "raw_inv.stockout_events", "fk_col": "online_order_id",
+     "parent": "raw_online.orders", "parent_key": "order_id"},
+    {"child": "raw_inv.stockout_events", "fk_col": "pos_transaction_id",
+     "parent": "raw_pos.transactions", "parent_key": "transaction_id"},
+    {"child": "raw_inv.supplier_credit_memos", "fk_col": "short_ship_id",
+     "parent": "raw_inv.short_ship_events", "parent_key": "short_ship_id"},
+    {"child": "raw_inv.dsd_delivery_items", "fk_col": "dsd_delivery_id",
+     "parent": "raw_inv.dsd_deliveries", "parent_key": "dsd_delivery_id"},
+    {"child": "raw_inv.short_ship_events", "fk_col": "fulfillment_id",
+     "parent": "raw_fulfillment.orders", "parent_key": "fulfillment_id"},
+    {"child": "raw_inv.short_ship_events", "fk_col": "fulfillment_item_id",
+     "parent": "raw_fulfillment.items", "parent_key": "item_id"},
+    # --- pricing -----------------------------------------------------------
+    {"child": "raw_pricing.ad_items", "fk_col": "ad_id",
+     "parent": "raw_pricing.weekly_ads", "parent_key": "ad_id"},
+)
+
+# Edges with no dbt `relationships` test to derive them from, with the reason each
+# one is still enforced here. The suite REQUIRES this set to be exactly the declared
+# edges minus the ones staging tests: an entry here whose edge dbt has since gained
+# a test is a stale exemption, and an edge dbt does not test that is missing here is
+# an unreviewed hole.
+EDGES_WITHOUT_DBT_TEST: dict[tuple[str, str], str] = {
+    ("raw_pos.return_items", "raw_pos.transactions"):
+        "the payload carries the return's transaction_id; pos.return_items has no "
+        "such column at the source, so there is no FK to test (9,736 orphans "
+        "measured after the first EDW run)",
+    ("raw_inv.receipts", "raw_transport.loads"):
+        "inv.receipts.load_id is nullable and not a source FK (a receipt can arrive "
+        "without a load); no staging relationships test exists",
+}
+
+
 def preflight_source_columns(conn, registry: list[dict]) -> list[str]:
     """Every table/column this registry will reference, checked against the DB.
 
@@ -343,9 +478,19 @@ def apply_source_graph(conn, registry: list[dict]) -> list[dict]:
             if parent == entry["rel"]
         ]
 
-    # Children first: an entry is emitted once every registry relation that
-    # references it has been emitted. Deterministic (registry order breaks ties),
-    # and a cycle is a refusal rather than a guess.
+    return _annotate_and_order(registry, "source DB's")
+
+
+def _annotate_and_order(registry: list[dict], what: str) -> list[dict]:
+    """Children-first delete order for an already-annotated registry.
+
+    An entry is emitted once every registry relation that references it has been
+    emitted. Deterministic (registry order breaks ties), and a cycle is a refusal
+    rather than a guess. Shared by both halves: the EDW's edges are DECLARED
+    (`RAW_FK_EDGES`, the raw layer has no catalog) and the source's are read from
+    `pg_constraint` — the ordering rule is the same and must stay the same, because
+    the two halves delete the same relations hours apart.
+    """
     order = [entry["rel"] for entry in registry]
     by_rel = {entry["rel"]: entry for entry in registry}
     emitted: list[str] = []
@@ -361,11 +506,50 @@ def apply_source_graph(conn, registry: list[dict]) -> list[dict]:
         if not progressed:
             remaining = [rel for rel in order if rel not in emitted]
             raise SystemExit(
-                "REFUSED: the source DB's foreign keys form a cycle among "
+                f"REFUSED: the {what} foreign keys form a cycle among "
                 f"{', '.join(remaining)} — no order deletes them safely. Resolve "
                 "the cycle in the schema, or add the relation to a policy that "
                 "does not need ordering (t_6bd8199e).")
     return [by_rel[rel] for rel in emitted]
+
+
+def apply_raw_graph(registry: list[dict]) -> list[dict]:
+    """The raw layer's guard and delete order, derived from `RAW_FK_EDGES`.
+
+    Same two things the source half gets from the catalog — every entry annotated
+    with the registry relations that reference it, and the list ordered children
+    first — except that the edges are DECLARED, because dlt lands raw without
+    constraints. Called with the FULL registry and filtered to `--table`
+    afterwards, for the reason `apply_source_graph` documents: a graph computed
+    over the requested subset alone cannot see the children outside it and would
+    delete a parent they still reference (t_6159aa95).
+
+    A declared edge whose child or parent this policy does not delete is a refusal,
+    not a skipped row: an edge is listed in `RAW_FK_EDGES` only because both ends
+    age out, so one that does not is either a typo or a parent that has quietly been
+    added to the registry (or removed from it) without its children.
+    """
+    rels = {e["rel"] for e in registry}
+    unknown = sorted(
+        {e["child"] for e in RAW_FK_EDGES if e["child"] not in rels}
+        | {e["parent"] for e in RAW_FK_EDGES if e["parent"] not in rels}
+    )
+    if unknown:
+        raise SystemExit(
+            "REFUSED: RAW_FK_EDGES names relation(s) this registry does not delete: "
+            f"{', '.join(unknown)}. An edge is declared there only when BOTH ends age "
+            "out — a parent that is never deleted cannot be orphaned by this policy, "
+            "so the edge belongs in neither list (t_dcc91646).")
+    fks = [(e["child"], e["fk_col"], e["parent"], e["parent_key"])
+           for e in RAW_FK_EDGES]
+    for entry in registry:
+        entry.pop("blocking_children", None)
+        entry["blocking_children"] = [
+            {"rel": child, "fk_col": child_col, "pk_col": parent_col}
+            for child, child_col, parent, parent_col in fks
+            if parent == entry["rel"]
+        ]
+    return _annotate_and_order(registry, "raw layer's")
 
 
 def to_source_name(relation: str) -> str:
@@ -459,6 +643,73 @@ def source_window_refusal(contract: dict, days: int) -> str | None:
     return None
 
 
+def edw_window_floor(contract: dict | None) -> tuple[int, str]:
+    """The smallest EDW window this policy may use, and where the number came from.
+
+    The EDW's window has to stay ABOVE the window the source DB keeps, because the
+    ingest can re-read anything the source still holds: with EDW 30 against source
+    31 there is a one-day band in which a child the source can still serve is older
+    than the EDW cutoff while its parent is not, and the parent is never re-read —
+    so the orphan is permanent. The generator publishes the source's floor
+    (`min_source_retention_days`); when it cannot be read the documented constant is
+    used, which is the same number today.
+    """
+    raw = (contract or {}).get(CONTRACT_MIN_RETENTION)
+    try:
+        source_min = int(raw)
+        origin = f"the source contract's {CONTRACT_MIN_RETENTION}={source_min}"
+    except (TypeError, ValueError):
+        source_min = DEFAULT_SOURCE_DAYS
+        origin = f"the documented {CONTRACT_MIN_RETENTION} default {DEFAULT_SOURCE_DAYS}"
+    return source_min + MIN_EDW_OVER_SOURCE_DAYS, origin
+
+
+def edw_window_refusal(contract: dict | None, days: int) -> str | None:
+    """Why `days` may not be applied to (or verified against) the EDW.
+
+    A REFUSAL rather than a warning: the band this closes is invisible in the
+    delete's own output — the run reports success and leaves rows that make the
+    next ingest fail with "a parent this load did not land" (measured, t_dcc91646).
+    """
+    floor, origin = edw_window_floor(contract)
+    if days >= floor:
+        return None
+    return (
+        f"REFUSED: --days {days} is below the EDW's floor of {floor} "
+        f"({origin} + {MIN_EDW_OVER_SOURCE_DAYS}). The ingest has no lower bound of "
+        f"its own: a backdating reach, a full reload or a DAG-param window can "
+        f"re-read anything the source still holds, so a tighter EDW window leaves a "
+        f"permanent band in which a child the source still serves is older than the "
+        f"cutoff while its parent is not — the orphans that made the next ingest "
+        f"refuse. Use --days {floor} or more (docs/RETENTION.md, t_dcc91646)."
+    )
+
+
+def read_source_contract_best_effort(log=print) -> dict | None:
+    """The source DB's published contract, or None when it cannot be read.
+
+    Used by the EDW half to order the two windows. This is the ONE place on the EDW
+    path that reaches the source DB, and it is deliberately not fatal: the future is
+    enforced against the documented constant first (in `main`, before any
+    connection), and this only tightens it when the generator has widened its own
+    window. It says so in the log either way, so a run whose floor came from the
+    constant is not mistaken for one that read the contract.
+    """
+    try:
+        conn = connect(profiles_dir=PROFILES_DIR, dsn=source_dsn(),
+                       profile_name=PROFILE_NAME)
+    except Exception as exc:                              # noqa: BLE001 - diagnostic
+        log(f"source contract — not readable ({type(exc).__name__}: {exc}); the "
+            f"documented floor of {DEFAULT_SOURCE_DAYS + MIN_EDW_OVER_SOURCE_DAYS} "
+            f"day(s) applies")
+        return None
+    try:
+        contract = read_source_contract(conn)
+    finally:
+        conn.close()
+    return contract or None
+
+
 # --------------------------------------------------------------------------- #
 # SQL
 # --------------------------------------------------------------------------- #
@@ -526,21 +777,27 @@ def delete_sql(item: dict) -> str:
 def blocking_children_sql(item: dict, alias: str = "t") -> str:
     """`AND NOT EXISTS (<a surviving child>)`, one clause per FK child.
 
-    Only the verisim source DB has them: dlt's raw tables are FK-free, so the EDW
-    can delete a parent day and let the children follow the same predicate. The
-    source is a real schema — `pos.return_items` references `pos.transactions`'
-    items, `inv.supplier_credit_memos` references `inv.short_ship_events`, and a
-    return can be dated up to 21 days after the sale it refunds. A plain
-    date-cutoff delete therefore hits `ForeignKeyViolation` on the FIRST relation
-    (measured on test 2026-11-15: `pos.transaction_items` ← `return_items`).
+    Both halves carry it, for the same reason and from different sources. The raw
+    layer has no foreign keys at all (`RAW_FK_EDGES` is the declared edge list), so
+    without the guard a per-relation date delete silently orphans a child whose own
+    date is still inside the window — the 9,736 + 639 + 167 + 19 rows measured on
+    test/107 (t_dcc91646). The source DB is a real schema — `pos.return_items`
+    references `pos.transactions`' items, `inv.supplier_credit_memos` references
+    `inv.short_ship_events`, and a return can be dated up to 21 days after the sale
+    it refunds — so without the guard the delete hits `ForeignKeyViolation` on the
+    FIRST relation (measured on test 2026-11-15: `pos.transaction_items` ←
+    `return_items`).
 
     The rule that keeps it consistent without inventing a cascade policy: a parent
     row is deleted only when no child row still references it. Children are
-    processed first (see `order_children_first`), so by the time a parent is
+    processed first (see `_annotate_and_order`), so by the time a parent is
     considered, every child that was itself outside the window is gone — and the
     few that are still inside it keep their parent, which is the only way a
     FK-constrained schema can age a parent out. Those leftovers are picked up by a
     later run once the child ages out, so the window converges instead of leaking.
+    On the raw layer the same rule is what keeps a self-consistent window: a parent
+    is HELD, not deleted, and `apply()` reports the held count and the child that
+    held it.
 
     `count_sql` carries the same clause, so the plan, the delete and `--verify`
     all measure the same thing: what this policy may delete NOW.
@@ -557,6 +814,101 @@ def cutoff_sql(days: int) -> str:
     # make_interval keeps the value a bound parameter: no f-string builds a
     # number into the statement, so `--days` cannot become SQL.
     return f"now() - make_interval(days => {int(days)})"
+
+
+def _orphan_predicate(edge: dict) -> str:
+    """`this child row names a parent that is not there`, for one declared edge.
+
+    `IS NOT NULL` is not enough on the raw layer: every column is TEXT and dlt
+    lands an absent JSON key as an empty string as often as NULL, so a bare
+    `NOT IN (parent)` would classify every child row with no parent key as an
+    orphan and delete it. Both shapes are excluded, which is the safe direction for
+    a repair — a row that names no parent cannot be a pruned-parent child.
+    """
+    fk = edge["fk_col"]
+    return (f"c.{fk} IS NOT NULL AND c.{fk} <> '' "
+            f"AND NOT EXISTS (SELECT 1 FROM {edge['parent']} p "
+            f"                 WHERE p.{edge['parent_key']} = c.{fk})")
+
+
+def orphan_edges(registry: list[dict], edges=None) -> list[dict]:
+    """The declared edges whose BOTH ends this registry deletes, in delete order.
+
+    Children-first, from the same derived order `apply_raw_graph` returns: pruning
+    a child can make its own children orphans in the same pass, so the inner-most
+    generation has to be measured first (see `prune_orphans`, which iterates to a
+    fixed point because a registry is not a forest).
+
+    `edges` defaults to `RAW_FK_EDGES`; it is a parameter so a test can hand in the
+    same edges remapped onto a scratch schema (test_retention_guard_live.py) without
+    a second copy of the graph or a `--schema` switch in the CLI.
+    """
+    rels = {e["rel"] for e in registry}
+    order = {e["rel"]: i for i, e in enumerate(registry)}
+    source = RAW_FK_EDGES if edges is None else edges
+    out = [e for e in source if e["child"] in rels and e["parent"] in rels]
+    return sorted(out, key=lambda e: order.get(e["child"], len(order)))
+
+
+def plan_orphans(conn, registry: list[dict], edges=None) -> list[dict]:
+    """How many child rows currently name a parent raw does not hold, per edge."""
+    rows = []
+    with conn.cursor() as cur:
+        for edge in orphan_edges(registry, edges):
+            cur.execute(f"SELECT count(*) FROM {edge['child']} c "
+                        f"WHERE {_orphan_predicate(edge)}")
+            n = cur.fetchone()[0]
+            rows.append({"child": edge["child"], "fk": edge["fk_col"],
+                         "parent": edge["parent"], "parent_key": edge["parent_key"],
+                         "orphans": n})
+    return rows
+
+
+def prune_orphans(conn, registry: list[dict], max_rows: int,
+                  log=print, edges=None) -> list[dict]:
+    """Delete child rows whose parent this policy has already dropped.
+
+    The repair for rows that predate the guard (t_dcc91646 measured 10,561 on
+    test/107). After `apply_raw_graph` lands, retention cannot CREATE this class
+    any more — a parent is held while a child lives — and the ingest cannot land it
+    either (it floors every window at this window's cutoff), so what remains is
+    history: rows the pre-guard runs already orphaned.
+
+    Iterated to a fixed point, because pruning a child that is itself a parent can
+    orphan its own children. Each pass is child-first, so a chain resolves in one
+    pass; the loop bound is a safety net, not the mechanism.
+    """
+    totals: dict[tuple, dict] = {}
+    for _pass in range(5):
+        deleted_any = 0
+        with conn.cursor() as cur:
+            for edge in orphan_edges(registry, edges):
+                cur.execute(f"SELECT count(*) FROM {edge['child']} c "
+                            f"WHERE {_orphan_predicate(edge)}")
+                found = cur.fetchone()[0]
+                key = (edge["child"], edge["fk_col"], edge["parent"])
+                slot = totals.setdefault(key, {
+                    "child": edge["child"], "fk": edge["fk_col"],
+                    "parent": edge["parent"], "parent_key": edge["parent_key"],
+                    "orphans": 0, "deleted": 0})
+                slot["orphans"] = max(slot["orphans"], found)
+                if not found:
+                    continue
+                if found > max_rows:
+                    raise SystemExit(
+                        f"REFUSED: {edge['child']} holds {found:,} "
+                        f"orphan row(s), over --max-rows {max_rows:,}. That is a "
+                        f"load defect, not a repair — nothing was pruned.")
+                cur.execute(f"DELETE FROM {edge['child']} c "
+                            f"WHERE {_orphan_predicate(edge)}")
+                deleted_any += cur.rowcount
+                slot["deleted"] += cur.rowcount
+                log(f"  {edge['child']:34s} {cur.rowcount:,} orphan(s) deleted "
+                    f"({edge['fk_col']} not in {edge['parent']})")
+        conn.commit()
+        if not deleted_any:
+            break
+    return list(totals.values())
 
 
 # --------------------------------------------------------------------------- #
@@ -647,9 +999,20 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
             cur.execute(delete_sql(item), {"cutoff": cutoff})
             deleted = cur.rowcount
             conn.commit()
-            rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
-                         "planned": planned, "deleted": deleted})
-            log(f"  {item['rel']:38s} {deleted:,} deleted")
+            row = {"relation": item["rel"], "cutoff": cutoff.isoformat(),
+                   "planned": planned, "deleted": deleted}
+            if item.get("blocking_children"):
+                # The difference is not a rounding artefact: it is the rows this
+                # policy could not take because a child inside the window still
+                # names them. Reporting it (and naming the child) is what makes
+                # "held" a fact in the audit trail instead of a silent shortfall —
+                # and it is what a test can assert on (t_dcc91646).
+                row["held"] = planned - deleted
+                row["held_by"] = sorted({c["rel"] for c in item["blocking_children"]})
+            rows.append(row)
+            held_note = (f", {row['held']:,} HELD by a surviving child "
+                         f"({', '.join(row['held_by'])})" if row.get("held") else "")
+            log(f"  {item['rel']:38s} {deleted:,} deleted{held_note}")
     return rows
 
 
@@ -792,6 +1155,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="permit --apply --target source")
     p.add_argument("--table", action="append", default=None,
                    help="restrict to a relation named in the registry (repeatable)")
+    p.add_argument("--prune-orphans", action="store_true",
+                   help="repair mode: report (or, with --apply, delete) child rows "
+                        "whose parent this policy has already deleted — the rows "
+                        "that predate the parent guard (t_dcc91646)")
     p.add_argument("--max-rows", type=int, default=DEFAULT_MAX_ROWS)
     p.add_argument("--run-id", default=os.environ.get("AIRFLOW_CTX_DAG_RUN_ID", "manual"))
     p.add_argument("--dsn", default=None, help="override the EDW DSN")
@@ -809,6 +1176,12 @@ def main(argv: list[str] | None = None) -> int:
                          f"window of zero days deletes everything.")
 
     dry_run = not (args.apply or args.verify)
+    if args.prune_orphans and (args.target == "source" or args.verify):
+        raise SystemExit(
+            "REFUSED: --prune-orphans is a raw-layer repair (the EDW has no foreign "
+            "keys, so an orphan there is silent). The source DB's edges are real "
+            "constraints and its delete order already keeps them; point this at the "
+            "EDW with --dry-run or --apply.")
     if args.target == "source" and args.apply and not args.allow_source_delete:
         raise SystemExit(
             "REFUSED: the verisim source DB is written by the generator's own "
@@ -816,6 +1189,15 @@ def main(argv: list[str] | None = None) -> int:
             "retention has to be coordinated with the generator — run dry here, "
             "and pass --allow-source-delete only after that is decided "
             "(docs/RETENTION.md).")
+    # The EDW's window must stay above the source's (see `edw_window_refusal`).
+    # The constant half of that floor needs no database, so a `--days` below it is
+    # refused here — before a connection is opened, and on a host with no driver.
+    # A dry run is NOT refused: "what would a 30-day policy take" is a legitimate
+    # question, and answering it deletes nothing.
+    if args.target == "edw" and not args.prune_orphans and (args.apply or args.verify):
+        refusal = edw_window_refusal(None, days)
+        if refusal:
+            raise SystemExit(refusal)
 
     registry = resolve_registry(args.target, args.table)
 
@@ -831,6 +1213,39 @@ def main(argv: list[str] | None = None) -> int:
     report = {"target": args.target, "window_days": days, "mode": "dry-run",
               "relations": []}
     try:
+        # ── the EDW half's own guard, order and window ──────────────────────
+        if args.target == "edw":
+            # The raw layer has no catalog to read: its edges are DECLARED
+            # (`RAW_FK_EDGES`), so the guard and the order come from the map — and
+            # from the FULL registry, then filtered to `--table`, for exactly the
+            # reason the source half documents below (t_6159aa95). Without this the
+            # EDW delete is per-relation by date and a child whose own date is
+            # inside the window outlives its parent (t_dcc91646: 10,561 rows).
+            graph = apply_raw_graph(resolve_registry("edw"))
+            if args.table:
+                wanted = {e["rel"] for e in registry}
+                graph = [e for e in graph if e["rel"] in wanted]
+            registry = graph
+            report["edw_delete_order"] = [e["rel"] for e in registry]
+            report["edw_parent_guards"] = {
+                e["rel"]: [c["rel"] for c in e.get("blocking_children") or []]
+                for e in registry if e.get("blocking_children")}
+
+            if not args.prune_orphans:
+                # The contract half of the window floor: it can only TIGHTEN the
+                # constant checked above, and it says which number it used.
+                contract = (read_source_contract_best_effort()
+                            if (args.apply or args.verify) else None)
+                floor, origin = edw_window_floor(contract)
+                report["edw_window_floor"] = {"days": floor, "origin": origin}
+                report["source_contract"] = contract
+                print(f"edw window — {days}d, floor {floor}d ({origin})")
+                if args.apply or args.verify:
+                    refusal = edw_window_refusal(contract, days)
+                    if refusal:
+                        report["refused"] = refusal
+                        raise SystemExit(refusal)
+
         # The source-DB contract, read on every source run — before the plan, so
         # the numbers are printed next to it, and before any delete, where it is
         # a hard refusal (t_6bd8199e). It is recorded in the JSON report either
@@ -904,7 +1319,41 @@ def main(argv: list[str] | None = None) -> int:
                 for e in registry if e.get("blocking_children")}
 
 
-        if args.verify:
+        if args.prune_orphans:
+            # The repair for rows the pre-guard runs already orphaned. It deletes
+            # NOTHING by date: an orphan names a parent that is already gone, so it
+            # is out of the policy's window by construction.
+            found = plan_orphans(conn, registry)
+            report["orphans"] = found
+            total_orphans = sum(r["orphans"] for r in found)
+            if dry_run:
+                report["mode"] = "prune-plan"
+                print(f"retention orphan plan — target=edw "
+                      f"({total_orphans:,} row(s) name a parent that is not there)")
+                for r in found:
+                    print(f"  {r['child']:34s} {r['orphans']:>12,}  "
+                          f"{r['fk']} not in {r['parent']}")
+            else:
+                print(f"retention orphan prune — target=edw ({total_orphans:,} row(s))")
+                done = prune_orphans(conn, registry, args.max_rows)
+                record(conn, args.run_id, args.target, 0, [
+                    {"relation": r["child"],
+                     "cutoff": datetime.now(timezone.utc),
+                     "planned": r["orphans"], "deleted": r["deleted"]}
+                    for r in done])
+                report["mode"] = "prune"
+                report["orphans"] = done
+                report["rows_deleted"] = sum(r["deleted"] for r in done)
+                print(f"retention orphan prune — {report['rows_deleted']:,} row(s) "
+                      f"deleted, recorded in {AUDIT_SCHEMA}.{AUDIT_TABLE} "
+                      f"(window_days = 0 marks a prune) run_id={args.run_id}")
+                if report["rows_deleted"]:
+                    print(f"WARNING: {report['rows_deleted']:,} orphan row(s) existed "
+                          "BEFORE this run. The parent guard and the ingest's "
+                          "retention floor are what stop new ones; a count that "
+                          "comes back is a load defect (t_dcc91646).",
+                          file=sys.stderr)
+        elif args.verify:
             rows = verify(conn, registry, days)
             report["mode"] = "verify"
             report["relations"] = rows

@@ -216,7 +216,8 @@ def main() -> int:
                  "a silent no-op is what this card fixed")
         chain = [line for line in dag_src.splitlines() if ">>" in line and "source_verify" in line]
         r.expect(bool(chain) and chain[0].replace(" ", "").startswith(
-                     "plan>>apply_raw>>verify>>source_report>>source_apply>>source_verify"),
+                     "plan>>apply_raw>>prune>>verify>>source_report>>source_apply"
+                     ">>source_verify"),
                  "the EDW chain completes before the source is touched",
                  chain[0].strip() if chain else "no chain line")
     else:
@@ -377,9 +378,19 @@ def main() -> int:
              "the guard names the child relation")
 
     edw_entry = next(e for e in edw_registry if e["rel"] == "raw_pos.transactions")
+    # NOT because the EDW has no edges — it has 23 declared ones (t_dcc91646) — but
+    # because the guard is attached by `apply_raw_graph`, which the EDW path calls.
+    # An entry that came straight out of `resolve_registry` carries none, and this
+    # asserts the shape `delete_sql` sees when the graph has not been applied yet.
     r.expect("NOT EXISTS" not in tool.delete_sql(edw_entry),
-             "an EDW entry carries no parent guard",
-             "raw tables have no foreign keys")
+             "an un-annotated EDW entry carries no parent guard",
+             "the guard comes from apply_raw_graph (RAW_FK_EDGES), not from the registry")
+    annotated = next(e for e in tool.apply_raw_graph(tool.resolve_registry("edw"))
+                     if e["rel"] == "raw_pos.transactions")
+    r.expect("NOT EXISTS" in tool.delete_sql(annotated)
+             and "raw_pos.transaction_items bc" in tool.delete_sql(annotated),
+             "…and the annotated EDW entry does",
+             "a raw parent is held while a child still names it (t_dcc91646)")
     r.expect("~" in tool.delete_sql(edw_entry),
              "…and keeps the text guard",
              "the EDW's columns are text")

@@ -41,7 +41,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TOOL_PATH = HERE.parent / "tools" / "apply_retention.py"
 DAG_PATH = HERE.parent / "grocery_retention.py"
+INGEST_PATH = HERE.parent / "grocery_ingest_api.py"
 SOURCES_YML = HERE.parents[1] / "dbt" / "grocery" / "models" / "sources.yml"
+STAGING_DIR = HERE.parents[1] / "dbt" / "grocery" / "models" / "staging"
 
 # Dimension / current-state relations that must never be deletable.
 NEVER_DELETE = {
@@ -66,6 +68,79 @@ def load_tool():
         sys.path.insert(0, tools_dir)
     spec.loader.exec_module(mod)
     return mod
+
+
+def dbt_fk_edges() -> tuple[set, dict]:
+    """The dbt `relationships` tests, mapped onto raw relations.
+
+    Returns `(edges, model_of)` where `edges` is a set of
+    `(child_raw_relation, child_col, parent_raw_relation, parent_col)` and
+    `model_of` maps a raw relation to the staging model that reads it.
+
+    The mapping is exact rather than guessed: a staging model names its relation
+    in a `source('<schema>', '<table>')` call, and staging keeps raw's column names
+    (it renames ids like `item_id` only where the payload's name is already the
+    grain, which is why the parent column comes from the test's own `field:`).
+    A model that reads more than one source is skipped — those are the dimension
+    joins (`stg_inv_products`), and neither side of their edges is deletable.
+    """
+    import yaml
+
+    src_re = re.compile(r"source\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"]([^'\"]+)['\"]\s*\)")
+    rel_of, ambiguous = {}, set()
+    for path in sorted(STAGING_DIR.glob("stg_*.sql")):
+        model = path.stem
+        found = set(src_re.findall(path.read_text()))
+        if len(found) == 1:
+            schema, table = next(iter(found))
+            rel_of[model] = f"{schema}.{table}"
+        else:
+            ambiguous.add(model)
+
+    edges = set()
+    for path in sorted(STAGING_DIR.glob("*.yml")):
+        doc = yaml.safe_load(path.read_text()) or {}
+        for model in doc.get("models") or []:
+            child = rel_of.get(model.get("name"))
+            if not child:
+                continue
+            for col in model.get("columns") or []:
+                # `tests:` and `data_tests:` are the same key at different dbt
+                # versions; both are in this project, so both are read.
+                specs = list(col.get("tests") or []) + list(col.get("data_tests") or [])
+                for spec in specs:
+                    if not (isinstance(spec, dict) and "relationships" in spec):
+                        continue
+                    arg = spec["relationships"]
+                    m = re.search(r"ref\(\s*['\"]([^'\"]+)['\"]\s*\)", str(arg.get("to")))
+                    parent = rel_of.get(m.group(1)) if m else None
+                    if parent:
+                        edges.add((child, col["name"], parent, arg.get("field")))
+    return edges, rel_of
+
+
+def ingest_routes() -> dict:
+    """`raw relation -> strategy` from the ingest's TABLE_CONFIGS (parsed, not run).
+
+    The DAG module imports psycopg2 and airflow, so it cannot be imported here.
+    The tuple layout is fixed and asserted by the tool's own registry, and a parse
+    failure shows up as an empty dict — which the caller treats as a failure rather
+    than a pass.
+    """
+    text = INGEST_PATH.read_text()
+    start = text.index("TABLE_CONFIGS = [")
+    block = text[start:text.index("\n]", start)]
+    rows = {}
+    for m in re.finditer(
+            r"\(\s*\"([a-z0-9_]+)\"\s*,\s*\"([^\"]+)\"\s*,\s*\"([^\"]+)\"\s*,\s*\"([^\"]+)\"\s*,"
+            r"\s*[^,]+?\s*,\s*\"(full|incremental)\"", block):
+        rows[f"{m.group(3)}.{m.group(4)}"] = m.group(5)
+    return rows
+
+
+def dag_variable_default(source: str, name: str) -> int | None:
+    m = re.search(rf"var\.value\.get\('{re.escape(name)}',\s*(\d+)\)", source)
+    return int(m.group(1)) if m else None
 
 
 class Result:
@@ -276,6 +351,225 @@ def main() -> int:
                    "must exist and carry --allow-source-delete")
     else:
         r.fail("the DAG exists", f"{DAG_PATH} not found")
+
+    # ── 13. the raw layer's FK guard and order (t_dcc91646) ─────────────────
+    # The EDW has no foreign keys, so `RAW_FK_EDGES` is the only statement of what
+    # references what, and the delete order is derived from it. These checks are the
+    # ones whose absence left 10,561 orphans in a green run.
+    declared = [(e["child"], e["fk_col"], e["parent"], e["parent_key"])
+                for e in ar.RAW_FK_EDGES]
+    off_registry = sorted({r for edge in declared for r in (edge[0], edge[2])
+                           if r not in names})
+    if off_registry:
+        r.fail("the raw FK edges are edges between deletable relations",
+               f"outside the registry: {off_registry}")
+    elif not declared:
+        r.fail("the raw FK edges are declared", "RAW_FK_EDGES is empty")
+    else:
+        r.ok("the raw FK edges are edges between deletable relations",
+             f"{len(declared)} edge(s)")
+
+    # 13b. the derived order really is children-first for EVERY declared edge.
+    graph = ar.apply_raw_graph(ar.resolve_registry("edw"))
+    pos = {e["rel"]: i for i, e in enumerate(graph)}
+    wrong = [f"{c} -> {p}" for c, _, p, _ in declared if pos[c] > pos[p]]
+    if wrong:
+        r.fail("the derived order deletes every child before its parent",
+               f"parent first: {wrong}")
+    else:
+        r.ok("the derived order deletes every child before its parent",
+             f"{len(graph)} relations, {len(declared)} edge(s)")
+    # …and it must NOT be the registry's own order (which is what the source half
+    # got wrong): a derived order identical to the hand order proves nothing.
+    by_rel = {e["rel"]: e for e in graph}
+    missing_guard = [f"{p} <- {c}.{fk}" for c, fk, p, pk in declared
+                     if {"rel": c, "fk_col": fk, "pk_col": pk}
+                     not in by_rel[p].get("blocking_children", [])]
+    if missing_guard:
+        r.fail("every declared edge becomes a NOT EXISTS guard",
+               f"unguarded: {missing_guard}")
+    elif "NOT EXISTS" not in ar.count_sql(by_rel[declared[0][2]]):
+        r.fail("every declared edge becomes a NOT EXISTS guard",
+               "count_sql does not carry the guard")
+    else:
+        r.ok("every declared edge becomes a NOT EXISTS guard",
+             f"{len(by_rel[declared[0][2]]['blocking_children'])} on "
+             f"{declared[0][2]}, and in count_sql")
+
+    # 13c. a cycle and an off-registry edge are REFUSALS, not surprises.
+    try:
+        ar._annotate_and_order(
+            [{"rel": "a", "blocking_children": [{"rel": "b", "fk_col": "x", "pk_col": "x"}]},
+             {"rel": "b", "blocking_children": [{"rel": "a", "fk_col": "x", "pk_col": "x"}]}],
+            "test")
+    except SystemExit as exc:
+        r.ok("a cycle in the raw edges is refused", str(exc)[:60] + "…")
+    else:
+        r.fail("a cycle in the raw edges is refused", "the order was returned")
+    try:
+        ar.apply_raw_graph([e for e in ar.resolve_registry("edw")
+                            if e["rel"] != "raw_pos.returns"])
+    except SystemExit as exc:
+        ok = "raw_pos.returns" in str(exc)
+        (r.ok("an edge to a relation the policy does not delete is refused", "")
+         if ok else r.fail("an edge to a relation the policy does not delete is refused",
+                           str(exc)[:80]))
+    else:
+        r.fail("an edge to a relation the policy does not delete is refused",
+               "apply_raw_graph accepted a filtered registry")
+
+    # 14. the declared edges ARE the dbt relationships tests (+ the exemptions) ──
+    dbt_edges, model_of = dbt_fk_edges()
+    dbt_retention = {(c, fk, p, pk) for c, fk, p, pk in dbt_edges
+                     if c in names and p in names}
+    exempt = {(c, p) for c, p in ar.EDGES_WITHOUT_DBT_TEST}
+    declared_pairs = {(c, p) for c, _, p, _ in declared}
+    tested_pairs = {(c, p) for c, _, p, _ in dbt_retention}
+    if not dbt_retention:
+        r.fail("the dbt relationships tests are readable",
+               f"no edge resolved through {STAGING_DIR}")
+    elif exempt - declared_pairs:
+        r.fail("every exemption is a declared edge",
+               f"exempt but not declared: {sorted(exempt - declared_pairs)}")
+    elif exempt & tested_pairs:
+        # A stale exemption hides a hole in one direction and lies in the other:
+        # the edge IS tested, so the "no test exists" reason is no longer true.
+        r.fail("no stale 'not in dbt' exemption",
+               f"dbt tests these now: {sorted(exempt & tested_pairs)} — drop the "
+               f"exemption (the drift check then covers them)")
+    elif declared_pairs != tested_pairs | exempt:
+        r.fail("the declared raw edges match the dbt relationships tests",
+               f"declared-only: {sorted(declared_pairs - tested_pairs - exempt)}; "
+               f"dbt-only: {sorted(tested_pairs - declared_pairs)}")
+    else:
+        r.ok("the declared raw edges match the dbt relationships tests",
+             f"{len(tested_pairs)} tested + {len(exempt)} with no dbt test "
+             f"= {len(declared_pairs)} declared")
+    # …and every deletable relation must be reachable as ONE staging model, or the
+    # derivation above is blind to its edges.
+    unmodelled = sorted(n for n in names if n not in set(model_of.values()))
+    if unmodelled:
+        r.fail("every registry relation has a staging model",
+               f"no single-source model reads: {unmodelled}")
+    else:
+        r.ok("every registry relation has a staging model",
+             f"{len(names)} relations mapped")
+
+    # 15. the window ordering: EDW >= source + 1 (t_dcc91646) ────────────────
+    floor, origin = ar.edw_window_floor(None)
+    if floor != ar.DEFAULT_SOURCE_DAYS + ar.MIN_EDW_OVER_SOURCE_DAYS:
+        r.fail("the EDW window floor is source + 1",
+               f"floor {floor} from {origin}")
+    elif ar.DEFAULT_RAW_DAYS < floor:
+        r.fail("the EDW window floor is source + 1",
+               f"DEFAULT_RAW_DAYS={ar.DEFAULT_RAW_DAYS} is below its own floor {floor}")
+    else:
+        r.ok("the EDW window floor is source + 1",
+             f"{floor} = {ar.DEFAULT_SOURCE_DAYS}+{ar.MIN_EDW_OVER_SOURCE_DAYS}, "
+             f"default {ar.DEFAULT_RAW_DAYS}")
+    try:
+        ar.main(["--target", "edw", "--apply", "--days", "30"])
+    except SystemExit as exc:
+        if "REFUSED" in str(exc) and "floor of 32" in str(exc):
+            r.ok("an EDW apply below the floor is refused", str(exc)[:58] + "…")
+        else:
+            r.fail("an EDW apply below the floor is refused", str(exc)[:120])
+    else:
+        r.fail("an EDW apply below the floor is refused", "the run proceeded")
+    # …and the contract can only TIGHTEN it (a generator that widens its window).
+    refusal = ar.edw_window_refusal({"min_source_retention_days": 35}, 32)
+    if not refusal or "floor of 36" not in refusal:
+        r.fail("the contract tightens the floor", f"{refusal}")
+    else:
+        r.ok("the contract tightens the floor",
+             "min_source_retention_days=35 refuses --days 32")
+    # …and the boundary is exact: 31 refuses, 32 passes. Asserted on the pure
+    # function, because in the worker a legal window legitimately PROCEEDS (it
+    # connects to the real EDW) — the claim under test is the gate, not the run.
+    if ar.edw_window_refusal(None, ar.DEFAULT_RAW_DAYS - 1) is None:
+        r.fail("the floor is exact (one day below is refused)",
+               f"--days {ar.DEFAULT_RAW_DAYS - 1} was allowed")
+    elif ar.edw_window_refusal(None, ar.DEFAULT_RAW_DAYS) is not None:
+        r.fail("a window at the floor is not refused",
+               str(ar.edw_window_refusal(None, ar.DEFAULT_RAW_DAYS)))
+    else:
+        r.ok("the floor is exact", f"--days {ar.DEFAULT_RAW_DAYS - 1} refused, "
+                                   f"--days {ar.DEFAULT_RAW_DAYS} allowed")
+
+    # 16. the loader's floor is the SAME number, from the SAME knob ──────────
+    if INGEST_PATH.exists():
+        ingest_src = INGEST_PATH.read_text()
+        m = re.search(r"^RETENTION_FLOOR_DAYS\s*=\s*(\d+)", ingest_src, re.M)
+        ingest_floor = int(m.group(1)) if m else None
+        uses_variable = ('RETENTION_DAYS_VARIABLE = "grocery_retention_raw_days"'
+                         in ingest_src)
+        if ingest_floor != ar.DEFAULT_RAW_DAYS or not uses_variable:
+            r.fail("the ingest floors its reads at the retention window",
+                   f"ingest RETENTION_FLOOR_DAYS={ingest_floor} vs tool "
+                   f"DEFAULT_RAW_DAYS={ar.DEFAULT_RAW_DAYS}; variable wired="
+                   f"{uses_variable}")
+        else:
+            r.ok("the ingest floors its reads at the retention window",
+                 f"{ingest_floor} days, one knob (grocery_retention_raw_days)")
+    else:
+        r.fail("the ingest exists", f"{INGEST_PATH} not found")
+
+    # 17. the DAG's two defaults keep that ordering too ───────────────────────
+    if DAG_PATH.exists():
+        dag_src = DAG_PATH.read_text()
+        edw_days = dag_variable_default(dag_src, "grocery_retention_raw_days")
+        src_days = dag_variable_default(dag_src, "grocery_retention_source_days")
+        if edw_days is None or src_days is None:
+            r.fail("the DAG defaults keep EDW > source",
+                   f"edw={edw_days} source={src_days}")
+        elif edw_days < src_days + ar.MIN_EDW_OVER_SOURCE_DAYS:
+            r.fail("the DAG defaults keep EDW > source",
+                   f"EDW {edw_days} is not at least source {src_days} + "
+                   f"{ar.MIN_EDW_OVER_SOURCE_DAYS}")
+        else:
+            r.ok("the DAG defaults keep EDW > source",
+                 f"EDW {edw_days} vs source {src_days}")
+
+    # 18. the fetch floor is SUFFICIENT: a full route is never a child of a bounded
+    #     one. A `full` load truncates and reloads whatever the source holds — the
+    #     floor cannot apply at a fetch that declares no window — so it is only safe
+    #     because both ends of every full edge are full (an incremental parent is
+    #     pruned to the window while its full child reloads deeper).
+    routes = ingest_routes()
+    if not routes:
+        r.fail("the ingest's routes are readable", "TABLE_CONFIGS did not parse")
+    else:
+        unsafe = sorted(f"{c} ({routes.get(c)}) -> {p} ({routes.get(p)})"
+                        for c, _, p, _ in declared
+                        if routes.get(c) == "full" and routes.get(p) != "full")
+        if unsafe:
+            r.fail("no full route is a child of a window-bounded route",
+                   f"the fetch floor cannot cover these: {unsafe}. Floor the full "
+                   f"route's post-load depth, or make its parent full")
+        else:
+            r.ok("no full route is a child of a window-bounded route",
+                 f"{sum(1 for e in declared if routes.get(e[0]) == 'full')} full "
+                 f"edge(s), all with a full parent")
+
+    # 19. the prune mode is a raw-layer repair, and its predicate is safe ────
+    edge = ar.RAW_FK_EDGES[0]
+    pred = ar._orphan_predicate(edge)
+    if "NOT EXISTS" not in pred or "''" not in pred or "IS NOT NULL" not in pred:
+        r.fail("the orphan predicate is null-safe and FK-aware", pred)
+    else:
+        r.ok("the orphan predicate is null-safe and FK-aware",
+             "excludes NULL and '' (the raw layer's NULL), then NOT EXISTS")
+    for argv in (["--prune-orphans", "--target", "source"],
+                 ["--prune-orphans", "--verify"]):
+        try:
+            ar.main(argv)
+        except SystemExit as exc:
+            if "REFUSED" in str(exc):
+                r.ok(f"{' '.join(argv)} is refused", str(exc)[:52] + "…")
+            else:
+                r.fail(f"{' '.join(argv)} is refused", str(exc)[:100])
+        else:
+            r.fail(f"{' '.join(argv)} is refused", "the run proceeded")
 
     print()
     if r.failures:
