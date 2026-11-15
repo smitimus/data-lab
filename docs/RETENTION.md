@@ -400,10 +400,16 @@ python3 airflow/dags/tests/test_retention_registry.py
 # inside it, HELD and named in the report; then the child ages out and both go; then
 # an orphan is found and pruned
 docker exec airflow-worker python /opt/airflow/dags/tests/test_retention_guard_live.py
+
+# the ingest side of the floor: the clamp, the date-only shape, and the refusal of a
+# DAG-param window that lies entirely below the window (needs the worker image)
+docker exec airflow-worker python /opt/airflow/dags/tests/test_ingest_retention_floor.py
 ```
 
 The live suite prints the held line and asserts on it, and it touches only
-`retention_selftest` (created and dropped in the run).
+`retention_selftest` (created and dropped in the run). The ingest suite opens no
+connection at all — it exercises the two helpers `grocery_ingest_api` builds its windows
+from.
 
 ## Load time is not event time (the trap this policy has already hit)
 

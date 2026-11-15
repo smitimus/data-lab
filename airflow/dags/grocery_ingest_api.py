@@ -2324,6 +2324,35 @@ def _retention_floor_start(task_id: str, start: str, what: str) -> str:
     return clamped
 
 
+def _assert_window_survives_the_floor(task_id: str, requested_start: str,
+                                      start: str, end: str) -> None:
+    """Refuse a DAG-param window that the floor has left empty.
+
+    An operator window that lies ENTIRELY below the floor asks for history the policy
+    has deleted. Serving it as an inverted window would send `start > end` to the route
+    (an HTTP 400, or 0 rows that read as an empty period); naming the floor is the only
+    answer that tells the operator what to change. An unparseable bound is the route's
+    refusal to make, not this function's.
+    """
+    try:
+        start_dt, _ = _parse_window(start)
+        end_dt, _ = _parse_window(end)
+    except (TypeError, ValueError):
+        return
+    if start_dt.tzinfo is None:
+        start_dt = start_dt.replace(tzinfo=timezone.utc)
+    if end_dt.tzinfo is None:
+        end_dt = end_dt.replace(tzinfo=timezone.utc)
+    if start_dt <= end_dt:
+        return
+    raise RuntimeError(
+        f"[{task_id}] the requested window ({requested_start} → {end}) lies entirely "
+        f"below the retention floor: raw keeps {_retention_floor_days()} day(s), so "
+        f"this load may not read below {start}. Widening the window is not possible "
+        f"from here — raise `{RETENTION_DAYS_VARIABLE}` on this slot if that history "
+        f"is really needed (t_dcc91646).")
+
+
 def _effective_limit(path: str, params: dict | None = None) -> int:
     """Largest `limit` this endpoint accepts — probed once per route, then cached.
 
@@ -3787,6 +3816,8 @@ def ingest_table(
                 start_was = start
                 start = _retention_floor_start(task_id, start, "param window")
                 floored = start != start_was
+                if floored:
+                    _assert_window_survives_the_floor(task_id, start_was, start, end)
                 if as_of or instant:
                     # Even a param-driven reload keeps an as-of or snapshot-bound
                     # route's END at the instant the route it shares the cluster
