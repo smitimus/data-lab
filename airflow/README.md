@@ -122,6 +122,7 @@ The only thing that ever runs them is `grocery_complete_pipeline`, which *is* sc
 | `grocery_ingest_api` | `None` | the parent's `ingest` task |
 | `grocery_dbt` | `None` | the parent's `transform` task |
 | `grocery_freshness` | `0 */6 * * *` | the scheduler, independently of the chain (paused on some slots) |
+| `grocery_retention` | `0 5 * * *` | the scheduler — delete-by-date retention on the raw layer; the window is the Airflow Variable `grocery_retention_raw_days` (default 30) and the policy is `docs/RETENTION.md` (t_bfeb43d3) |
 
 So on a running slot the ingest refills every raw table by itself, **four times a day,
 forever**, with no human in the loop and no external scheduler anywhere — which is why

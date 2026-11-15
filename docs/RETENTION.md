@@ -1,0 +1,115 @@
+# Retention policy
+
+Decided 2026-11-15 (kanban `t_bfeb43d3`, from the space half of
+`data-tests/AUDIT-2026-11-15.md`). Implemented by `airflow/dags/grocery_retention.py`
+and `airflow/dags/tools/apply_retention.py`.
+
+**The one-line rule: the raw layer is the only layer retention touches, and it keeps
+30 days.** Everything else either has no storage of its own or is derived from raw and
+inherits that window by construction.
+
+## Windows
+
+| layer | materialisation | kept | who enforces it |
+|---|---|---|---|
+| `raw_*` (41 tables, of which 26 are dated facts) | dlt-landed tables | **30 days** (business date) | `grocery_retention` DAG — deletes |
+| `staging` (41 views) | view | n/a — no storage | nothing to enforce |
+| `intermediate` (9 tables) | table, rebuilt every `dbt run` | **inherits raw** (30 days) | implicit: the build is bounded by raw |
+| `mart` (47 tables) | table, rebuilt every `dbt run` | **all history the raw layer still holds** | implicit |
+| `snapshot` (3 SCD2 tables) | table, `dbt snapshot`, append-only | **forever** (tens of MB) | nothing — see below |
+| verisim source DB (9 schemas, mirrors the EDW) | source of truth for ingest | *same window, not yet enforced* | dry-run report only — see below |
+
+The window is operational, not hard-coded: Airflow Variable
+`grocery_retention_raw_days` (default `30`, read by the DAG on every run).
+
+## Why the raw layer is the only lever
+
+* **`intermediate` and `mart` are `+materialized: table` and rebuilt from raw on
+  every run.** Deleting a row there is a no-op that costs a full rebuild: the next
+  `dbt run` re-creates it from the raw rows the policy has already kept. Their
+  effective window is therefore *the raw window*, and a second delete task would be
+  a second place for the policy to disagree with itself.
+* **`dbt --full-refresh` is not retention.** It re-materialises the current window of
+  what raw holds; it has never removed a row. That is the whole reason this policy
+  needed a delete-by-date task of its own.
+* **`staging` is views** — no storage to reclaim.
+* **`snapshot` is append-only SCD2** (3 tables, tens of MB). It is the only place a
+  *past* version of a dimension survives a rebuild, so deleting from it destroys
+  history that cannot be reconstructed; the reclaim would be negligible anyway.
+
+### What is explicitly never deleted
+
+Dimension / current-state tables are not in the registry and must never be added
+(guarded by `airflow/dags/tests/test_retention_registry.py`): `raw_pos.products`,
+`departments`, `coupons`, `combo_deals`, `customers`, `loyalty_members`,
+`raw_inv.products`, `suppliers`, `stock_levels`, `supplier_delivery_schedules`,
+`raw_hr.employees`, `locations`, `raw_transport.trucks`.
+
+They hold the *current* value of a thing, not an event. Aging one out deletes the
+entity, and every fact that joins to it loses its dimension — and their `created_at`
+is when the entity was created, not when anything happened, so a date cutoff over it
+is meaningless.
+
+## Why 30 days
+
+Measured in the audit: the EDW grows ~40 MB/day at the current generator rate
+(test: 1.97 GB over 52 days), but a *backfill burst* is what actually fills a disk —
+September ran at 28.5 POS transactions per tick instead of 1.1 and put ~75 % of
+dev's 15 GB in ten days.
+
+* 30 days of raw + intermediate is ~1.2 GB on test's measured rate. A repeat of the
+  September burst then costs ~1/5 of what it did, which is the difference between
+  "dev has 8 GB free and a week of runway" and a slot that recovers on its own.
+* The reporting history lives in the marts. `mart_*` aggregates stay as long as the
+  raw window lets the build reach back, and the aggregate tables are small (148 MB
+  for the whole mart layer on dev against 15 GB of EDW), so the business-facing
+  question — "what did we sell last quarter" — is answered by extending *this
+  window*, not by keeping raw detail.
+* 30 days is also comfortably longer than anything that reads recent raw: the ingest
+  watermark is forward-only, `dbt source freshness` warns at 24 h / errors at 48 h,
+  and the e2e assertions compare the last few days.
+
+If a longer raw history is ever needed, raising the Variable is the only change —
+but measure first: raw at 90 days returns a burst's worth of space to the disk.
+
+## Verification (how to know it worked)
+
+`ops.retention_runs` is the audit trail — one row per relation per run, written from
+the delete's **actual** `rowcount`, not from the plan:
+
+```sql
+select recorded_at, run_id, relation, window_days, rows_planned, rows_deleted
+  from ops.retention_runs
+ order by recorded_at desc, relation;
+```
+
+The DAG's `verify` task re-counts every relation against the same cutoff and fails if
+anything older survives, so a green run is a claim about the data, not about the
+delete statement returning without error.
+
+## The verisim source DB — decided, not yet enforced
+
+The source DB mirrors the EDW (same schemas minus the `raw_` prefix, same column
+names — verified on test 2026-11-15) and grows the same way: 5.0 GB on dev, 630 MB on
+test. The tool supports it (`--target source`), and the DAG reports the window against
+it on every run.
+
+It is **dry-run only** for a reason that is not conservatism: the generator's own
+backfill writes that history. A retention delete there can be undone by the next
+backfill, and — the worse direction — a delete that races an in-flight backfill can
+leave the source and the EDW disagreeing about a day that both describe. Enforcing it
+needs an agreed backfill window on the generator side, which is a `verisim` change,
+not a `data-lab` one. Until then `--apply --target source` refuses without
+`--allow-source-delete`, and the DAG's `report_source_window` task stays a report.
+
+## Operating notes
+
+* The DAG runs daily at 03:30, after the overnight pipeline, `max_active_runs=1`
+  (retention is a writer).
+* `--max-rows` (default 5,000,000) refuses a plan larger than it: a window typo that
+  would take a whole table is a failure, not a delete. `--days 0` is refused outright.
+* Dry-run any change to the registry first:
+  `docker exec airflow-worker python /opt/airflow/dags/tools/apply_retention.py --profiles-dir /opt/airflow/dbt --dry-run --days 30`
+* Adding a table to the registry is a policy change: it needs a `date_col` that is
+  genuinely a business event time, the relation must be a fact table, and it must
+  come before its parent in the list (children first).
