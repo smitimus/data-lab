@@ -123,6 +123,19 @@ The only thing that ever runs them is `grocery_complete_pipeline`, which *is* sc
 | `grocery_dbt` | `None` | the parent's `transform` task |
 | `grocery_freshness` | `0 */6 * * *` | the scheduler, independently of the chain (paused on some slots) |
 | `grocery_retention` | `0 5 * * *` | the scheduler — delete-by-date retention on the raw layer; the window is the Airflow Variable `grocery_retention_raw_days` (default 30) and the policy is `docs/RETENTION.md` (t_bfeb43d3) |
+| `grocery_ops_volume` | `5 * * * *` | the scheduler, independently of the chain (t_5a0dbd70) |
+
+`grocery_ops_volume` is the volume recorder: hourly it appends the EDW's own size
+(`ops.edw_database_size_history`), one exact row count + byte size per relation
+(`ops.edw_volume_history`), and the source generator's tick ledger
+(`ops.generator_volume_history`, rolled up per day into `ops.generator_volume_daily`).
+All four are pruned on every run — 90 days of detail, 400 days of the day-grain rollup —
+so the metric of growth does not become the leak. It reads *this* database and the
+*source* database, not the marts, which is why it is a script
+(`dags/tools/record_volume_history.py`) and not a dbt model: read that docstring before
+changing it (exact-count rationale, the source-window regeneration trap, retention).
+Note it is a MEASUREMENT, not a second retention mechanism: the raw layer's retention is
+`grocery_retention`'s job (above) and the two must not be confused.
 
 So on a running slot the ingest refills every raw table by itself, **four times a day,
 forever**, with no human in the loop and no external scheduler anywhere — which is why
@@ -141,6 +154,11 @@ container finds nothing at all (t_da3a9c44, 2026-09-30).
   (and `infra/restore.md` » "Step 5: Enable Airflow DAGs") unpause all four DAGs on every
   slot they provision. That unpause is deliberate — "unpausing is what keeps an instance
   self-driving" — and it means the cadence runs on **every** slot, not only dev.
+  `grocery_ops_volume` is one of the two scheduled DAGs that list does not carry yet
+  (the other is `grocery_retention`): until `app-layer.sh` unpauses it, a freshly
+  provisioned slot records no volume history. `e2e-testing/full-cycle.sh` already
+  unpauses it, so a wipe cycle is covered; the `app-layer.sh` entry is an infra-owned
+  change (tracked separately).
 
 ### The run history is easy to mistake for a hand-run
 

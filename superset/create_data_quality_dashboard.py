@@ -43,6 +43,12 @@ USERNAME = "admin"
 PASSWORD = "admin"
 
 MART_SCHEMA = "mart"
+# Volume history lives where the *pipeline* writes it, not in the mart layer: these are
+# measurements of the database, appended by an Airflow task (`grocery_ops_volume`), and
+# a dbt model could not produce them without growing the thing it measures. Same reason
+# `ops.source_freshness_history` is not a model. See the recorder's docstring
+# (`airflow/dags/tools/record_volume_history.py`).
+OPS_SCHEMA = "ops"
 DASH_TITLE = "Data Quality & Operations"
 DASH_SLUG = "data-quality-ops"
 
@@ -242,6 +248,101 @@ SECTIONS = [
             "row_limit": 10,
         }
     },
+    # ── Row 5: Volume — how much data is this platform generating? ──
+    #
+    # WHY THESE THREE TILES EXIST. "How much data are we generating?" had no answer from
+    # inside the platform: producing `data-tests/AUDIT-2026-11-15.md` took a hand-written
+    # `information_schema` sweep plus a manual read of the source's
+    # `control.generation_stats`, and it could only ESTIMATE the growth rate from a window
+    # on a different slot. The Airflow DAG `grocery_ops_volume` now records all three
+    # series hourly into `ops.*` (recorder: `airflow/dags/tools/record_volume_history.py`)
+    # and these tiles are the read side.
+    #
+    # WHAT EACH ONE MEASURES, precisely — because they answer different halves of the
+    # question and reading one as the other is how a volume metric lies:
+    #   * `EDW Size per Day` is the database's own size (`pg_database_size`) and the
+    #     cluster's write-ahead log, per day. `MAX(...)` per day is the day's high-water
+    #     mark, which equals the end-of-day size while the database never shrinks
+    #     within a day — the honest reading of "how big is it getting".
+    #   * `Largest Relations` is `pg_total_relation_size` (heap + indexes + TOAST) per
+    #     relation, taken as the largest sample each relation ever recorded. On dev the
+    #     mart layer is ~148 MB of 15 GB, so this tile is where the growth actually
+    #     shows: raw and intermediate.
+    #   * `Generator Transactions per Day` is the SOURCE's own tick ledger summed by
+    #     business day — what the generator PRODUCED, which is not the same as what the
+    #     EDW kept (a failed ingest keeps production but loses the copy).
+    #
+    # THE 2026-09 BURST is on the generator tile and NOT on the EDW tiles, and that is a
+    # property of the data, not a defect: `control.generation_stats` retains its whole
+    # ledger (dev: back to 2026-09-21), so the first pull backfills 56 days and the
+    # September burst (71k–105k POS transactions/day, ~28 per 30 s tick) sits beside
+    # today's ~2–4k. The EDW's size was never recorded before this DAG existed, so its
+    # series starts on the day the recorder was deployed — it measures growth from now on
+    # and cannot invent the past.
+    #
+    # A NOTE ON THE ROW COUNT `verify_dashboard_charts.py` PRINTS. The query_context built
+    # here carries `granularity_sqla` but NOT `time_grain` — the same shape every chart in
+    # the shipped bundle carries — so the API replay aggregates the series to ONE row.
+    # The BROWSER is not affected: it reads `time_grain_sqla` from params and runs the
+    # per-day query (measured in the browser's own network log on dev: 56 rows for the
+    # generator tile, `DATE_TRUNC('day', simulation_date)` in the SQL). Do not "fix" that
+    # row count by dropping the grain; it is the replay that is coarse, not the tile.
+    {
+        "key": "edw_database_size_history",
+        "schema": OPS_SCHEMA,
+        "name": "EDW Size per Day",
+        "viz": "echarts_timeseries_line",
+        "params": {
+            "granularity_sqla": "captured_at",
+            "time_grain_sqla": "P1D",
+            "metrics": [
+                make_metric("bytes", "MAX", label="max_bytes"),
+                make_metric("wal_bytes", "MAX", label="max_wal_bytes"),
+            ],
+            "seriesType": "line",
+            "showLegend": True,
+            "y_axis_format": "SMART_NUMBER",
+            "x_axis_time_format": "smart_date",
+            "zoomable": True,
+        },
+    },
+    {
+        "key": "edw_volume_history",
+        "schema": OPS_SCHEMA,
+        "name": "Largest Relations",
+        "viz": "dist_bar",
+        "params": {
+            # MAX, not SUM: the value wanted is "how big is this relation", and summing
+            # 24 hourly snapshots would report a number 24× too large.
+            "metrics": [make_metric("total_bytes", "MAX", label="max_total_bytes")],
+            "groupby": ["relation_name"],
+            "row_limit": 10,
+            "order_bars": True,
+            "y_axis_format": "SMART_NUMBER",
+            "show_legend": False,
+        },
+    },
+    {
+        "key": "generator_volume_daily",
+        "schema": OPS_SCHEMA,
+        "name": "Generator Transactions per Day",
+        "viz": "echarts_timeseries_line",
+        "params": {
+            # One row per day in this table, so SUM is exact here (no double-summing of
+            # hourly snapshots — nothing snapshots it; it is derived from the tick ledger).
+            "granularity_sqla": "simulation_date",
+            "time_grain_sqla": "P1D",
+            "metrics": [
+                make_metric("pos_transactions", "SUM", label="sum_pos_transactions"),
+                make_metric("orders", "SUM", label="sum_orders"),
+            ],
+            "seriesType": "line",
+            "showLegend": True,
+            "y_axis_format": ",.0f",
+            "x_axis_time_format": "smart_date",
+            "zoomable": True,
+        },
+    },
 ]
 
 # The marts registered (if absent) before the charts are built.
@@ -256,20 +357,33 @@ NEW_MARTS = [
     ("mart_fulfillment_pick_accuracy", MART_SCHEMA),
     ("mart_daily_fulfillment_summary", MART_SCHEMA),
     ("mart_order_fulfillment_funnel", MART_SCHEMA),
+    # Volume history (t_5a0dbd70). Registered here so a fresh instance has somewhere for
+    # the volume tiles to bind; the tables themselves are created by the
+    # `grocery_ops_volume` DAG, so on an instance whose pipeline has never run these
+    # registrations fail loudly at Step 1c rather than binding a chart to nothing.
+    ("edw_database_size_history", OPS_SCHEMA),
+    ("edw_volume_history", OPS_SCHEMA),
+    ("generator_volume_daily", OPS_SCHEMA),
 ]
 
 # Snapshots/marts that need a main_dttm_col so Superset treats them as temporal.
 # Independent of the chart list above: mart_fulfillment_operations carries no
 # chart on this dashboard but other dashboards plot it over time.
+# `(table, column, schema)` — the schema is explicit because the volume history lives in
+# `ops`, not `mart`, and resolving a name in the wrong schema registers a second dataset
+# (or binds a chart to the wrong table).
 DTTM_COLUMNS = [
-    ("mart_transport_load_summary", "load_date"),
-    ("mart_transport_daily_metrics", "load_date"),
-    ("mart_attendance_summary", "event_date"),
-    ("mart_daily_attendance_stats", "event_date"),
-    ("mart_employee_hours_vs_schedule", "report_date"),
-    ("mart_fulfillment_operations", "order_received_at"),
-    ("mart_daily_fulfillment_summary", "report_date"),
-    ("mart_order_fulfillment_funnel", "order_date"),
+    ("mart_transport_load_summary", "load_date", MART_SCHEMA),
+    ("mart_transport_daily_metrics", "load_date", MART_SCHEMA),
+    ("mart_attendance_summary", "event_date", MART_SCHEMA),
+    ("mart_daily_attendance_stats", "event_date", MART_SCHEMA),
+    ("mart_employee_hours_vs_schedule", "report_date", MART_SCHEMA),
+    ("mart_fulfillment_operations", "order_received_at", MART_SCHEMA),
+    ("mart_daily_fulfillment_summary", "report_date", MART_SCHEMA),
+    ("mart_order_fulfillment_funnel", "order_date", MART_SCHEMA),
+    ("edw_database_size_history", "captured_at", OPS_SCHEMA),
+    ("edw_volume_history", "captured_at", OPS_SCHEMA),
+    ("generator_volume_daily", "simulation_date", OPS_SCHEMA),
 ]
 
 
@@ -488,7 +602,7 @@ def set_main_dttm(token, base_url, ds_id, col):
         print(f"  ✗ Failed: {resp.status_code} {resp.text[:100]}")
 
 
-def refresh_dataset(token, base_url, ds_id, table_name=None):
+def refresh_dataset(token, base_url, ds_id, table_name=None, schema=MART_SCHEMA):
     """Re-sync a dataset's column metadata from the physical table.
 
     Thin wrapper over the shared helper (`_superset_dataset_metadata`), which is
@@ -503,7 +617,7 @@ def refresh_dataset(token, base_url, ds_id, table_name=None):
     in the browser, never in an API 200.
     """
     from _superset_dataset_metadata import refresh_dataset as _refresh
-    return _refresh(token, base_url, ds_id, table_name, MART_SCHEMA)
+    return _refresh(token, base_url, ds_id, table_name, schema)
 
 
 def create_chart(token, base_url, ds_id, slice_name, viz_type, params_extra,
@@ -718,14 +832,18 @@ def main():
     print("\n--- Step 1b: Resolve datasets by name ---")
     datasets = _paged_list(token, args.superset_url, "/api/v1/dataset/")
     resolved = {}
-    for table in sorted({sec["key"] for sec in SECTIONS}):
+    # A section may name its own schema; everything that does not is a mart. Keyed by
+    # table name because a section's `key` is the table it must bind to.
+    schema_of = {sec["key"]: sec.get("schema", MART_SCHEMA) for sec in SECTIONS}
+    for table, _schema in sorted(schema_of.items()):
+        schema = schema_of[table]
         ds_id = _find_dataset_id(token, args.superset_url, grocery_db_id, table,
-                                 MART_SCHEMA, datasets)
+                                 schema, datasets)
         if ds_id is None:
-            print(f"  ✗ '{MART_SCHEMA}.{table}' is not registered in Superset — "
-                  f"run the dbt mart build, then re-seed")
+            print(f"  ✗ '{schema}.{table}' is not registered in Superset — "
+                  f"run the dbt mart build (or the volume DAG), then re-seed")
         else:
-            print(f"  ✓ {MART_SCHEMA}.{table} -> dataset {ds_id}")
+            print(f"  ✓ {schema}.{table} -> dataset {ds_id}")
             resolved[table] = ds_id
     if len(resolved) != len({sec["key"] for sec in SECTIONS}):
         print("\n✗ ABORT: a chart's dataset is missing (see above). Refusing to "
@@ -738,25 +856,26 @@ def main():
     # instance; marts keep growing columns afterwards, and a dataset whose column
     # list is stale 400s any chart that touches a new column.
     print("--- Step 1c: Refresh Dataset Column Metadata ---")
-    for table, _col in DTTM_COLUMNS:
+    for table, _col, schema in DTTM_COLUMNS:
         if table in resolved:
             continue
         ds_id = _find_dataset_id(token, args.superset_url, grocery_db_id, table,
-                                 MART_SCHEMA, datasets)
+                                 schema, datasets)
         if ds_id:
             resolved[table] = ds_id
-            print(f"  ✓ {MART_SCHEMA}.{table} -> dataset {ds_id} (date column only)")
+            print(f"  ✓ {schema}.{table} -> dataset {ds_id} (date column only)")
     for table in sorted(resolved):
-        refresh_dataset(token, args.superset_url, resolved[table], table)
+        refresh_dataset(token, args.superset_url, resolved[table], table,
+                        schema_of.get(table, MART_SCHEMA))
     print()
 
     # Step 2: Set date columns on new datasets (by resolved name, never by id)
     print("--- Step 2: Configure Date Columns ---")
-    for table, col in DTTM_COLUMNS:
+    for table, col, schema in DTTM_COLUMNS:
         if resolved.get(table):
             set_main_dttm(token, args.superset_url, resolved[table], col)
         else:
-            print(f"  ⚠ '{MART_SCHEMA}.{table}' not registered — "
+            print(f"  ⚠ '{schema}.{table}' not registered — "
                   f"cannot set main_dttm_col='{col}'")
     print()
 
@@ -831,7 +950,8 @@ def main():
     # without opening the UI.
     print("\n--- Chart bindings ---")
     for sec in SECTIONS:
-        print(f"  {sec['name']:<30} -> {MART_SCHEMA}.{sec['key']} (dataset {resolved[sec['key']]})")
+        schema = sec.get("schema", MART_SCHEMA)
+        print(f"  {sec['name']:<30} -> {schema}.{sec['key']} (dataset {resolved[sec['key']]})")
     print("\n=== Done ===")
 
 

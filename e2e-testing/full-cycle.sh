@@ -609,7 +609,13 @@ phase_pipeline() {
   docker exec airflow-apiserver bash -c '
     airflow dags unpause -y grocery_complete_pipeline >/dev/null 2>&1
     airflow dags unpause -y grocery_dbt >/dev/null 2>&1
-    airflow dags unpause -y grocery_ingest_api >/dev/null 2>&1'
+    airflow dags unpause -y grocery_ingest_api >/dev/null 2>&1
+    # The volume recorder (t_5a0dbd70) must be armed by the cycle, not by hand: it is
+    # what makes "how much data are we generating" a measurement, and a cycle that
+    # leaves it paused produces an EDW whose volume history starts whenever somebody
+    # noticed. It is hourly and independent of the pipeline chain, so it adds no load
+    # to the phases below (one 10-second count sweep per hour).
+    airflow dags unpause -y grocery_ops_volume >/dev/null 2>&1'
   # Unpausing on a fresh metadata db hands the slot a scheduler-created catch-up
   # run (see the phase-6 slot drain above). Drain whatever it created BEFORE
   # triggering the cycle's own run: two concurrent pipeline/dbt runs on one EDW
