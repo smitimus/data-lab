@@ -22,6 +22,33 @@ inherits that window by construction.
 The window is operational, not hard-coded: Airflow Variable
 `grocery_retention_raw_days` (default `30`, read by the DAG on every run).
 
+### What actually bounds raw today (measured 2026-11-15)
+
+The ingest decides which raw tables can grow, and the answer is not "none of them":
+
+* `"full"` (21 of 41 in `grocery_ingest_api.TABLE_CONFIGS`) — the table is rebuilt
+  from the source on every pipeline run, so it is bounded by the ingest's as-of
+  window. Measured on test right after the 13:00 ET run: `min(transaction_dt)` in
+  `raw_pos.transactions` was `2026-10-16 14:00`, exactly 30 days back.
+* `"incremental"` (20 of 41) — fetched forward from a watermark and **never
+  truncated**. These grow forever, and they are the entire reason this policy
+  exists. **All 20 are in the registry** (`raw_pos.transactions`,
+  `transaction_items`, `returns`, `return_items`, `price_history`,
+  `loyalty_point_transactions`, `raw_online.orders`/`order_items`/`order_events`,
+  `raw_timeclock.events`, `raw_inv.receipts`/`receipt_items`/`shrinkage_events`/
+  `stockout_events`/`sku_demand_daily`/`short_ship_events`/`supplier_credit_memos`/
+  `dsd_deliveries`/`dsd_delivery_items`, `raw_pricing.ad_items`).
+  The `"full"` relations are listed too — deleting there is a cheap no-op that keeps
+  one rule for the whole layer rather than a list that has to track the ingest's
+  strategies.
+* A slot whose pipeline has stopped running keeps whatever the last successful
+  `"full"` load left, forever — dev/106 had 162 failed DAG runs in the two days
+  before the audit, which is how a raw table can hold a September burst that the
+  ingest would otherwise have truncated.
+
+So "the EDW only grows" is precisely true for the incremental half (and for a slot
+that is red), and that half is what retention covers.
+
 ## Why the raw layer is the only lever
 
 * **`intermediate` and `mart` are `+materialized: table` and rebuilt from raw on
