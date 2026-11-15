@@ -136,6 +136,24 @@ def main() -> int:
     else:
         r.ok("children are deleted before their parent")
 
+    # 4b. no entry dates a raw table on `created_at` ---------------------------
+    # On the raw layer `created_at` is the LOAD time, not an event time: dlt lands
+    # the API rows and a full-refresh rewrites the table, so created_at is the
+    # moment the row was written (measured on test 2026-11-15: min(created_at) was
+    # 2026-10-25 on every table while its business dates reached back to
+    # 2026-09-25). A rule on it is a silent no-op forever — it deletes nothing and
+    # reports success, which is the worst shape a retention rule can take.
+    created_at = [e["rel"] for e in reg
+                  if e.get("date_col") == "created_at"
+                  or e.get("parent_date_col") == "created_at"]
+    if created_at:
+        r.fail("nothing ages on a load timestamp",
+               f"{created_at} use created_at — on a raw table that is the load "
+               f"time, so the rule would never delete anything")
+    else:
+        r.ok("nothing ages on a load timestamp",
+             "no entry dates on created_at (load time), only business dates")
+
     # 5. every relation and every date column exists in the dbt source contract --
     #    sources.yml is the committed definition of what the ingest loads, so a
     #    registry row that is not in it is a typo or a table nothing loads.

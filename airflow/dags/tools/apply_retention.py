@@ -106,11 +106,21 @@ RELATION_REGISTRY: tuple[dict, ...] = (
     # --- POS ---------------------------------------------------------------
     {"rel": "raw_pos.transaction_items", "date_col": "transaction_dt"},
     {"rel": "raw_pos.return_items", "date_col": "return_dt"},
+    # `created_at` is NOT a business date on these raw tables: dlt lands the API
+    # rows and a full-refresh rewrites the table, so created_at is the LOAD time
+    # (measured on test 2026-11-15: min(created_at) = 2026-10-25 on every table
+    # while its business dates reach back to 2026-09-25). A retention rule on it
+    # is a silent no-op — the point of the dry run that found this. The points
+    # ledger has no date of its own, so it ages with its transaction (and goes
+    # before it: children first).
+    {"rel": "raw_pos.loyalty_point_transactions", "mode": "parent",
+     "parent": "raw_pos.transactions", "parent_key": "transaction_id",
+     "parent_date_col": "transaction_dt",
+     "note": "300 of 54,677 rows carry a NULL transaction_id (points earned "
+             "without a purchase) and are therefore never deleted"},
     {"rel": "raw_pos.transactions", "date_col": "transaction_dt"},
     {"rel": "raw_pos.returns", "date_col": "return_dt"},
     {"rel": "raw_pos.price_history", "date_col": "changed_at"},
-    {"rel": "raw_pos.loyalty_point_transactions", "date_col": "created_at",
-     "note": "points ledger; created_at is the ledger row's own time (no business date col)"},
     # --- online ------------------------------------------------------------
     {"rel": "raw_online.order_items", "date_col": "placed_dt"},
     {"rel": "raw_online.order_events", "date_col": "event_dt"},
@@ -123,8 +133,11 @@ RELATION_REGISTRY: tuple[dict, ...] = (
     # --- fulfillment -------------------------------------------------------
     {"rel": "raw_fulfillment.items", "mode": "parent",
      "parent": "raw_fulfillment.orders", "parent_key": "fulfillment_id",
-     "parent_date_col": "created_at"},
-    {"rel": "raw_fulfillment.orders", "date_col": "created_at"},
+     "parent_date_col": "started_at"},
+    # `started_at`, not `created_at`: see the note on the points ledger — on a raw
+    # table created_at is the load time. started_at is the pick's own time
+    # (populated on 6,849/6,849 rows on test, reaching back to 2026-09-28).
+    {"rel": "raw_fulfillment.orders", "date_col": "started_at"},
     # --- transport ---------------------------------------------------------
     {"rel": "raw_transport.load_items", "mode": "parent",
      "parent": "raw_transport.loads", "parent_key": "load_id",

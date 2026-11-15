@@ -102,10 +102,27 @@ needs an agreed backfill window on the generator side, which is a `verisim` chan
 not a `data-lab` one. Until then `--apply --target source` refuses without
 `--allow-source-delete`, and the DAG's `report_source_window` task stays a report.
 
+## Load time is not event time (the trap this policy has already hit)
+
+On a raw table, **`created_at` is the load time, not the time anything happened.**
+dlt lands the API's rows and a full-refresh rewrites the table, so `created_at` is
+when the row was *written*: measured on test 2026-11-15, `min(created_at)` was
+`2026-10-25` on every raw table while the same tables' business dates reached back to
+`2026-09-25`. A retention rule keyed on `created_at` therefore deletes nothing, ever,
+and reports success — the worst shape a retention rule can take.
+
+Two registry entries were caught by the first dry run for exactly this reason
+(`raw_fulfillment.orders` and `raw_pos.loyalty_point_transactions`) and now age on
+`started_at` and on their parent transaction respectively.
+`test_retention_registry.py` refuses any entry that dates on `created_at`, so it
+cannot come back. When adding a table: use a column that is an *event* time
+(`*_dt`, `*_date`, `started_at`, `changed_at`, `event_dt`), not a load timestamp.
+
 ## Operating notes
 
-* The DAG runs daily at 03:30, after the overnight pipeline, `max_active_runs=1`
-  (retention is a writer).
+* The DAG runs daily at **05:00 UTC** (00:00 ET — Airflow's cron is UTC here, see
+  `airflow/README.md`), after the 00:00 UTC pipeline run and clear of the 06:00 one,
+  `max_active_runs=1` (retention is a writer).
 * `--max-rows` (default 5,000,000) refuses a plan larger than it: a window typo that
   would take a whole table is a failure, not a delete. `--days 0` is refused outright.
 * Dry-run any change to the registry first:
