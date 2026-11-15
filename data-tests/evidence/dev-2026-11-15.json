@@ -1,0 +1,1302 @@
+{
+ "host": "192.168.3.6",
+ "tables": 136,
+ "columns": 2084,
+ "findings": [
+  {
+   "table": "intermediate.int_transport_enriched",
+   "column": "distance_miles",
+   "n": 16658,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "intermediate.int_transport_enriched",
+   "column": "route_cost",
+   "n": 16658,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "mart.mart_fleet_cost",
+   "column": "total_distance_miles",
+   "n": 27,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "mart.mart_fleet_cost",
+   "column": "total_route_cost",
+   "n": 27,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "mart.mart_promotion_redemption",
+   "column": "max_uses",
+   "n": 36,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "mart.mart_promotion_redemption",
+   "column": "redemption_rate_pct",
+   "n": 36,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "mart.mart_route_efficiency",
+   "column": "avg_cost_per_mile",
+   "n": 3,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "mart.mart_route_efficiency",
+   "column": "total_distance_miles",
+   "n": 3,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "mart.mart_route_efficiency",
+   "column": "total_route_cost",
+   "n": 3,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "raw_inv.receipt_items",
+   "column": "supplier_name",
+   "n": 1111116,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "raw_inv.receipts",
+   "column": "supplier_name",
+   "n": 7630,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "raw_inv.shrinkage_events",
+   "column": "recorded_by",
+   "n": 1517271,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "raw_ordering.store_order_items",
+   "column": "notes",
+   "n": 1169235,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "raw_ordering.store_orders",
+   "column": "notes",
+   "n": 16658,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "raw_pos.coupons",
+   "column": "max_uses",
+   "n": 8,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "raw_timeclock.events",
+   "column": "notes",
+   "n": 31209,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "snapshot.snap_pos_coupons",
+   "column": "max_uses",
+   "n": 383,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "staging.stg_inv_products",
+   "column": "supplier_id",
+   "n": 495,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "staging.stg_inv_receipts",
+   "column": "supplier_id",
+   "n": 7630,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "staging.stg_inv_receipts",
+   "column": "supplier_name",
+   "n": 7630,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "staging.stg_ordering_store_orders",
+   "column": "notes",
+   "n": 16658,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "staging.stg_pos_coupons",
+   "column": "max_uses",
+   "n": 8,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "staging.stg_timeclock_events",
+   "column": "notes",
+   "n": 31209,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "staging.stg_transport_loads",
+   "column": "distance_miles",
+   "n": 16658,
+   "rule": "all_null",
+   "detail": "100% NULL"
+  },
+  {
+   "table": "intermediate.int_fulfillment_enriched",
+   "column": "days_order_to_fulfill",
+   "n": 16658,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "intermediate.int_fulfillment_enriched",
+   "column": "hours_to_approve",
+   "n": 16658,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "intermediate.int_fulfillment_enriched",
+   "column": "hours_to_fulfill",
+   "n": 16658,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "intermediate.int_fulfillment_enriched",
+   "column": "total_shorted_qty",
+   "n": 16658,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "intermediate.int_loyalty_enriched",
+   "column": "points_redeemed",
+   "n": 534123,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "intermediate.int_pos_sales_enriched",
+   "column": "discount",
+   "n": 767600,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_daily_fulfillment_summary",
+   "column": "avg_hours_to_fulfill",
+   "n": 81,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_daily_fulfillment_summary",
+   "column": "cancelled_orders",
+   "n": 81,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_daily_fulfillment_summary",
+   "column": "completed_orders",
+   "n": 81,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_daily_fulfillment_summary",
+   "column": "completion_rate_pct",
+   "n": 81,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_daily_fulfillment_summary",
+   "column": "in_progress_orders",
+   "n": 81,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_delivery_performance",
+   "column": "avg_hours_to_fulfill",
+   "n": 12,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_department_performance",
+   "column": "total_discounts",
+   "n": 2818,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_fleet_utilization",
+   "column": "cancelled_loads",
+   "n": 4,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_fulfillment_operations",
+   "column": "hours_to_fulfill",
+   "n": 16658,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_fulfillment_operations",
+   "column": "picking_duration_hours",
+   "n": 16658,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_inventory_summary",
+   "column": "quantity_reserved",
+   "n": 1485,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_labor_cost_as_of",
+   "column": "restatement_delta",
+   "n": 4614,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_labor_efficiency",
+   "column": "shifts_pending",
+   "n": 1354,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_loyalty_engagement",
+   "column": "redemption_rate_pct",
+   "n": 5,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_loyalty_rfm",
+   "column": "lifetime_points_redeemed",
+   "n": 80265,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_order_cycle_time",
+   "column": "days_order_to_fulfill",
+   "n": 16658,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_order_cycle_time",
+   "column": "hours_to_approve",
+   "n": 16658,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_order_cycle_time",
+   "column": "hours_to_fulfill",
+   "n": 16658,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_order_fulfillment_funnel",
+   "column": "days_order_to_fulfill",
+   "n": 16658,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_order_fulfillment_funnel",
+   "column": "hours_to_approve",
+   "n": 16658,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_order_fulfillment_funnel",
+   "column": "hours_to_fulfill",
+   "n": 16658,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_product_performance",
+   "column": "total_discounts",
+   "n": 120351,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_route_efficiency",
+   "column": "cancelled_loads",
+   "n": 3,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_supply_chain_kpis",
+   "column": "fulfilled_count",
+   "n": 242,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_supply_chain_kpis",
+   "column": "short_rate_pct",
+   "n": 242,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_supply_chain_kpis",
+   "column": "total_shorted_qty",
+   "n": 242,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_supply_chain_summary",
+   "column": "hours_to_fulfill",
+   "n": 16658,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_transport_daily_metrics",
+   "column": "cancelled_loads",
+   "n": 79,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "mart.mart_transport_daily_metrics",
+   "column": "pending_loads",
+   "n": 79,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "staging.stg_fulfillment_orders",
+   "column": "hours_to_fulfill",
+   "n": 16658,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "staging.stg_inv_stock_levels",
+   "column": "quantity_reserved",
+   "n": 1485,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "staging.stg_pos_loyalty_point_transactions",
+   "column": "points_redeemed",
+   "n": 534209,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "staging.stg_pos_transaction_items",
+   "column": "discount",
+   "n": 2000000,
+   "rule": "all_zero",
+   "detail": "every value is 0"
+  },
+  {
+   "table": "intermediate.int_customer_household",
+   "column": "dimension_present",
+   "n": 61589,
+   "rule": "constant",
+   "detail": "single value 61589"
+  },
+  {
+   "table": "intermediate.int_fulfillment_enriched",
+   "column": "days_order_to_fulfill",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '0.0'"
+  },
+  {
+   "table": "intermediate.int_fulfillment_enriched",
+   "column": "fulfillment_status",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'packed'"
+  },
+  {
+   "table": "intermediate.int_fulfillment_enriched",
+   "column": "hours_to_approve",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '0.0'"
+  },
+  {
+   "table": "intermediate.int_fulfillment_enriched",
+   "column": "hours_to_fulfill",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '0.00000000000000000000'"
+  },
+  {
+   "table": "intermediate.int_fulfillment_enriched",
+   "column": "total_shorted_qty",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '0'"
+  },
+  {
+   "table": "intermediate.int_fulfillment_enriched",
+   "column": "warehouse_location_id",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '23b129a4-ecda-464f-aa84-cba70258d957'"
+  },
+  {
+   "table": "intermediate.int_fulfillment_enriched",
+   "column": "warehouse_name",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'Mega Lo Mart Distribution Center #1'"
+  },
+  {
+   "table": "intermediate.int_hr_labor_enriched",
+   "column": "location_type",
+   "n": 9992,
+   "rule": "constant",
+   "detail": "single value 'store'"
+  },
+  {
+   "table": "intermediate.int_inventory_daily_snapshot",
+   "column": "location_type",
+   "n": 126605,
+   "rule": "constant",
+   "detail": "single value 'store'"
+  },
+  {
+   "table": "intermediate.int_loyalty_enriched",
+   "column": "points_redeemed",
+   "n": 534123,
+   "rule": "constant",
+   "detail": "single value '0'"
+  },
+  {
+   "table": "intermediate.int_pos_sales_enriched",
+   "column": "discount",
+   "n": 767600,
+   "rule": "constant",
+   "detail": "single value '0.0'"
+  },
+  {
+   "table": "intermediate.int_pos_sales_enriched",
+   "column": "location_type",
+   "n": 767600,
+   "rule": "constant",
+   "detail": "single value 'store'"
+  },
+  {
+   "table": "intermediate.int_shrinkage_attributed",
+   "column": "location_type",
+   "n": 1517271,
+   "rule": "constant",
+   "detail": "single value 'store'"
+  },
+  {
+   "table": "intermediate.int_transport_enriched",
+   "column": "truck_is_active",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'true'"
+  },
+  {
+   "table": "intermediate.int_transport_enriched",
+   "column": "warehouse_location_id",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '23b129a4-ecda-464f-aa84-cba70258d957'"
+  },
+  {
+   "table": "intermediate.int_transport_enriched",
+   "column": "warehouse_name",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'Mega Lo Mart Distribution Center #1'"
+  },
+  {
+   "table": "mart.mart_daily_revenue",
+   "column": "location_type",
+   "n": 258,
+   "rule": "constant",
+   "detail": "single value 'store'"
+  },
+  {
+   "table": "mart.mart_department_performance",
+   "column": "total_discounts",
+   "n": 2818,
+   "rule": "constant",
+   "detail": "single value '0.0'"
+  },
+  {
+   "table": "mart.mart_employee_cost",
+   "column": "shifts_scheduled",
+   "n": 4614,
+   "rule": "constant",
+   "detail": "single value '1'"
+  },
+  {
+   "table": "mart.mart_fulfillment_operations",
+   "column": "fulfillment_status",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'packed'"
+  },
+  {
+   "table": "mart.mart_fulfillment_operations",
+   "column": "has_items",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 16658"
+  },
+  {
+   "table": "mart.mart_fulfillment_operations",
+   "column": "hours_to_fulfill",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '0.00000000000000000000'"
+  },
+  {
+   "table": "mart.mart_fulfillment_operations",
+   "column": "picking_duration_hours",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '0.00'"
+  },
+  {
+   "table": "mart.mart_fulfillment_operations",
+   "column": "warehouse_location_id",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '23b129a4-ecda-464f-aa84-cba70258d957'"
+  },
+  {
+   "table": "mart.mart_fulfillment_operations",
+   "column": "warehouse_name",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'Mega Lo Mart Distribution Center #1'"
+  },
+  {
+   "table": "mart.mart_fulfillment_pick_accuracy",
+   "column": "fulfillment_status",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'packed'"
+  },
+  {
+   "table": "mart.mart_hourly_sales_pattern",
+   "column": "as_of_date",
+   "n": 504,
+   "rule": "constant",
+   "detail": "single value '2026-11-15'"
+  },
+  {
+   "table": "mart.mart_inventory_summary",
+   "column": "quantity_reserved",
+   "n": 1485,
+   "rule": "constant",
+   "detail": "single value '0'"
+  },
+  {
+   "table": "mart.mart_labor_cost_as_of",
+   "column": "current_to_asof_cost_ratio",
+   "n": 4614,
+   "rule": "constant",
+   "detail": "single value '1.0000'"
+  },
+  {
+   "table": "mart.mart_labor_cost_as_of",
+   "column": "restatement_delta",
+   "n": 4614,
+   "rule": "constant",
+   "detail": "single value '0.00'"
+  },
+  {
+   "table": "mart.mart_labor_efficiency",
+   "column": "shifts_pending",
+   "n": 1354,
+   "rule": "constant",
+   "detail": "single value '0'"
+  },
+  {
+   "table": "mart.mart_lost_sales_safety_stock",
+   "column": "location_type",
+   "n": 63811,
+   "rule": "constant",
+   "detail": "single value 'store'"
+  },
+  {
+   "table": "mart.mart_loyalty_rfm",
+   "column": "lifetime_points_redeemed",
+   "n": 80265,
+   "rule": "constant",
+   "detail": "single value '0'"
+  },
+  {
+   "table": "mart.mart_loyalty_rfm",
+   "column": "snapshot_date",
+   "n": 80265,
+   "rule": "constant",
+   "detail": "single value '2026-11-15'"
+  },
+  {
+   "table": "mart.mart_online_channel_daily",
+   "column": "location_type",
+   "n": 516,
+   "rule": "constant",
+   "detail": "single value 'store'"
+  },
+  {
+   "table": "mart.mart_online_fulfillment",
+   "column": "location_type",
+   "n": 516,
+   "rule": "constant",
+   "detail": "single value 'store'"
+  },
+  {
+   "table": "mart.mart_order_cycle_time",
+   "column": "days_order_to_fulfill",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '0.0'"
+  },
+  {
+   "table": "mart.mart_order_cycle_time",
+   "column": "fulfillment_status",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'packed'"
+  },
+  {
+   "table": "mart.mart_order_cycle_time",
+   "column": "hours_to_approve",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '0.0'"
+  },
+  {
+   "table": "mart.mart_order_cycle_time",
+   "column": "hours_to_fulfill",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '0.00000000000000000000'"
+  },
+  {
+   "table": "mart.mart_order_cycle_time",
+   "column": "warehouse_location_id",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '23b129a4-ecda-464f-aa84-cba70258d957'"
+  },
+  {
+   "table": "mart.mart_order_cycle_time",
+   "column": "warehouse_name",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'Mega Lo Mart Distribution Center #1'"
+  },
+  {
+   "table": "mart.mart_order_fulfillment_funnel",
+   "column": "days_order_to_fulfill",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '0.0'"
+  },
+  {
+   "table": "mart.mart_order_fulfillment_funnel",
+   "column": "fulfillment_status",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'packed'"
+  },
+  {
+   "table": "mart.mart_order_fulfillment_funnel",
+   "column": "hours_to_approve",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '0.0'"
+  },
+  {
+   "table": "mart.mart_order_fulfillment_funnel",
+   "column": "hours_to_fulfill",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '0.00000000000000000000'"
+  },
+  {
+   "table": "mart.mart_order_fulfillment_funnel",
+   "column": "warehouse_location_id",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '23b129a4-ecda-464f-aa84-cba70258d957'"
+  },
+  {
+   "table": "mart.mart_product_performance",
+   "column": "total_discounts",
+   "n": 120351,
+   "rule": "constant",
+   "detail": "single value '0.0'"
+  },
+  {
+   "table": "mart.mart_shrinkage_analysis",
+   "column": "location_type",
+   "n": 9978,
+   "rule": "constant",
+   "detail": "single value 'store'"
+  },
+  {
+   "table": "mart.mart_supply_chain_kpis",
+   "column": "fulfilled_count",
+   "n": 242,
+   "rule": "constant",
+   "detail": "single value '0'"
+  },
+  {
+   "table": "mart.mart_supply_chain_kpis",
+   "column": "short_rate_pct",
+   "n": 242,
+   "rule": "constant",
+   "detail": "single value '0.00'"
+  },
+  {
+   "table": "mart.mart_supply_chain_kpis",
+   "column": "total_shorted_qty",
+   "n": 242,
+   "rule": "constant",
+   "detail": "single value '0'"
+  },
+  {
+   "table": "mart.mart_supply_chain_kpis",
+   "column": "warehouse_location_id",
+   "n": 242,
+   "rule": "constant",
+   "detail": "single value '23b129a4-ecda-464f-aa84-cba70258d957'"
+  },
+  {
+   "table": "mart.mart_supply_chain_summary",
+   "column": "fulfillment_status",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'packed'"
+  },
+  {
+   "table": "mart.mart_supply_chain_summary",
+   "column": "hours_to_fulfill",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '0.00000000000000000000'"
+  },
+  {
+   "table": "mart.mart_supply_chain_summary",
+   "column": "warehouse_location_id",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '23b129a4-ecda-464f-aa84-cba70258d957'"
+  },
+  {
+   "table": "mart.mart_transport_load_summary",
+   "column": "_extracted_at",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '2026-11-15T16:54:58.606919+00:00'"
+  },
+  {
+   "table": "mart.mart_transport_load_summary",
+   "column": "has_departed",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 16658"
+  },
+  {
+   "table": "mart.mart_transport_load_summary",
+   "column": "warehouse_location_id",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '23b129a4-ecda-464f-aa84-cba70258d957'"
+  },
+  {
+   "table": "mart.mart_transport_load_summary",
+   "column": "warehouse_name",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'Mega Lo Mart Distribution Center #1'"
+  },
+  {
+   "table": "ops.source_freshness_history",
+   "column": "error_after_count",
+   "n": 5151,
+   "rule": "constant",
+   "detail": "single value '48'"
+  },
+  {
+   "table": "ops.source_freshness_history",
+   "column": "error_after_period",
+   "n": 5151,
+   "rule": "constant",
+   "detail": "single value 'hour'"
+  },
+  {
+   "table": "ops.source_freshness_history",
+   "column": "warn_after_count",
+   "n": 5151,
+   "rule": "constant",
+   "detail": "single value '24'"
+  },
+  {
+   "table": "ops.source_freshness_history",
+   "column": "warn_after_period",
+   "n": 5151,
+   "rule": "constant",
+   "detail": "single value 'hour'"
+  },
+  {
+   "table": "raw_fulfillment.orders",
+   "column": "status",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'packed'"
+  },
+  {
+   "table": "raw_fulfillment.orders",
+   "column": "warehouse_location_id",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '23b129a4-ecda-464f-aa84-cba70258d957'"
+  },
+  {
+   "table": "raw_fulfillment.orders",
+   "column": "warehouse_name",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'Mega Lo Mart Distribution Center #1'"
+  },
+  {
+   "table": "raw_inv.stock_levels",
+   "column": "quantity_reserved",
+   "n": 1485,
+   "rule": "constant",
+   "detail": "single value '0'"
+  },
+  {
+   "table": "raw_ordering.store_orders",
+   "column": "warehouse_location_id",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '23b129a4-ecda-464f-aa84-cba70258d957'"
+  },
+  {
+   "table": "raw_ordering.store_orders",
+   "column": "warehouse_name",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'Mega Lo Mart Distribution Center #1'"
+  },
+  {
+   "table": "raw_pos.loyalty_point_transactions",
+   "column": "points_redeemed",
+   "n": 534209,
+   "rule": "constant",
+   "detail": "single value '0'"
+  },
+  {
+   "table": "raw_pos.products",
+   "column": "is_active",
+   "n": 495,
+   "rule": "constant",
+   "detail": "single value 'true'"
+  },
+  {
+   "table": "raw_pos.transaction_items",
+   "column": "discount",
+   "n": 772471,
+   "rule": "constant",
+   "detail": "single value '0.0'"
+  },
+  {
+   "table": "raw_transport.loads",
+   "column": "from_warehouse",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'Mega Lo Mart Distribution Center #1'"
+  },
+  {
+   "table": "raw_transport.loads",
+   "column": "warehouse_location_id",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '23b129a4-ecda-464f-aa84-cba70258d957'"
+  },
+  {
+   "table": "snapshot.snap_pos_coupons",
+   "column": "is_active",
+   "n": 383,
+   "rule": "constant",
+   "detail": "single value 383"
+  },
+  {
+   "table": "snapshot.snap_pos_coupons",
+   "column": "min_purchase",
+   "n": 383,
+   "rule": "constant",
+   "detail": "single value '50.0'"
+  },
+  {
+   "table": "snapshot.snap_pos_coupons",
+   "column": "valid_from",
+   "n": 383,
+   "rule": "constant",
+   "detail": "single value '2026-08-22'"
+  },
+  {
+   "table": "staging.stg_employees",
+   "column": "_extracted_at",
+   "n": 261,
+   "rule": "constant",
+   "detail": "single value '2026-11-15T17:25:01.648374+00:00'"
+  },
+  {
+   "table": "staging.stg_fulfillment_orders",
+   "column": "hours_to_fulfill",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '0.00000000000000000000'"
+  },
+  {
+   "table": "staging.stg_fulfillment_orders",
+   "column": "status",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'packed'"
+  },
+  {
+   "table": "staging.stg_fulfillment_orders",
+   "column": "warehouse_location_id",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '23b129a4-ecda-464f-aa84-cba70258d957'"
+  },
+  {
+   "table": "staging.stg_hr_schedules",
+   "column": "_extracted_at",
+   "n": 5487,
+   "rule": "constant",
+   "detail": "single value '2026-11-15T17:24:36.937531+00:00'"
+  },
+  {
+   "table": "staging.stg_inv_products",
+   "column": "supplier_id_available",
+   "n": 495,
+   "rule": "constant",
+   "detail": "single value 0"
+  },
+  {
+   "table": "staging.stg_inv_receipts",
+   "column": "supplier_id_available",
+   "n": 7630,
+   "rule": "constant",
+   "detail": "single value 0"
+  },
+  {
+   "table": "staging.stg_inv_sku_demand_daily",
+   "column": "_extracted_at",
+   "n": 63813,
+   "rule": "constant",
+   "detail": "single value '2026-11-15T17:23:57.451353+00:00'"
+  },
+  {
+   "table": "staging.stg_inv_stock_levels",
+   "column": "_extracted_at",
+   "n": 1485,
+   "rule": "constant",
+   "detail": "single value '2026-11-15T17:24:31.813953+00:00'"
+  },
+  {
+   "table": "staging.stg_inv_stock_levels",
+   "column": "quantity_reserved",
+   "n": 1485,
+   "rule": "constant",
+   "detail": "single value '0'"
+  },
+  {
+   "table": "staging.stg_inv_stockout_events",
+   "column": "_extracted_at",
+   "n": 104541,
+   "rule": "constant",
+   "detail": "single value '2026-11-15T17:23:14.807414+00:00'"
+  },
+  {
+   "table": "staging.stg_online_order_items",
+   "column": "_extracted_at",
+   "n": 2000000,
+   "rule": "constant",
+   "detail": "single value '2026-10-25T16:06:16.117752+00:00'"
+  },
+  {
+   "table": "staging.stg_ordering_store_orders",
+   "column": "_extracted_at",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '2026-11-15T17:27:10.602840+00:00'"
+  },
+  {
+   "table": "staging.stg_ordering_store_orders",
+   "column": "warehouse_location_id",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '23b129a4-ecda-464f-aa84-cba70258d957'"
+  },
+  {
+   "table": "staging.stg_pos_customers",
+   "column": "_extract_source",
+   "n": 61590,
+   "rule": "constant",
+   "detail": "single value 'pos.customers'"
+  },
+  {
+   "table": "staging.stg_pos_customers",
+   "column": "_extracted_at",
+   "n": 61590,
+   "rule": "constant",
+   "detail": "single value '2026-11-15T17:25:06.496453+00:00'"
+  },
+  {
+   "table": "staging.stg_pos_customers",
+   "column": "source_relation_available",
+   "n": 61590,
+   "rule": "constant",
+   "detail": "single value 61590"
+  },
+  {
+   "table": "staging.stg_pos_loyalty_members",
+   "column": "_extracted_at",
+   "n": 80266,
+   "rule": "constant",
+   "detail": "single value '2026-11-15T17:24:46.123254+00:00'"
+  },
+  {
+   "table": "staging.stg_pos_loyalty_members",
+   "column": "customer_id_available",
+   "n": 80266,
+   "rule": "constant",
+   "detail": "single value 80266"
+  },
+  {
+   "table": "staging.stg_pos_loyalty_point_transactions",
+   "column": "points_redeemed",
+   "n": 534209,
+   "rule": "constant",
+   "detail": "single value '0'"
+  },
+  {
+   "table": "staging.stg_pos_products",
+   "column": "_extracted_at",
+   "n": 495,
+   "rule": "constant",
+   "detail": "single value '2026-11-15T17:26:59.517917+00:00'"
+  },
+  {
+   "table": "staging.stg_pos_products",
+   "column": "is_active",
+   "n": 495,
+   "rule": "constant",
+   "detail": "single value 495"
+  },
+  {
+   "table": "staging.stg_pos_transaction_items",
+   "column": "discount",
+   "n": 2000000,
+   "rule": "constant",
+   "detail": "single value '0.0'"
+  },
+  {
+   "table": "staging.stg_pricing_ad_items",
+   "column": "_extracted_at",
+   "n": 283,
+   "rule": "constant",
+   "detail": "single value '2026-11-15T17:24:31.499008+00:00'"
+  },
+  {
+   "table": "staging.stg_timeclock_events",
+   "column": "_extracted_at",
+   "n": 31209,
+   "rule": "constant",
+   "detail": "single value '2026-11-15T17:24:38.385459+00:00'"
+  },
+  {
+   "table": "staging.stg_transport_loads",
+   "column": "_extracted_at",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '2026-11-15T17:24:24.552679+00:00'"
+  },
+  {
+   "table": "staging.stg_transport_loads",
+   "column": "from_warehouse",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value 'Mega Lo Mart Distribution Center #1'"
+  },
+  {
+   "table": "staging.stg_transport_loads",
+   "column": "warehouse_location_id",
+   "n": 16658,
+   "rule": "constant",
+   "detail": "single value '23b129a4-ecda-464f-aa84-cba70258d957'"
+  },
+  {
+   "rule": "empty_table",
+   "table": "mart.mart_vendor_performance",
+   "column": "*",
+   "detail": "0 rows"
+  },
+  {
+   "rule": "empty_table",
+   "table": "staging.stg_inv_dsd_deliveries",
+   "column": "*",
+   "detail": "0 rows"
+  },
+  {
+   "rule": "empty_table",
+   "table": "staging.stg_inv_dsd_delivery_items",
+   "column": "*",
+   "detail": "0 rows"
+  },
+  {
+   "rule": "empty_table",
+   "table": "staging.stg_inv_short_ship_events",
+   "column": "*",
+   "detail": "0 rows"
+  },
+  {
+   "rule": "empty_table",
+   "table": "staging.stg_inv_supplier_credit_memos",
+   "column": "*",
+   "detail": "0 rows"
+  },
+  {
+   "rule": "empty_table",
+   "table": "staging.stg_inv_supplier_delivery_schedules",
+   "column": "*",
+   "detail": "0 rows"
+  },
+  {
+   "rule": "empty_table",
+   "table": "staging.stg_inv_suppliers",
+   "column": "*",
+   "detail": "0 rows"
+  },
+  {
+   "table": "intermediate.int_hr_labor_enriched",
+   "column": "employee_cost",
+   "n": 9992,
+   "rule": "negative_measure",
+   "detail": "min=-144.25 max=175.92"
+  },
+  {
+   "table": "intermediate.int_hr_labor_enriched",
+   "column": "hours_attainment_pct",
+   "n": 9992,
+   "rule": "negative_measure",
+   "detail": "min=-17.0 max=133.3"
+  },
+  {
+   "table": "intermediate.int_hr_labor_enriched",
+   "column": "total_clocked_hours",
+   "n": 9992,
+   "rule": "negative_measure",
+   "detail": "min=-8.5864266966666667 max=10.6336111111111111"
+  },
+  {
+   "table": "mart.mart_employee_hours_vs_schedule",
+   "column": "estimated_labor_cost",
+   "n": 9992,
+   "rule": "negative_measure",
+   "detail": "min=-9.11 max=526.44"
+  },
+  {
+   "table": "mart.mart_employee_hours_vs_schedule",
+   "column": "hours_attainment_pct",
+   "n": 9992,
+   "rule": "negative_measure",
+   "detail": "min=-6.8 max=399.8"
+  },
+  {
+   "table": "mart.mart_employee_productivity",
+   "column": "estimated_labor_cost",
+   "n": 10212,
+   "rule": "negative_measure",
+   "detail": "min=-9.11 max=177.17"
+  },
+  {
+   "table": "mart.mart_employee_productivity",
+   "column": "hours_worked",
+   "n": 10212,
+   "rule": "negative_measure",
+   "detail": "min=-0.45 max=10.13"
+  },
+  {
+   "table": "mart.mart_employee_productivity",
+   "column": "labor_cost_pct_revenue",
+   "n": 10212,
+   "rule": "negative_measure",
+   "detail": "min=-0.06 max=41.39"
+  },
+  {
+   "table": "mart.mart_fulfillment_operations",
+   "column": "hours_to_pick_start",
+   "n": 16658,
+   "rule": "negative_measure",
+   "detail": "min=-625.11 max=0.00"
+  }
+ ]
+}

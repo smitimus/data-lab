@@ -90,6 +90,19 @@ def fetch_columns(host: str, key: str):
     return cols, order
 
 
+def fetch_samplable(host: str, key: str) -> set:
+    """Relations TABLESAMPLE may be applied to: ordinary and partitioned tables only.
+
+    data-lab materializes `staging` as VIEWS; `... tablesample system (10)` on a view is
+    `ERROR: TABLESAMPLE clause can only be applied to tables and materialized views`, and
+    psql -f keeps going, so an unguarded sampler reports a partial profile.
+    """
+    sql = ("select n.nspname||'.'||c.relname from pg_class c "
+           "join pg_namespace n on n.oid = c.relnamespace "
+           "where c.relkind in ('r','p') and n.nspname not in ('pg_catalog','information_schema');\n")
+    return {line for line in psql(host, key, sql).splitlines() if '.' in line}
+
+
 def build_profile_sql(cols, order, counts, rules, big_rels) -> str:
     pct = rules["sample_percent"]
     out = ['set statement_timeout = \'240s\';', "\\pset border 0", "\\pset tuples_only on"]
@@ -116,8 +129,12 @@ def build_profile_sql(cols, order, counts, rules, big_rels) -> str:
             chunks.append("jsonb_build_object(\n  " + ",\n  ".join(parts[i:i + n]) + "\n)")
         body = " || ".join(chunks)
         src = f'"{sch}"."{tbl}"'
-        if rel in big_rels:
+        mode = big_rels.get(rel)
+        if mode == "sample":
             src = f'(select * from "{sch}"."{tbl}" tablesample system ({pct})) s'
+        elif mode == "limit":
+            # a view cannot be TABLESAMPLed; bound it deterministically instead and say so
+            src = f'(select * from "{sch}"."{tbl}" limit {rules["sample_above_rows"]}) s'
         out.append(f"select '{rel}' as rel, count(*) as n, (\n  {body}\n) as prof from {src};")
     return "\n".join(out) + "\n"
 
@@ -139,7 +156,9 @@ def profile(host: str, key: str, rules: dict):
             except ValueError:
                 pass
 
-    big = {r for r, n in counts.items() if n > rules["sample_above_rows"]}
+    samplable = fetch_samplable(host, key)
+    big = {r: ("sample" if r in samplable else "limit")
+           for r, n in counts.items() if n > rules["sample_above_rows"]}
     sql = build_profile_sql(cols, order, counts, rules, big)
     raw = psql(host, key, sql)
 
@@ -153,7 +172,8 @@ def profile(host: str, key: str, rules: dict):
             prof = json.loads(blob)
         except (ValueError, json.JSONDecodeError):
             continue
-        rows.append({"rel": rel, "n": n, "sampled": rel in big, "columns": prof})
+        rows.append({"rel": rel, "n": n, "sampled": big.get(rel, False) or False,
+                     "columns": prof})
     if not rows:
         die(3, f"profile returned no rows on {host}")
     data = {"host": host, "relations": rows,
@@ -182,7 +202,7 @@ def evaluate(profile_data: dict, rules: dict):
         name, n = rel["rel"], rel["n"]
         if n == 0 and not allowed(rules, name, "*"):
             findings.append({"rule": "empty_table", "table": name, "column": "*",
-                             "detail": "0 rows"})
+                             "detail": "0 rows", "n": 0})
             continue
         for col, v in rel["columns"].items():
             if not isinstance(v, list) or allowed(rules, name, col):
@@ -247,10 +267,12 @@ def main() -> int:
     findings.sort(key=lambda f: (f["rule"], f["table"], f["column"]))
 
     if args.json_out:
+        os.makedirs(os.path.dirname(os.path.abspath(args.json_out)), exist_ok=True)
         with open(args.json_out, "w") as fh:
             json.dump({"host": args.host, "tables": data["tables"],
                        "columns": data["columns"], "findings": findings}, fh, indent=1)
     if args.record_baseline:
+        os.makedirs(os.path.dirname(os.path.abspath(args.record_baseline)), exist_ok=True)
         with open(args.record_baseline, "w") as fh:
             json.dump({"host": args.host, "findings": findings}, fh, indent=1)
         if not args.quiet:
@@ -282,7 +304,7 @@ def main() -> int:
             items = by_rule[rule]
             print(f"\n## {rule}  ({len(items)})")
             for f in items[:40]:
-                print(f"   {f['table']}.{f['column']}  ({f['detail']}; n={f['n']})")
+                print(f"   {f['table']}.{f['column']}  ({f['detail']}; n={f.get('n', '-')})")
             if len(items) > 40:
                 print(f"   ... {len(items) - 40} more")
 

@@ -51,5 +51,9 @@ either fixed or explicitly accepted, never silently tolerated.
 - `jsonb_build_object` accepts at most 100 arguments → wide tables are chunked and
   concatenated with `||`. A single-object version silently fails on `mart_vendor_performance`
   (67 columns) with *"cannot pass more than 100 arguments"*.
+- **`TABLESAMPLE` cannot be applied to a view.** data-lab materializes `staging` as views, so
+  the sampler must consult `pg_class.relkind` first; an unguarded version errored on every
+  staging relation on dev while still exiting 0. Large views are bounded with
+  `limit sample_above_rows` instead, and the run marks them `sampled: "limit"`.
 - psql `-f` continues after a failed statement and still exits 0; the harness greps stderr
   for `ERROR` and treats any as exit 3 rather than reporting a partial profile as clean.
