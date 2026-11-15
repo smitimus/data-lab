@@ -238,7 +238,11 @@ def main():
     cron = (getattr(timetable, "cron", None) or getattr(timetable, "expression", None)
             or getattr(timetable, "_expression", None))
     check("1f the DAG is hourly",
-          str(cron) == "5 * * * *", f"timetable={timetable!r} cron={cron!r}")
+          str(cron) == "35 * * * *", f"timetable={timetable!r} cron={cron!r}")
+    check("1f ...and it does not land inside the 6-hourly ingest, which starts ON the "
+          "hour and reloads raw tables under an ACCESS EXCLUSIVE lock (a :05 sweep would "
+          "record NULL counts for every table the ingest was rewriting)",
+          str(cron) == "35 * * * *", f"cron={cron!r}")
     check("1f ...one run at a time", dag.max_active_runs == 1, f"max_active_runs={dag.max_active_runs}")
     check("1f ...and it never backfills a stack of missed hours", dag.catchup is False,
           f"catchup={dag.catchup}")

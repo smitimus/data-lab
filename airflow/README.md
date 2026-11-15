@@ -123,7 +123,7 @@ The only thing that ever runs them is `grocery_complete_pipeline`, which *is* sc
 | `grocery_dbt` | `None` | the parent's `transform` task |
 | `grocery_freshness` | `0 */6 * * *` | the scheduler, independently of the chain (paused on some slots) |
 | `grocery_retention` | `0 5 * * *` | the scheduler — delete-by-date retention on the raw layer; the window is the Airflow Variable `grocery_retention_raw_days` (default 30) and the policy is `docs/RETENTION.md` (t_bfeb43d3) |
-| `grocery_ops_volume` | `5 * * * *` | the scheduler, independently of the chain (t_5a0dbd70) |
+| `grocery_ops_volume` | `35 * * * *` | the scheduler, independently of the chain (t_5a0dbd70) |
 
 `grocery_ops_volume` is the volume recorder: hourly it appends the EDW's own size
 (`ops.edw_database_size_history`), one exact row count + byte size per relation

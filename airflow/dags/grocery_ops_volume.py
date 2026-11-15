@@ -32,10 +32,22 @@ Two reasons, both about the history being useful exactly when the platform is un
   a failed pipeline would leave the recorder `upstream_failed`. Decoupled, each failure
   says something about itself.
 
-`schedule="5 * * * *"` — hourly, five minutes past, so the exact-count sweep never
-starts in the same minute as anything crude-numeric a human schedules, and it is 55
-minutes clear of the 6-hourly pipeline's `0 */6 * * *` ingest kickoff. (Both crons are
-evaluated in UTC; see `airflow/README.md` » "The 6-hourly cadence".)
+`schedule="35 * * * *"` — hourly, thirty-five minutes past, for two reasons:
+
+* **The 6-hourly ingest starts ON the hour** (`grocery_complete_pipeline` at
+  `0 */6 * * *`) and truncates/reloads whole raw tables inside one transaction, taking
+  ACCESS EXCLUSIVE locks. At `:05` this sweep would land in the middle of that load, and
+  every count for a table being reloaded would sit behind the lock, hit its 120 s bound and
+  be recorded as `row_count IS NULL` + `count_error`. That is handled (and visible in
+  `ops.edw_volume_daily.uncountable`), but a series with avoidable nulls in it is a worse
+  measurement. At `:35` the load has normally committed (~15 min measured).
+* It is still clear of `grocery_freshness` (`0 */6`) and of `grocery_retention`
+  (`0 5 * * *`), so no two DAGs contend for the worker at the same minute.
+
+A collision is not a correctness risk even when one happens: `count(*)` takes ACCESS SHARE,
+so MVCC gives it the state before or after the load, never a half-loaded table. The sweep
+runs on its own connection (autocommit) and its timeout is per statement, so the worst case
+is one hour's row for one relation saying "could not count" — never a wrong number.
 
 THE TWO TASKS ARE INDEPENDENT ON PURPOSE
 ----------------------------------------
@@ -90,7 +102,7 @@ with build_dag(
     description="Hourly EDW size/row-count snapshot + the source generator's tick ledger",
     default_args=default_args,
     start_date=datetime(2026, 11, 15),
-    schedule="5 * * * *",
+    schedule="35 * * * *",
     catchup=False,
     max_active_runs=1,
     tags=["grocery", "monitoring", "volume"],
