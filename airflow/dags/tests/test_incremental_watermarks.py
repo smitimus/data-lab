@@ -1744,7 +1744,7 @@ def main():
           "against its placement, with the source's lifecycle window as the "
           "span — on columns the relation really has",
           clock == {"online_orders": ((
-              "completed_dt", "placed_dt", timedelta(hours=24),))}
+              "completed_dt", "placed_dt", timedelta(hours=24)),)}
           and getattr(gia, "ONLINE_ORDER_MAX_FULFILLMENT_HOURS", None) == 24,
           f"{clock} hours={getattr(gia, 'ONLINE_ORDER_MAX_FULFILLMENT_HOURS', None)}")
     check("10b ... and every route it names is a configured table, so the guard "
