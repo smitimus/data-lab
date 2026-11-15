@@ -1,0 +1,184 @@
+# The EDW superuser credential — where it lives, and the one rule about its line
+
+**One location:** `POSTGRES_USER` / `POSTGRES_PASSWORD` in `/opt/data-lab/global.env`
+(the slot's own copy — the file is site-local and is preserved byte-for-byte by
+`infra/scripts/refresh-slot-tree.sh`; the committed copy carries the shipped default).
+
+Everything else is either a **copy** of that value or a **consumer** of it. Nothing
+else is allowed to be a second source of truth.
+
+This document exists because for months the working value *looked* like it lived
+somewhere else: the Postgres exporter on the monitoring pane could not authenticate
+with the credential it read out of `global.env`, and the fix at the time was to
+build its `DATA_SOURCE_NAME` from `/opt/airflow/dbt/profiles.yml` inside the airflow
+worker instead. That is not a documented path, and the reason it worked was not
+"the profile is authoritative" — see *the defect* below.
+
+## Consumers, and what each one reads
+
+| Consumer | How it gets the value | Notes |
+|---|---|---|
+| `postgres/compose.yaml` | `${POSTGRES_USER}` / `${POSTGRES_PASSWORD}` — compose's `.env` parser | strips a trailing comment |
+| `airflow`, `superset`, `dbt-docs`, `cloudbeaver`, `verisim-grocery` | the same, from their own `.env` files, which `global-env-sync.py` writes from `global.env` | the sync writes **clean** values (it strips comments), so service `.env` files are always bare tokens |
+| `airflow/dbt/profiles.yml` (mounted into `airflow-worker` as `/opt/airflow/dbt/profiles.yml`) | **literal `password: postgres`** | a tracked copy. The worker's container environment does **not** carry `POSTGRES_PASSWORD`, so dbt cannot read it from the environment today — see *residual gap* |
+| `dbt-docs/profiles.yml` | `{{ env_var('POSTGRES_PASSWORD', 'postgres') }}` | the only consumer already env-driven, with the value as a fallback default |
+| anything outside compose: `docker run --env-file`, `env_file:`, a `grep '^KEY=' \| cut` script, a Prometheus exporter | the line **literally** | **strips nothing** — this is the reading that broke |
+
+## The defect this file records (t_f96d2f11, measured 2026-11-15)
+
+`global.env` used to carry:
+
+```
+POSTGRES_USER=postgres           # ${POSTGRES_USER} - Shared EDW superuser
+POSTGRES_PASSWORD=postgres       # ${POSTGRES_PASSWORD} - Shared EDW password
+```
+
+The **value was right**. On both slots the initialized database held the SCRAM
+verifier for `postgres`, every service `.env` said `postgres`, and the dbt profile
+said `postgres` — they all agreed. What was wrong is that the **line meant two
+things**:
+
+```
+docker run --rm --env-file /opt/data-lab/global.env … postgres:18
+  POSTGRES_PASSWORD  len=59  contains '#'    -> pq: password authentication failed for user "postgres"
+comment-stripped (compose / global-env-sync.py):
+  POSTGRES_PASSWORD  len=8   ("postgres")    -> select 1 -> 1
+```
+
+Docker's env-**file** parser takes everything after `=` as the value, comment
+included; compose's `${VAR}` interpolation strips a trailing ` # …`. So the file
+read correct to every compose stack and handed a 59-byte password to anyone who
+read it literally. The exporter was that consumer.
+
+### The rule
+
+**A credential line in `global.env` carries no trailing comment, no trailing spaces
+and no quotes. Put the explanation on the line above.** The value must be a bare
+token, because that is the only shape every parser agrees on.
+
+`scripts/check-edw-credential.sh` asserts this (both readings of the line must be
+identical) and `start.sh` runs it right after `wait_for_postgres`, so the class of
+defect cannot come back silently:
+
+```
+bash scripts/check-edw-credential.sh              # both assertions, needs the stack up
+bash scripts/check-edw-credential.sh --parse-only # the line-format assertion only, offline
+```
+
+`e2e-testing/test-edw-credential.sh` pins it off-network: the shipped file must be
+unambiguous, the pre-fix shape must FAIL naming the key, and the connectivity half
+must name the right key for each server answer (`password authentication failed` →
+`POSTGRES_PASSWORD`, `role … does not exist` → `POSTGRES_USER`).
+
+## Which one is authoritative? The database, at runtime.
+
+`pg_authid` in the initialized data directory is what actually decides whether a
+connection is accepted. `global.env` is the **declaration** — the file an operator,
+a rebuild, or a rotation reaches for first — and it must agree with the database.
+When they disagree, the database is not wrong; the file is stale.
+
+That asymmetry is why the rule for changing one is *"change the database first"*:
+an env file that half the fleet has not picked up yet is safe (those consumers fail
+loudly on their next connection), while a database that no file names is a
+credential nobody can rotate later.
+
+## Rotating it (deliberately, in this order)
+
+Rotating is not a find/replace: five consumers hold the value and two of them are
+inside running containers. Do it in this order, on one slot at a time.
+
+```bash
+cd /opt/data-lab
+NEW='<the new password>'
+
+# 1. The database decides. Nothing else can accept the new value until this runs.
+docker exec postgres psql -U postgres -d postgres -c \
+  "ALTER USER postgres WITH PASSWORD '$NEW'"
+
+# 2. The declaration follows the database, as a bare token (see the rule above).
+#    Do not use `sed -i /^POSTGRES_PASSWORD=/` with a value containing `/`.
+python3 - "$NEW" <<'PY'
+import re, sys, pathlib
+p = pathlib.Path("global.env")
+t = p.read_text()
+t = re.sub(r'(?m)^POSTGRES_PASSWORD=.*$', 'POSTGRES_PASSWORD=' + sys.argv[1], t, count=1)
+p.write_text(t)
+PY
+
+# 3. Propagate to every service .env (the sync strips comments; the files get a
+#    bare token either way).
+python3 global-env-sync.py
+
+# 4. Prove the file now opens the database BEFORE restarting anything.
+bash scripts/check-edw-credential.sh
+
+# 5. The two dbt profiles are NOT covered by the sync. airflow/dbt/profiles.yml is a
+#    tracked literal and dbt-docs/profiles.yml falls back to 'postgres':
+#      - airflow/dbt/profiles.yml: edit `password:` in the working tree, and commit it
+#        (it is a tracked file; a slot's `git reset --hard` will restore whatever
+#        main says, so an uncommitted edit is temporary by construction);
+#      - dbt-docs/profiles.yml: nothing to do — it reads env_var('POSTGRES_PASSWORD')
+#        first and only falls back to the literal when the variable is unset.
+
+# 6. Restart the consumers, in dependency order. Each one holds the old value in its
+#    process environment, so an env change is inert until its container is recreated
+#    (a plain `restart` re-reads the .env too, but --force-recreate is unambiguous).
+#    postgres itself needs nothing: ALTER USER already changed the live verifier.
+docker compose -f airflow/compose.yaml up -d --force-recreate
+docker compose -f superset/compose.yaml up -d --force-recreate
+docker compose -f dbt-docs/compose.yaml up -d --force-recreate
+docker compose -f cloudbeaver/compose.yaml up -d --force-recreate
+```
+
+Two consumers do **not** pick the value up from the environment, and both fail in a
+way that looks like something else:
+
+* **Superset** stores connection passwords encrypted under `SUPERSET_SECRET_KEY`.
+  A rotated EDW password leaves the stored URI stale: `/api/v1/database/` errors
+  while login and dashboards stay 200. Re-enter it with
+  `docker exec superset superset set-database-uri -d Grocery -u "postgresql+psycopg2://$POSTGRES_USER:$POSTGRES_PASSWORD@postgres:5432/grocery"`.
+* **CloudBeaver** stores its data sources in the workspace, not in the environment.
+  Edit the connection in the console, or re-seed the workspace file
+  (`init.sh --seed-only` + restart) and re-enter anything saved since.
+
+Finally, anything *outside* this stack that reads `global.env` literally must be
+re-derived from the new file — on the monitoring pane that is the per-slot
+`/opt/pg-exporter/.env` (`DSN_GROCERY`, `DSN_AIRFLOW`). Derive it with the comment
+stripped:
+
+```bash
+PW=$(sed -n 's/^POSTGRES_PASSWORD=//p' /opt/data-lab/global.env | head -1 | sed 's/[[:space:]]*#.*$//')
+printf 'DSN_GROCERY=postgresql://postgres:%s@postgres:5432/grocery?sslmode=require\n' "$PW" > /opt/pg-exporter/.env
+printf 'DSN_AIRFLOW=postgresql://postgres:%s@postgres:5432/airflow?sslmode=require\n' "$PW" >> /opt/pg-exporter/.env
+chmod 600 /opt/pg-exporter/.env
+cd /opt/pg-exporter && docker compose up -d
+```
+
+## Residual gap: the tracked literal in `airflow/dbt/profiles.yml`
+
+`airflow/dbt/profiles.yml` hardcodes `password: postgres` because
+`POSTGRES_PASSWORD` is **not** in the airflow containers' environment — a value in
+`airflow/.env` only feeds compose's `${…}` substitution, it is not injected into the
+container. So the tracked file is a duplicate of the credential, and a rotation has
+to touch it (step 5 above) or dbt runs will keep using the old one.
+
+Closing that properly means adding `POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}` to
+`x-airflow-common.environment` in `airflow/compose.yaml`, then switching the profile
+to `{{ env_var('POSTGRES_PASSWORD') }}` — the way `dbt-docs/profiles.yml` already
+does it. It needs an airflow recreate to take effect, so it is tracked as follow-up
+work rather than folded into the credential-format fix.
+
+## Verifying, without taking a commit message's word for it
+
+```bash
+# the file's own value opens the database (both slots)
+ssh root@192.168.3.6 'cd /opt/data-lab && bash scripts/check-edw-credential.sh'
+ssh root@192.168.3.7 'cd /opt/data-lab && bash scripts/check-edw-credential.sh'
+
+# the exporter's DSN is the same password, and the exporter agrees
+ssh root@<slot> 'docker exec pg-exporter-grocery-1 sh -lc "echo \$DATA_SOURCE_NAME" | sed "s/:[^:@]*@/:***@/"'
+curl -s http://<slot>:9187/metrics | grep '^pg_up'
+```
+
+`pg_up 1` on `:9187` and `:9188` is the end-to-end proof: it means the credential in
+the environment, read literally, authenticated to the EDW.

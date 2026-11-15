@@ -89,6 +89,12 @@ sleep — see `wait_for_postgres` in start.sh) → verisim-grocery → airflow �
 - **Sync**: `cd /opt/data-lab && python3 global-env-sync.py` (pushes globals to all service .env files)
 - **Rule**: Docker Compose only reads `.env` from the same dir as `compose.yaml`. Never use `env_file:` directive.
 - **Override protection**: global-env-sync.py preserves lines with comments: `different`, `override`, `service-specific`, `custom`, `note`
+- **A credential line carries NO trailing comment.** compose's `${VAR}` strips it, docker's
+  env-**file** parser (`docker run --env-file`, `env_file:`, `grep '^K=' | cut`) takes it as
+  part of the value — so one line with a comment reads correct to the stacks and hands an
+  outside consumer a 59-byte password. `POSTGRES_USER`/`POSTGRES_PASSWORD` are bare tokens
+  for exactly this reason; `start.sh` asserts it and that the value authenticates
+  (`scripts/check-edw-credential.sh`). Full story: [docs/edw-credential.md](docs/edw-credential.md)
 
 ## Docker Compose Conventions
 
@@ -158,6 +164,14 @@ Shared EDW:
 ```bash
 docker exec postgres psql -U postgres -d grocery -c "SELECT ..."
 ```
+
+**The superuser credential is `POSTGRES_USER` / `POSTGRES_PASSWORD` in
+`global.env` — one location, and it is the only one.** The database's `pg_authid` is
+what decides, `global.env` is the declaration that must agree with it, and
+`airflow/dbt/profiles.yml` (a tracked copy) plus the pane's `/opt/pg-exporter/.env`
+are copies. Do not read the credential out of a container to find the "real" one —
+run `bash scripts/check-edw-credential.sh` on the slot and read
+[docs/edw-credential.md](docs/edw-credential.md) before changing anything.
 
 Verisim source DB (separate container):
 ```bash

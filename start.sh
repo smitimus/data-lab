@@ -180,6 +180,45 @@ if ! wait_for_postgres; then
     fail_stack "postgres readiness" 1
 fi
 
+# 3b. The credentialed door must actually open: global.env's POSTGRES_PASSWORD has
+#     to authenticate, and the line has to mean ONE thing (t_f96d2f11).
+#
+#     "postgres is ready" and "the advertised superuser credential works" are two
+#     different facts, and the stack has now been wrong about the second one for
+#     months. global.env carried
+#         POSTGRES_PASSWORD=postgres       # ${POSTGRES_PASSWORD} - Shared EDW password
+#     and that is a value of `postgres` to compose (which strips the comment) and a
+#     59-byte value ending in " - Shared EDW password" to docker's env-file parser.
+#     Every compose stack kept working, so nothing noticed — until the monitoring
+#     exporter built a DSN from the file and could not authenticate. A rebuild, a
+#     rotation, or an operator holding this file hits the second reading.
+#
+#     So the gate asserts both halves and names the key when either fails: the two
+#     readings agree (offline, no database needed) AND the literal reading opens
+#     grocery as POSTGRES_USER (a TCP + sslmode=require connect, because pg_hba is
+#     hostssl-only — a socket probe would take `local ... trust` and prove nothing).
+#
+#     Same failure policy as the readiness gate above and as schema-gate.sh below:
+#     fail_stack, so --continue-on-error counts it instead of hiding it.
+if [ -x "$STACKS/scripts/check-edw-credential.sh" ]; then
+    echo ""
+    echo "--- global.env: does POSTGRES_PASSWORD open the EDW? ---"
+    CRED_RC=0
+    bash "$STACKS/scripts/check-edw-credential.sh" || CRED_RC=$?
+    if [ "$CRED_RC" != 0 ]; then
+        echo "WARNING: the EDW credential in global.env did not pass its assertion." >&2
+        echo "         Airflow, Superset, dbt-docs and CloudBeaver were started from the" >&2
+        echo "         same file, so at least one of them is about to fail the same way." >&2
+        echo "         Diagnose and repair: docs/edw-credential.md" >&2
+        echo "         Report only (no database needed):" >&2
+        echo "             bash $STACKS/scripts/check-edw-credential.sh --parse-only" >&2
+        fail_stack "edw credential" "$CRED_RC"
+    fi
+else
+    echo "  note: scripts/check-edw-credential.sh is not in this tree — the EDW credential"
+    echo "        was NOT asserted (the tree predates t_f96d2f11)."
+fi
+
 # 4. Verisim Grocery — mock grocery data generator.
 #    All-in-one container (postgres + API + UI + generator).  Uses its own
 #    internal postgres on port 5499 as the data source; independent of the
