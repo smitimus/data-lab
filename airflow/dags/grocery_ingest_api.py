@@ -1708,6 +1708,56 @@ for _parent in AS_OF_CHILD_KEYS:
         )
 
 
+# ---------------------------------------------------------------------------
+# Row-clock invariants — a clock pair whose ORDER is a fact of the business
+# ---------------------------------------------------------------------------
+# `online.orders.completed_dt` is not a sampled duration: it is the instant the
+# lifecycle pass advanced the row, so it can never precede `placed_dt`. The
+# source now enforces that at three layers (verisim t_c9ea180f: the pass refuses
+# rows its own clock has not reached, completion is gated forward by the promise,
+# and `CHECK online_orders_completed_after_placed` makes the database reject it).
+# The raw landzone cannot: `_ensure_table` builds every column as TEXT from the
+# API JSON, so there is no constraint to inherit and no type to lean on. A source
+# that regresses — or a raw row the source repaired past the ingest watermark —
+# therefore lands here silently, and it did: 2 rows on each slot before the fix.
+#
+# A row in this direction is not a rounding artefact. Every duration, SLA and
+# on-time metric reads it as a negative: `mart_online_fulfillment`'s
+# `avg_hours_to_fulfil` / `avg_minutes_late`, and `GET /grocery/online/summary`'s
+# `avg_fulfillment_hours` (verisim `base/api/main.py`, `avg(completed_dt -
+# placed_dt)`), which is exactly the defect that produced this registry.
+#
+# So it is measured after the load in the shape the other guards use: the COUNT
+# is the test, the offending keys are what names it, and the load FAILS. Failing
+# the ingest (rather than only the later dbt run) is what puts the rows and the
+# table in the task log of the run that produced them, and the EDW is judged at
+# rest — `assert_online_orders_reconcile` would go red on this data afterwards
+# anyway.
+#
+# The CEILING half of the band is deliberately NOT here. `completed_dt > placed_dt
+# + N hours` is a shape the source still produces (verisim t_e1278564: a pass
+# clock that jumps a hole in the generator timeline — 56 rows over 24 h and 20
+# over 48 h on test/107, worst 37 days), so a loader guard would fail those loads
+# and take the pipeline down over a carded source defect. It is asserted in dbt
+# at `warn` instead (`tests/assert_online_orders_completion_ceiling.sql`), which
+# keeps the number visible without gating on someone else's open card.
+#
+# An empty string is the raw layer's NULL — a row that has not completed has no
+# completion clock — so it is excluded rather than compared. The key is the
+# relation's own primary key (`_route_config[task_id][4]`), never a guess.
+RAW_ROW_CLOCK_ORDER = {
+    # task_id -> ((later column, earlier column), ...) — later must be >= earlier
+    "online_orders": (("completed_dt", "placed_dt"),),
+}
+
+_unknown_clock_routes = sorted(set(RAW_ROW_CLOCK_ORDER) - _routes)
+if _unknown_clock_routes:
+    raise ValueError(
+        "RAW_ROW_CLOCK_ORDER names task(s) TABLE_CONFIGS does not declare: "
+        + ", ".join(_unknown_clock_routes)
+    )
+
+
 
 # Schema prefix → TaskGroup label
 _PREFIX_TO_GROUP = {
@@ -3100,6 +3150,102 @@ def _assert_as_of_children_resolve(task_id: str, conn) -> None:
              "parent", task_id)
 
 
+def _assert_row_clock_order(task_id: str, conn, raw_schema: str,
+                            raw_table: str) -> None:
+    """Fail the load when a registered clock pair is out of order in raw.
+
+    Reads `RAW_ROW_CLOCK_ORDER` for this route and measures, in the relation the
+    load just wrote, every row whose `later` clock precedes its `earlier` one —
+    both columns cast on the operand, because the raw landzone is all TEXT and a
+    text comparison of ISO timestamps would be a different (and mostly
+    coincidentally right) test.
+
+    Same reporting shape as `_assert_no_stranded_rows` and
+    `_assert_as_of_children_resolve`: the count is the complete test, the keys
+    are what names the loss, and a relation that carries neither column is
+    logged and skipped rather than raising UndefinedColumn — absence is a
+    classified condition on this slot (the degrade rule), and an absent column
+    pair has no rows to violate.
+
+    Unmeasurable is NOT passed: if the probe itself fails (a value the cast
+    cannot parse, a lock timeout), the connection is rolled back and the load
+    raises. "I could not check" must never read as "the clock is fine".
+    """
+    pairs = RAW_ROW_CLOCK_ORDER.get(task_id, ())
+    if not pairs:
+        return
+    cols = set(_raw_columns(conn, raw_schema, raw_table))
+    pk_cols = _pk_cols(_route_config[task_id][4])
+    for later, earlier in pairs:
+        if later not in cols or earlier not in cols:
+            log.info(
+                "[%s] row-clock guard: %s.%s carries no %s/%s pair on this "
+                "slot — nothing to check (%d columns)",
+                task_id, raw_schema, raw_table, later, earlier, len(cols))
+            continue
+        # The raw layer's NULL is the empty string, and a NULL comparison would
+        # silently drop the row: exclude blanks explicitly, on both sides.
+        predicate = (
+            f'"{later}" <> \'\' AND "{earlier}" <> \'\' '
+            f'AND "{later}"::timestamptz < "{earlier}"::timestamptz'
+        )
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f'SELECT COUNT(*), '
+                    f'       MIN("{later}"::timestamptz - "{earlier}"::timestamptz), '
+                    f'       MAX("{later}"::timestamptz - "{earlier}"::timestamptz) '
+                    f'FROM "{raw_schema}"."{raw_table}" WHERE {predicate}'
+                )
+                n, worst, best = cur.fetchone()
+                keys = []
+                if n:
+                    key_expr = ", ".join(f'"{c}"' for c in pk_cols)
+                    cur.execute(
+                        f'SELECT {key_expr}, "{later}", "{earlier}" '
+                        f'FROM "{raw_schema}"."{raw_table}" WHERE {predicate} '
+                        f'ORDER BY ("{later}"::timestamptz - "{earlier}"::timestamptz), '
+                        f'{key_expr} LIMIT %s',
+                        [min(STRANDED_REPORT_MAX, 50)],
+                    )
+                    keys = [
+                        "/".join(str(v) for v in row[:len(pk_cols)])
+                        + f" ({row[len(pk_cols)]} < {row[len(pk_cols) + 1]})"
+                        for row in cur.fetchall()
+                    ]
+        except psycopg2.Error as exc:
+            # A failed statement aborts the transaction; clear it before raising
+            # so the error an operator reads is this one, not the next one.
+            conn.rollback()
+            raise RuntimeError(
+                f"[{task_id}] row-clock guard could not measure "
+                f"{raw_schema}.{raw_table} ({later} >= {earlier}): {exc}. "
+                "Refusing to report the load as success with the invariant "
+                "unmeasured."
+            ) from exc
+
+        if not n:
+            log.info("[%s] row-clock guard ok — no %s row in %s.%s has %s "
+                     "before %s", task_id, later, raw_schema, raw_table,
+                     later, earlier)
+            continue
+        listed = "; ".join(keys)
+        more = "" if n <= len(keys) else f" (+{n - len(keys)} more)"
+        raise RuntimeError(
+            f"[{task_id}] {n} row(s) in {raw_schema}.{raw_table} have {later} "
+            f"BEFORE {earlier} (worst {worst}, least-bad {best}): {listed}"
+            f"{more}. A completion clock cannot precede the thing it completes, "
+            "and every duration/SLA metric on this table reads it as a negative. "
+            "The source enforces this (online_orders_completed_after_placed, "
+            "verisim t_c9ea180f) and raw carries no constraint of its own, so "
+            "this is either a source that regressed or raw rows the source "
+            "repaired past the ingest watermark — re-read the affected orders "
+            "with the DAG's start_dt param (a wide window) once the source is "
+            "fixed. Refusing to load rows that make `avg(completed_dt - "
+            "placed_dt)` negative."
+        )
+
+
 # ---------------------------------------------------------------------------
 # Core callable — one PythonOperator per table calls this
 # ---------------------------------------------------------------------------
@@ -3636,6 +3782,11 @@ def ingest_table(
                      sum(v[0] for v in repair["orphans_before"].values()))
             _assert_as_of_children_resolve(task_id, conn)
             written += repair["parents"] + repair["children"]
+
+        # Row-clock invariants (see RAW_ROW_CLOCK_ORDER). Last, so it measures
+        # what this load actually left in the table — including the as-of tail
+        # repair above, which re-reads orders outside the window.
+        _assert_row_clock_order(task_id, conn, raw_schema, raw_table)
 
         log.info("[%s] done — %d total rows written to %s.%s", task_id, written, raw_schema, raw_table)
 

@@ -129,6 +129,17 @@ What it proves, and why each part is load-bearing:
      still names a parent raw lacks. Measured on CT107 2026-10-25: cut
      19:18:53.753696Z, order 6380 `updated_at` 19:19:23.518891Z, 17 child rows in
      raw naming an order raw did not hold, task exit 0.
+
+ 10. The row-clock guard (t_03d5ae59). `completed_dt` is a clock, not a sampled
+     duration, so an order cannot be completed before it was placed — and raw is
+     all TEXT, so it inherits none of the source's three layers of enforcement.
+     `_assert_row_clock_order` measures a registered clock pair in the relation
+     the load just wrote and fails the task with the count, the worst gap and the
+     offending keys (10a-10d); a clean table passes with one query (10e); an
+     absent column pair is skipped under the degrade rule (10f); an unregistered
+     route is a no-op (10g); an unmeasurable probe fails the load rather than
+     reading as clean (10h); and every load hands it its own relation, so the
+     registry — not the caller — scopes the check (10i-10j).
 """
 from __future__ import annotations
 
@@ -470,7 +481,7 @@ def drive(mod, task_id, watermark, params=None, raw_cols=None, log_capture=None,
         "_raw_columns", "_get_watermark", "_route_query_params",
         "_effective_limit", "_probe_window", "_fetch_all", "_fetch_pages",
         "_assert_no_stranded_rows", "_repair_as_of_gap",
-        "_assert_as_of_children_resolve",
+        "_assert_as_of_children_resolve", "_assert_row_clock_order",
     )}
 
     # The reach guard is stubbed, not skipped: whether a load runs it at all is
@@ -547,6 +558,16 @@ def drive(mod, task_id, watermark, params=None, raw_cols=None, log_capture=None,
 
     mod._repair_as_of_gap = fake_repair
     mod._assert_as_of_children_resolve = lambda *a, **k: None
+
+    # The row-clock guard (section 10) also runs after the load. Stubbed here so
+    # the window tests do not need a real relation — whether a load runs it at all
+    # is pinned in 10f/10g, its own behaviour in 10b–10e.
+    clock_calls = []
+
+    def fake_clock(task_id, conn, raw_schema, raw_table):
+        clock_calls.append((task_id, raw_schema, raw_table))
+
+    mod._assert_row_clock_order = fake_clock
     if log_capture is not None:
         logging.getLogger("gia_watermarks").addHandler(log_capture)
     try:
@@ -570,6 +591,7 @@ def drive(mod, task_id, watermark, params=None, raw_cols=None, log_capture=None,
             setattr(mod, name, fn)
     captured["guard_calls"] = guard_calls
     captured["repair_calls"] = repair_calls
+    captured["clock_calls"] = clock_calls
     if capture is not None:
         capture.update(captured)
     return captured.get("fetch_params", {})
@@ -1496,6 +1518,136 @@ def main():
     check("9j a route that is not as-of does not run it (its window has no "
           "exclusion to repair)",
           not cap.get("repair_calls"), str(cap.get("repair_calls"))[:200])
+
+    # ------------------------------------------------------------------
+    # 10. the row-clock guard (t_03d5ae59) — a completion cannot precede
+    #     its placement, measured in raw after the load
+    # ------------------------------------------------------------------
+    # The source enforces the clock now (verisim t_c9ea180f: the pass refuses
+    # rows its own clock has not reached, the promise gates completion forward,
+    # and `online_orders_completed_after_placed` makes the database reject it).
+    # Raw cannot inherit any of it — every landzone column is TEXT from the API
+    # JSON — so the EDW-side measurement is the whole guarantee, and 2 rows per
+    # slot had already landed before the fix. A negative duration is not a
+    # rounding artefact: it is what `mart_online_fulfillment` and
+    # `GET /grocery/online/summary` publish as `avg_hours_to_fulfil` /
+    # `avg_fulfillment_hours`.
+    clock = dict(getattr(gia, "RAW_ROW_CLOCK_ORDER", {}) or {})
+    check("10a the row-clock registry names exactly online_orders' completion "
+          "against its placement, on columns the relation really has",
+          clock == {"online_orders": (("completed_dt", "placed_dt"),)},
+          str(clock))
+    check("10b ... and every route it names is a configured table, so the guard "
+          "is never selected by a task id that does not exist",
+          set(clock) <= set(configs), str(sorted(set(clock) - set(configs))))
+
+    def clock_guard_with(answers, cols=("order_id", "placed_dt", "completed_dt")):
+        """Drive the guard against a scripted EDW connection (nothing written)."""
+        edw = _ScriptedConn(answers)
+        saved_cols = getattr(gia, "_raw_columns")
+        setattr(gia, "_raw_columns", lambda *a, **k: list(cols))
+        try:
+            gia._assert_row_clock_order("online_orders", edw, "raw_online", "orders")
+        except Exception as exc:  # noqa: BLE001 — the caller decides
+            return f"{type(exc).__name__}: {exc}", edw
+        finally:
+            setattr(gia, "_raw_columns", saved_cols)
+        return None, edw
+
+    # The pre-card shape, measured on the EDW: 2 rows, one at the reported
+    # worst -20 h 46 m (verisim's 988-row population on dev).
+    err, edw = clock_guard_with([
+        (2, "-1 day 20:46:00", "-00:05:00"),
+        [("4c1f0a2e-7b9d-4a55-9d33-2b1f9f0e6a11", "2026-11-14 13:00:00-05",
+          "2026-11-13 16:14:00-05"),
+         ("bd0e5f77-1a44-4b0e-8a1c-6f0e2c9d7b22", "2026-11-14 11:20:00-05",
+          "2026-11-14 11:15:00-05")],
+    ])
+    check("10c a row completed before it was placed fails the load, naming the "
+          "count, the worst gap and the offending keys",
+          err is not None and "2 row(s)" in err
+          and "completed_dt BEFORE placed_dt" in err
+          and "-1 day 20:46:00" in err
+          and "4c1f0a2e-7b9d-4a55-9d33-2b1f9f0e6a11" in err,
+          str(err)[:300])
+    sql = edw.queries[1][0] if len(edw.queries) > 1 else ""
+    check("10d ... and it compared the two clocks as TIMESTAMPTZ with the raw "
+          "layer's empty-string NULL excluded — a text comparison of ISO "
+          "timestamps is a different test that is mostly coincidentally right",
+          '"completed_dt"::timestamptz < "placed_dt"::timestamptz' in sql
+          and "\"completed_dt\" <> ''" in sql and "\"placed_dt\" <> ''" in sql,
+          sql[:240])
+
+    err, edw = clock_guard_with([(0, None, None)])
+    check("10e a clean table passes silently with one query, and never asks for "
+          "keys", err is None and len(edw.queries) == 1, str(err)[:200])
+
+    err, edw = clock_guard_with([(0, None, None)], cols=("order_id",))
+    check("10f a relation that carries neither clock column is skipped, not "
+          "queried — the degrade rule makes absence a classified condition, and "
+          "an absent pair has no row to violate",
+          err is None and not edw.queries, str(edw.queries)[:200])
+
+    saved_cols = getattr(gia, "_raw_columns")
+    unregistered = _ScriptedConn([])
+    setattr(gia, "_raw_columns", lambda *a, **k: ["order_id", "placed_dt", "completed_dt"])
+    try:
+        gia._assert_row_clock_order("pos_transactions", unregistered,
+                                    "raw_pos", "transactions")
+        unregistered_err = None
+    except Exception as exc:  # noqa: BLE001 — the caller decides
+        unregistered_err = f"{type(exc).__name__}: {exc}"
+    finally:
+        setattr(gia, "_raw_columns", saved_cols)
+    check("10g a route the registry does not name is a no-op — no query, no "
+          "column probe, no raise",
+          unregistered_err is None and not unregistered.queries,
+          f"{unregistered_err} {unregistered.queries}"[:200])
+
+    class _BoomConn:
+        """A connection whose cursor raises the way a bad cast does."""
+
+        def __init__(self):
+            self.rolled_back = False
+
+        def cursor(self):
+            raise gia.psycopg2.Error("invalid input syntax for type timestamp")
+
+        def rollback(self):
+            self.rolled_back = True
+
+    boom = _BoomConn()
+    saved_cols = getattr(gia, "_raw_columns")
+    setattr(gia, "_raw_columns", lambda *a, **k: ["order_id", "placed_dt", "completed_dt"])
+    try:
+        gia._assert_row_clock_order("online_orders", boom, "raw_online", "orders")
+        boom_err = None
+    except Exception as exc:  # noqa: BLE001 — the caller decides
+        boom_err = f"{type(exc).__name__}: {exc}"
+    finally:
+        setattr(gia, "_raw_columns", saved_cols)
+    check("10h an unmeasurable probe fails the load and says so, after rolling "
+          "the aborted transaction back — 'could not check' must never read as "
+          "'the clock is fine'",
+          boom_err is not None and "could not measure" in boom_err
+          and boom.rolled_back, f"{boom_err} rolled_back={boom.rolled_back}")
+
+    # 10i/10j: the wiring. The guard runs on EVERY load and the registry decides
+    # which ones check something — so it is handed the route's own relation, not
+    # a hardcoded one, and a route outside the registry costs nothing (10g).
+    cap = {}
+    drive(gia, "online_orders", wm, capture=cap,
+          **as_of_kwargs(gia, "online_orders", tail_cut))
+    check("10i the online_orders load runs the row-clock guard against "
+          "raw_online.orders",
+          cap.get("clock_calls") == [("online_orders", "raw_online", "orders")],
+          str(cap.get("clock_calls"))[:200])
+    cap = {}
+    drive(gia, "pos_transactions", wm, capture=cap)
+    check("10j ... and every other load is handed its own relation, so the "
+          "registry — not the caller — is what scopes the check",
+          cap.get("clock_calls") == [("pos_transactions", "raw_pos", "transactions")],
+          str(cap.get("clock_calls"))[:200])
 
     if conn is not None:
         conn.close()

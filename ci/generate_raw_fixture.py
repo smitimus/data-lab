@@ -32,7 +32,9 @@ red for the wrong reason and the gate stops meaning anything:
   * `assert_online_orders_reconcile`    — total == subtotal + service_fee
     + tax; delivery carries a fee and pickup carries none; completed_dt is
     set iff status = 'completed'; a completed order has a picked_up/delivered
-    event.
+    event; and completed_dt is a CLOCK — it is never before placed_dt
+    (completed orders are placed at 09:00 and completed at 12:00 here, so the
+    `assert_online_orders_completion_ceiling` warn band is satisfied too).
   * `assert_returns_reconcile`          — a return references a real earlier
     transaction, refunds <= the transaction total, item refunds <= header, and
     returned qty <= sold qty.
