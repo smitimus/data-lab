@@ -53,9 +53,15 @@ SAFETY
   `ops.retention_runs` per relation, so the audit trail is the row count that was
   actually deleted rather than the number the plan predicted.
 * `--target source` (the verisim source DB) is DRY-RUN ONLY unless
-  `--allow-source-delete` is passed. That mirror is written by the generator's
-  own backfill, which can re-create what a delete removed; its window has to be
-  coordinated with the generator, not decided here (see docs/RETENTION.md).
+  `--allow-source-delete` is passed, and even then it refuses a window below the
+  generator's published contract. That mirror is written by the generator's own
+  backfill, so what makes a delete there permanent is the generator's OWN bound:
+  `control.generator_contract.min_source_retention_days` (t_6bd8199e) is the
+  smallest window that cannot touch a day the generator may still write, and
+  `--days` below it is a REFUSAL, not a warning. An unreadable contract (a
+  container that has not published it yet, or a source DB that predates it) is
+  also a refusal — the safe direction is not deleting the history of a source
+  whose writer cannot be bounded. See docs/RETENTION.md.
 """
 from __future__ import annotations
 
@@ -188,6 +194,89 @@ def to_source_name(relation: str) -> str:
     if mapped is None:
         raise KeyError(f"{relation}: no verisim source schema mapped for {schema!r}")
     return f"{mapped}.{table}"
+
+
+# --------------------------------------------------------------------------- #
+# The generator's published contract (t_6bd8199e)
+# --------------------------------------------------------------------------- #
+# The verisim generator bounds its own backfill: it never writes a day older than
+# `today - backfill_window_days`, and it publishes that number — plus the ordering
+# rule derived from it — into `control.generator_contract` IN THE SOURCE DB, on
+# boot and whenever it changes:
+#
+#     backfill_window_days       30
+#     backfill_floor_date        2026-10-16      (moves daily)
+#     min_source_retention_days  31              (= window + 1)
+#
+# `min_source_retention_days` is the number this job enforces: it is window + 1
+# because a retention window is a cutoff INSTANT (`now() - N days`) while the
+# generator's floor is a DATE (midnight), so equal windows would delete the
+# morning of the one day the generator still considers writable — the exact race
+# that made source retention unsafe in the first place.
+#
+# Both sides read the same row, so neither has to restate the other's window: the
+# ordering lives in a table, not in prose.
+CONTRACT_SCHEMA = "control"
+CONTRACT_TABLE = "generator_contract"
+CONTRACT_WINDOW = "backfill_window_days"
+CONTRACT_MIN_RETENTION = "min_source_retention_days"
+
+
+def read_source_contract(conn) -> dict:
+    """The generator's published contract as ``key -> value``; ``{}`` if absent.
+
+    A missing table is not an error here: it means this source DB's generator
+    predates the contract (or has not booted yet), which the caller turns into a
+    refusal rather than a guess. The rollback matters — a failed statement
+    otherwise aborts the transaction every later statement of the run inherits.
+    """
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT contract_key, contract_value "
+                f"FROM {CONTRACT_SCHEMA}.{CONTRACT_TABLE}")
+            return {row[0]: row[1] for row in cur.fetchall()}
+    except Exception:
+        conn.rollback()
+        return {}
+
+
+def source_window_refusal(contract: dict, days: int) -> str | None:
+    """Why `days` may not be applied to the source DB, or None if it may.
+
+    Fail-closed on purpose. Everything this function guards is a delete that
+    cannot be undone by this tool: if the generator's bound is unknown, the safe
+    answer is "do not delete", and saying so with the numbers is what makes the
+    next run fixable.
+    """
+    if not contract:
+        return (
+            "REFUSED: --target source cannot verify the generator's backfill "
+            f"window — {CONTRACT_SCHEMA}.{CONTRACT_TABLE} is absent or empty in "
+            "the source DB. The generator publishes "
+            f"{CONTRACT_MIN_RETENTION} there on boot (verisim t_6bd8199e); until "
+            "it does, a delete here could remove a day its backfill re-creates, "
+            "or a day it is mid-write of. Run dry until the source reports the "
+            "contract.")
+    raw = contract.get(CONTRACT_MIN_RETENTION)
+    try:
+        minimum = int(raw)
+    except (TypeError, ValueError):
+        return (
+            f"REFUSED: {CONTRACT_SCHEMA}.{CONTRACT_TABLE}.{CONTRACT_MIN_RETENTION}"
+            f" is {raw!r}, not a number — cannot order the windows.")
+    if days < minimum:
+        window = contract.get(CONTRACT_WINDOW, "?")
+        return (
+            f"REFUSED: --days {days} is below the source DB's "
+            f"{CONTRACT_MIN_RETENTION}={minimum} (the generator's backfill "
+            f"window is {window} days). A smaller window deletes a day the "
+            f"generator may still write: its floor is today - {window} and a "
+            f"retention cutoff of now() - {days}d lands inside it, so the "
+            f"backfill would re-create — or be mid-write of — the day the "
+            f"delete just took. Use --days {minimum} or more (verisim "
+            f"t_6bd8199e).")
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -425,6 +514,28 @@ def main(argv: list[str] | None = None) -> int:
     report = {"target": args.target, "window_days": days, "mode": "dry-run",
               "relations": []}
     try:
+        # The source-DB contract, read on every source run — before the plan, so
+        # the numbers are printed next to it, and before any delete, where it is
+        # a hard refusal (t_6bd8199e). It is recorded in the JSON report either
+        # way: the nightly report task then carries the ordering, not just counts.
+        if args.target == "source":
+            contract = read_source_contract(conn)
+            report["source_contract"] = contract
+            if contract:
+                print(f"source contract — backfill_window_days="
+                      f"{contract.get(CONTRACT_WINDOW, '?')} "
+                      f"min_source_retention_days="
+                      f"{contract.get(CONTRACT_MIN_RETENTION, '?')}")
+            else:
+                print(f"source contract — NOT PUBLISHED "
+                      f"({CONTRACT_SCHEMA}.{CONTRACT_TABLE} absent or empty): "
+                      f"a source --apply run will refuse")
+            if args.apply:
+                refusal = source_window_refusal(contract, days)
+                if refusal:
+                    report["refused"] = refusal
+                    raise SystemExit(refusal)
+
         if args.verify:
             rows = verify(conn, registry, days)
             report["mode"] = "verify"

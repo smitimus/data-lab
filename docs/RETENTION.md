@@ -17,7 +17,7 @@ inherits that window by construction.
 | `intermediate` (9 tables) | table, rebuilt every `dbt run` | **inherits raw** (30 days) | implicit: the build is bounded by raw |
 | `mart` (47 tables) | table, rebuilt every `dbt run` | **all history the raw layer still holds** | implicit |
 | `snapshot` (3 SCD2 tables) | table, `dbt snapshot`, append-only | **forever** (tens of MB) | nothing — see below |
-| verisim source DB (9 schemas, mirrors the EDW) | source of truth for ingest | *same window, not yet enforced* | dry-run report only — see below |
+| verisim source DB (9 schemas, mirrors the EDW) | source of truth for ingest | **≥ the generator's window + 1** (`min_source_retention_days`, 31 today) | `--target source --apply --allow-source-delete`; the tool refuses below the published minimum — see below |
 
 The window is operational, not hard-coded: Airflow Variable
 `grocery_retention_raw_days` (default `30`, read by the DAG on every run).
@@ -114,20 +114,76 @@ The DAG's `verify` task re-counts every relation against the same cutoff and fai
 anything older survives, so a green run is a claim about the data, not about the
 delete statement returning without error.
 
-## The verisim source DB — decided, not yet enforced
+## The verisim source DB — enabled, and ordered by the generator's contract
 
 The source DB mirrors the EDW (same schemas minus the `raw_` prefix, same column
 names — verified on test 2026-11-15) and grows the same way: 5.0 GB on dev, 630 MB on
 test. The tool supports it (`--target source`), and the DAG reports the window against
 it on every run.
 
-It is **dry-run only** for a reason that is not conservatism: the generator's own
-backfill writes that history. A retention delete there can be undone by the next
-backfill, and — the worse direction — a delete that races an in-flight backfill can
-leave the source and the EDW disagreeing about a day that both describe. Enforcing it
-needs an agreed backfill window on the generator side, which is a `verisim` change,
-not a `data-lab` one. Until then `--apply --target source` refuses without
-`--allow-source-delete`, and the DAG's `report_source_window` task stays a report.
+It was **dry-run only** until 2026-11-15, for a reason that is not conservatism: the
+generator's own backfill writes that history. A retention delete there can be undone by
+the next backfill, and — the worse direction — a delete that races an in-flight backfill
+can leave the source and the EDW disagreeing about a day that both describe.
+
+**Both of those are now closed on the generator side (verisim t_6bd8199e).** The
+generator has a configured **backfill window** — `generator.backfill_window_days`
+(env `VERISIM_BACKFILL_WINDOW_DAYS`, default **30**) — and it enforces it at every
+writer: the boot gap scan is bounded by it (it used to start at `min(transaction_dt)`,
+i.e. it widened with whatever history was on disk), `run_backfill` clamps a requested
+range to it, and the API clamps `backfill_start` to it *before* a forced clear. A day
+below that floor is never written, so a delete below it is permanent.
+
+It publishes the ordering into the source DB, so neither side restates the other's
+window:
+
+```sql
+-- in the verisim source DB, written by the running generator on boot and whenever
+-- the values change (the floor moves at midnight)
+SELECT * FROM control.generator_contract;
+  contract_version          | 1
+  backfill_window_days      | 30
+  backfill_floor_date       | 2026-10-16      -- today - window
+  min_source_retention_days | 31              -- window + 1
+```
+
+**`--days` for `--target source` must be ≥ `min_source_retention_days`.** It is
+window **+ 1**, not window, because a retention window is a cutoff *instant*
+(`now() - N days`) while the generator's floor is a *date* (midnight): equal windows
+delete the morning of the one day the generator still considers writable, which is the
+race above. `apply_retention.py --target source --apply --allow-source-delete` reads
+that row and **refuses** a smaller window, naming both numbers; an unreadable contract
+(slot whose generator predates this, or has not booted) is also a refusal — the safe
+direction is not deleting from a source whose writer cannot be bounded.
+
+Turning it on, and the one run that proved it:
+
+```bash
+# report the contract + what would go (every night, from the DAG's report_source_window)
+docker exec airflow-worker sh -c 'VERISIM_SOURCE_DSN=postgresql://verisim:...@verisim-grocery:5432/grocery \
+  python /opt/airflow/dags/tools/apply_retention.py --target source --dry-run --days 31'
+
+# delete
+docker exec airflow-worker sh -c '... --target source --apply --allow-source-delete --days 31'
+
+# prove it: nothing older than the cutoff survives
+docker exec airflow-worker sh -c '... --target source --verify --days 31'
+```
+
+`--days 30` is refused on a generator with the default window; the two variables are
+deliberately separate (`grocery_retention_raw_days` for the EDW, 30; the source run
+takes an explicit ≥ 31) because the EDW has no writer to race and the source does.
+
+The audit rows are distinguishable: `target='source'` versus `target='edw'` in
+`ops.retention_runs`. `target='source'` rows land in the **source** DB's own `ops`
+schema, because the run connects with the source DSN (the EDW's table is untouched by a
+source run), so read them with the source credential:
+
+```bash
+docker exec verisim-grocery psql -U verisim -d grocery -c \
+  "select target, relation, window_days, rows_deleted, recorded_at
+     from ops.retention_runs order by recorded_at desc limit 5"
+```
 
 ## Load time is not event time (the trap this policy has already hit)
 
