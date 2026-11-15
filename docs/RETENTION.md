@@ -185,6 +185,41 @@ docker exec verisim-grocery psql -U verisim -d grocery -c \
      from ops.retention_runs order by recorded_at desc limit 5"
 ```
 
+### The source is a CONSTRAINED schema, and the EDW is not
+
+Two things about `--target source` that the EDW half does not have, both found by
+running it for the first time (2026-11-15):
+
+* **The source has real column types.** Every raw column is text (dlt lands the API's
+  JSON as text), so the EDW statements guard their date cast behind a regex. Applied to
+  the source's `timestamptz` that is `operator does not exist: timestamp with time
+  zone ~ unknown` — the first dry run died on every relation. `date_expr(typed=True)`
+  is that switch.
+* **The source has foreign keys**, so a date-cutoff delete is not enough:
+  * five child tables have no business date at all on the source side
+    (`pos.transaction_items`, `pos.return_items`, `online.order_items`,
+    `inv.receipt_items`, `inv.dsd_delivery_items`) — the EDW's flattened payload gives
+    them their parent's date; they age by parent (`SOURCE_OVERRIDES`);
+  * the delete ORDER comes from the catalog (`apply_source_graph`), children first —
+    the registry's EDW order put `pos.transaction_items` before `pos.return_items` and
+    hit `ForeignKeyViolation` on the very first delete;
+  * a parent is deleted only when **no child row still references it**
+    (`blocking_children_sql`). A return can be dated up to 21 days after the sale it
+    refunds, so a parent whose child is still inside the window is kept; the next run
+    takes it once the child ages out. `plan`, `apply` and `--verify` all use the
+    predicate, so "clean" means "nothing this policy may delete is left", and a run
+    converges instead of leaking.
+
+  Measured on test/107 2026-11-15, window 31: 549,036 candidate rows, **538,178
+  deleted**, 10,858 kept because a child inside the window still references them
+  (`pos.transactions` 44,522 of 48,873; `pos.transaction_items` 241,621 of 247,967).
+  Every relation's `rows_deleted` matched the table's own before/after row delta with
+  the generator paused.
+
+`--target source` also refuses, before anything is deleted, when the registry names a
+column the source does not have, or when the FK graph has a cycle — both were silent
+tracebacks before this.
+
 ## Load time is not event time (the trap this policy has already hit)
 
 On a raw table, **`created_at` is the load time, not the time anything happened.**

@@ -187,6 +187,161 @@ SOURCE_SCHEMA_MAP = {
     "raw_pricing": "pricing",
 }
 
+# …but "same column names" is only true for the columns the API PROJECTS, and the
+# source is a normalised schema while dlt lands a flattened payload. Five child
+# tables therefore have no business date at all on the source side, and the first
+# real `--target source --dry-run` died on the very first one
+# (`column "transaction_dt" does not exist` on pos.transaction_items — measured on
+# test 2026-11-15, t_6bd8199e). They are children of a parent that DOES carry the
+# date, so the fix is the parent mode this registry already supports, not a new
+# concept.
+#
+# Keyed by the EDW relation name so the two registries stay comparable entry for
+# entry; applied BEFORE the schema-name mapping, so `parent` is mapped exactly
+# like every other entry.
+SOURCE_OVERRIDES: dict[str, dict] = {
+    # pos.transaction_items has transaction_id + product_id/quantity/… and no
+    # transaction_dt: it ages with its transaction (and goes first: children first).
+    "raw_pos.transaction_items": {"mode": "parent",
+                                  "parent": "raw_pos.transactions",
+                                  "parent_key": "transaction_id",
+                                  "parent_date_col": "transaction_dt"},
+    "raw_pos.return_items": {"mode": "parent",
+                             "parent": "raw_pos.returns",
+                             "parent_key": "return_id",
+                             "parent_date_col": "return_dt"},
+    "raw_online.order_items": {"mode": "parent",
+                               "parent": "raw_online.orders",
+                               "parent_key": "order_id",
+                               "parent_date_col": "placed_dt"},
+    "raw_inv.receipt_items": {"mode": "parent",
+                              "parent": "raw_inv.receipts",
+                              "parent_key": "receipt_id",
+                              "parent_date_col": "received_dt"},
+    "raw_inv.dsd_delivery_items": {"mode": "parent",
+                                   "parent": "raw_inv.dsd_deliveries",
+                                   "parent_key": "dsd_delivery_id",
+                                   "parent_date_col": "delivery_date"},
+}
+
+
+def preflight_source_columns(conn, registry: list[dict]) -> list[str]:
+    """Every table/column this registry will reference, checked against the DB.
+
+    A registry entry is written against the EDW's *shape* (a flattened payload
+    where every child carries its parent's business date). The source is a
+    normalised schema, so an entry can be well-formed, mapped to the right
+    schema, and still name a column that does not exist there — which is exactly
+    what `--target source` did before this check existed: an UndefinedColumn
+    traceback in the middle of `plan()`, after some relations had already been
+    counted. A preflight makes it one sentence naming every missing column, and
+    it runs before anything is deleted.
+    """
+    wanted = []
+    for item in registry:
+        schema, _, table = item["rel"].partition(".")
+        if is_parent_mode(item):
+            p_schema, _, p_table = item["parent"].partition(".")
+            wanted.append((schema, table, item["parent_key"]))
+            wanted.append((p_schema, p_table, item["parent_key"]))
+            wanted.append((p_schema, p_table, item["parent_date_col"]))
+        else:
+            wanted.append((schema, table, item["date_col"]))
+    schemas = sorted({w[0] for w in wanted})
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT table_schema, table_name, column_name "
+            "  FROM information_schema.columns "
+            " WHERE table_schema = ANY(%s)", (schemas,))
+        have = {(row[0], row[1], row[2]) for row in cur.fetchall()}
+    return sorted({f"{s}.{t}.{c}" for (s, t, c) in wanted if (s, t, c) not in have})
+
+
+def apply_source_graph(conn, registry: list[dict]) -> list[dict]:
+    """Give every source entry its FK children, then return children-first order.
+
+    The source is a real schema with foreign keys; dlt's raw tables have none. The
+    two things that follow are done from the CATALOG rather than from a hand-kept
+    list, because a hand-kept order is what failed here: the registry's EDW order
+    puts `pos.transaction_items` before `pos.return_items`, which is correct where
+    there are no constraints and a `ForeignKeyViolation` where there are.
+
+      1. each entry is annotated with the registry relations that reference it
+         (`blocking_children`), so `count_sql`/`delete_sql` can refuse to delete a
+         parent that still has a child;
+      2. the list is ordered so every child is processed before its parent.
+
+    A relation whose primary key is composite is refused: it cannot be referenced
+    as a single-column parent here, and guessing would be worse than saying so.
+    """
+    rels = {entry["rel"] for entry in registry}
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT n.nspname || '.' || c.relname AS rel, a.attname "
+            "  FROM pg_index i "
+            "  JOIN pg_class c ON c.oid = i.indrelid "
+            "  JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "  JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey) "
+            " WHERE i.indisprimary")
+        pk_cols: dict[str, list[str]] = {}
+        for rel, col in cur.fetchall():
+            if rel in rels:
+                pk_cols.setdefault(rel, []).append(col)
+
+        cur.execute(
+            "SELECT cn.nspname || '.' || c.relname AS child, ca.attname AS child_col, "
+            "       pn.nspname || '.' || p.relname AS parent, pa.attname AS parent_col "
+            "  FROM pg_constraint k "
+            "  JOIN pg_class c  ON c.oid  = k.conrelid "
+            "  JOIN pg_namespace cn ON cn.oid = c.relnamespace "
+            "  JOIN pg_class p  ON p.oid  = k.confrelid "
+            "  JOIN pg_namespace pn ON pn.oid = p.relnamespace "
+            "  JOIN pg_attribute ca ON ca.attrelid = k.conrelid  AND ca.attnum = k.conkey[1] "
+            "  JOIN pg_attribute pa ON pa.attrelid = k.confrelid AND pa.attnum = k.confkey[1] "
+            " WHERE k.contype = 'f' "
+            "   AND k.conrelid <> k.confrelid "
+            "   AND array_length(k.conkey, 1) = 1")
+        fks = [(child, child_col, parent, parent_col)
+               for child, child_col, parent, parent_col in cur.fetchall()
+               if child in rels and parent in rels]
+
+    composite = [rel for rel, cols in pk_cols.items() if len(cols) > 1]
+    for entry in registry:
+        entry.pop("blocking_children", None)
+        if entry["rel"] in composite:
+            entry["pk_unsupported"] = True
+            continue
+        parent_of = pk_cols.get(entry["rel"], [None])[0]
+        entry["blocking_children"] = [
+            {"rel": child, "fk_col": child_col, "pk_col": parent_col}
+            for child, child_col, parent, parent_col in fks
+            if parent == entry["rel"] and parent_col == parent_of
+        ]
+
+    # Children first: an entry is emitted once every registry relation that
+    # references it has been emitted. Deterministic (registry order breaks ties),
+    # and a cycle is a refusal rather than a guess.
+    order = [entry["rel"] for entry in registry]
+    by_rel = {entry["rel"]: entry for entry in registry}
+    emitted: list[str] = []
+    while len(emitted) < len(order):
+        progressed = False
+        for rel in order:
+            if rel in emitted:
+                continue
+            children = {c["rel"] for c in by_rel[rel].get("blocking_children", [])}
+            if children <= set(emitted):
+                emitted.append(rel)
+                progressed = True
+        if not progressed:
+            remaining = [rel for rel in order if rel not in emitted]
+            raise SystemExit(
+                "REFUSED: the source DB's foreign keys form a cycle among "
+                f"{', '.join(remaining)} — no order deletes them safely. Resolve "
+                "the cycle in the schema, or add the relation to a policy that "
+                "does not need ordering (t_6bd8199e).")
+    return [by_rel[rel] for rel in emitted]
+
 
 def to_source_name(relation: str) -> str:
     schema, _, table = relation.partition(".")
@@ -282,7 +437,7 @@ def source_window_refusal(contract: dict, days: int) -> str | None:
 # --------------------------------------------------------------------------- #
 # SQL
 # --------------------------------------------------------------------------- #
-def date_expr(col: str) -> str:
+def date_expr(col: str, typed: bool = False) -> str:
     """A TEXT column as timestamptz, or NULL when it does not hold a date.
 
     Every raw column is text: dlt lands the API's JSON as text and the ingest DAG
@@ -291,7 +446,15 @@ def date_expr(col: str) -> str:
     statement, so the cast is behind a regex guard. A non-date value casts to
     NULL and therefore never compares less-than the cutoff — it is kept, not
     deleted, which is the safe direction for a retention job.
+
+    `typed=True` is the verisim source DB, where the same column is already a
+    real `timestamp with time zone` / `date`. There the guard is not merely
+    unnecessary, it is an error: `timestamp ~ text` has no operator, so every
+    relation failed on the first source dry run (t_6bd8199e). The source is
+    written by the generator itself, so there is no malformed-text case to guard.
     """
+    if typed:
+        return col
     return (f"(CASE WHEN {col} ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}' "
             f"THEN ({col})::timestamptz END)")
 
@@ -300,28 +463,69 @@ def is_parent_mode(item: dict) -> bool:
     return item.get("mode", "date") == "parent"
 
 
-def count_sql(item: dict) -> str:
+def count_sql(item: dict, guard: bool = True) -> str:
+    """Count what this entry would delete.
+
+    `guard=False` counts the rows the DATE/PARENT predicate selects, which is the
+    right number for a plan: a parent's guard is evaluated against the state before
+    its children are deleted, so a guarded count at plan time reports 0 for every
+    parent and makes the plan look like it is deleting nothing. `apply()` reports
+    the row count the DELETE actually took, which is the audit number.
+    """
+    typed = bool(item.get("typed_dates"))
+    alias = "t"
     if is_parent_mode(item):
-        return (
-            f"SELECT count(*) FROM {item['rel']} c "
-            f"WHERE c.{item['parent_key']} IN ("
-            f"  SELECT p.{item['parent_key']} FROM {item['parent']} p "
-            f"  WHERE {date_expr('p.' + item['parent_date_col'])} < %(cutoff)s)"
-        )
-    return (f"SELECT count(*) FROM {item['rel']} "
-            f"WHERE {date_expr(item['date_col'])} < %(cutoff)s")
+        cond = (f"{alias}.{item['parent_key']} IN ("
+                f"  SELECT p.{item['parent_key']} FROM {item['parent']} p "
+                f"  WHERE {date_expr('p.' + item['parent_date_col'], typed)} < %(cutoff)s)")
+    else:
+        cond = f"{date_expr(alias + '.' + item['date_col'], typed)} < %(cutoff)s"
+    if guard:
+        cond += blocking_children_sql(item, alias)
+    return f"SELECT count(*) FROM {item['rel']} {alias} WHERE {cond}"
 
 
 def delete_sql(item: dict) -> str:
+    typed = bool(item.get("typed_dates"))
+    alias = "t"
     if is_parent_mode(item):
-        return (
-            f"DELETE FROM {item['rel']} c "
-            f"WHERE c.{item['parent_key']} IN ("
-            f"  SELECT p.{item['parent_key']} FROM {item['parent']} p "
-            f"  WHERE {date_expr('p.' + item['parent_date_col'])} < %(cutoff)s)"
-        )
-    return (f"DELETE FROM {item['rel']} "
-            f"WHERE {date_expr(item['date_col'])} < %(cutoff)s")
+        cond = (f"{alias}.{item['parent_key']} IN ("
+                f"  SELECT p.{item['parent_key']} FROM {item['parent']} p "
+                f"  WHERE {date_expr('p.' + item['parent_date_col'], typed)} < %(cutoff)s)")
+    else:
+        cond = f"{date_expr(alias + '.' + item['date_col'], typed)} < %(cutoff)s"
+    cond += blocking_children_sql(item, alias)
+    return f"DELETE FROM {item['rel']} {alias} WHERE {cond}"
+
+
+def blocking_children_sql(item: dict, alias: str = "t") -> str:
+    """`AND NOT EXISTS (<a surviving child>)`, one clause per FK child.
+
+    Only the verisim source DB has them: dlt's raw tables are FK-free, so the EDW
+    can delete a parent day and let the children follow the same predicate. The
+    source is a real schema — `pos.return_items` references `pos.transactions`'
+    items, `inv.supplier_credit_memos` references `inv.short_ship_events`, and a
+    return can be dated up to 21 days after the sale it refunds. A plain
+    date-cutoff delete therefore hits `ForeignKeyViolation` on the FIRST relation
+    (measured on test 2026-11-15: `pos.transaction_items` ← `return_items`).
+
+    The rule that keeps it consistent without inventing a cascade policy: a parent
+    row is deleted only when no child row still references it. Children are
+    processed first (see `order_children_first`), so by the time a parent is
+    considered, every child that was itself outside the window is gone — and the
+    few that are still inside it keep their parent, which is the only way a
+    FK-constrained schema can age a parent out. Those leftovers are picked up by a
+    later run once the child ages out, so the window converges instead of leaking.
+
+    `count_sql` carries the same clause, so the plan, the delete and `--verify`
+    all measure the same thing: what this policy may delete NOW.
+    """
+    clauses = []
+    for child in item.get("blocking_children", []):
+        clauses.append(
+            f" AND NOT EXISTS (SELECT 1 FROM {child['rel']} bc"
+            f" WHERE bc.{child['fk_col']} = {alias}.{child['pk_col']})")
+    return "".join(clauses)
 
 
 def cutoff_sql(days: int) -> str:
@@ -338,9 +542,25 @@ def resolve_registry(target: str, only: list[str] | None = None) -> list[dict]:
     for item in RELATION_REGISTRY:
         entry = dict(item)
         if target == "source":
+            # Before the name mapping: the override speaks EDW names.
+            override = SOURCE_OVERRIDES.get(item["rel"])
+            if override:
+                entry.update(override)
+                if is_parent_mode(entry):
+                    # The EDW entry's `date_col` is the flattened payload's copy of
+                    # the parent's date. On the source that column does not exist,
+                    # so it must not survive into the plan's `by` label either —
+                    # a report that names a column the run does not use is how this
+                    # mismatch stayed invisible until a real dry run (t_6bd8199e).
+                    entry.pop("date_col", None)
             entry["rel"] = to_source_name(entry["rel"])
             if is_parent_mode(entry):
                 entry["parent"] = to_source_name(entry["parent"])
+            # The source DB's columns are REAL timestamp/date types, not the text
+            # dlt lands. The regex-guarded cast below is for the EDW only; applied
+            # to a timestamptz it is `operator does not exist: timestamp with time
+            # zone ~ unknown` (measured on the first source dry run, t_6bd8199e).
+            entry["typed_dates"] = True
         if only and entry["rel"] not in only and item["rel"] not in only:
             continue
         out.append(entry)
@@ -361,7 +581,10 @@ def plan(conn, registry: list[dict], days: int) -> list[dict]:
         cur.execute(f"SELECT {cutoff_sql(days)}")
         cutoff = cur.fetchone()[0]
         for item in registry:
-            cur.execute(count_sql(item), {"cutoff": cutoff})
+            # Unguarded: the plan is "what is older than the window", and a parent
+            # held by a surviving child becomes deletable in the same run, once
+            # that child is gone (children are processed first).
+            cur.execute(count_sql(item, guard=False), {"cutoff": cutoff})
             planned = cur.fetchone()[0]
             rows.append({
                 "relation": item["rel"],
@@ -380,9 +603,13 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
         cur.execute(f"SELECT {cutoff_sql(days)}")
         cutoff = cur.fetchone()[0]
         for item in registry:
-            cur.execute(count_sql(item), {"cutoff": cutoff})
+            # The candidate count (unguarded) is what `--max-rows` guards: it is
+            # "everything older than the window on this relation", independent of
+            # whether a child currently holds some of it.
+            cur.execute(count_sql(item, guard=False), {"cutoff": cutoff})
             planned = cur.fetchone()[0]
-            if planned == 0:
+            guarded = bool(item.get("blocking_children"))
+            if planned == 0 and not guarded:
                 rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
                              "planned": 0, "deleted": 0})
                 log(f"  {item['rel']:38s} 0 (nothing older than the window)")
@@ -402,7 +629,15 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
 
 
 def verify(conn, registry: list[dict], days: int) -> list[dict]:
-    """Prove the delete landed: nothing older than the cutoff may remain."""
+    """Prove the delete landed: nothing older than the cutoff may remain.
+
+    On the source DB the count carries the same "no surviving child" guard the
+    delete carries (see `blocking_children_sql`), so a row that is older than the
+    cutoff but still holds a child that is inside the window is not a failure —
+    it is the FK-constrained answer, and a later run takes it. A plain
+    "nothing older than the cutoff exists" assertion would be red on every
+    source run by construction.
+    """
     rows = []
     with conn.cursor() as cur:
         cur.execute(f"SELECT {cutoff_sql(days)}")
@@ -535,6 +770,30 @@ def main(argv: list[str] | None = None) -> int:
                 if refusal:
                     report["refused"] = refusal
                     raise SystemExit(refusal)
+
+            # The registry is written against the EDW's shape; check it against
+            # the source's before counting or deleting anything (t_6bd8199e).
+            missing = preflight_source_columns(conn, registry)
+            report["source_missing_columns"] = missing
+            if missing:
+                raise SystemExit(
+                    f"REFUSED: {len(missing)} column(s) the registry references "
+                    f"do not exist in the source DB: {', '.join(missing)}. The "
+                    f"EDW's raw relations carry a flattened payload (each child "
+                    f"row repeats its parent's business date); the source is "
+                    f"normalised. Add a SOURCE_OVERRIDES entry for the relation "
+                    f"and its parent instead of inventing the column.")
+
+            # …and its foreign keys decide the ORDER and the parent guard: the
+            # source is constrained, the EDW's raw tables are not.
+            unsupported = [e["rel"] for e in registry if e.get("pk_unsupported")]
+            if unsupported:
+                raise SystemExit(
+                    f"REFUSED: {', '.join(unsupported)} has a composite primary "
+                    f"key and cannot be guarded as an FK parent here. Add explicit "
+                    f"handling before deleting from a schema that references it.")
+            registry = apply_source_graph(conn, registry)
+            report["source_delete_order"] = [e["rel"] for e in registry]
 
         if args.verify:
             rows = verify(conn, registry, days)

@@ -149,6 +149,75 @@ def main() -> int:
     else:
         r.fail("the DAG exists", f"{DAG_PATH} not found")
 
+    print("the source registry matches the source's SHAPE, not the EDW's")
+    source_registry = tool.resolve_registry("source")
+    edw_registry = tool.resolve_registry("edw")
+
+    r.expect(len(source_registry) == len(edw_registry) == 28,
+             "the source half covers every EDW relation",
+             f"{len(source_registry)} source / {len(edw_registry)} EDW")
+
+    r.expect(all(e.get("typed_dates") for e in source_registry),
+             "every source entry compares typed columns directly",
+             "no regex guard on a timestamptz")
+
+    guarded = [e["rel"] for e in source_registry
+               if "~" in tool.count_sql(e) or "~" in tool.delete_sql(e)]
+    r.expect(not guarded,
+             "no source statement carries the text guard",
+             ", ".join(guarded) if guarded else "measured: it errors on timestamptz")
+
+    # The five relations whose child table has no business date of its own on the
+    # source side (the EDW's flattened payload gives them one).
+    expected_children = {
+        "pos.transaction_items": "pos.transactions",
+        "pos.return_items": "pos.returns",
+        "online.order_items": "online.orders",
+        "inv.receipt_items": "inv.receipts",
+        "inv.dsd_delivery_items": "inv.dsd_deliveries",
+    }
+    by_rel = {e["rel"]: e for e in source_registry}
+    for child, parent in expected_children.items():
+        entry = by_rel.get(child)
+        r.expect(entry is not None and tool.is_parent_mode(entry),
+                 f"{child} ages with its parent",
+                 f"parent={entry.get('parent') if entry else 'MISSING'}")
+        r.expect(entry is not None and entry.get("parent") == parent,
+                 f"{child}'s parent is {parent}",
+                 str(entry.get("parent") if entry else None))
+
+    order = [e["rel"] for e in source_registry]
+    for child, parent in expected_children.items():
+        r.expect(order.index(child) < order.index(parent),
+                 f"{child} is deleted before {parent}",
+                 "children first, so a partial run cannot orphan a parent")
+
+    created_at = [e["rel"] for e in source_registry
+                  if (e.get("date_col") or e.get("parent_date_col")) == "created_at"]
+    r.expect(not created_at,
+             "no source entry ages on created_at",
+             ", ".join(created_at) if created_at else "load time, not event time")
+
+    print("the parent guard (FK-safe ageing)")
+    synthetic = {"rel": "pos.transactions", "date_col": "transaction_dt",
+                 "typed_dates": True, "parent": None,
+                 "blocking_children": [{"rel": "pos.returns", "fk_col": "transaction_id",
+                                        "pk_col": "transaction_id"}]}
+    r.expect("NOT EXISTS" in tool.count_sql(synthetic),
+             "a guarded parent's count excludes rows with a surviving child")
+    r.expect("NOT EXISTS" in tool.delete_sql(synthetic),
+             "…and so does its delete")
+    r.expect("pos.returns bc" in tool.delete_sql(synthetic),
+             "the guard names the child relation")
+
+    edw_entry = next(e for e in edw_registry if e["rel"] == "raw_pos.transactions")
+    r.expect("NOT EXISTS" not in tool.delete_sql(edw_entry),
+             "an EDW entry carries no parent guard",
+             "raw tables have no foreign keys")
+    r.expect("~" in tool.delete_sql(edw_entry),
+             "…and keeps the text guard",
+             "the EDW's columns are text")
+
     print()
     if r.failures:
         print(f"FAILED ({len(r.failures)} of {r.checks} checks):")
