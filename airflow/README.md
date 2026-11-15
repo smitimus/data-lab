@@ -1132,17 +1132,38 @@ docker exec airflow-apiserver airflow dags trigger grocery_ingest_api \
   --conf '{"start_dt": "2000-01-01T00:00:00", "end_dt": "2100-01-01T00:00:00"}'
 ```
 
+**The parameter window is floored at the raw layer's retention window (t_dcc91646).**
+`2000-01-01` becomes `now - grocery_retention_raw_days` (32), so "the whole history"
+means *everything the policy keeps*, not everything the source holds — and that is the
+point: history below the window is what `grocery_retention` deleted, and re-reading it
+puts back child rows whose parents it deleted (measured: 806 of them, and the next load
+refused). A window that lies ENTIRELY below the floor is refused rather than served as
+an empty one:
+
+```
+[online_orders] the requested window (2026-10-01 → 2026-10-05) lies entirely below the
+retention floor: raw keeps 32 day(s), so this load may not read below
+2026-10-14T23:57:24+00:00. Widening the window is not possible from here — raise
+`grocery_retention_raw_days` on this slot if that history is really needed (t_dcc91646).
+```
+
+So a deeper rebuild is two steps, in this order: raise the Variable (both the retention
+DAG and the loader follow it), run the window, then set it back — otherwise the next
+retention run deletes what the rebuild just fetched.
+
 The DAG params replace the watermark window for **every** incremental table in that
-run (measured 2026-09-21: all 11 showed `param window: 2000-01-01T00:00:00 →
-2100-01-01T00:00:00`), so budget for it. A 100-year window is bisected into pieces
-rather than paged, and the source is asked for the whole table: the run took
-**117.7 s and 1691 HTTP requests** end to end (order-items alone 265 requests /
-36.9 s for 210114 rows, against 1 request / 0.4 s for its delta — and 45 for a paged
-full load). It is a recovery, not a routine. To rebuild a single table as a
-truncating full load instead — the only way to drop rows the source no longer has —
-put `"full"` back on that entry, or drop just its raw table and run with the params
-above (an emptied table alone is not enough: the incremental fallback is the last
-365 days).
+run (measured 2026-09-21, before the floor existed: all 11 showed `param window:
+2000-01-01T00:00:00 → 2100-01-01T00:00:00`), so budget for it. A 100-year window is
+bisected into pieces rather than paged, and the source is asked for the whole table:
+that run took **117.7 s and 1691 HTTP requests** end to end (order-items alone 265
+requests / 36.9 s for 210114 rows, against 1 request / 0.4 s for its delta — and 45 for
+a paged full load). With the floor in place the same command now reads 32 days, so
+expect roughly a quarter of that; the cost measurement stands as the shape of a deep
+reload, not as the budget for the default window. It is a recovery, not a routine. To
+rebuild a single table as a truncating full load instead — the only way to drop rows the
+source no longer has — put `"full"` back on that entry, or drop just its raw table and
+run with the params above (an emptied table alone is not enough: the incremental
+fallback is the last 365 days, which the floor clamps).
 
 **What a param window does not change is the read CUT.** The operator's `end_dt` is a
 coverage bound — it says which rows the reload must reach back over — and nothing was
@@ -1167,8 +1188,9 @@ forwarded to the child for you, so one API call backfills a range through the wh
 pipeline (gate → ingest → dbt → marts):
 
 ```bash
+# a range INSIDE the raw layer's window (32 days by default) — see the floor note above
 docker exec airflow-apiserver airflow dags trigger grocery_complete_pipeline \
-  --conf '{"start_dt": "2026-09-01T00:00:00-04:00", "end_dt": "2026-09-07T23:59:59-04:00"}'
+  --conf '{"start_dt": "2026-11-01T00:00:00-04:00", "end_dt": "2026-11-07T23:59:59-05:00"}'
 ```
 
 `grocery_complete_pipeline` declares the same `start_dt`/`end_dt` params and passes
