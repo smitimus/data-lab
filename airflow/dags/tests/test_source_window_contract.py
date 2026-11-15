@@ -191,6 +191,7 @@ def main() -> int:
     r.expect("--allow-source-delete" in src and "allow_source_delete" in src,
              "--allow-source-delete is still required for a source delete")
 
+
     print("the DAG schedules a GUARDED source delete (t_6159aa95)")
     if DAG_PATH.exists():
         dag_src = DAG_PATH.read_text()
@@ -279,6 +280,20 @@ def main() -> int:
     r.expect(order.index("online.order_items") < order.index("online.orders")
              and order.index("online.order_events") < order.index("online.orders"),
              "children are emitted before the parent", str(order))
+
+    # A `--table` run must not compute the graph over the requested subset: the guard
+    # is `NOT EXISTS (<child>)`, so a subset graph would not see the children it left
+    # out and would delete a parent they still reference.
+    subset = [e for e in graph if e["rel"] in ("online.orders", "online.order_items")]
+    kept = next(e for e in subset if e["rel"] == "online.orders")
+    r.expect({c["rel"] for c in kept["blocking_children"]} == {"online.order_items",
+                                                               "online.order_events"},
+             "a filtered entry keeps EVERY child guard, including the filtered-out ones",
+             str(sorted(c["rel"] for c in kept["blocking_children"])))
+    tool_src = TOOL_PATH.read_text()
+    r.expect('apply_source_graph(conn, resolve_registry("source"))' in tool_src,
+             "main() builds the graph from the FULL source registry, then filters",
+             "a subset graph is how a targeted run would re-open the FK hole")
 
     print("refusals that must happen BEFORE any delete")
     try:

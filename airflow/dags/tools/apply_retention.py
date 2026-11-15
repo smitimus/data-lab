@@ -883,7 +883,17 @@ def main(argv: list[str] | None = None) -> int:
             # source is constrained, the EDW's raw tables are not. This runs
             # BEFORE any count or delete, and it is the step that can REFUSE
             # (composite FK) or refuse a cyclic graph.
-            registry = apply_source_graph(conn, registry)
+            #
+            # Built from the FULL registry, then filtered to `--table`: the guard is
+            # `NOT EXISTS (<child>)`, so a graph computed over the requested subset
+            # alone would not know the children outside it and would delete a parent
+            # they still reference — the ForeignKeyViolation this guard exists to
+            # prevent, re-introduced by a targeted run.
+            graph = apply_source_graph(conn, resolve_registry("source"))
+            if args.table:
+                wanted = {e["rel"] for e in registry}
+                graph = [e for e in graph if e["rel"] in wanted]
+            registry = graph
             report["source_delete_order"] = [e["rel"] for e in registry]
             report["source_parent_guards"] = {
                 e["rel"]: [c["rel"] for c in e.get("blocking_children") or []]
