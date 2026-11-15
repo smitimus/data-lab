@@ -140,16 +140,22 @@ What it proves, and why each part is load-bearing:
      19:18:53.753696Z, order 6380 `updated_at` 19:19:23.518891Z, 17 child rows in
      raw naming an order raw did not hold, task exit 0.
 
- 10. The row-clock guard (t_03d5ae59). `completed_dt` is a clock, not a sampled
-     duration, so an order cannot be completed before it was placed — and raw is
-     all TEXT, so it inherits none of the source's three layers of enforcement.
-     `_assert_row_clock_order` measures a registered clock pair in the relation
-     the load just wrote and fails the task with the count, the worst gap and the
-     offending keys (10a-10d); a clean table passes with one query (10e); an
+ 10. The row-clock guard (t_03d5ae59; ceiling t_dd1ed0d8). `completed_dt` is a
+     clock, not a sampled duration, so an order is completed inside the source's
+     own lifecycle window — never before `placed_dt`, never later than
+     `placed_dt + online.max_fulfillment_hours` (24 h) — and raw is all TEXT, so
+     it inherits none of the source's enforcement. `_assert_row_clock_order`
+     measures both edges of a registered clock band in the relation the load just
+     wrote and fails the task with the count, the worst gap and the offending keys
+     (10a-10d, 10k-10l); a clean table passes with one query per edge (10e); an
      absent column pair is skipped under the degrade rule (10f); an unregistered
      route is a no-op (10g); an unmeasurable probe fails the load rather than
-     reading as clean (10h); and every load hands it its own relation, so the
-     registry — not the caller — scopes the check (10i-10j).
+     reading as clean (10h); every load hands it its own relation, so the
+     registry — not the caller — scopes the check (10i-10j); the ceiling is
+     compared STRICTLY, so the source's clamp AT the boundary stays legal (10l);
+     a pair registered without a span carries no ceiling (10m); and the live band
+     holds on both sides of the pipe, source and raw, with the two measurements
+     agreeing (10n-10p).
 """
 from __future__ import annotations
 
@@ -1717,23 +1723,30 @@ def main():
           not cap.get("repair_calls"), str(cap.get("repair_calls"))[:200])
 
     # ------------------------------------------------------------------
-    # 10. the row-clock guard (t_03d5ae59) — a completion cannot precede
-    #     its placement, measured in raw after the load
+    # 10. the row-clock guard (t_03d5ae59, ceiling t_dd1ed0d8) — a completion
+    #     lands inside the order's own lifecycle window, measured in raw after
+    #     the load
     # ------------------------------------------------------------------
-    # The source enforces the clock now (verisim t_c9ea180f: the pass refuses
-    # rows its own clock has not reached, the promise gates completion forward,
-    # and `online_orders_completed_after_placed` makes the database reject it).
+    # The source enforces the floor (verisim t_c9ea180f: the pass refuses rows
+    # its own clock has not reached, the promise gates completion forward, and
+    # `online_orders_completed_after_placed` makes the database reject it) and now
+    # the ceiling too (t_e1278564: a pass past `placed_dt + 24 h` derives the
+    # order's instants from the order, and `006_online_order_ceiling.sql` clamped
+    # what the earlier images wrote — 60 orders on test/107).
     # Raw cannot inherit any of it — every landzone column is TEXT from the API
-    # JSON — so the EDW-side measurement is the whole guarantee, and 2 rows per
-    # slot had already landed before the fix. A negative duration is not a
-    # rounding artefact: it is what `mart_online_fulfillment` and
+    # JSON — so the EDW-side measurement is the whole guarantee, and 2 negative
+    # rows per slot had already landed before the first fix. Neither direction is a
+    # rounding artefact: they are what `mart_online_fulfillment` and
     # `GET /grocery/online/summary` publish as `avg_hours_to_fulfil` /
-    # `avg_fulfillment_hours`.
+    # `avg_minutes_late` / `avg_fulfillment_hours`.
     clock = dict(getattr(gia, "RAW_ROW_CLOCK_ORDER", {}) or {})
     check("10a the row-clock registry names exactly online_orders' completion "
-          "against its placement, on columns the relation really has",
-          clock == {"online_orders": (("completed_dt", "placed_dt"),)},
-          str(clock))
+          "against its placement, with the source's lifecycle window as the "
+          "span — on columns the relation really has",
+          clock == {"online_orders": ((
+              "completed_dt", "placed_dt", timedelta(hours=24),))}
+          and getattr(gia, "ONLINE_ORDER_MAX_FULFILLMENT_HOURS", None) == 24,
+          f"{clock} hours={getattr(gia, 'ONLINE_ORDER_MAX_FULFILLMENT_HOURS', None)}")
     check("10b ... and every route it names is a configured table, so the guard "
           "is never selected by a task id that does not exist",
           set(clock) <= set(configs), str(sorted(set(clock) - set(configs))))
@@ -1775,9 +1788,25 @@ def main():
           and "\"completed_dt\" <> ''" in sql and "\"placed_dt\" <> ''" in sql,
           sql[:240])
 
-    err, edw = clock_guard_with([(0, None, None)])
-    check("10e a clean table passes silently with one query, and never asks for "
-          "keys", err is None and len(edw.queries) == 1, str(err)[:200])
+    # 10e: a clean table costs one query per edge — the floor, and the ceiling
+    # when the pair carries a span — and asks for keys on neither. The log lines
+    # are part of the proof: they are how an operator reads "both edges measured"
+    # in a green load.
+    log_cap = _Capture()
+    gia_log = logging.getLogger("gia_watermarks")
+    gia_log.addHandler(log_cap)
+    try:
+        err, edw = clock_guard_with([(0, None, None), (0, None, None)])
+    finally:
+        gia_log.removeHandler(log_cap)
+    said = " | ".join(r.getMessage() for r in log_cap.records)
+    check("10e a clean table passes silently with one query per edge (floor and "
+          "ceiling), never asks for keys, and says which edge it measured",
+          err is None and len(edw.queries) == 2
+          and all("COUNT(*)" in sql for sql, _ in edw.queries)
+          and "completed_dt before placed_dt" in said
+          and "completed_dt more than 24 h after placed_dt" in said,
+          f"{err} {[q[0][:50] for q in edw.queries]} log={said[:180]}")
 
     err, edw = clock_guard_with([(0, None, None)], cols=("order_id",))
     check("10f a relation that carries neither clock column is skipped, not "
@@ -1845,6 +1874,127 @@ def main():
           "registry — not the caller — is what scopes the check",
           cap.get("clock_calls") == [("pos_transactions", "raw_pos", "transactions")],
           str(cap.get("clock_calls"))[:200])
+
+    # 10k/10l: the ceiling edge. The shape is the pre-fix 107 population's worst
+    # row (37 days 02:00 past placement) plus one that only just crossed the
+    # boundary — the second matters because the number the message has to show is
+    # the WORST overshoot (the largest), not the smallest.
+    err, edw = clock_guard_with([
+        (0, None, None),
+        (2, "1 day 00:05:00", "37 days 02:00:00"),
+        [("8b2d5c14-3f0e-4a71-9c88-5d1e2f0a7b31",
+          "2026-11-15 22:00:00-05", "2026-10-09 20:00:00-04"),
+         ("c50a7e93-1b6d-42f8-8e07-9a3c4d5f6b02",
+          "2026-11-15 21:40:00-05", "2026-11-14 21:35:00-05")],
+    ])
+    check("10k a completion past the registered span fails the load, naming the "
+          "count, the WORST overshoot (the largest, not the smallest) and the "
+          "offending keys",
+          err is not None and "2 row(s)" in err
+          and "completed_dt MORE THAN 24 h AFTER placed_dt" in err
+          and "worst 37 days 02:00:00" in err
+          and "8b2d5c14-3f0e-4a71-9c88-5d1e2f0a7b31" in err
+          and "lifecycle window" in err,
+          str(err)[:400])
+    sql, params = edw.queries[-1] if edw.queries else ("", None)
+    check("10l ... and it compared the clocks as TIMESTAMPTZ against "
+          "`earlier + span` with a STRICT `>` (never `>=`), binding the span the "
+          "registry carries — the source's repair clamps a jumped completion to "
+          "exactly the boundary, so `>=` would flag the repair itself",
+          '"completed_dt"::timestamptz > "placed_dt"::timestamptz + %s' in sql
+          and ">=" not in sql
+          and params == [timedelta(hours=24), 50],
+          f"{sql[:220]} params={params}")
+
+    # 10m: a pair registered with no span carries no ceiling — one query, not two.
+    # Proven on a doctored copy of the registry so the shipped tuple is untouched.
+    saved_clock = getattr(gia, "RAW_ROW_CLOCK_ORDER")
+    setattr(gia, "RAW_ROW_CLOCK_ORDER",
+            {"online_orders": (("completed_dt", "placed_dt", None),)})
+    try:
+        err, edw = clock_guard_with([(0, None, None)])
+        floor_only = (err, len(edw.queries))
+    finally:
+        setattr(gia, "RAW_ROW_CLOCK_ORDER", saved_clock)
+    check("10m a pair registered without a span carries no ceiling — the floor "
+          "still runs, and the pair costs one query instead of two",
+          floor_only[0] is None and floor_only[1] == 1,
+          f"{floor_only[0]} queries={floor_only[1]}")
+
+    # 10n/10o: the live band, both sides of the pipe. The unit checks above prove
+    # the guard FIRES; these prove the DATA is inside the band it now enforces —
+    # the source (whose clamp is verisim t_e1278564 + the 006 boot migration) and
+    # the raw copy the loader wrote. The at-boundary count is reported because it
+    # is the proof that a strict `>` is the right comparison: those rows exist and
+    # none of them is a violation.
+    hours = int(gia.ONLINE_ORDER_MAX_FULFILLMENT_HOURS)
+
+    def _band(cur, rel, text_casts: bool):
+        if text_casts:
+            row_ok = f"completed_dt <> '' and placed_dt <> ''"
+            dt, pt = "completed_dt::timestamptz", "placed_dt::timestamptz"
+        else:
+            row_ok = "completed_dt is not null and placed_dt is not null"
+            dt, pt = "completed_dt", "placed_dt"
+        cur.execute(
+            f"select count(*) filter (where {dt} < {pt}), "
+            f"       count(*) filter (where {dt} > {pt} + interval '{hours} hours'), "
+            f"       count(*) filter (where {dt} = {pt} + interval '{hours} hours'), "
+            f"       max({dt} - {pt}) "
+            f"  from {rel} where {row_ok}")
+        return cur.fetchone()
+
+    src_note = "source DB not read"
+    before = over = boundary = worst = None
+    if conn is not None:
+        try:
+            with conn.cursor() as cur:
+                cur.execute("select to_regclass('online.orders') is not null")
+                present = cur.fetchone()[0]
+                if present:
+                    before, over, boundary, worst = _band(cur, "online.orders", False)
+                    src_note = "online.orders"
+                else:
+                    src_note = "online.orders absent on this source (degrade)"
+        except Exception as exc:  # noqa: BLE001 — report, don't crash the suite
+            src_note = f"{type(exc).__name__}: {exc}"
+    check("10n the SOURCE's own completions are inside the band the guard "
+          f"enforces — 0 before placed_dt, 0 more than {hours} h after it "
+          "(verisim t_e1278564's clamp + the 006 boot migration)",
+          before == 0 and over == 0,
+          f"{src_note} before_placed={before} over{hours}h={over} "
+          f"exactly_at_boundary={boundary} worst={worst}")
+
+    edw_conn = None
+    raw_note = "EDW not read"
+    raw_before = raw_over = raw_boundary = raw_worst = None
+    try:
+        edw_conn = gia._edw_conn()
+        edw_conn.set_session(readonly=True)
+        with edw_conn.cursor() as cur:
+            cur.execute("select to_regclass('raw_online.orders') is not null")
+            if cur.fetchone()[0]:
+                raw_before, raw_over, raw_boundary, raw_worst = _band(
+                    cur, "raw_online.orders", True)
+                raw_note = "raw_online.orders"
+            else:
+                raw_note = "raw_online.orders absent on this slot (degrade)"
+    except Exception as exc:  # noqa: BLE001 — report, don't crash the suite
+        raw_note = f"{type(exc).__name__}: {exc}"
+    finally:
+        if edw_conn is not None:
+            edw_conn.close()
+    check("10o ... and the RAW copy the loader wrote is inside it too — the "
+          "measurement the guard itself makes, on the landzone's TEXT columns",
+          raw_before == 0 and raw_over == 0,
+          f"{raw_note} before_placed={raw_before} over{hours}h={raw_over} "
+          f"exactly_at_boundary={raw_boundary} worst={raw_worst}")
+    check("10p ... and the two measurements agree, so the loader is not reading a "
+          "different band than the source writes — a timezone or cast defect would "
+          "show up as raw outside the band while the source is inside it",
+          raw_before == before and raw_over == over,
+          f"source=({before},{over}) raw=({raw_before},{raw_over}) "
+          f"at_boundary source={boundary} raw={raw_boundary}")
 
     if conn is not None:
         conn.close()

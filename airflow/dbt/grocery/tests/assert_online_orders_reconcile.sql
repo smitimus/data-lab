@@ -25,12 +25,13 @@
 -- metric built on it read negative (`mart_online_fulfillment.avg_hours_to_fulfil`
 -- / `avg_minutes_late`, `GET /grocery/online/summary`'s `avg_fulfillment_hours`).
 --
--- This arm is the LOWER bound only, and deliberately at `error`. The upper bound
--- (`completed_dt <= placed_dt + N hours`) is asserted by
--- `assert_online_orders_completion_ceiling.sql` at `warn`: the source still
--- produces that shape (verisim t_e1278564, a pass clock jumping a gap in the
--- generator timeline — 56 rows over 24 h on test/107, worst 37 days), and a
--- permanently red critical test stops catching the next real violation.
+-- This arm is the LOWER bound only, at `error`. The upper bound
+-- (`completed_dt <= placed_dt + N hours`) is asserted at `error` too, by
+-- `assert_online_orders_completion_ceiling.sql` (var
+-- `online_order_max_fulfillment_hours`): the source now clamps the pass clock
+-- inside the order's own lifecycle window (verisim t_e1278564, plus the 006 boot
+-- migration that repaired the rows the earlier images wrote), and the loader
+-- measures the same band in `RAW_ROW_CLOCK_ORDER`.
 
 with final_events as (
     select order_id

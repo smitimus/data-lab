@@ -1,28 +1,40 @@
-{{ config(severity='warn') }}
+{{ config(severity='error') }}
 
--- Online order completion CEILING — the other half of the clock band (t_03d5ae59)
+-- Online order completion CEILING — the other half of the clock band (t_03d5ae59,
+-- promoted from `warn` to `error` by t_dd1ed0d8)
 --
 -- `assert_online_orders_reconcile` (arm 5) proves `completed_dt >= placed_dt`.
--- On its own that is a half-band, and the missing half is not hypothetical: on
--- test/107 the raw layer holds 56 completed orders more than 24 h after they
--- were placed and 20 more than 48 h after (worst 37 days 02:00), every one of
--- them passing a `>=` check. They are the first row of
+-- On its own that is a half-band, and the missing half was not hypothetical: on
+-- test/107 the raw layer held 56 completed orders more than 24 h after they were
+-- placed and 20 more than 48 h after (worst 37 days 02:00), every one of them
+-- passing a `>=` check. They were the first row of
 -- `mart_online_fulfillment`'s two red duration bounds — `avg_hours_to_fulfil`
 -- 459–890 h and `avg_minutes_late` 27k–53k on six grain rows — because a
 -- completion that far out is a nonsense duration, not a slow delivery.
 --
 -- THE MECHANISM: `completed_dt` is the pass clock (the instant the lifecycle
--- pass advanced the row), so when the generator's timeline has a hole — 10-12…11-14
--- were never generated on that slot — the first pass to see the row again stamps
+-- pass advanced the row), so when the generator's timeline had a hole — 10-12…11-14
+-- were never generated on that slot — the first pass to see the row again stamped
 -- *that* instant. Same defect as the negative direction (verisim t_c9ea180f),
--- opposite sign, and carded to the source as t_e1278564.
+-- opposite sign; fixed at the source by verisim t_e1278564.
 --
--- WHY WARN TODAY, AND WHAT PROMOTING IT TAKES: the source still produced this
--- shape when this test landed, so an `error` would have been a permanently red
--- critical test — which is how a suite stops catching the next, real violation.
--- severity is moved to `error` by t_dd1ed0d8 once the source guarantees the
--- ceiling (`online.max_fulfillment_hours`, verisim t_e1278564). The number is
--- visible either way: dbt prints the WARN with this test's row count.
+-- WHAT THIS GUARDS NOW, AND WHY IT IS `error`
+-- The source owns both edges of the band: `online.max_fulfillment_hours` (24 h)
+-- bounds `[placed_dt, placed_dt + 24 h]`, a pass that lands past the window
+-- derives every instant it writes for that order from the order itself,
+-- `migrations/006_online_order_ceiling.sql` repaired the rows the earlier images
+-- wrote (60 orders on test/107, whose completions now sit exactly on the 24 h
+-- boundary), and TIME-05 asserts the same band in the generator's integrity
+-- sweep. So a row outside the band from here on is a regressed source or a slot
+-- still running an image older than 006 — neither is data a duration mart may
+-- publish. That is an `error`, not a warning: it was `warn` only while the source
+-- produced the shape and a permanently red critical test would have stopped
+-- catching the next, real violation.
+--
+-- This is the same invariant the loader carries (`RAW_ROW_CLOCK_ORDER` /
+-- `_assert_row_clock_order` in `grocery_ingest_api.py`), which fails the load and
+-- names the offending rows in the task log of the run that wrote them. This test
+-- is the EDW-side measure at rest, over every row staging can see.
 --
 -- THE CEILING, AND WHY IT IS 24 HOURS STRICTLY GREATER THAN
 -- The promise geometry is fixed: `pickup_window_start` is placed + 2 h,
@@ -40,7 +52,10 @@
 -- landed on that boundary, and `max(completed_dt - placed_dt) = 1 day` in both
 -- layers afterwards. `>=` would turn the repair itself into 60 violations.
 -- Raise the ceiling with the var, not by editing the literal:
--- `dbt test --vars '{online_order_max_fulfillment_hours: 36}'`.
+-- `dbt test --vars '{online_order_max_fulfillment_hours: 36}'`. The var's default
+-- and the source's `online.max_fulfillment_hours` are one promise read three
+-- times (here, in `grocery_ingest_api.ONLINE_ORDER_MAX_FULFILLMENT_HOURS` and in
+-- verisim's config); raise all three together.
 {% set ceiling_hours = var('online_order_max_fulfillment_hours', 24) %}
 
 select

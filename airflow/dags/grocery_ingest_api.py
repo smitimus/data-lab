@@ -1718,13 +1718,17 @@ for _parent in AS_OF_CHILD_KEYS:
 
 
 # ---------------------------------------------------------------------------
-# Row-clock invariants — a clock pair whose ORDER is a fact of the business
+# Row-clock invariants — a clock band whose geometry is a fact of the business
 # ---------------------------------------------------------------------------
 # `online.orders.completed_dt` is not a sampled duration: it is the instant the
-# lifecycle pass advanced the row, so it can never precede `placed_dt`. The
-# source now enforces that at three layers (verisim t_c9ea180f: the pass refuses
-# rows its own clock has not reached, completion is gated forward by the promise,
-# and `CHECK online_orders_completed_after_placed` makes the database reject it).
+# lifecycle pass advanced the row, so it can never precede `placed_dt` and can
+# never land later than `placed_dt + online.max_fulfillment_hours`. The source
+# enforces the floor at three layers (verisim t_c9ea180f: the pass refuses rows
+# its own clock has not reached, completion is gated forward by the promise, and
+# `CHECK online_orders_completed_after_placed` makes the database reject it) and
+# the ceiling since verisim t_e1278564 (a pass past the window derives the
+# order's instants from the order, and `migrations/006_online_order_ceiling.sql`
+# repaired the rows earlier images wrote).
 # The raw landzone cannot: `_ensure_table` builds every column as TEXT from the
 # API JSON, so there is no constraint to inherit and no type to lean on. A source
 # that regresses — or a raw row the source repaired past the ingest watermark —
@@ -1743,20 +1747,45 @@ for _parent in AS_OF_CHILD_KEYS:
 # rest — `assert_online_orders_reconcile` would go red on this data afterwards
 # anyway.
 #
-# The CEILING half of the band is deliberately NOT here. `completed_dt > placed_dt
-# + N hours` is a shape the source still produces (verisim t_e1278564: a pass
-# clock that jumps a hole in the generator timeline — 56 rows over 24 h and 20
-# over 48 h on test/107, worst 37 days), so a loader guard would fail those loads
-# and take the pipeline down over a carded source defect. It is asserted in dbt
-# at `warn` instead (`tests/assert_online_orders_completion_ceiling.sql`), which
-# keeps the number visible without gating on someone else's open card.
+# The CEILING half of the band is carried here too, as a third registry element
+# (the allowed span). It was left out while the source still produced the shape:
+# `completed_dt = sim_dt` is only a completion while the generator's timeline is
+# contiguous, so the pass that sees a hole stamps the replay date as the
+# completion (verisim t_e1278564 — 56 rows over 24 h and 20 over 48 h on
+# test/107, worst 37 days) and a loader guard would have failed those loads over
+# a carded source defect. The source now clamps a jumped completion inside
+# `placed_dt + online.max_fulfillment_hours` and derives the order's instants from
+# the order itself past that point, `migrations/006_online_order_ceiling.sql`
+# repaired the rows the earlier images wrote, and TIME-05 asserts the same band in
+# the generator's integrity sweep — so the argument is gone. Keeping it here is
+# the point of the guard: the failure names the rows and the relation in the task
+# log of the run that landed them.
+#
+# The ceiling comparison is STRICT (`>`), and that is load-bearing: the source's
+# repair clamps a jumped completion to EXACTLY `placed_dt + span` (60 orders on
+# test/107, `max(completed_dt - placed_dt) = 1 day` in raw and staging
+# afterwards), so `>=` would turn the repair itself into violations. The dbt
+# assertion `tests/assert_online_orders_completion_ceiling.sql` reads the same
+# span from `var('online_order_max_fulfillment_hours', 24)` and is at `error`
+# since t_dd1ed0d8, so the two are the same invariant at load and at rest.
 #
 # An empty string is the raw layer's NULL — a row that has not completed has no
 # completion clock — so it is excluded rather than compared. The key is the
 # relation's own primary key (`_route_config[task_id][4]`), never a guess.
+#
+# The span is a `timedelta`, and its value has to stay equal to the source's
+# `online.max_fulfillment_hours` (verisim `grocery/config.yaml`) and to the dbt
+# var's default: one promise, three readers. Raise all three together.
+ONLINE_ORDER_MAX_FULFILLMENT_HOURS = 24
+
 RAW_ROW_CLOCK_ORDER = {
-    # task_id -> ((later column, earlier column), ...) — later must be >= earlier
-    "online_orders": (("completed_dt", "placed_dt"),),
+    # task_id -> ((later column, earlier column, allowed span), ...)
+    #   later must be >= earlier, and later must be <= earlier + span
+    #   (`None` for the span = the pair carries no ceiling)
+    "online_orders": ((
+        "completed_dt", "placed_dt",
+        timedelta(hours=ONLINE_ORDER_MAX_FULFILLMENT_HOURS),
+    ),),
 }
 
 _unknown_clock_routes = sorted(set(RAW_ROW_CLOCK_ORDER) - _routes)
@@ -3215,15 +3244,27 @@ def _assert_as_of_children_resolve(task_id: str, conn) -> None:
              "parent", task_id)
 
 
+def _span_label(span: timedelta) -> str:
+    """A span the way an operator reads it in a log line: `24 h`, `90 min`."""
+    minutes = int(round(span.total_seconds() / 60))
+    if minutes % 60 == 0:
+        return f"{minutes // 60} h"
+    return f"{minutes} min"
+
+
 def _assert_row_clock_order(task_id: str, conn, raw_schema: str,
                             raw_table: str) -> None:
     """Fail the load when a registered clock pair is out of order in raw.
 
     Reads `RAW_ROW_CLOCK_ORDER` for this route and measures, in the relation the
-    load just wrote, every row whose `later` clock precedes its `earlier` one —
-    both columns cast on the operand, because the raw landzone is all TEXT and a
-    text comparison of ISO timestamps would be a different (and mostly
-    coincidentally right) test.
+    load just wrote, both edges of the band the pair declares: every row whose
+    `later` clock precedes its `earlier` one, and — when the pair carries a span
+    — every row whose `later` clock is more than that span after its `earlier`
+    one. Both columns are cast on the operand, because the raw landzone is all
+    TEXT and a text comparison of ISO timestamps would be a different (and
+    mostly coincidentally right) test. The ceiling side is a STRICT `>` against
+    `earlier + span`, since the source's repair clamps a jumped completion to
+    exactly that instant.
 
     Same reporting shape as `_assert_no_stranded_rows` and
     `_assert_as_of_children_resolve`: the count is the complete test, the keys
@@ -3241,7 +3282,7 @@ def _assert_row_clock_order(task_id: str, conn, raw_schema: str,
         return
     cols = set(_raw_columns(conn, raw_schema, raw_table))
     pk_cols = _pk_cols(_route_config[task_id][4])
-    for later, earlier in pairs:
+    for later, earlier, span in pairs:
         if later not in cols or earlier not in cols:
             log.info(
                 "[%s] row-clock guard: %s.%s carries no %s/%s pair on this "
@@ -3250,65 +3291,100 @@ def _assert_row_clock_order(task_id: str, conn, raw_schema: str,
             continue
         # The raw layer's NULL is the empty string, and a NULL comparison would
         # silently drop the row: exclude blanks explicitly, on both sides.
-        predicate = (
-            f'"{later}" <> \'\' AND "{earlier}" <> \'\' '
-            f'AND "{later}"::timestamptz < "{earlier}"::timestamptz'
-        )
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    f'SELECT COUNT(*), '
-                    f'       MIN("{later}"::timestamptz - "{earlier}"::timestamptz), '
-                    f'       MAX("{later}"::timestamptz - "{earlier}"::timestamptz) '
-                    f'FROM "{raw_schema}"."{raw_table}" WHERE {predicate}'
-                )
-                n, worst, best = cur.fetchone()
-                keys = []
-                if n:
-                    key_expr = ", ".join(f'"{c}"' for c in pk_cols)
-                    cur.execute(
-                        f'SELECT {key_expr}, "{later}", "{earlier}" '
-                        f'FROM "{raw_schema}"."{raw_table}" WHERE {predicate} '
-                        f'ORDER BY ("{later}"::timestamptz - "{earlier}"::timestamptz), '
-                        f'{key_expr} LIMIT %s',
-                        [min(STRANDED_REPORT_MAX, 50)],
-                    )
-                    keys = [
-                        "/".join(str(v) for v in row[:len(pk_cols)])
-                        + f" ({row[len(pk_cols)]} < {row[len(pk_cols) + 1]})"
-                        for row in cur.fetchall()
-                    ]
-        except psycopg2.Error as exc:
-            # A failed statement aborts the transaction; clear it before raising
-            # so the error an operator reads is this one, not the next one.
-            conn.rollback()
-            raise RuntimeError(
-                f"[{task_id}] row-clock guard could not measure "
-                f"{raw_schema}.{raw_table} ({later} >= {earlier}): {exc}. "
-                "Refusing to report the load as success with the invariant "
-                "unmeasured."
-            ) from exc
-
-        if not n:
-            log.info("[%s] row-clock guard ok — no %s row in %s.%s has %s "
-                     "before %s", task_id, later, raw_schema, raw_table,
-                     later, earlier)
-            continue
-        listed = "; ".join(keys)
-        more = "" if n <= len(keys) else f" (+{n - len(keys)} more)"
-        raise RuntimeError(
-            f"[{task_id}] {n} row(s) in {raw_schema}.{raw_table} have {later} "
-            f"BEFORE {earlier} (worst {worst}, least-bad {best}): {listed}"
-            f"{more}. A completion clock cannot precede the thing it completes, "
-            "and every duration/SLA metric on this table reads it as a negative. "
+        blank = f'"{later}" <> \'\' AND "{earlier}" <> \'\''
+        # One entry per edge of the band: (label, predicate, params,
+        # worst_is_min, advice). `worst_is_min` is which extreme of
+        # `later - earlier` the reader would call the worst — the most negative
+        # gap for the floor, the largest overshoot for the ceiling.
+        checks: list[tuple[str, str, list | None, bool, str]] = [(
+            f"{later} BEFORE {earlier}",
+            f'{blank} AND "{later}"::timestamptz < "{earlier}"::timestamptz',
+            None,
+            True,
+            "A completion clock cannot precede the thing it completes, and "
+            "every duration/SLA metric on this table reads it as a negative. "
             "The source enforces this (online_orders_completed_after_placed, "
             "verisim t_c9ea180f) and raw carries no constraint of its own, so "
             "this is either a source that regressed or raw rows the source "
             "repaired past the ingest watermark — re-read the affected orders "
             "with the DAG's start_dt param (a wide window) once the source is "
             "fixed. Refusing to load rows that make `avg(completed_dt - "
-            "placed_dt)` negative."
-        )
+            "placed_dt)` negative.",
+        )]
+        if span is not None:
+            # STRICT `>`: the source's repair clamps a jumped completion to
+            # exactly `placed_dt + span`, so `>=` would flag the repair itself.
+            checks.append((
+                f"{later} MORE THAN {_span_label(span)} AFTER {earlier}",
+                f'{blank} AND "{later}"::timestamptz > "{earlier}"::timestamptz '
+                f'+ %s',
+                [span],
+                False,
+                "A completion clock cannot land outside the order's own "
+                "lifecycle window, and every duration/SLA metric on this table "
+                "reads the excess as a delivery that took days. The source "
+                "guarantees the band now (online.max_fulfillment_hours, verisim "
+                "t_e1278564) and its boot migration 006_online_order_ceiling.sql "
+                "repaired the rows earlier images wrote, so this is either a "
+                "regressed source or a slot still running an image older than "
+                "that migration — check `docker exec verisim-grocery ls "
+                "/app/migrations` for 006_ and re-read the affected orders with "
+                "the DAG's start_dt param once the slot is current. Refusing to "
+                "load completions outside the lifecycle window.",
+            ))
+        for label, predicate, params, worst_is_min, advice in checks:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f'SELECT COUNT(*), '
+                        f'       MIN("{later}"::timestamptz - "{earlier}"::timestamptz), '
+                        f'       MAX("{later}"::timestamptz - "{earlier}"::timestamptz) '
+                        f'FROM "{raw_schema}"."{raw_table}" WHERE {predicate}',
+                        params,
+                    )
+                    n, lo, hi = cur.fetchone()
+                    worst, least = (lo, hi) if worst_is_min else (hi, lo)
+                    keys = []
+                    if n:
+                        key_expr = ", ".join(f'"{c}"' for c in pk_cols)
+                        cur.execute(
+                            f'SELECT {key_expr}, "{later}", "{earlier}" '
+                            f'FROM "{raw_schema}"."{raw_table}" '
+                            f'WHERE {predicate} '
+                            f'ORDER BY ("{later}"::timestamptz - '
+                            f'"{earlier}"::timestamptz) '
+                            f'{"ASC" if worst_is_min else "DESC"}, {key_expr} '
+                            f'LIMIT %s',
+                            list(params or []) + [min(STRANDED_REPORT_MAX, 50)],
+                        )
+                        keys = [
+                            "/".join(str(v) for v in row[:len(pk_cols)])
+                            + f" ({row[len(pk_cols)]} < {row[len(pk_cols) + 1]})"
+                            for row in cur.fetchall()
+                        ]
+            except psycopg2.Error as exc:
+                # A failed statement aborts the transaction; clear it before
+                # raising so the error an operator reads is this one, not the
+                # next one.
+                conn.rollback()
+                raise RuntimeError(
+                    f"[{task_id}] row-clock guard could not measure "
+                    f"{raw_schema}.{raw_table} ({label}): {exc}. "
+                    "Refusing to report the load as success with the invariant "
+                    "unmeasured."
+                ) from exc
+
+            if not n:
+                log.info("[%s] row-clock guard ok — no row in %s.%s has %s",
+                         task_id, raw_schema, raw_table, label.lower())
+                continue
+            listed = "; ".join(keys)
+            more = "" if n <= len(keys) else f" (+{n - len(keys)} more)"
+            raise RuntimeError(
+                f"[{task_id}] {n} row(s) in {raw_schema}.{raw_table} have "
+                f"{label} (worst {worst}, least-bad {least}): {listed}{more}. "
+                f"{advice}"
+            )
 
 
 # ---------------------------------------------------------------------------
