@@ -17,14 +17,14 @@
 -- *that* instant. Same defect as the negative direction (verisim t_c9ea180f),
 -- opposite sign, and carded to the source as t_e1278564.
 --
--- WHY WARN: the source still produces this shape, so an `error` here would be a
--- permanently red critical test — which is how a suite stops catching the next,
--- real violation. Severity is `warn` until the source clamps the completion to
--- `placed_dt + online.max_fulfillment_hours`; the promotion to `error` is the
--- last step of t_e1278564. The number stays visible either way: dbt prints the
--- WARN with this test's row count on every run.
+-- WHY WARN TODAY, AND WHAT PROMOTING IT TAKES: the source still produced this
+-- shape when this test landed, so an `error` would have been a permanently red
+-- critical test — which is how a suite stops catching the next, real violation.
+-- severity is moved to `error` by t_dd1ed0d8 once the source guarantees the
+-- ceiling (`online.max_fulfillment_hours`, verisim t_e1278564). The number is
+-- visible either way: dbt prints the WARN with this test's row count.
 --
--- THE CEILING, AND WHY IT IS 24 HOURS
+-- THE CEILING, AND WHY IT IS 24 HOURS STRICTLY GREATER THAN
 -- The promise geometry is fixed: `pickup_window_start` is placed + 2 h,
 -- `pickup_window_end` + 2 h more, and a delivery's `promised_delivery_dt` is the
 -- window start + 2 or 4 h — so a legal completion lands 1.75–6 h after
@@ -32,7 +32,14 @@
 -- a contiguous timeline: 12.0 h on dev/106 (5,986 completions, 10-16…11-15) and
 -- 17.0 h on verisim's contiguous 10-day probe. 24 h is 4× the promise ceiling
 -- and still above any contiguous-run observation, so it fires on a jumped clock
--- and not on a slow day. Raise it with the var, not by editing the literal:
+-- and not on a slow day.
+--
+-- The comparison is `>` and must stay strict: the source's repair
+-- (`migrations/006_online_order_ceiling.sql`, verified on test/107) clamps a
+-- jumped completion to EXACTLY `placed_dt + interval '24 hours'` — 60 orders
+-- landed on that boundary, and `max(completed_dt - placed_dt) = 1 day` in both
+-- layers afterwards. `>=` would turn the repair itself into 60 violations.
+-- Raise the ceiling with the var, not by editing the literal:
 -- `dbt test --vars '{online_order_max_fulfillment_hours: 36}'`.
 {% set ceiling_hours = var('online_order_max_fulfillment_hours', 24) %}
 
