@@ -3058,8 +3058,10 @@ def _assert_cut_is_an_instant(task_id: str, provider: str, raw_cut: str,
     check exists for is a DAG-param reload: `{"start_dt": "2000-01-01T00:00:00",
     "end_dt": "2100-01-01T00:00:00"}` used to hand `2100-01-01` on as the
     events route's cut, the parent took it as its as-of upper bound, and its
-    window then had no bound at all: 4 orders landed `completed` with their
-    terminal event one run behind (t_53815d68, CT107 2026-11-15).
+    window then had no bound at all, so an order that completed between the two
+    reads landed `completed` with its terminal event one run behind (t_53815d68:
+    4 rows on the card's CT107 run, 16 on this fix's baseline reload — the count
+    is the length of that run's read gap, not a constant).
 
     The param branch below is what makes this unreachable; this is the second
     lock, and it fails the task loudly rather than letting a consumer use a
