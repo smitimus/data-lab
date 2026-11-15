@@ -246,14 +246,24 @@ running it for the first time (2026-11-15):
   (`fulfillment.orders` and `online.orders` are `(fulfillment_id, order_id)`,
   `inv.sku_demand_daily` is `(location_id, product_id, demand_date)`) and every FK into
   them points at one column of it — `online.orders.order_id` is referenced by
-  `online.order_items`, `online.order_events` and `inv.stockout_events`. Keying the guard
-  on `pk_cols[rel][0]` therefore gave those three parents an EMPTY guard (the flag that
-  was supposed to refuse them was checked before it was set, so it never fired either).
-  Fixed in t_6159aa95: `apply_source_graph` records every FK whose parent is a registry
-  relation, and a *multi-column* FK into one is refused outright rather than ignored —
-  `NOT EXISTS (… bc.<one column> = …)` cannot express it, and ignoring it is the same
-  silent hole one level down. `test_source_window_contract.py` proves both, with a canned
-  catalog.
+  `online.order_items`, `online.order_events` and `inv.stockout_events`. The first
+  version keyed the guard on `pk_cols[rel][0]`, i.e. on whichever PK column the catalog
+  returned first, so whether a parent was guarded at all depended on row order; the flag
+  that was supposed to refuse composite-PK parents was checked before it was set, so it
+  could never fire — and it would have been wrong if it had, because such a parent IS
+  guardable when its FKs are single-column. Measured on test/107 2026-11-15: the order
+  happened to favour all three, so old and new agree on the full registry (12 guarded
+  relations, 22 FKs). What the old code silently *dropped* was any **multi-column** FK
+  (it filtered on `array_length(conkey, 1) = 1`); that is now a refusal, since
+  `NOT EXISTS (… bc.<one column> = …)` cannot express it. `test_source_window_contract.py`
+  pins both, with a canned catalog.
+
+* **A `--table` run kept its children in view only after t_6159aa95.** The graph used to
+  be built from the already-filtered registry, so `--table pos.transactions` saw one
+  relation, found no children in the catalog and produced an EMPTY guard — deleting rows
+  that `pos.returns` / `pos.return_items` / `pos.loyalty_point_transactions` /
+  `inv.stockout_events` still reference (measured: guard `[]` before, all four after).
+  The graph is now built from the full source registry and filtered afterwards.
 
 `--target source` also refuses, before anything is deleted, when the registry names a
 column the source does not have, or when the FK graph has a cycle — both were silent

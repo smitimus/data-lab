@@ -274,8 +274,8 @@ def main() -> int:
              f"guard={sorted(guarded)}")
     r.expect("NOT EXISTS" in tool.delete_sql(by["online.orders"]),
              "…and its delete is guarded",
-             "the first version left this parent unguarded: the guard was keyed "
-             "on the PK's first column, which no FK matches")
+             "the old key was whichever PK column the catalog returned first — "
+             "order-dependent, and it gave this parent no guard on a different order")
     order = [e["rel"] for e in graph]
     r.expect(order.index("online.order_items") < order.index("online.orders")
              and order.index("online.order_events") < order.index("online.orders"),

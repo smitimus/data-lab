@@ -283,19 +283,23 @@ def apply_source_graph(conn, registry: list[dict]) -> list[dict]:
 
     The guard is keyed on the FK's own referenced column, never on the parent's
     primary key. Three of the 28 source relations have a COMPOSITE primary key
-    (`fulfillment.orders`, `online.orders`, `inv.sku_demand_daily`), and every FK
-    into them points at one column of it — `online.orders.order_id` is referenced
-    by `online.order_items`, `online.order_events` and `inv.stockout_events`,
-    while its PK is `(fulfillment_id, order_id)`. The first version of this
-    function compared the FK's parent column against `pk_cols[rel][0]`, so those
-    three parents got an EMPTY `blocking_children` (measured on test/107,
-    2026-11-15) — the guard was silently absent exactly where the schema is
-    hardest, and a parent would only have been caught by a ForeignKeyViolation
-    mid-run, after the children ahead of it had already been committed.
+    (`fulfillment.orders` and `online.orders` are `(fulfillment_id, order_id)`,
+    `inv.sku_demand_daily` is `(location_id, product_id, demand_date)`), and every FK
+    into them points at ONE column of it — `online.orders.order_id` is referenced by
+    `online.order_items`, `online.order_events` and `inv.stockout_events`. The first
+    version compared the FK's parent column against `pk_cols[rel][0]`, i.e. against
+    whichever PK column the catalog happened to return first, so whether a parent was
+    guarded at all depended on catalog row order. Measured on test/107 2026-11-15:
+    that order happened to favour all three, so the two implementations agree on the
+    full registry (12 guarded relations, 22 FKs — probe in this card's handoff); the
+    `pk_unsupported` flag meant to refuse composite-PK parents was checked BEFORE the
+    graph set it, so it could never fire, and it would have been wrong if it had:
+    a composite-PK parent is guardable exactly when its FKs are single-column.
 
-    A composite (multi-column) FK into a registry relation is REFUSED rather than
-    ignored: `NOT EXISTS (... bc.<one column> = ...)` cannot express it, and
-    ignoring it is the same silent hole one level down.
+    What is NOT guardable is a multi-column FK: `NOT EXISTS (... bc.<one column> = ...)`
+    cannot express it, and the old code dropped such FKs silently (they did not match
+    `array_length(conkey, 1) = 1`), which is the same hole one level down. Those are
+    now a REFUSAL.
     """
     rels = {entry["rel"] for entry in registry}
     with conn.cursor() as cur:
