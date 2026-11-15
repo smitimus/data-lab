@@ -27,7 +27,10 @@ So this recorder writes three things, on one clock, every time it runs:
                                   kept" can be compared on one axis.
 
 `ops.generator_volume_daily` is the day-grain series derived from the tick table (see
-RETENTION AND THE TWO GENERATOR GRAINS).
+RETENTION AND THE TWO GENERATOR GRAINS), and `ops.edw_volume_daily` is a VIEW giving the
+day-grain read of the relation history — the last snapshot of each day, because a
+`sum(total_bytes)` over `ops.edw_volume_history` multiplies the database by the number of
+runs in that day (see WHY THE DAY-GRAIN READ IS A VIEW).
 
 WHY A SCRIPT AND NOT A dbt MODEL
 --------------------------------
@@ -115,6 +118,19 @@ that day from only its surviving ticks and quietly under-count it.
 
 Both of those keep "volume produced" and "volume kept" comparable over the same
 window without keeping every tick forever.
+
+WHY THE DAY-GRAIN READ IS A VIEW (`ops.edw_volume_daily`)
+---------------------------------------------------------
+Because the obvious query is the wrong one. `ops.edw_volume_history` holds one row per
+relation per RUN, so a day with 16 runs holds 16 snapshots of every relation and
+`sum(total_bytes) group by captured_at::date` reports 16x the database — a figure that
+grows with the DAG's cadence rather than with the data. This was not hypothetical: the
+first day of this table on dev (4 script runs + 12 probe runs) summed to **59 GB** for a
+15.9 GB database, and the card that asked for this table wrote its verify command that
+way. The view takes the LAST snapshot of each day, which is the number a human means, so
+the correct query is also the short one. The per-relation grain is still there for anyone
+who wants it (`ops.edw_volume_daily` is one row per day, the table is one row per relation
+per run).
 
 RUN
 ---
@@ -269,6 +285,33 @@ create table if not exists {schema}.{edw_db_size} (
 
 create index if not exists {edw_db_size}_captured_at_idx
     on {schema}.{edw_db_size} (captured_at);
+
+-- The day-grain read of the relation history: the LAST snapshot of each day, not a sum
+-- over every snapshot in it.
+--
+-- WHY THIS EXISTS. `edw_volume_history` holds one row per relation PER RUN, so a day
+-- with 16 runs holds 16 snapshots of every relation. `sum(total_bytes) group by
+-- captured_at::date` is then 16x the database and grows with the DAG's cadence — a
+-- number that is not wrong about the table, just not what anyone means by "how big is
+-- the EDW". Making the correct aggregation a view means the obvious query is the right
+-- one. (Measured while building this, on dev: the naive sum reported 59 GB for a 15.9 GB
+-- database after 16 runs, and the card's own verify command was written that way.)
+create or replace view {schema}.edw_volume_daily as
+with last_run_of_day as (
+    select distinct on (h.captured_at::date) h.run_id, h.captured_at
+      from {schema}.{edw_volume} h
+     order by h.captured_at::date, h.captured_at desc
+)
+select l.captured_at::date     as captured_date,
+       l.run_id                as run_id,
+       l.captured_at           as captured_at,
+       sum(h.total_bytes)      as total_bytes,
+       sum(h.row_count)        as row_count,
+       count(*)                as relations,
+       count(h.count_error)    as uncountable
+  from last_run_of_day l
+  join {schema}.{edw_volume} h on h.run_id = l.run_id
+ group by 1, 2, 3;
 
 -- The source generator's tick ledger, copied in. `simulation_date` is the day the tick
 -- belongs to on the business clock (BUSINESS_TZ) and is the replace key: see "THE ONE

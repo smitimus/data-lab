@@ -264,6 +264,20 @@ def main():
           "source_max_stat_id" in src and "source_reset" in src,
           "stat_id < our watermark would otherwise make every pull a no-op")
 
+    # 2e: the day-grain read must not be a naive sum over snapshots. The first day this
+    # table existed on dev summed to 59 GB for a 15.9 GB database after 16 runs, because
+    # `sum(total_bytes) group by captured_at::date` multiplies by the number of runs —
+    # and the card that asked for the table wrote its verify command that way.
+    ddl_lower = loader.DDL.lower()
+    check("2e a day-grain VIEW exists so a per-day total is not a sum over snapshots",
+          "create or replace view" in ddl_lower and "edw_volume_daily" in ddl_lower
+          and "distinct on" in ddl_lower,
+          "the last run of each day, not every run")
+    view_sql = ddl_lower.split("create or replace view", 1)[1] if "create or replace view" in ddl_lower else ""
+    check("2e ...and it selects the LAST snapshot of each day, not the first",
+          "captured_at desc" in view_sql,
+          "the first snapshot of a day would report yesterday's size for a day that grew")
+
     # ------------------------------------------------------- behaviour: writes -
     captured = install_fake_execute_values(loader)
 

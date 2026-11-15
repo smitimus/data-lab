@@ -102,8 +102,10 @@ with build_dag(
         "`ops.generator_volume_history` (the source's 30 s tick ledger, copied in) and "
         "`ops.generator_volume_daily` (the day-grain rollup the dashboard charts). "
         "All four are pruned on every run (90 d for detail, 400 d for the daily rollup). "
-        "Query it with: `select captured_at::date, pg_size_pretty(sum(total_bytes)) from "
-        "ops.edw_volume_history group by 1 order by 1 desc;`"
+        "Read a DAY through `ops.edw_volume_daily` (the last snapshot of each day) — a "
+        "`sum(total_bytes)` over `ops.edw_volume_history` multiplies by the number of "
+        "runs in that day: `select captured_date, pg_size_pretty(total_bytes) from "
+        "ops.edw_volume_daily order by 1 desc;`"
     ),
 ) as dag:
 
