@@ -65,12 +65,16 @@ today), which is why a hardcoded id here would be a time bomb.
 
 Do not read this section as "the export runs daily". Measured 2026-11-15 21:04Z:
 `exec_report_s3_export` is `is_paused=t` on dev/106 **and** test/107, and
-`select count(*) from dag_run where dag_id='exec_report_s3_export'` is **0 on both
+`select count(*) from dag_run where dag_id='exec_report_s3_export'` was **0 on both
 slots** — no successful run, no failed run, no run. Nothing arms it:
 `infra/scripts/app-layer.sh` step 8's unpause list does not name it, and
 `reporting/schedule_exec_report.py` only *checks* `is_paused` (it reports the state, it
 does not change it). The last export in MinIO is `exec-report/2026-10-01/` on dev/106;
 test/107's `reports` bucket is empty.
+
+The only `dag_run` rows this DAG has ever had are the two failed attempts the measurement
+below created on dev/106 — they are evidence, not history, and the DAG was re-paused after
+them. A reader who sees them and nothing else is looking at the whole record.
 
 **Decision: it should run on every slot**, not be a manual/opt-in job. Nothing about it
 is slot-specific — MinIO is one of app-layer's 14 required containers, `minio-init`

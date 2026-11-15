@@ -124,7 +124,7 @@ The only thing that ever runs them is `grocery_complete_pipeline`, which *is* sc
 | `grocery_freshness` | `0 */6 * * *` | the scheduler, independently of the chain — armed by provisioning like the rest (`is_paused=f` on dev/106 and test/107, measured 2026-11-15) |
 | `grocery_retention` | `0 5 * * *` | the scheduler — delete-by-date retention on the raw layer **and** the verisim source DB (EDW first, then source). Two Airflow Variables: `grocery_retention_raw_days` (default 30) and `grocery_retention_source_days` (default 31, the generator's published minimum — the tool refuses below it). The source connection needs no DSN: it reuses the ingest's `VERISIM_DB_*`. Policy: `docs/RETENTION.md` (t_bfeb43d3, t_6bd8199e, t_6159aa95) |
 | `grocery_ops_volume` | `35 * * * *` | the scheduler, independently of the chain (t_5a0dbd70) |
-| `exec_report_s3_export` | `0 6 * * *` | the scheduler — daily CSV export of the exec dashboard's 8 KPI charts to MinIO `s3://reports/exec-report/<date>/`. **Paused on every slot, and provisioned so**: it is not in `app-layer.sh` step 8's list, and it has never produced a run on any slot. Decision, evidence and the two cards that fix it: "The one scheduled DAG provisioning still leaves paused" below (t_ab994210) |
+| `exec_report_s3_export` | `0 6 * * *` | the scheduler — daily CSV export of the exec dashboard's 8 KPI charts to MinIO `s3://reports/exec-report/<date>/`. **Paused on every slot, and provisioned so**: it is not in `app-layer.sh` step 8's list, and it has never delivered a run on any slot (`dag_run` was empty until the measurement below). Decision, evidence and the two cards that fix it: "The one scheduled DAG provisioning still leaves paused" below (t_ab994210) |
 
 `grocery_ops_volume` is the volume recorder: hourly it appends the EDW's own size
 (`ops.edw_database_size_history`), one exact row count + byte size per relation
@@ -172,10 +172,12 @@ container finds nothing at all (t_da3a9c44, 2026-09-30).
 
 `exec_report_s3_export` (`0 6 * * *`, `catchup=False`) writes the exec dashboard's 8 KPI
 charts as CSVs plus a `manifest.json` to MinIO (`s3://reports/exec-report/<date>/`). It is
-**paused on both slots and has never produced a single run** — zero rows in `dag_run` on
-dev/106 and test/107, not a failed run but no run at all. `app-layer.sh` step 8 does not
-name it, and `reporting/schedule_exec_report.py` only *checks* `is_paused` (it reports it,
-it does not fix it), so a provisioned slot never delivers the daily exec export either.
+**paused on both slots and has never delivered** — `dag_run` held **zero rows** on dev/106
+and test/107 until the measurement below, and the only runs that exist anywhere are the two
+that measurement created (both failed, on dev/106; the DAG was re-paused afterwards). So
+this is not a failed report, it is no report: `app-layer.sh` step 8 does not name it, and
+`reporting/schedule_exec_report.py` only *checks* `is_paused` (it reports it, it does not
+fix it), so a provisioned slot never delivers the daily exec export either.
 
 **Decision (t_ab994210): it should run on every slot.** Nothing about the export is
 slot-specific — `minio` is one of app-layer's 14 required containers, `minio-init` creates
