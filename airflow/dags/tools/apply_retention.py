@@ -61,7 +61,10 @@ SAFETY
   `--days` below it is a REFUSAL, not a warning. An unreadable contract (a
   container that has not published it yet, or a source DB that predates it) is
   also a refusal — the safe direction is not deleting the history of a source
-  whose writer cannot be bounded. See docs/RETENTION.md.
+  whose writer cannot be bounded. See docs/RETENTION.md. The connection is built
+  from the `VERISIM_DB_*` variables the ingest already uses (same defaults, same
+  service name), so no separate DSN has to be configured on a slot; `--dsn` and
+  `VERISIM_SOURCE_DSN` override it.
 """
 from __future__ import annotations
 
@@ -70,6 +73,7 @@ import json
 import os
 import sys
 from dataclasses import dataclass, field
+from urllib.parse import quote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -98,6 +102,12 @@ except Exception:  # pragma: no cover - the static-check path
 
 
 DEFAULT_RAW_DAYS = 30
+# The smallest window that cannot race the generator's own backfill (its published
+# `min_source_retention_days` today). Used only when `--target source` is given no
+# `--days` AND the contract is unreadable — in which case an --apply run refuses
+# anyway; a dry run then prints a plan at the documented minimum instead of at the
+# EDW's 30, which would be refused.
+DEFAULT_SOURCE_DAYS = 31
 DEFAULT_MAX_ROWS = 5_000_000
 AUDIT_SCHEMA = "ops"
 AUDIT_TABLE = "retention_runs"
@@ -271,26 +281,28 @@ def apply_source_graph(conn, registry: list[dict]) -> list[dict]:
          parent that still has a child;
       2. the list is ordered so every child is processed before its parent.
 
-    A relation whose primary key is composite is refused: it cannot be referenced
-    as a single-column parent here, and guessing would be worse than saying so.
+    The guard is keyed on the FK's own referenced column, never on the parent's
+    primary key. Three of the 28 source relations have a COMPOSITE primary key
+    (`fulfillment.orders`, `online.orders`, `inv.sku_demand_daily`), and every FK
+    into them points at one column of it — `online.orders.order_id` is referenced
+    by `online.order_items`, `online.order_events` and `inv.stockout_events`,
+    while its PK is `(fulfillment_id, order_id)`. The first version of this
+    function compared the FK's parent column against `pk_cols[rel][0]`, so those
+    three parents got an EMPTY `blocking_children` (measured on test/107,
+    2026-11-15) — the guard was silently absent exactly where the schema is
+    hardest, and a parent would only have been caught by a ForeignKeyViolation
+    mid-run, after the children ahead of it had already been committed.
+
+    A composite (multi-column) FK into a registry relation is REFUSED rather than
+    ignored: `NOT EXISTS (... bc.<one column> = ...)` cannot express it, and
+    ignoring it is the same silent hole one level down.
     """
     rels = {entry["rel"] for entry in registry}
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT n.nspname || '.' || c.relname AS rel, a.attname "
-            "  FROM pg_index i "
-            "  JOIN pg_class c ON c.oid = i.indrelid "
-            "  JOIN pg_namespace n ON n.oid = c.relnamespace "
-            "  JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey) "
-            " WHERE i.indisprimary")
-        pk_cols: dict[str, list[str]] = {}
-        for rel, col in cur.fetchall():
-            if rel in rels:
-                pk_cols.setdefault(rel, []).append(col)
-
-        cur.execute(
             "SELECT cn.nspname || '.' || c.relname AS child, ca.attname AS child_col, "
-            "       pn.nspname || '.' || p.relname AS parent, pa.attname AS parent_col "
+            "       pn.nspname || '.' || p.relname AS parent, pa.attname AS parent_col, "
+            "       array_length(k.conkey, 1) AS ncols "
             "  FROM pg_constraint k "
             "  JOIN pg_class c  ON c.oid  = k.conrelid "
             "  JOIN pg_namespace cn ON cn.oid = c.relnamespace "
@@ -299,23 +311,32 @@ def apply_source_graph(conn, registry: list[dict]) -> list[dict]:
             "  JOIN pg_attribute ca ON ca.attrelid = k.conrelid  AND ca.attnum = k.conkey[1] "
             "  JOIN pg_attribute pa ON pa.attrelid = k.confrelid AND pa.attnum = k.confkey[1] "
             " WHERE k.contype = 'f' "
-            "   AND k.conrelid <> k.confrelid "
-            "   AND array_length(k.conkey, 1) = 1")
-        fks = [(child, child_col, parent, parent_col)
-               for child, child_col, parent, parent_col in cur.fetchall()
-               if child in rels and parent in rels]
+            "   AND k.conrelid <> k.confrelid")
+        fks = []
+        composite_fks = []
+        for child, child_col, parent, parent_col, ncols in cur.fetchall():
+            if child not in rels or parent not in rels:
+                continue
+            if ncols and ncols > 1:
+                composite_fks.append(f"{child} -> {parent} ({ncols} columns)")
+            else:
+                fks.append((child, child_col, parent, parent_col))
 
-    composite = [rel for rel, cols in pk_cols.items() if len(cols) > 1]
+    if composite_fks:
+        raise SystemExit(
+            "REFUSED: the source DB has composite foreign key(s) into relations "
+            f"this registry deletes: {', '.join(sorted(composite_fks))}. The "
+            "parent guard is a single-column `NOT EXISTS`, so these cannot be "
+            "honoured; deleting would raise a ForeignKeyViolation mid-run, after "
+            "earlier relations were committed. Add explicit handling before "
+            "enabling the source delete on that schema (t_6159aa95).")
+
     for entry in registry:
         entry.pop("blocking_children", None)
-        if entry["rel"] in composite:
-            entry["pk_unsupported"] = True
-            continue
-        parent_of = pk_cols.get(entry["rel"], [None])[0]
         entry["blocking_children"] = [
             {"rel": child, "fk_col": child_col, "pk_col": parent_col}
             for child, child_col, parent, parent_col in fks
-            if parent == entry["rel"] and parent_col == parent_of
+            if parent == entry["rel"]
         ]
 
     # Children first: an entry is emitted once every registry relation that
@@ -686,6 +707,65 @@ def record(conn, run_id: str, target: str, days: int, rows: list[dict]) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# The source DSN (t_6159aa95)
+# --------------------------------------------------------------------------- #
+# `--target source` needs an address and a credential for the verisim source DB,
+# and the pipeline already has both: `grocery_ingest_api.VERISIM_DB` builds them
+# from `VERISIM_DB_{HOST,PORT,NAME,USER,PASSWORD}` with the same defaults below,
+# and reaches the source by Docker service name on `datalab_shared`. So this tool
+# reads the SAME variables instead of asking an operator to configure a second,
+# independently-drifting copy of the credential.
+#
+# Why it matters (measured on test/107, 2026-11-15): no `VERISIM_*` variable was
+# set in the airflow worker at all — the ingest worked because of these code
+# defaults — so the previous `VERISIM_SOURCE_DSN`-or-refuse requirement meant the
+# nightly `report_source_window` task exited 1 every night under `|| true` and
+# reported nothing, for as long as it existed. A credential that is required but
+# configured nowhere is not a safe default; it is a no-op with a paper trail.
+#
+# `VERISIM_SOURCE_DSN` wins when it IS set (a slot that pins the source somewhere
+# else), and `--dsn` wins over both.
+SOURCE_DB_ENV = {
+    "host": ("VERISIM_DB_HOST", "verisim-grocery"),
+    "port": ("VERISIM_DB_PORT", "5432"),
+    "dbname": ("VERISIM_DB_NAME", "grocery"),
+    "user": ("VERISIM_DB_USER", "verisim"),
+    "password": ("VERISIM_DB_PASSWORD", "verisim"),
+}
+
+
+def source_db_target() -> dict:
+    """The source DB's parts, from `VERISIM_DB_*` with the ingest's own defaults."""
+    return {k: os.environ.get(var, default)
+            for k, (var, default) in SOURCE_DB_ENV.items()}
+
+
+def source_dsn(explicit: str | None = None) -> str:
+    """`--dsn`, else `VERISIM_SOURCE_DSN`, else a DSN built from `VERISIM_DB_*`.
+
+    Values are quoted because a password is not a URL: an unquoted `@`, `/` or `:`
+    in one silently becomes a different host or database, or fails to parse at
+    connect() time with a message about the wrong thing.
+    """
+    if explicit:
+        return explicit
+    pinned = os.environ.get("VERISIM_SOURCE_DSN")
+    if pinned:
+        return pinned
+    t = source_db_target()
+    return (f"postgresql://{quote(t['user'], safe='')}:{quote(t['password'], safe='')}"
+            f"@{t['host']}:{t['port']}/{t['dbname']}")
+
+
+def describe_source() -> str:
+    """`host:port/dbname` — the safe half, for a log line. Never the credential."""
+    t = source_db_target()
+    if os.environ.get("VERISIM_SOURCE_DSN"):
+        return "VERISIM_SOURCE_DSN"
+    return f"{t['host']}:{t['port']}/{t['dbname']} (VERISIM_DB_* defaults)"
+
+
+# --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
 def build_parser() -> argparse.ArgumentParser:
@@ -735,13 +815,11 @@ def main(argv: list[str] | None = None) -> int:
 
     registry = resolve_registry(args.target, args.table)
 
-    dsn = args.dsn
-    if args.target == "source" and not dsn:
-        dsn = os.environ.get("VERISIM_SOURCE_DSN")
-        if not dsn:
-            raise SystemExit(
-                "REFUSED: --target source needs VERISIM_SOURCE_DSN (or --dsn); "
-                "the source DB is not the EDW and has its own credential.")
+    # `--target source` and the EDW are two different servers with two different
+    # credentials; `source_dsn` prefers `--dsn`, then `VERISIM_SOURCE_DSN`, then the
+    # `VERISIM_DB_*` variables the ingest already uses (t_6159aa95). The EDW path is
+    # unchanged: dbt's profiles.yml.
+    dsn = source_dsn(args.dsn) if args.target == "source" else args.dsn
 
     conn = connect(profiles_dir=args.profiles_dir, dsn=dsn,
                    profile_name=PROFILE_NAME)
@@ -754,6 +832,7 @@ def main(argv: list[str] | None = None) -> int:
         # a hard refusal (t_6bd8199e). It is recorded in the JSON report either
         # way: the nightly report task then carries the ordering, not just counts.
         if args.target == "source":
+            print(f"source db — {describe_source()}")
             contract = read_source_contract(conn)
             report["source_contract"] = contract
             if contract:
@@ -765,6 +844,22 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"source contract — NOT PUBLISHED "
                       f"({CONTRACT_SCHEMA}.{CONTRACT_TABLE} absent or empty): "
                       f"a source --apply run will refuse")
+
+            # An unset `--days` on the source means "the smallest window that
+            # cannot race the generator", which is exactly what the contract
+            # publishes. Falling back to the EDW's 30 would refuse every bare
+            # source run for a reason the operator did not choose.
+            if args.days is None:
+                try:
+                    days = int(str(contract.get(CONTRACT_MIN_RETENTION)))
+                except (TypeError, ValueError):
+                    days = DEFAULT_SOURCE_DAYS
+                report["window_days"] = days
+                print(f"source window — --days not given: using "
+                      f"{CONTRACT_MIN_RETENTION}={days} from the contract"
+                      if contract else
+                      f"source window — --days not given: defaulting to {days}")
+
             if args.apply:
                 refusal = source_window_refusal(contract, days)
                 if refusal:
@@ -785,15 +880,15 @@ def main(argv: list[str] | None = None) -> int:
                     f"and its parent instead of inventing the column.")
 
             # …and its foreign keys decide the ORDER and the parent guard: the
-            # source is constrained, the EDW's raw tables are not.
-            unsupported = [e["rel"] for e in registry if e.get("pk_unsupported")]
-            if unsupported:
-                raise SystemExit(
-                    f"REFUSED: {', '.join(unsupported)} has a composite primary "
-                    f"key and cannot be guarded as an FK parent here. Add explicit "
-                    f"handling before deleting from a schema that references it.")
+            # source is constrained, the EDW's raw tables are not. This runs
+            # BEFORE any count or delete, and it is the step that can REFUSE
+            # (composite FK) or refuse a cyclic graph.
             registry = apply_source_graph(conn, registry)
             report["source_delete_order"] = [e["rel"] for e in registry]
+            report["source_parent_guards"] = {
+                e["rel"]: [c["rel"] for c in e.get("blocking_children") or []]
+                for e in registry if e.get("blocking_children")}
+
 
         if args.verify:
             rows = verify(conn, registry, days)

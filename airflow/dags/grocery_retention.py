@@ -1,8 +1,8 @@
 """
 Grocery Retention DAG
 =====================
-Delete-by-date retention for the grocery EDW's raw layer, and (dry-run only) a
-report of the same window on the verisim source DB.
+Delete-by-date retention for the grocery EDW's raw layer, and for the verisim
+source DB that feeds it.
 
 Why a DAG and not `dbt --full-refresh` (t_bfeb43d3): full-refresh re-materialises
 the *current* window of what raw already holds — it never removes a row. Nothing
@@ -12,29 +12,44 @@ against 8 GB free, 97 % of it raw + intermediate. This DAG is the thing that
 actually deletes. The policy it implements — which layer keeps how long, and why
 intermediate/mart need no task of their own — is `docs/RETENTION.md`.
 
-    plan    --dry-run, always: what the window selects, per relation
-    apply   deletes it, one transaction per relation, audit rows in
-            ops.retention_runs
-    verify  asserts nothing older than the cutoff survives, and fails the DAG
-            if anything does
+Both halves run every night, EDW first:
+
+    EDW      plan (dry run) → apply_raw → verify
+    SOURCE   report (dry run) → apply_source → verify_source
 
 The window is an Airflow **Variable**, not a constant in this file, because it is
 an operational decision that differs per slot:
 
-    airflow variables set grocery_retention_raw_days 30
+    airflow variables set grocery_retention_raw_days 30        # EDW
+    airflow variables set grocery_retention_source_days 31     # source DB
 
-Answering "what did retention take, and when?" from the EDW:
+Answering "what did retention take, and when?" — the two halves audit into two
+databases, because a run writes to the DB it deleted from:
 
+    -- EDW (postgres container): what the raw layer dropped
     select recorded_at, run_id, relation, window_days, rows_planned, rows_deleted
-      from ops.retention_runs
+      from ops.retention_runs where target = 'edw'
      order by recorded_at desc;
 
-The verisim source DB is deliberately NOT part of this schedule. Its tables are
-written by the generator's own backfill, which can re-create a window a delete
-removed, so its retention has to be agreed with the generator first: the tool
-supports `--target source` as a DRY RUN (report only), and `--apply --target
-source` refuses without `--allow-source-delete`. docs/RETENTION.md records that
-decision and what would have to change to enable it.
+    -- source (verisim-grocery container): what the origin dropped
+    select recorded_at, run_id, relation, window_days, rows_planned, rows_deleted
+      from ops.retention_runs where target = 'source'
+     order by recorded_at desc;
+
+The source half is safe to schedule because the generator BOUNDS ITSELF (verisim
+t_6bd8199e): it never backfills a day older than `today - backfill_window_days`,
+and it publishes that bound — plus the ordering rule derived from it — in the
+source DB's `control.generator_contract`. `apply_retention.py --target source`
+reads `min_source_retention_days` (= window + 1) and REFUSES a smaller window
+(fail-closed when the contract is unreadable), so this DAG cannot schedule a
+delete the next backfill would undo. The two variables are deliberately separate,
+and the EDW's may be the smaller one: the EDW has no writer to race, and it is
+the layer under disk pressure.
+
+Why the EDW half goes FIRST: the EDW window (30) is the tighter one, so anything
+the source half removes (older than 31 days) the EDW half has already dropped —
+the origin is never the only copy of a row that something downstream might still
+read.
 """
 from __future__ import annotations
 
@@ -48,6 +63,10 @@ from pipeline_dag import build_dag
 # a freshly provisioned slot must fall back to the documented policy default, not
 # fail the DAG on its first tick.
 WINDOW_DAYS = "{{ var.value.get('grocery_retention_raw_days', 30) }}"
+# The generator's contract minimum today (`min_source_retention_days` = 30 + 1).
+# A slot that widens `generator.backfill_window_days` must widen this too; if it
+# does not, the tool refuses with both numbers instead of racing the backfill.
+SOURCE_WINDOW_DAYS = "{{ var.value.get('grocery_retention_source_days', 31) }}"
 
 TOOL = "python /opt/airflow/dags/tools/apply_retention.py"
 PROFILES = "--profiles-dir /opt/airflow/dbt"
@@ -60,16 +79,25 @@ APPLY = (f"{TOOL} {PROFILES} --apply --json {REPORT_DIR}/retention-apply.json "
 VERIFY = (f"{TOOL} {PROFILES} --verify --json {REPORT_DIR}/retention-verify.json "
           f"--days {WINDOW_DAYS}")
 
-# The source-DB half, read-only by construction (no --apply), sharing the window so
-# the two numbers are comparable when someone decides whether to enable it.
-SOURCE_DRY = (f"{TOOL} {PROFILES} --target source --dry-run "
-              f"--days {WINDOW_DAYS} || true")
+# The source half. `--allow-source-delete` is the tool's second switch on purpose
+# (the first is the contract read): a scheduled delete of somebody else's database
+# should not be enableable by a typo in a window variable, and this command line
+# is the place a reader can see that it is.
+SOURCE_REPORT = (f"{TOOL} {PROFILES} --target source --dry-run "
+                 f"--json {REPORT_DIR}/retention-source-plan.json "
+                 f"--days {SOURCE_WINDOW_DAYS} --run-id '{{{{ run_id }}}}'")
+SOURCE_APPLY = (f"{TOOL} {PROFILES} --target source --apply --allow-source-delete "
+                f"--json {REPORT_DIR}/retention-source-apply.json "
+                f"--days {SOURCE_WINDOW_DAYS} --run-id '{{{{ run_id }}}}'")
+SOURCE_VERIFY = (f"{TOOL} {PROFILES} --target source --verify "
+                 f"--json {REPORT_DIR}/retention-source-verify.json "
+                 f"--days {SOURCE_WINDOW_DAYS}")
 
 default_args = {"execution_timeout": timedelta(minutes=30)}
 
 with build_dag(
     dag_id="grocery_retention",
-    description="Delete-by-date retention on the raw layer (docs/RETENTION.md)",
+    description="Delete-by-date retention on the raw layer and the verisim source (docs/RETENTION.md)",
     default_args=default_args,
     start_date=datetime(2026, 11, 15),
     schedule="0 5 * * *",          # 05:00 UTC = 00:00 ET; after the 00:00 UTC
@@ -89,12 +117,24 @@ with build_dag(
     verify = BashOperator(task_id="verify", bash_command=VERIFY,
                           execution_timeout=timedelta(minutes=30))
 
-    # Report-only; `|| true` because a slot without VERISIM_SOURCE_DSN is a
-    # documented gap, not a retention failure, and must not paint the DAG red for
-    # a window nobody has agreed to enforce yet.
+    # No failure-swallowing guard any more: the connection is built from the
+    # `VERISIM_DB_*` variables the ingest already uses, so "cannot reach the
+    # source" is a real failure here rather than a documented gap. Swallowing it
+    # is exactly how this task reported nothing for as long as it existed
+    # (t_6159aa95).
     source_report = BashOperator(task_id="report_source_window",
-                                 bash_command=SOURCE_DRY,
+                                 bash_command=SOURCE_REPORT,
                                  execution_timeout=timedelta(minutes=15))
 
-    plan >> apply_raw >> verify
-    plan >> source_report
+    source_apply = BashOperator(task_id="apply_source_retention",
+                                bash_command=SOURCE_APPLY,
+                                execution_timeout=timedelta(minutes=60))
+
+    source_verify = BashOperator(task_id="verify_source",
+                                 bash_command=SOURCE_VERIFY,
+                                 execution_timeout=timedelta(minutes=30))
+
+    # The EDW chain is a prerequisite of the source chain: once the EDW has
+    # dropped a day, the origin holds the only copy of it, so the EDW must have
+    # (a) deleted and (b) verified clean before the source loses anything.
+    plan >> apply_raw >> verify >> source_report >> source_apply >> source_verify

@@ -30,7 +30,10 @@ execute on every parse.
 from __future__ import annotations
 
 import importlib.util
+import os
+import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 DAGS_DIR = Path(__file__).resolve().parents[1]
@@ -69,6 +72,56 @@ CONTRACT = {
     "backfill_floor_date": "2026-10-16",
     "min_source_retention_days": "31",
 }
+
+# The env the tool reads for the source connection, so a test can prove the
+# derivation without a database and without leaking a value between checks.
+SOURCE_ENV_VARS = ("VERISIM_SOURCE_DSN", "VERISIM_DB_HOST", "VERISIM_DB_PORT",
+                   "VERISIM_DB_NAME", "VERISIM_DB_USER", "VERISIM_DB_PASSWORD")
+
+
+@contextmanager
+def env_cleared():
+    """Run a check with every source variable unset, then restore the environment."""
+    saved = {k: os.environ.pop(k) for k in SOURCE_ENV_VARS if k in os.environ}
+    try:
+        yield
+    finally:
+        for k in SOURCE_ENV_VARS:
+            os.environ.pop(k, None)
+        os.environ.update(saved)
+
+
+class FakeCursor:
+    """Just enough of psycopg2's cursor for `apply_source_graph`.
+
+    The FK catalog is the only thing that function reads, so a canned result set
+    is a real test of the graph logic — the ordering, the per-column guard and
+    the two refusals — on a host with no database and no driver.
+    """
+
+    def __init__(self, fk_rows):
+        self.fk_rows = fk_rows
+        self.sql = ""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.sql = sql
+
+    def fetchall(self):
+        return list(self.fk_rows)
+
+
+class FakeConn:
+    def __init__(self, fk_rows):
+        self.fk_rows = fk_rows
+
+    def cursor(self):
+        return FakeCursor(self.fk_rows)
 
 
 def main() -> int:
@@ -138,16 +191,114 @@ def main() -> int:
     r.expect("--allow-source-delete" in src and "allow_source_delete" in src,
              "--allow-source-delete is still required for a source delete")
 
-    print("the DAG stays read-only on the source")
+    print("the DAG schedules a GUARDED source delete (t_6159aa95)")
     if DAG_PATH.exists():
         dag_src = DAG_PATH.read_text()
-        r.expect("--target source --dry-run" in dag_src,
-                 "report_source_window runs the source half dry")
-        r.expect("--target source --apply" not in dag_src,
-                 "no scheduled source delete",
-                 "enabling the schedule is an operational decision, not a default")
+        r.expect("--target source --apply" in dag_src
+                 and "--allow-source-delete" in dag_src,
+                 "the source delete is scheduled behind --allow-source-delete",
+                 "the tool's second switch, visible on the command line")
+        r.expect(dag_src.count("{{ var.value.get('grocery_retention_source_days'") == 1,
+                 "the source window is its OWN Airflow Variable",
+                 "grocery_retention_source_days, not the EDW's 30")
+        r.expect("grocery_retention_source_days', 31" in dag_src,
+                 "…defaulting to the contract minimum (31)",
+                 "window + 1; the tool refuses below it")
+        r.expect(all(flag in dag_src for flag in (
+                     "--target source --dry-run",
+                     "--target source --apply --allow-source-delete",
+                     "--target source --verify")),
+                 "report / apply / verify all run against the source",
+                 "3 source commands, one per mode")
+        r.expect("|| true" not in dag_src,
+                 "no source task swallows its failure",
+                 "a silent no-op is what this card fixed")
+        chain = [line for line in dag_src.splitlines() if ">>" in line and "source_verify" in line]
+        r.expect(bool(chain) and chain[0].replace(" ", "").startswith(
+                     "plan>>apply_raw>>verify>>source_report>>source_apply>>source_verify"),
+                 "the EDW chain completes before the source is touched",
+                 chain[0].strip() if chain else "no chain line")
     else:
         r.fail("the DAG exists", f"{DAG_PATH} not found")
+
+    print("the source connection needs no new configuration (t_6159aa95)")
+    with env_cleared():
+        r.expect(tool.source_dsn() == "postgresql://verisim:verisim@verisim-grocery:5432/grocery",
+                 "with nothing set, the DSN is the ingest's own defaults",
+                 tool.source_dsn())
+    with env_cleared():
+        os.environ["VERISIM_DB_HOST"] = "src.example"
+        r.expect("src.example" in tool.source_dsn(),
+                 "VERISIM_DB_HOST is honoured",
+                 "the same variable the ingest reads")
+    with env_cleared():
+        os.environ["VERISIM_SOURCE_DSN"] = "postgresql://u:p@elsewhere:5555/other"
+        r.expect(tool.source_dsn() == "postgresql://u:p@elsewhere:5555/other",
+                 "VERISIM_SOURCE_DSN wins when a slot actually sets it")
+    with env_cleared():
+        os.environ["VERISIM_DB_PASSWORD"] = "p@ss/word"
+        r.expect("p%40ss%2Fword" in tool.source_dsn(),
+                 "a password is URL-quoted",
+                 "an unquoted @ would silently change the host")
+    with env_cleared():
+        r.expect(tool.source_dsn("postgresql://x:y@z:1/d") == "postgresql://x:y@z:1/d",
+                 "--dsn wins over everything")
+
+    # Cross-file pin: the tool must read the SAME variables with the SAME defaults
+    # the ingest uses, or the two connections drift apart silently.
+    ingest_src = (DAGS_DIR / "grocery_ingest_api.py").read_text()
+    for key, (var, default) in tool.SOURCE_DB_ENV.items():
+        m = re.search(rf'"{var}",\s*"([^"]*)"', ingest_src)
+        r.expect(m is not None and m.group(1) == default,
+                 f"{key}: {var} default matches grocery_ingest_api",
+                 f"ingest={m.group(1) if m else 'ABSENT'} tool={default}")
+
+    print("the FK graph is built from the catalog, not from a PK guess (t_6159aa95)")
+    composite_registry = [
+        {"rel": "online.order_items"},
+        {"rel": "online.order_events"},
+        {"rel": "online.orders", "date_col": "placed_dt"},   # composite PK:
+                                                             # (fulfillment_id, order_id)
+    ]
+    composite_fks = [
+        ("online.order_items", "order_id", "online.orders", "order_id", 1),
+        ("online.order_events", "order_id", "online.orders", "order_id", 1),
+    ]
+    graph = tool.apply_source_graph(FakeConn(composite_fks),
+                                    [dict(e) for e in composite_registry])
+    by = {e["rel"]: e for e in graph}
+    guarded = {c["rel"] for c in by["online.orders"].get("blocking_children") or []}
+    r.expect(guarded == {"online.order_items", "online.order_events"},
+             "a COMPOSITE-PK parent still carries every FK child",
+             f"guard={sorted(guarded)}")
+    r.expect("NOT EXISTS" in tool.delete_sql(by["online.orders"]),
+             "…and its delete is guarded",
+             "the first version left this parent unguarded: the guard was keyed "
+             "on the PK's first column, which no FK matches")
+    order = [e["rel"] for e in graph]
+    r.expect(order.index("online.order_items") < order.index("online.orders")
+             and order.index("online.order_events") < order.index("online.orders"),
+             "children are emitted before the parent", str(order))
+
+    print("refusals that must happen BEFORE any delete")
+    try:
+        tool.apply_source_graph(
+            FakeConn([("a.child", "id", "b.parent", "id", 2)]),
+            [{"rel": "a.child"}, {"rel": "b.parent"}])
+        r.fail("a composite FK into a registry relation is refused",
+               "no SystemExit")
+    except SystemExit as exc:
+        r.expect("composite foreign key" in str(exc),
+                 "a composite FK into a registry relation is refused",
+                 str(exc)[:100])
+    try:
+        tool.apply_source_graph(
+            FakeConn([("a.child", "id", "b.parent", "id", 1),
+                      ("b.parent", "id", "a.child", "id", 1)]),
+            [{"rel": "a.child"}, {"rel": "b.parent"}])
+        r.fail("a cycle is refused", "no SystemExit")
+    except SystemExit as exc:
+        r.expect("cycle" in str(exc), "a cycle is refused", str(exc)[:100])
 
     print("the source registry matches the source's SHAPE, not the EDW's")
     source_registry = tool.resolve_registry("source")

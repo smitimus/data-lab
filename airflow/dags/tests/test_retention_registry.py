@@ -249,22 +249,31 @@ def main() -> int:
         r.ok("every registry schema maps to a source schema",
              ", ".join(sorted(ar.SOURCE_SCHEMA_MAP.values())))
 
-    # 12. the DAG reads the window from a Variable and does not hard-code it ---
+    # 12. the DAG reads BOTH windows from Variables and hard-codes neither ------
     if DAG_PATH.exists():
         dag_src = DAG_PATH.read_text()
         templated = dag_src.count("--days {WINDOW_DAYS}")
+        source_templated = dag_src.count("--days {SOURCE_WINDOW_DAYS}")
         hard_coded = re.findall(r"--days\s+\d+", dag_src)
-        if "grocery_retention_raw_days" in dag_src and templated >= 2 and not hard_coded:
+        if ("grocery_retention_raw_days" in dag_src and templated >= 2
+                and not hard_coded):
             r.ok("DAG window comes from an Airflow Variable",
                  f"grocery_retention_raw_days, templated into {templated} commands")
         else:
             r.fail("DAG window comes from an Airflow Variable",
                    f"templated={templated} hard-coded={hard_coded}")
-        if "--target source --dry-run" in dag_src:
-            r.ok("DAG runs the source half read-only", "no --apply on --target source")
+        # The source half is scheduled (t_6159aa95) and MUST NOT reuse the EDW's
+        # window: 30 is refused by the generator's contract, so a shared variable
+        # would make every source run a refusal.
+        if ("grocery_retention_source_days" in dag_src and source_templated == 3
+                and "--target source --apply --allow-source-delete" in dag_src):
+            r.ok("DAG schedules the source delete on its OWN, wider Variable",
+                 f"grocery_retention_source_days, templated into {source_templated} "
+                 "commands, gated by --allow-source-delete")
         else:
-            r.fail("DAG runs the source half read-only",
-                   "report_source_window must not apply")
+            r.fail("DAG schedules the source delete on its OWN, wider Variable",
+                   f"source window templated={source_templated}; a source apply "
+                   "must exist and carry --allow-source-delete")
     else:
         r.fail("the DAG exists", f"{DAG_PATH} not found")
 
