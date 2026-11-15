@@ -1007,7 +1007,15 @@ models:
       the funnel mart collapse it back to one row per store_order_id.
 
       `completed_at` vs `started_at` is the warehouse cycle time, and is asserted
-      completed_at > started_at by a dbt_expectations test.
+      STRICTLY completed_at > started_at by a dbt_expectations test (both set only
+      once the pick has finished, so a NULL side is an order still on the dock or in
+      the aisle and is not examined).
+
+      `created_at` is the ORDER'S BUSINESS CLOCK — the instant the warehouse received
+      the order (ordering.store_orders.approved_dt) — NOT the ingest clock, since
+      t_5a408514. Ingestion is unaffected (raw_fulfillment.orders loads FULL), but
+      nothing here may treat it as "when this row was loaded": that is the raw
+      table's `_sdc_extracted_at`.
     config:
       meta:
         grain: one row per fulfillment.orders.fulfillment_id
@@ -1030,11 +1038,16 @@ models:
           - relationships:
               to: ref('stg_locations')
               field: location_id
+      - name: created_at
+        description: >
+          The order's BUSINESS clock: when the warehouse received it (the store
+          order's approved_dt). NOT the ingest clock — that is the raw table's
+          _sdc_extracted_at. `started_at - created_at` is therefore the dock wait,
+          and it is never negative.
     data_tests:
       - dbt_expectations.expect_column_pair_values_A_to_be_greater_than_B:
           column_A: completed_at
           column_B: started_at
-          or_equal: true
 
   - name: stg_fulfillment_items
     description: >

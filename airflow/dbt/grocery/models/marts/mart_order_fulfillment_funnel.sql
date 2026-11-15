@@ -119,16 +119,31 @@ final as (
                     1
                 )
         end                                         as hours_to_approve,
+        -- The furthest stage the order has REACHED, over the lifecycle Verisim
+        -- actually writes (t_5a408514). fulfillment.orders.status run
+        -- received -> picking -> packed -> shipped -> delivered; 'shipped' is
+        -- stamped when the fulfillment goes on a load and 'delivered' when that
+        -- load arrives, so the last two are transport events, not warehouse
+        -- ones. The legacy names (pending/picked/loaded/cancelled) are still
+        -- legal in the source CHECK.
+        --
+        -- These two branches used to test fulfillment_status = 'completed',
+        -- which the source CHECK has never accepted and the generator has never
+        -- written: they were dead, so this column could never report COMPLETE
+        -- or FULFILLED_PENDING_DELIVERY and every finished order read as
+        -- ASSIGNED_TO_LOAD (measured on dev/106 before this change: 16,655
+        -- ASSIGNED_TO_LOAD + 3 IN_TRANSIT over 16,658 rows). The terminal state
+        -- is 'delivered'; pick+pack complete with no truck yet is 'packed'.
         case
-            when f.fulfillment_status = 'completed'
-                and l.load_status = 'delivered'
+            when f.fulfillment_status = 'delivered'
+                or l.load_status = 'delivered'
                 then 'COMPLETE'
-            when f.fulfillment_status = 'completed'
-                then 'FULFILLED_PENDING_DELIVERY'
             when l.load_status = 'in_transit'
                 then 'IN_TRANSIT'
             when l.load_id is not null
                 then 'ASSIGNED_TO_LOAD'
+            when f.fulfillment_status in ('picked', 'packed', 'loaded')
+                then 'FULFILLED_PENDING_DELIVERY'
             when f.fulfillment_id is not null
                 then 'IN_FULFILLMENT'
             else 'ORDER_PLACED'

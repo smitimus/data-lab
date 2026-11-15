@@ -1737,6 +1737,23 @@ models:
     `fulfillment_status` is the source's own state, so an order still being
     picked shows partial quantities — a fulfillment in progress is not a
     completed one with a shortfall.
+
+    THE PICK TIMELINE IS REAL DATA SINCE t_5a408514: `order_received_at`
+    (fulfillment.orders.created_at) is the instant the warehouse received the order
+    — the store order's approved_dt, a BUSINESS clock, not the ingest clock (that is
+    the raw table's _sdc_extracted_at) — and the intervals below are derived from it:
+      hours_to_pick_start      created_at -> started_at, the dock wait
+                               -> hard floor 0, ceiling 22 h (BACKLOG_START_HOURS
+                                  caps the ~10 % queued orders at 22 h; the rest are
+                                  PICK_START_HOURS 0.5-6 h). It was NEGATIVE on the
+                                  old source — measured min -625.11 h over 104 rows
+                                  on dev/106 — because started_at was a simulated
+                                  day while created_at was the INSERT wall clock.
+      picking_duration_hours   started_at -> completed_at
+      hours_to_fulfill         the same interval, carried from staging
+                               -> 0 .. 4 h, MAX_PICK_MINUTES = 240 (one shift).
+    NULL means the milestone has not happened yet (an order on the dock has no
+    started_at, one in the aisle has no completed_at) — never 0.
   config:
     meta:
       grain: one row per fulfillment_id
@@ -1763,6 +1780,24 @@ models:
   - name: total_qty_picked
     tests:
     - not_null
+  - name: hours_to_pick_start
+    description: >
+      The dock wait: started_at - created_at (the order's business clock), in HOURS.
+      Hard floor 0 — it was negative on the pre-t_5a408514 source — and ceiling 22 h
+      from the generator's BACKLOG_START_HOURS.
+  data_tests:
+  - dbt_expectations.expect_column_values_to_be_between:
+      column_name: hours_to_pick_start
+      min_value: 0
+      max_value: 22
+  - dbt_expectations.expect_column_values_to_be_between:
+      column_name: picking_duration_hours
+      min_value: 0
+      max_value: 4
+  - dbt_expectations.expect_column_values_to_be_between:
+      column_name: hours_to_fulfill
+      min_value: 0
+      max_value: 4
 - name: mart_fulfillment_pick_accuracy
   description: >
     Pick accuracy per order: how often an order is picked exactly as requested
@@ -1817,6 +1852,19 @@ models:
     `warehouse_location_id` is a LOCATION that happens to be a warehouse, not a
     dedicated warehouse key — join to stg_locations and filter location_type if
     you need to be sure.
+
+    THE THREE COUNT COLUMNS PARTITION THE ORDERS (t_c4ac3a3a), which is worth
+    stating because they used to be dead: completed_orders is the pick-finished
+    states (picked/packed/loaded/shipped/delivered), in_progress_orders the
+    not-yet-picked ones (pending/received/picking), cancelled_orders the cancelled
+    ones — so completed + cancelled + in_progress = total_orders. Both filters used
+    to read 'completed' / 'in_progress', neither of which the source CHECK accepts
+    or the generator writes, so all three published 0 on every day (measured on
+    dev/106: 0/0/0 of 16,658 orders).
+
+    `report_date` is coalesce(started_at, created_at)::date — created_at is the
+    order's business clock (when the warehouse received it), not the ingest clock,
+    so an order still on the dock lands on its receipt day.
   config:
     meta:
       grain: one row per (report_date, warehouse_location_id)
@@ -1834,6 +1882,20 @@ models:
     tests:
     - not_null
   - name: completed_orders
+    description: >
+      Orders whose pick finished (picked/packed/loaded/shipped/delivered). The
+      terminal delivery state is 'delivered'; 'completed' is not in the source
+      vocabulary and filtering on it published 0.
+    tests:
+    - not_null
+  - name: cancelled_orders
+    tests:
+    - not_null
+  - name: in_progress_orders
+    description: >
+      Orders not picked yet (pending/received/picking).
+    tests:
+    - not_null
   - name: total_items_picked
     tests:
     - not_null
@@ -1848,13 +1910,30 @@ models:
     row per store order.
 
     `pipeline_stage` is the single column to group by for funnel counts — it names
-    the furthest stage the order has reached, so an order counted as 'delivered'
-    passed through every earlier stage rather than skipping it. `order_status` is
-    the store order's own status and is NOT the same thing: an order can be
-    completed at the warehouse and still be awaiting delivery.
+    the furthest stage the order has reached over the lifecycle the source actually
+    writes (t_5a408514), so an order counted as COMPLETE passed through every
+    earlier stage rather than skipping it:
+      ORDER_PLACED               no fulfillment row yet
+      IN_FULFILLMENT             fulfillment exists, pick not finished
+                                 (received/picking)
+      FULFILLED_PENDING_DELIVERY pick done, no truck yet (packed/loaded)
+      ASSIGNED_TO_LOAD           on a load that has not left
+      IN_TRANSIT                 load departed
+      COMPLETE                   delivered: fulfillment.orders.status = 'delivered',
+                                 i.e. the load arrived at the store
+    COMPLETE and FULFILLED_PENDING_DELIVERY were unreachable until t_c4ac3a3a:
+    both branches tested fulfillment_status = 'completed', which the source CHECK
+    has never accepted and the generator has never written, so every finished order
+    fell through to ASSIGNED_TO_LOAD (measured on dev/106 before the change: 16,655
+    ASSIGNED_TO_LOAD + 3 IN_TRANSIT over 16,658 rows, zero COMPLETE).
+
+    `order_status` is the store order's own status and is NOT the same thing: an
+    order can be fulfilled at the warehouse and still be awaiting delivery.
 
     `days_*` columns are in DAYS (the same intervals int_fulfillment_enriched
-    carries in hours) — see mart_order_cycle_time for the hours-based view.
+    carries in hours) — see mart_order_cycle_time for the hours-based view. Their
+    ceilings are the generator's design constants: days_order_to_fulfill peaks at
+    1.33 d (6 h approval + 22 h dock + 4 h pick) and hours_to_approve at 5.92 h.
   config:
     meta:
       grain: one row per store_order_id
@@ -1877,15 +1956,37 @@ models:
     - not_null
   - name: pipeline_stage
     description: >
-      The furthest stage the order has REACHED, so an order counted as delivered
+      The furthest stage the order has REACHED, so an order counted as COMPLETE
       passed through every earlier stage rather than skipping it. This is the
-      column to group on for funnel counts.
+      column to group on for funnel counts. The vocabulary is the real source
+      lifecycle (received/picking/packed/shipped/delivered); 'completed' is not a
+      value the source has ever written.
     tests:
     - not_null
+    - accepted_values:
+        values: ['ORDER_PLACED', 'IN_FULFILLMENT', 'FULFILLED_PENDING_DELIVERY',
+                 'ASSIGNED_TO_LOAD', 'IN_TRANSIT', 'COMPLETE']
   - name: days_order_to_fulfill
+    description: >
+      order_dt -> fulfillment completed, in DAYS. Ceiling 1.5 d (the law sums to
+      1.33 d); NULL while the pick has not finished.
+  - name: hours_to_approve
+    description: >
+      approved_dt - order_dt, in HOURS (0 .. 5.92 h from the generator's approval
+      law). Recomputed here rather than carried, so the bound below guards this copy
+      as well as the one in int_fulfillment_enriched.
   - name: days_order_to_delivery
   - name: on_time
   - name: days_late
+  data_tests:
+  - dbt_expectations.expect_column_values_to_be_between:
+      column_name: days_order_to_fulfill
+      min_value: 0
+      max_value: 1.5
+  - dbt_expectations.expect_column_values_to_be_between:
+      column_name: hours_to_approve
+      min_value: 0
+      max_value: 6
 - name: int_hr_labor_enriched
   description: >
     HR/labor enrichment: schedules joined to timeclock-derived attendance and
@@ -2019,6 +2120,30 @@ models:
     DERIVED durations (days_order_to_fulfill, days_order_to_delivery,
     hours_to_approve) that mart_order_cycle_time re-exports.
 
+    DURATION BOUNDS (t_c4ac3a3a). The three intervals are computed from
+    fulfillment.orders.started_at/completed_at, which since t_5a408514 carry a real
+    pick timeline instead of one instant. Their ceilings are the generator's own
+    design constants (grocery/generator/models/fulfillment.py, ordering.py), not
+    observed maxima, so a regression trips a test instead of quietly widening the
+    range:
+      hours_to_fulfill       = completed_at - started_at
+                               -> 0 .. 4 h. MAX_PICK_MINUTES = 240 (one warehouse
+                                  shift); the low end is 0 by contract rather than
+                                  the observed minimum (~0.1 h = PICK_MIN_MINUTES).
+      hours_to_approve       = approved_dt - order_dt
+                               -> 0 .. 6 h. ORDER_AGE_MINUTES (120..360) minus
+                                  APPROVAL_LAG_MINUTES (5..45) puts the law at
+                                  1.25 .. 5.92 h.
+      days_order_to_fulfill  = completed_at - order_dt
+                               -> 0 .. 1.5 d. The three stages sum to at most
+                                  5.92 h + 22 h + 4 h = 1.33 d.
+    A row in flight has NULL, not 0, in each duration — the bound tests only examine
+    rows where the value exists.
+
+    They were 0 on every row before t_5a408514 (source wrote started_at =
+    completed_at and approved_dt = order_dt), which is what the field-level
+    profile reported as all_zero/constant on six marts.
+
     ON-TIME IS DERIVED (data-lab#29): Verisim has no SLA or on-time flag, so
     `on_time` is `arrived_at::date <= requested_delivery_dt` and is NULL until an
     order is delivered. Do not read NULL as late.
@@ -2042,10 +2167,50 @@ models:
   - name: warehouse_location_id
     tests:
     - not_null
+  - name: fulfillment_status
+    description: >
+      The warehouse lifecycle, straight from fulfillment.orders.status:
+      received -> picking -> packed -> shipped -> delivered. 'shipped' is stamped
+      when the fulfillment goes on a load and 'delivered' when that load arrives;
+      the legacy names pending/picked/loaded/cancelled are still legal in the
+      source CHECK. 'completed' is NOT in the vocabulary and never was — a filter
+      on it is dead code (t_c4ac3a3a). NULL means the order has no fulfillment row
+      yet (it is still ORDER_PLACED).
+    tests:
+    - accepted_values:
+        values: ['pending', 'received', 'picked', 'picking', 'packed', 'loaded',
+                 'shipped', 'delivered', 'cancelled']
+  - name: hours_to_fulfill
+    description: >
+      Pick duration: completed_at - started_at, in HOURS. NULL until the pick
+      finishes. Ceiling 4 h = MAX_PICK_MINUTES (one shift); see the model
+      description for the bound's derivation.
+  - name: hours_to_approve
+    description: >
+      approved_dt - order_dt, in HOURS: how long the DC took to approve. Ceiling
+      6 h from the generator's ORDER_AGE_MINUTES/APPROVAL_LAG_MINUTES.
+  - name: days_order_to_fulfill
+    description: >
+      order_dt -> completed_at, in DAYS (rounded to 1 dp). Ceiling 1.5 d: the
+      approval, dock-wait and pick stages sum to at most 1.33 d.
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
       max_value: 10000
+  # Ceilings are the generator's design constants, not observed maxima; the low end
+  # stays at 0 rather than the observed minimum so a single-row regression still trips.
+  - dbt_expectations.expect_column_values_to_be_between:
+      column_name: hours_to_fulfill
+      min_value: 0
+      max_value: 4
+  - dbt_expectations.expect_column_values_to_be_between:
+      column_name: hours_to_approve
+      min_value: 0
+      max_value: 6
+  - dbt_expectations.expect_column_values_to_be_between:
+      column_name: days_order_to_fulfill
+      min_value: 0
+      max_value: 1.5
 - name: mart_supply_chain_kpis
   description: >
     Supply-chain rates: fill rate, short rate, on-time rate.
@@ -2072,6 +2237,15 @@ models:
     on-time rate rather than an honest one.
     Fill rate compares filled against requested quantity, so a partially picked
     order contributes proportionally, not as a failure.
+
+    FULFILLED vs DELIVERED are different numbers and both are real (t_c4ac3a3a):
+    `fulfilled_count` is orders the WAREHOUSE finished — fulfillment_status at or
+    past the pick (packed/loaded/shipped/delivered) — while `delivered_count` is
+    orders whose LOAD arrived at the store. An order can be packed and waiting for
+    a truck, which is fulfilled but not delivered. `fulfilled_count` used to filter
+    fulfillment_status = 'completed', a value the source CHECK never accepted, so it
+    published 0 on every row; the same dead filter also made every funnel
+    pipeline_stage read ASSIGNED_TO_LOAD. The terminal state is 'delivered'.
   config:
     meta:
       grain: one row per (report_date, warehouse_location_id, store_location_id)
@@ -2087,6 +2261,18 @@ models:
       The DESTINATION store of the order. Grain is (report_date,
       warehouse_location_id, store_location_id), so a store served by two
       warehouses has a row per warehouse — aggregate deliberately.
+    tests:
+    - not_null
+  - name: fulfilled_count
+    description: >
+      Orders the warehouse finished (fulfillment_status in picked/packed/loaded/
+      shipped/delivered). Distinct from delivered_count, which is the transport
+      arrival. Definition matches mart_delivery_performance.fulfilled_count.
+    tests:
+    - not_null
+  - name: delivered_count
+    description: >
+      Orders whose load arrived at the store (transport.loads.status = 'delivered').
     tests:
     - not_null
   data_tests:

@@ -1,5 +1,22 @@
 -- Daily fulfillment operations summary by warehouse
 -- Grain: one row per (report_date, warehouse_location_id)
+--
+-- Status vocabulary (t_5a408514): fulfillment.orders.status runs
+-- received -> picking -> packed -> shipped -> delivered, and the source CHECK still
+-- accepts the legacy names pending/picked/loaded/cancelled. The three filters below
+-- partition that vocabulary, so completed + cancelled + in_progress = total_orders:
+--   completed   — the pick is done and the order is on its way out of the warehouse
+--                 (picked/packed/loaded/shipped/delivered)
+--   in_progress — not picked yet (pending/received/picking)
+--   cancelled   — cancelled
+-- They used to read 'completed' / 'in_progress', neither of which the generator has
+-- ever written (the CHECK does not even accept 'in_progress'), so all three published
+-- 0 on every day — measured on dev/106: 0/0/0 of 16,658 orders.
+--
+-- `report_date` is coalesce(started_at, created_at)::date. created_at is the ORDER's
+-- business clock — the instant the warehouse received it — not the ingest clock
+-- (that is raw _sdc_extracted_at), so an order still waiting on the dock lands on the
+-- day it was received rather than the day it was loaded.
 
 with fulfillment as (
     select * from {{ ref('stg_fulfillment_orders') }}
@@ -23,11 +40,14 @@ daily as (
         f.warehouse_location_id,
         count(distinct f.fulfillment_id)            as total_orders,
         count(distinct f.fulfillment_id)
-            filter (where f.status = 'completed')   as completed_orders,
+            filter (where f.status in ('picked', 'packed', 'loaded',
+                                       'shipped', 'delivered'))
+                                                    as completed_orders,
         count(distinct f.fulfillment_id)
             filter (where f.status = 'cancelled')   as cancelled_orders,
         count(distinct f.fulfillment_id)
-            filter (where f.status = 'in_progress') as in_progress_orders,
+            filter (where f.status in ('pending', 'received', 'picking'))
+                                                    as in_progress_orders,
         count(distinct f.assigned_to)               as pickers_active,
         coalesce(sum(i.item_count), 0)              as total_items_picked,
         coalesce(sum(i.picked_items), 0)            as fully_picked_lines,
