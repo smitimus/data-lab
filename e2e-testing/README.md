@@ -59,6 +59,20 @@ bash test-mart-probe.sh         # the mart row probe against a real EDW: adds on
                                 # dying (t_0675c2ca). Needs the stack up; creates and drops
                                 # mart.zz_probe_empty_tmp
 
+bash test-column-profile.sh     # proves every rule in data-tests/column_profile.py FIRES,
+                                # and that the harness cannot report a partial profile as
+                                # clean (t_0845f224). Builds a throwaway postgres cluster
+                                # (no docker, no slot, no network), one fixture per rule
+                                # plus 51/67/120-column wide tables, a view and an empty
+                                # table, and asserts the EXACT finding set. Then mutates the
+                                # implementation — one detector disabled per mutant, plus
+                                # the pre-fix wide-table (single jsonb_build_object) and
+                                # view-sampling (TABLESAMPLE on a view) shapes, which must
+                                # exit 3 rather than report a clean profile — and a stub
+                                # that finds nothing. A mutation whose anchor line is gone
+                                # FAILS instead of skipping. Needs postgres server binaries
+                                # (initdb/pg_ctl); nothing outside a scratch dir is touched.
+
 bash test-install-dashboards.sh # offline tests for install.sh's bundled-dashboard import and
                                 # the two converges that follow it: the link reconcile, and
                                 # the prune of the chart generation the import displaced

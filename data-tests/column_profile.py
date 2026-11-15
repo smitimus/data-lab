@@ -9,6 +9,10 @@ impossible future dates, and empty tables.
   python3 data-tests/column_profile.py --host 192.168.3.6 --json /tmp/dev.json
   python3 data-tests/column_profile.py --host 192.168.3.7 --baseline data-tests/baseline/test.json
 
+On the slot itself (what e2e-testing/full-cycle.sh phase 8b-iii does) — no ssh:
+
+  python3 data-tests/column_profile.py --host "$IP" --psql-cmd 'docker exec -i postgres psql -U postgres -d grocery'
+
 Exit: 0 clean | 1 findings | 2 bad invocation / unreachable | 3 harness failure.
 """
 from __future__ import annotations
@@ -17,6 +21,7 @@ import argparse
 import fnmatch
 import json
 import os
+import shlex
 import subprocess
 import sys
 from typing import NoReturn
@@ -24,6 +29,11 @@ from typing import NoReturn
 NUMERIC = {"integer", "bigint", "smallint", "numeric", "double precision", "real", "decimal"}
 DATEISH = {"date", "timestamp without time zone", "timestamp with time zone"}
 TEXTISH = {"text", "character varying", "character"}
+
+# Transport override, set from --psql-cmd: an argv prefix that runs psql on THIS
+# host instead of over ssh (the e2e cycle runs on the slot; the rule-fire test
+# runs against a throwaway cluster). None = the ssh + docker exec default.
+PSQL_ARGV: list[str] | None = None
 
 # a column whose name matches MEASURE_HINT and whose min < 0 is a finding,
 # unless it also matches EXEMPT_NEGATIVE (variance/delta/lift-style columns).
@@ -52,19 +62,32 @@ def die(code: int, msg: str) -> NoReturn:
 
 
 def psql(host: str, key: str, sql: str, timeout: int = 900) -> str:
-    """Run SQL through ssh + docker exec, feeding it on stdin (no quoting hell)."""
-    cmd = ["ssh", "-i", key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
-           "-o", "ConnectTimeout=10", f"root@{host}",
-           "docker exec -i postgres psql -U postgres -d grocery -At -F'|' -v ON_ERROR_STOP=0"]
+    """Run SQL through ssh + docker exec, feeding it on stdin (no quoting hell).
+
+    `--psql-cmd` replaces the ssh hop with a command run on THIS host (the e2e
+    cycle runs on the slot and must not ssh to itself; the rule-fire test runs
+    against a throwaway cluster). The output format flags stay here, in one
+    place, so a transport cannot change how the profile is parsed.
+    """
+    if PSQL_ARGV:
+        cmd = list(PSQL_ARGV) + ["-At", "-F|", "-v", "ON_ERROR_STOP=0"]
+        what = f"psql ({' '.join(PSQL_ARGV)})"
+    else:
+        cmd = ["ssh", "-i", key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+               "-o", "ConnectTimeout=10", f"root@{host}",
+               "docker exec -i postgres psql -U postgres -d grocery -At -F'|' -v ON_ERROR_STOP=0"]
+        what = f"ssh/psql on {host}"
     try:
         p = subprocess.run(cmd, input=sql, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        die(3, f"psql on {host} timed out after {timeout}s")
+        die(3, f"{what} timed out after {timeout}s")
     except OSError as exc:
-        die(2, f"cannot run ssh: {exc}")
+        die(2, f"cannot run {what}: {exc}")
     if p.returncode != 0:
-        die(2, f"ssh/psql on {host} failed (rc={p.returncode}): {p.stderr.strip()[:400]}")
+        die(2, f"{what} failed (rc={p.returncode}): {p.stderr.strip()[:400]}")
     if "ERROR:" in p.stderr:
+        # psql -f keeps going after a failed statement and still exits 0, so a
+        # silent error is exactly how a partial profile gets reported as clean.
         first = [l for l in p.stderr.splitlines() if l.startswith("ERROR:")]
         die(3, f"SQL error on {host}: {first[:3]}")
     return p.stdout
@@ -247,9 +270,14 @@ def load_json(path: str, default):
 
 
 def main() -> int:
+    global PSQL_ARGV
     ap = argparse.ArgumentParser(description="field-level data suite for the data-lab EDW")
-    ap.add_argument("--host", required=True, help="slot IP, e.g. 192.168.3.7")
+    ap.add_argument("--host", help="slot IP, e.g. 192.168.3.7 (label; needed unless --psql-cmd)")
     ap.add_argument("--ssh-key", default=os.path.expanduser("~/.ssh/hermes_migration"))
+    ap.add_argument("--psql-cmd",
+                    help="run psql on THIS host instead of ssh'ing to --host, e.g. "
+                         "'docker exec -i postgres psql -U postgres -d grocery'. The output "
+                         "format flags are added by this tool.")
     ap.add_argument("--rules", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules.json"))
     ap.add_argument("--json", dest="json_out", help="write the raw profile here")
     ap.add_argument("--baseline", help="compare against a recorded profile, fail on NEW findings only")
@@ -257,11 +285,18 @@ def main() -> int:
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
 
-    if not os.path.exists(args.ssh_key):
+    if args.psql_cmd:
+        PSQL_ARGV = shlex.split(args.psql_cmd)
+        if not PSQL_ARGV:
+            die(2, "--psql-cmd is empty")
+    elif not args.host:
+        die(2, "--host is required (or pass --psql-cmd to run psql on this host)")
+    elif not os.path.exists(args.ssh_key):
         die(2, f"ssh key not found: {args.ssh_key}")
+    host = args.host or "local"
 
     rules = {**DEFAULT_RULES, **load_json(args.rules, {})}
-    data, cols = profile(args.host, args.ssh_key, rules)
+    data, cols = profile(host, args.ssh_key, rules)
     data["types"] = cols
     findings = evaluate(data, rules)
     findings.sort(key=lambda f: (f["rule"], f["table"], f["column"]))
@@ -269,12 +304,12 @@ def main() -> int:
     if args.json_out:
         os.makedirs(os.path.dirname(os.path.abspath(args.json_out)), exist_ok=True)
         with open(args.json_out, "w") as fh:
-            json.dump({"host": args.host, "tables": data["tables"],
+            json.dump({"host": host, "tables": data["tables"],
                        "columns": data["columns"], "findings": findings}, fh, indent=1)
     if args.record_baseline:
         os.makedirs(os.path.dirname(os.path.abspath(args.record_baseline)), exist_ok=True)
         with open(args.record_baseline, "w") as fh:
-            json.dump({"host": args.host, "findings": findings}, fh, indent=1)
+            json.dump({"host": host, "findings": findings}, fh, indent=1)
         if not args.quiet:
             print(f"recorded baseline: {args.record_baseline} ({len(findings)} findings)")
 
@@ -298,7 +333,7 @@ def main() -> int:
         by_rule.setdefault(f["rule"], []).append(f)
 
     if not args.quiet:
-        print(f"\nprofiled {data['tables']} relations / {data['columns']} columns on {args.host}")
+        print(f"\nprofiled {data['tables']} relations / {data['columns']} columns on {host}")
         print(f"findings: {len(findings)}")
         for rule in sorted(by_rule):
             items = by_rule[rule]

@@ -807,6 +807,44 @@ phase_verify() {
   check_no_excess raw_timeclock.events timeclock.events
   check_no_excess raw_hr.employees hr.employees
 
+  # 8b-iii: field-level column profile — REPORT ONLY (t_0845f224).
+  # 785 dbt tests assert keys, references and accepted values; none of them can see
+  # a column that is entirely NULL, entirely zero, frozen on one value, negative on
+  # a quantity, or dated in the future. data-tests/column_profile.py can — it found
+  # 197 such columns across 2,200 on this slot — and until now NOTHING ran it, which
+  # is exactly how that state went unnoticed for weeks.
+  #
+  # Report-only ON PURPOSE: the findings it reports are still open (a verisim/dbt
+  # fix per class), and a gate that is permanently red is a gate nobody reads. So
+  # this phase logs one summary line and the JSON, and never calls fail(). When the
+  # known findings are cleared and rules.json holds only by-design entries, this
+  # becomes the hard gate — flip it deliberately, not by accident.
+  #
+  # It runs on THIS host: full-cycle.sh is executed on the slot, so the harness is
+  # pointed at the local postgres container via --psql-cmd instead of ssh'ing to
+  # itself. A harness failure (exit 3: SQL error, no rows) is reported as NO
+  # PROFILE rather than as a clean profile — a partial profile that looks green is
+  # the defect class this suite was built after (jsonb_build_object's 100-argument
+  # cap errored on a 67-column mart while psql exited 0).
+  local cp_json cp_out cp_rc cp_rels cp_find cp_rules
+  cp_json="$LOG_DIR/column-profile-$RUN_TAG.json"
+  cp_out="$(python3 "$DATALAB/data-tests/column_profile.py" \
+      --host "$IP" \
+      --psql-cmd "docker exec -i postgres psql -U postgres -d grocery" \
+      --json "$cp_json" 2>&1)"; cp_rc=$?
+  printf '%s\n' "$cp_out" >> "$LOG_DIR/verify_seed.out"
+  cp_rels=$(printf '%s\n' "$cp_out" | sed -n 's/^profiled \([0-9]*\) relations \/ \([0-9]*\) columns.*/\1 relations \/ \2 columns/p' | head -1)
+  cp_find=$(printf '%s\n' "$cp_out" | sed -n 's/^findings: //p' | head -1)
+  cp_rules=$(printf '%s\n' "$cp_out" | sed -n 's/^## \([a-z_]*\).*(\([0-9]*\)).*/\1=\2/p' | paste -sd, -)
+  echo "  --- field-level column profile (report-only) ---"
+  if [ -s "$cp_json" ] && [ -n "$cp_rels" ]; then
+    echo "  column-profile: ${cp_rels} / ${cp_find:-?} findings (${cp_rules:-none}) rc=$cp_rc json=$cp_json"
+  else
+    echo "  column-profile: NO PROFILE (harness rc=$cp_rc) — no field-level verdict was produced,"
+    echo "                  and this is not a pass: $cp_json is empty or missing."
+    printf '%s\n' "$cp_out" | tail -3 | sed 's/^/                  /'
+  fi
+
   # 8c: service endpoints
   for svc in "8080/health|airflow" "8088/|superset" "8082/|dbt-docs" "8010/health|verisim-api" "8501/|verisim-ui"; do
     local url name code
