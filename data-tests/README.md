@@ -36,8 +36,10 @@ JSON to the cycle's log directory (`$LOG_DIR/column-profile-<run-tag>.json`), lo
 line:
 
 ```
-  column-profile: 142 relations / 2200 columns / 197 findings (all_null=23, all_zero=47, …) rc=1 json=…
+  column-profile: 141 relations / 2125 columns / 188 findings (all_null=25,all_zero=40,constant=107,empty_table=7,negative_measure=9) rc=1 json=/tmp/e2e-full-cycle/column-profile-<run-tag>.json
 ```
+
+(measured on dev CT106, 2026-11-15; `paste -sd,` joins the per-rule counts with no spaces)
 
 It is **report-only** there today: the known findings are still open, and a gate that is
 permanently red is a gate nobody reads. It becomes the hard gate once the verisim/dbt cards
