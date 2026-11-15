@@ -615,7 +615,13 @@ phase_pipeline() {
     # leaves it paused produces an EDW whose volume history starts whenever somebody
     # noticed. It is hourly and independent of the pipeline chain, so it adds no load
     # to the phases below (one 10-second count sweep per hour).
-    airflow dags unpause -y grocery_ops_volume >/dev/null 2>&1'
+    airflow dags unpause -y grocery_ops_volume >/dev/null 2>&1
+    # Retention (t_6159aa95): the DAG now deletes from BOTH the raw layer and the
+    # source DB on a schedule, so a cycle that leaves it paused tests a slot whose
+    # policy never runs — and the source half is the half a reseed cannot recover
+    # without a fresh 30-day backfill. Its windows (30 EDW / 31 source) are wider
+    # than a fresh backfill, so it deletes nothing during a cycle.
+    airflow dags unpause -y grocery_retention >/dev/null 2>&1'
   # Unpausing on a fresh metadata db hands the slot a scheduler-created catch-up
   # run (see the phase-6 slot drain above). Drain whatever it created BEFORE
   # triggering the cycle's own run: two concurrent pipeline/dbt runs on one EDW
@@ -774,6 +780,22 @@ phase_verify() {
   printf '%s\n' "$dr_out" | grep -E "^(dags dir|repo |tracked \.py|untracked \.py|declared dag_ids|defects|FAIL|NOTE)|^  LIVE" | sed 's/^/  /'
   [ "$dr_rc" -eq 0 ] && pass "DAG bundle clean (no shadow DAG file, attribution matches the declarer)" \
     || fail "a file the repo does not track can win the DAG parse (check exit $dr_rc)"
+
+  # 8a-vi: the retention policy's own guards. These two suites are the teeth of
+  # `grocery_retention` — the source window must track the generator's published
+  # contract (and refuse below it, fail-closed), and the registry must refuse a
+  # dimension table, a load-time date and a `--days 0`. Neither suite was wired into
+  # anything before this: a guard with no phase does not run, and the `--target source`
+  # delete path had never executed at all until the contract card (t_6159aa95).
+  local ret_out ret_rc
+  ret_out="$(docker exec -e PYTHONPATH=/opt/airflow/dags airflow-worker sh -c '
+      python /opt/airflow/dags/tests/test_source_window_contract.py && \
+      python /opt/airflow/dags/tests/test_retention_registry.py' 2>&1)"; ret_rc=$?
+  printf '%s\n' "$ret_out" >> "$LOG_DIR/verify_seed.out"
+  printf '%s\n' "  --- retention guards (source window contract + registry) ---"
+  printf '%s\n' "$ret_out" | grep -E "^(All [0-9]+|FAILED|  FAIL)" | sed 's/^/  /'
+  [ "$ret_rc" -eq 0 ] && pass "retention guards green (source window contract + registry)" \
+    || fail "a retention guard failed (see verify_seed.out)"
 
   # 8b: data actually flowed through (raw loaded, mart layer populated).
   # The numbers come from measure_edw, taken before the guard decided the

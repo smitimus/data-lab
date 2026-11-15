@@ -20,7 +20,8 @@ inherits that window by construction.
 | verisim source DB (9 schemas, mirrors the EDW) | source of truth for ingest | **≥ the generator's window + 1** (`min_source_retention_days`, 31 today) | `--target source --apply --allow-source-delete`; the tool refuses below the published minimum — see below |
 
 The window is operational, not hard-coded: Airflow Variable
-`grocery_retention_raw_days` (default `30`, read by the DAG on every run).
+`grocery_retention_raw_days` (default `30`, read by the DAG on every run), and
+`grocery_retention_source_days` (default `31`) for the source DB.
 
 ### What actually bounds raw today (measured 2026-11-15)
 
@@ -160,19 +161,43 @@ Turning it on, and the one run that proved it:
 
 ```bash
 # report the contract + what would go (every night, from the DAG's report_source_window)
-docker exec airflow-worker sh -c 'VERISIM_SOURCE_DSN=postgresql://verisim:...@verisim-grocery:5432/grocery \
-  python /opt/airflow/dags/tools/apply_retention.py --target source --dry-run --days 31'
+docker exec airflow-worker \
+  python /opt/airflow/dags/tools/apply_retention.py --target source --dry-run
 
 # delete
-docker exec airflow-worker sh -c '... --target source --apply --allow-source-delete --days 31'
+docker exec airflow-worker \
+  python /opt/airflow/dags/tools/apply_retention.py --target source --apply --allow-source-delete
 
 # prove it: nothing older than the cutoff survives
-docker exec airflow-worker sh -c '... --target source --verify --days 31'
+docker exec airflow-worker \
+  python /opt/airflow/dags/tools/apply_retention.py --target source --verify
 ```
 
-`--days 30` is refused on a generator with the default window; the two variables are
-deliberately separate (`grocery_retention_raw_days` for the EDW, 30; the source run
-takes an explicit ≥ 31) because the EDW has no writer to race and the source does.
+**No DSN has to be configured, and that is deliberate** (t_6159aa95). `--target source`
+builds its connection from the same `VERISIM_DB_{HOST,PORT,NAME,USER,PASSWORD}` variables
+the ingest reads, with the same defaults (`verisim-grocery:5432/grocery`, role `verisim`) —
+measured on test/107, 2026-11-15: **no** `VERISIM_*` variable is set in the airflow worker
+at all, and the ingest works because of those code defaults. The previous requirement
+(`VERISIM_SOURCE_DSN`-or-refuse, configured nowhere) made `report_source_window` exit 1
+every night under `|| true` — a no-op with a paper trail. `VERISIM_SOURCE_DSN` still wins
+when a slot does set it, and `--dsn` wins over both.
+
+A bare `--target source` with no `--days` uses the contract's own
+`min_source_retention_days`, so the safest window is the default rather than a refusal;
+`--days 30` is refused on a generator with the default window, and the two Variables are
+deliberately separate (`grocery_retention_raw_days` = 30 for the EDW,
+`grocery_retention_source_days` = 31 for the source) because the EDW has no writer to race
+and the source does.
+
+**The schedule** (t_6159aa95): the DAG runs six tasks, EDW first —
+
+    plan → apply_raw → verify → report_source_window → apply_source_retention → verify_source
+
+— because once the EDW has dropped a day, the origin holds the only copy of it, so the EDW
+must have deleted *and verified clean* before the source loses anything. The two source
+tasks stay behind `--allow-source-delete` on the command line: a scheduled delete of
+somebody else's database should not be enableable by a typo in a window Variable, and the
+command is where a reader can see that it is one.
 
 The audit rows are distinguishable: `target='source'` versus `target='edw'` in
 `ops.retention_runs`. `target='source'` rows land in the **source** DB's own `ops`
@@ -216,9 +241,62 @@ running it for the first time (2026-11-15):
   Every relation's `rows_deleted` matched the table's own before/after row delta with
   the generator paused.
 
+* **The guard is keyed on the FK's own referenced column, not on the parent's primary
+  key.** Three of the 28 source relations have a *composite* PK
+  (`fulfillment.orders` and `online.orders` are `(fulfillment_id, order_id)`,
+  `inv.sku_demand_daily` is `(location_id, product_id, demand_date)`) and every FK into
+  them points at one column of it — `online.orders.order_id` is referenced by
+  `online.order_items`, `online.order_events` and `inv.stockout_events`. Keying the guard
+  on `pk_cols[rel][0]` therefore gave those three parents an EMPTY guard (the flag that
+  was supposed to refuse them was checked before it was set, so it never fired either).
+  Fixed in t_6159aa95: `apply_source_graph` records every FK whose parent is a registry
+  relation, and a *multi-column* FK into one is refused outright rather than ignored —
+  `NOT EXISTS (… bc.<one column> = …)` cannot express it, and ignoring it is the same
+  silent hole one level down. `test_source_window_contract.py` proves both, with a canned
+  catalog.
+
 `--target source` also refuses, before anything is deleted, when the registry names a
 column the source does not have, or when the FK graph has a cycle — both were silent
 tracebacks before this.
+
+## The EDW half does NOT hold the FK contract (measured 2026-11-15)
+
+The source half is guarded because its schema has foreign keys. The **raw** layer has
+none, so the EDW delete is per-relation by date and a parent can go while a child that is
+inside the window stays. That is not hypothetical: the first EDW retention run on test/107
+(`scheduled__2026-11-15T05:00:00+00:00`, window 30, 579,073 rows at 14:43:44) left
+
+| child → parent | orphans |
+|---|---|
+| `raw_pos.return_items` → `raw_pos.transactions` | 9,736 |
+| `raw_inv.stockout_events` → `raw_online.orders` | 639 |
+| `raw_online.order_events` → `raw_online.orders` | 167 |
+| `raw_inv.supplier_credit_memos` → `raw_inv.short_ship_events` | 19 |
+
+and the next `grocery_ingest_api` run **refused** (`ingest_online.online_orders`:
+`806 child row(s) name a parent this load did not land`, naming exactly the 639 + 167),
+with `verify_raw_vs_source` retrying and `ingest_hr.hr_locations` upstream-failed.
+
+Two mechanisms, both structural:
+
+* **A child can outlive its parent by more than the window.** A return may be up to 21
+  days newer than the sale it refunds; an order event is hours after the order was placed.
+  Both are aged by their own date, so the parent goes first and the child is orphaned.
+* **The ingest re-reads below the cutoff.** `raw_inv.stockout_events` is a BACKDATING
+  reach, so a load fetches source rows dated days before the run — the 639 stockout rows
+  are dated Oct 15/16 (older than the 30-day cutoff) and re-entered raw ~25 minutes after
+  retention deleted them. The source still holds their parents, so this is not a source
+  defect: the EDW keeps 30 days while the source keeps 31, so there is always a one-day
+  band in which the source can serve a child whose parent the EDW has dropped.
+
+**Consequence for the policy: the EDW window must be ≥ the source window** (32 vs 31
+gives the margin a run-order cannot eat), and the EDW half needs the same
+`NOT EXISTS (<surviving child>)` guard and children-first order the source half has —
+derived from the `relationships` tests, not hand-kept. Both are filed as **t_dcc91646**
+(`[data-lab] raw-layer retention breaks the FK contract`); until it lands, expect
+`grocery_ingest_api` to go red on the runs after a retention run has pruned a parent that
+a backdating reach still serves, and read the dbt staging `relationships` tests as the
+detector for the classes the ingest does not assert.
 
 ## Load time is not event time (the trap this policy has already hit)
 

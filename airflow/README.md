@@ -122,7 +122,7 @@ The only thing that ever runs them is `grocery_complete_pipeline`, which *is* sc
 | `grocery_ingest_api` | `None` | the parent's `ingest` task |
 | `grocery_dbt` | `None` | the parent's `transform` task |
 | `grocery_freshness` | `0 */6 * * *` | the scheduler, independently of the chain (paused on some slots) |
-| `grocery_retention` | `0 5 * * *` | the scheduler — delete-by-date retention on the raw layer; the window is the Airflow Variable `grocery_retention_raw_days` (default 30) and the policy is `docs/RETENTION.md` (t_bfeb43d3) |
+| `grocery_retention` | `0 5 * * *` | the scheduler — delete-by-date retention on the raw layer **and** the verisim source DB (EDW first, then source). Two Airflow Variables: `grocery_retention_raw_days` (default 30) and `grocery_retention_source_days` (default 31, the generator's published minimum — the tool refuses below it). The source connection needs no DSN: it reuses the ingest's `VERISIM_DB_*`. Policy: `docs/RETENTION.md` (t_bfeb43d3, t_6bd8199e, t_6159aa95) |
 | `grocery_ops_volume` | `35 * * * *` | the scheduler, independently of the chain (t_5a0dbd70) |
 
 `grocery_ops_volume` is the volume recorder: hourly it appends the EDW's own size
