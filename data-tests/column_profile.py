@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""column_profile.py — field-level data suite for the data-lab EDW.
+
+Profiles every column of every table and reports the classes of degeneracy that
+key/reference tests cannot see: all-NULL, all-zero, constant, negative measures,
+impossible future dates, and empty tables.
+
+  python3 data-tests/column_profile.py --host 192.168.3.7
+  python3 data-tests/column_profile.py --host 192.168.3.6 --json /tmp/dev.json
+  python3 data-tests/column_profile.py --host 192.168.3.7 --baseline data-tests/baseline/test.json
+
+Exit: 0 clean | 1 findings | 2 bad invocation / unreachable | 3 harness failure.
+"""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import os
+import subprocess
+import sys
+from typing import NoReturn
+
+NUMERIC = {"integer", "bigint", "smallint", "numeric", "double precision", "real", "decimal"}
+DATEISH = {"date", "timestamp without time zone", "timestamp with time zone"}
+TEXTISH = {"text", "character varying", "character"}
+
+# a column whose name matches MEASURE_HINT and whose min < 0 is a finding,
+# unless it also matches EXEMPT_NEGATIVE (variance/delta/lift-style columns).
+MEASURE_HINT = (
+    "qty", "quantity", "units", "count", "price", "cost", "revenue", "spend",
+    "amount", "total", "hours", "points", "stock", "on_hand", "margin_pct",
+)
+EXEMPT_NEGATIVE = (
+    "variance", "delta", "change", "lift", "elasticity", "gap", "diff", "net",
+    "balance", "adjust", "correction", "restatement", "shift", "offset", "spread",
+    "margin", "rate_of_change",
+)
+
+DEFAULT_RULES = {
+    "sample_above_rows": 2_000_000,
+    "sample_percent": 10,
+    "constant_min_rows": 100,
+    "future_tolerance_ratio": 0.001,
+    "allow": [],
+}
+
+
+def die(code: int, msg: str) -> NoReturn:
+    print(f"column_profile: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def psql(host: str, key: str, sql: str, timeout: int = 900) -> str:
+    """Run SQL through ssh + docker exec, feeding it on stdin (no quoting hell)."""
+    cmd = ["ssh", "-i", key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+           "-o", "ConnectTimeout=10", f"root@{host}",
+           "docker exec -i postgres psql -U postgres -d grocery -At -F'|' -v ON_ERROR_STOP=0"]
+    try:
+        p = subprocess.run(cmd, input=sql, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        die(3, f"psql on {host} timed out after {timeout}s")
+    except OSError as exc:
+        die(2, f"cannot run ssh: {exc}")
+    if p.returncode != 0:
+        die(2, f"ssh/psql on {host} failed (rc={p.returncode}): {p.stderr.strip()[:400]}")
+    if "ERROR:" in p.stderr:
+        first = [l for l in p.stderr.splitlines() if l.startswith("ERROR:")]
+        die(3, f"SQL error on {host}: {first[:3]}")
+    return p.stdout
+
+
+def fetch_columns(host: str, key: str):
+    sql = ("select table_schema||'.'||table_name, column_name, data_type "
+           "from information_schema.columns "
+           "where table_schema not in ('pg_catalog','information_schema') "
+           "order by 1, ordinal_position;\n")
+    cols, order = {}, []
+    for line in psql(host, key, sql).splitlines():
+        parts = line.split("|")
+        if len(parts) != 3:
+            continue
+        rel, col, typ = parts
+        if rel not in cols:
+            cols[rel] = []
+            order.append(rel)
+        cols[rel].append((col, typ))
+    if not cols:
+        die(3, f"no columns found on {host} — wrong database or empty EDW")
+    return cols, order
+
+
+def build_profile_sql(cols, order, counts, rules, big_rels) -> str:
+    pct = rules["sample_percent"]
+    out = ['set statement_timeout = \'240s\';', "\\pset border 0", "\\pset tuples_only on"]
+    for rel in order:
+        sch, tbl = rel.split(".", 1)
+        if sch == "ops" and tbl == "schema_version":
+            continue
+        parts = []
+        for col, typ in cols[rel]:
+            c = f'"{col}"'
+            agg = [f"count(*) filter (where {c} is null)", f"count(distinct {c})"]
+            if typ in NUMERIC:
+                agg += [f"min({c})::text", f"max({c})::text"]
+            elif typ in DATEISH:
+                agg += [f"min({c})::text", f"max({c})::text",
+                        f"count(*) filter (where {c} > (current_date + interval '1 day'))"]
+            elif typ == "boolean":
+                agg += [f"count(*) filter (where {c})"]
+            else:
+                agg += [f"min({c}::text)", f"max({c}::text)"]
+            parts.append(f"'{col}', jsonb_build_array({', '.join(agg)})")
+        chunks, n = [], 40  # jsonb_build_object caps at 100 args
+        for i in range(0, len(parts), n):
+            chunks.append("jsonb_build_object(\n  " + ",\n  ".join(parts[i:i + n]) + "\n)")
+        body = " || ".join(chunks)
+        src = f'"{sch}"."{tbl}"'
+        if rel in big_rels:
+            src = f'(select * from "{sch}"."{tbl}" tablesample system ({pct})) s'
+        out.append(f"select '{rel}' as rel, count(*) as n, (\n  {body}\n) as prof from {src};")
+    return "\n".join(out) + "\n"
+
+
+def profile(host: str, key: str, rules: dict):
+    cols, order = fetch_columns(host, key)
+
+    # one cheap pass for exact row counts, so sampling decisions use real numbers
+    counts = {}
+    count_sql = "".join(
+        f"select '{rel}', count(*) from \"{rel.split('.',1)[0]}\".\"{rel.split('.',1)[1]}\";\n"
+        for rel in order
+    )
+    for line in psql(host, key, "set statement_timeout='240s';\n" + count_sql).splitlines():
+        if "|" in line:
+            rel, n = line.rsplit("|", 1)
+            try:
+                counts[rel] = int(n)
+            except ValueError:
+                pass
+
+    big = {r for r, n in counts.items() if n > rules["sample_above_rows"]}
+    sql = build_profile_sql(cols, order, counts, rules, big)
+    raw = psql(host, key, sql)
+
+    rows = []
+    for line in raw.splitlines():
+        if line.count("|") < 2:
+            continue
+        rel, n, blob = line.split("|", 2)
+        try:
+            n = int(n)
+            prof = json.loads(blob)
+        except (ValueError, json.JSONDecodeError):
+            continue
+        rows.append({"rel": rel, "n": n, "sampled": rel in big, "columns": prof})
+    if not rows:
+        die(3, f"profile returned no rows on {host}")
+    data = {"host": host, "relations": rows,
+            "columns": sum(len(r["columns"]) for r in rows),
+            "tables": len(rows)}
+    return data, cols
+
+
+def allowed(rules: dict, rel: str, col: str) -> bool:
+    key = f"{rel}.{col}"
+    for entry in rules.get("allow", []):
+        pat = entry["column"] if isinstance(entry, dict) else entry
+        if fnmatch.fnmatch(key, pat):
+            return True
+    return False
+
+
+def evaluate(profile_data: dict, rules: dict):
+    findings = []
+    types = {(r["rel"], c): t for r in profile_data["relations"]
+             for c, t in profile_data.get("types", {}).get(r["rel"], [])}
+    constant_min = rules["constant_min_rows"]
+    future_ratio = rules["future_tolerance_ratio"]
+
+    for rel in profile_data["relations"]:
+        name, n = rel["rel"], rel["n"]
+        if n == 0 and not allowed(rules, name, "*"):
+            findings.append({"rule": "empty_table", "table": name, "column": "*",
+                             "detail": "0 rows"})
+            continue
+        for col, v in rel["columns"].items():
+            if not isinstance(v, list) or allowed(rules, name, col):
+                continue
+            typ = types.get((name, col))
+            nulls = v[0] if v else 0
+            distinct = v[1] if len(v) > 1 else None
+            base = {"table": name, "column": col, "n": n}
+            if n and nulls == n:
+                findings.append({**base, "rule": "all_null", "detail": "100% NULL"})
+                continue
+            if typ in NUMERIC and len(v) >= 4:
+                mn, mx = v[2], v[3]
+                try:
+                    mnf = float(mn)
+                    mxf = float(mx)
+                except (TypeError, ValueError):
+                    mnf = mxf = None
+                if mnf == 0.0 and mxf == 0.0 and n > 0 and distinct is not None:
+                    findings.append({**base, "rule": "all_zero", "detail": "every value is 0"})
+                elif mnf is not None and mnf < 0:
+                    lc = col.lower()
+                    if any(k in lc for k in MEASURE_HINT) and not any(k in lc for k in EXEMPT_NEGATIVE):
+                        findings.append({**base, "rule": "negative_measure",
+                                         "detail": f"min={mn} max={mx}"})
+            if typ in DATEISH and len(v) >= 5:
+                fut = v[4] or 0
+                if n and fut / n > future_ratio:
+                    findings.append({**base, "rule": "future_dates",
+                                     "detail": f"{fut}/{n} after tomorrow, max={v[3]}"})
+            if distinct == 1 and n >= constant_min:
+                findings.append({**base, "rule": "constant", "detail": f"single value {v[2]!r}"})
+    return findings
+
+
+def load_json(path: str, default):
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return default
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="field-level data suite for the data-lab EDW")
+    ap.add_argument("--host", required=True, help="slot IP, e.g. 192.168.3.7")
+    ap.add_argument("--ssh-key", default=os.path.expanduser("~/.ssh/hermes_migration"))
+    ap.add_argument("--rules", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules.json"))
+    ap.add_argument("--json", dest="json_out", help="write the raw profile here")
+    ap.add_argument("--baseline", help="compare against a recorded profile, fail on NEW findings only")
+    ap.add_argument("--record-baseline", help="write this profile as the accepted baseline")
+    ap.add_argument("--quiet", action="store_true")
+    args = ap.parse_args()
+
+    if not os.path.exists(args.ssh_key):
+        die(2, f"ssh key not found: {args.ssh_key}")
+
+    rules = {**DEFAULT_RULES, **load_json(args.rules, {})}
+    data, cols = profile(args.host, args.ssh_key, rules)
+    data["types"] = cols
+    findings = evaluate(data, rules)
+    findings.sort(key=lambda f: (f["rule"], f["table"], f["column"]))
+
+    if args.json_out:
+        with open(args.json_out, "w") as fh:
+            json.dump({"host": args.host, "tables": data["tables"],
+                       "columns": data["columns"], "findings": findings}, fh, indent=1)
+    if args.record_baseline:
+        with open(args.record_baseline, "w") as fh:
+            json.dump({"host": args.host, "findings": findings}, fh, indent=1)
+        if not args.quiet:
+            print(f"recorded baseline: {args.record_baseline} ({len(findings)} findings)")
+
+    baseline = None
+    if args.baseline:
+        baseline = load_json(args.baseline, None)
+        if not baseline or "findings" not in baseline:
+            die(2, f"baseline not found or malformed: {args.baseline}")
+        known = {(f["rule"], f["table"], f["column"]) for f in baseline["findings"]}
+        new = [f for f in findings if (f["rule"], f["table"], f["column"]) not in known]
+        resolved = sorted(known - {(f["rule"], f["table"], f["column"]) for f in findings})
+        if not args.quiet:
+            print(f"baseline: {baseline['host']} — {len(known)} known, "
+                  f"{len(new)} new, {len(resolved)} resolved")
+            for rule, table, column in resolved[:20]:
+                print(f"  RESOLVED {rule:16} {table}.{column}")
+        findings = new
+
+    by_rule: dict[str, list] = {}
+    for f in findings:
+        by_rule.setdefault(f["rule"], []).append(f)
+
+    if not args.quiet:
+        print(f"\nprofiled {data['tables']} relations / {data['columns']} columns on {args.host}")
+        print(f"findings: {len(findings)}")
+        for rule in sorted(by_rule):
+            items = by_rule[rule]
+            print(f"\n## {rule}  ({len(items)})")
+            for f in items[:40]:
+                print(f"   {f['table']}.{f['column']}  ({f['detail']}; n={f['n']})")
+            if len(items) > 40:
+                print(f"   ... {len(items) - 40} more")
+
+    return 1 if findings else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

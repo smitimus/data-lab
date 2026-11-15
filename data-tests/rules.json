@@ -1,0 +1,69 @@
+{
+  "_comment": [
+    "Allow-list for data-tests/column_profile.py. Every entry needs a why: a degeneracy",
+    "is either fixed or explicitly accepted, never silently tolerated. Review this file",
+    "when an entry's reason stops being true (e.g. the generator starts emitting the field)."
+  ],
+  "sample_above_rows": 2000000,
+  "sample_percent": 10,
+  "constant_min_rows": 100,
+  "future_tolerance_ratio": 0.001,
+  "allow": [
+    {
+      "column": "*._sdc_deleted_at",
+      "why": "Fivetran soft-delete marker; NULL means 'not deleted'. Populated only when the source deletes a row."
+    },
+    {
+      "column": "*._sdc_batched_at",
+      "why": "loader bookkeeping, not a business field."
+    },
+    {
+      "column": "*._sdc_extracted_at",
+      "why": "loader bookkeeping, not a business field."
+    },
+    {
+      "column": "ops.source_freshness_history.message",
+      "why": "dbt writes NULL on pass; only warn/error rows carry text."
+    },
+    {
+      "column": "mart.metricflow_time_spine.*",
+      "why": "a calendar spine must contain future dates; that is its purpose."
+    },
+    {
+      "column": "*.scheduled_date",
+      "why": "schedules are forward-looking by design."
+    },
+    {
+      "column": "*.report_date",
+      "why": "attendance/schedule reports cover the forward schedule window."
+    },
+    {
+      "column": "*.valid_until",
+      "why": "coupon/promo expiry is legitimately in the future."
+    },
+    {
+      "column": "*.claim_deadline",
+      "why": "a supplier claim deadline is legitimately in the future."
+    },
+    {
+      "column": "*.promised_delivery_dt",
+      "why": "promise dates are legitimately in the future."
+    },
+    {
+      "column": "*.pickup_window_start",
+      "why": "pickup windows are legitimately in the future for open orders."
+    },
+    {
+      "column": "*.pickup_window_end",
+      "why": "pickup windows are legitimately in the future for open orders."
+    },
+    {
+      "column": "intermediate.int_price_elasticity_panel.dx_price",
+      "why": "log-difference price regressor: negative by construction, not a measure."
+    },
+    {
+      "column": "intermediate.int_price_elasticity_panel.dy_units",
+      "why": "log-difference demand regressor: negative by construction, not a measure."
+    }
+  ]
+}
