@@ -571,6 +571,33 @@ def main() -> int:
         else:
             r.fail(f"{' '.join(argv)} is refused", "the run proceeded")
 
+    # 20. a relation the ingest has not created yet is SKIPPED, not a crash ──
+    # A slot being reseeded has an incomplete raw layer for minutes, and the first
+    # scheduled run after a `drop schema raw_* cascade` died on UndefinedTable
+    # (test/107 2026-11-15 18:17). The absent relation must leave the plan AND the
+    # guard clauses that name it — a NOT EXISTS on an absent table is the same crash.
+    graph = ar.apply_raw_graph(ar.resolve_registry("edw"))
+    gone = "raw_inv.stockout_events"
+    present = {e["rel"] for e in graph} - {gone}
+    kept, skipped = ar.without_absent(graph, present)
+    orders_kept = {e["rel"]: e for e in kept}.get("raw_online.orders", {})
+    orders_children = [c["rel"] for c in orders_kept.get("blocking_children") or []]
+    if skipped != [gone]:
+        r.fail("an absent relation is skipped, not a crash", f"skipped={skipped}")
+    elif gone in {e["rel"] for e in kept}:
+        r.fail("an absent relation is skipped, not a crash",
+               f"{gone} survived the filter")
+    elif gone in orders_children:
+        r.fail("an absent relation is dropped from the guard clauses",
+               f"raw_online.orders still guards on {gone}")
+    elif len(orders_children) != 2:
+        r.fail("an absent relation is dropped from the guard clauses",
+               f"raw_online.orders kept {orders_children}")
+    else:
+        r.ok("an absent relation is skipped, not a crash",
+             f"{gone} skipped and dropped from raw_online.orders' guard "
+             f"({len(orders_children)} clauses left)")
+
     print()
     if r.failures:
         print(f"FAILED ({len(r.failures)} of {r.checks} checks):")

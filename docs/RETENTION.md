@@ -376,6 +376,18 @@ the original repair target is gone. On both slots the prune reports **0 rows acr
 all 23 edges** today, which is the mode's live measurement; its ability to find and
 delete them is proven on a scratch schema (below).
 
+### 4. A relation that is not loaded yet is skipped, not a crash
+
+Provisioning and the e2e both `drop schema raw_* cascade` and load again, and a slot on a
+stale source image never gets the relations its API does not serve. The first scheduled
+run after such a cycle failed outright (`plan`, test/107 2026-11-15 18:17:
+`psycopg2.errors.UndefinedTable: relation "raw_pos.transactions" does not exist`). Every
+mode now asks the catalog which relations exist and skips the absent ones, dropping them
+from the parents' guard clauses as well — a `NOT EXISTS` against an absent table is the
+same crash one level down. The report names what was skipped
+(`absent_relations`), so a green run on a half-loaded slot is explainable rather than
+silent.
+
 ### Proving the guard fires
 
 Two suites, both plain scripts (no pytest):

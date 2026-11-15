@@ -211,6 +211,28 @@ def main() -> int:
         left = sum(x["orphans"] for x in found_after)
         r.ok("nothing dangling is left", f"{left} orphan(s)") if left == 0 \
             else r.fail("nothing dangling is left", f"{left} orphan(s)")
+
+        # ── 4. an absent relation is skipped, not a crash ─────────────────────
+        # The measured failure was `UndefinedTable: relation "raw_pos.transactions"
+        # does not exist` on test/107's first scheduled run after a reseed. Real SQL,
+        # real catalog: drop the child and prove the parent's guard loses the clause
+        # instead of raising.
+        with conn.cursor() as cur:
+            cur.execute(f"DROP TABLE {CHILD}")
+        conn.commit()
+        present = ar.relations_present(conn, registry)
+        kept, skipped = ar.without_absent(registry, present)
+        parent_kept = next((e for e in kept if e["rel"] == PARENT), None)
+        if skipped != [CHILD]:
+            r.fail("an absent relation is skipped", f"skipped={skipped}")
+        elif parent_kept is None:
+            r.fail("an absent relation is skipped", f"{PARENT} was dropped too")
+        elif parent_kept.get("blocking_children"):
+            r.fail("the absent child's guard clause is dropped",
+                   f"{PARENT} still guards on {parent_kept['blocking_children']}")
+        else:
+            r.ok("an absent relation is skipped, and so is its guard clause",
+                 f"{CHILD} dropped -> {PARENT} keeps 0 blocking children")
     finally:
         try:
             with conn.cursor() as cur:

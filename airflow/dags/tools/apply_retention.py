@@ -816,6 +816,49 @@ def cutoff_sql(days: int) -> str:
     return f"now() - make_interval(days => {int(days)})"
 
 
+def relations_present(conn, registry: list[dict]) -> set[str]:
+    """Which of these relations exist on THIS slot right now.
+
+    A slot's raw layer is not necessarily complete. Provisioning and the e2e both
+    `drop schema raw_* cascade` and load again, and a slot on a stale image never
+    gets the relations its API does not serve (the ingest's degrade rule makes that
+    a classified condition, not a failure). The first scheduled run after such a
+    cycle died with `psycopg2.errors.UndefinedTable: relation "raw_pos.transactions"
+    does not exist` (test/107, 2026-11-15 18:17, `plan` task) — a red DAG for a table
+    that simply was not loaded yet.
+
+    An absent relation has no rows, so it can neither be deleted from nor hold a
+    parent back. Skipping it — and dropping it from the parents' guard clauses — is
+    the only correct reading, and it is what keeps a nightly run green on a slot
+    that is being rebuilt.
+    """
+    if not registry:
+        return set()
+    rels = [e["rel"] for e in registry]
+    with conn.cursor() as cur:
+        cur.execute("SELECT rel FROM unnest(%s::text[]) AS rel "
+                    "WHERE to_regclass(rel) IS NOT NULL", [rels])
+        return {row[0] for row in cur.fetchall()}
+
+
+def without_absent(registry: list[dict], present: set[str]) -> tuple[list[dict], list[str]]:
+    """Split the registry into the relations this run may touch and the absent ones.
+
+    Pure, so the suite can check it: an absent entry is dropped from the plan AND
+    from every parent's `blocking_children` — a `NOT EXISTS (SELECT 1 FROM
+    <absent>)` is exactly the same crash one level down.
+    """
+    kept, skipped = [], []
+    for entry in registry:
+        if entry["rel"] not in present:
+            skipped.append(entry["rel"])
+            continue
+        entry["blocking_children"] = [c for c in entry.get("blocking_children") or []
+                                      if c["rel"] in present]
+        kept.append(entry)
+    return kept, skipped
+
+
 def _orphan_predicate(edge: dict) -> str:
     """`this child row names a parent that is not there`, for one declared edge.
 
@@ -1230,6 +1273,17 @@ def main(argv: list[str] | None = None) -> int:
             report["edw_parent_guards"] = {
                 e["rel"]: [c["rel"] for c in e.get("blocking_children") or []]
                 for e in registry if e.get("blocking_children")}
+
+            # A relation the ingest has not created on this slot yet (a reseed, a
+            # fresh provision, a stale source image) is SKIPPED, not a crash: see
+            # `relations_present`. The guard clauses that name it are dropped with
+            # it, so the parents' statements stay valid.
+            registry, absent = without_absent(
+                registry, relations_present(conn, registry))
+            report["absent_relations"] = absent
+            if absent:
+                print(f"absent on this slot — skipped ({len(absent)}): "
+                      f"{', '.join(absent)}")
 
             if not args.prune_orphans:
                 # The contract half of the window floor: it can only TIGHTEN the
