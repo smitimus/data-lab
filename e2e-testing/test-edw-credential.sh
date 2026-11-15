@@ -78,10 +78,16 @@ for key in POSTGRES_USER POSTGRES_PASSWORD; do
         echo "       got: $key=<value of ${#tail_txt} bytes, contains_#=$(has "$tail_txt" '#' && echo yes || echo no)>"
     fi
 done
-# The comment may not be lost information — the file has to keep explaining itself.
-has "$(sed -n '30,60p' "$ENVF")" 'NO TRAILING COMMENT ON THESE TWO LINES' \
-    && check "global.env still documents the no-trailing-comment rule in place" 0 \
-    || check "global.env still documents the no-trailing-comment rule in place" 1
+# The rule must be written down where an operator will meet it. The committed
+# template carries it inline above the two keys, but a SLOT's global.env is
+# site-local and preserved byte-for-byte across a refresh, so it may not — say
+# "either", and never make a slot's copy the thing that fails the suite.
+if has "$(sed -n '30,60p' "$ENVF")" 'NO TRAILING COMMENT ON THESE TWO LINES' \
+   || has "$(cat "$ROOT/docs/edw-credential.md" 2>/dev/null)" 'carries no trailing comment'; then
+    check "the no-trailing-comment rule is documented (global.env inline or docs/edw-credential.md)" 0
+else
+    check "the no-trailing-comment rule is documented (global.env inline or docs/edw-credential.md)" 1
+fi
 
 OUT="$(bash "$CHECK" --env-file "$ENVF" --parse-only 2>&1)"; RC=$?
 check "checker --parse-only accepts the shipped global.env (rc=$RC)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
