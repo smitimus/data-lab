@@ -121,9 +121,10 @@ The only thing that ever runs them is `grocery_complete_pipeline`, which *is* sc
 | `grocery_complete_pipeline` | `0 */6 * * *` | the scheduler (timetable) |
 | `grocery_ingest_api` | `None` | the parent's `ingest` task |
 | `grocery_dbt` | `None` | the parent's `transform` task |
-| `grocery_freshness` | `0 */6 * * *` | the scheduler, independently of the chain (paused on some slots) |
+| `grocery_freshness` | `0 */6 * * *` | the scheduler, independently of the chain — armed by provisioning like the rest (`is_paused=f` on dev/106 and test/107, measured 2026-11-15) |
 | `grocery_retention` | `0 5 * * *` | the scheduler — delete-by-date retention on the raw layer **and** the verisim source DB (EDW first, then source). Two Airflow Variables: `grocery_retention_raw_days` (default 30) and `grocery_retention_source_days` (default 31, the generator's published minimum — the tool refuses below it). The source connection needs no DSN: it reuses the ingest's `VERISIM_DB_*`. Policy: `docs/RETENTION.md` (t_bfeb43d3, t_6bd8199e, t_6159aa95) |
 | `grocery_ops_volume` | `35 * * * *` | the scheduler, independently of the chain (t_5a0dbd70) |
+| `exec_report_s3_export` | `0 6 * * *` | the scheduler — daily CSV export of the exec dashboard's 8 KPI charts to MinIO `s3://reports/exec-report/<date>/`. **Paused on every slot, and provisioned so**: it is not in `app-layer.sh` step 8's list, and it has never produced a run on any slot. Decision, evidence and the two cards that fix it: "The one scheduled DAG provisioning still leaves paused" below (t_ab994210) |
 
 `grocery_ops_volume` is the volume recorder: hourly it appends the EDW's own size
 (`ops.edw_database_size_history`), one exact row count + byte size per relation
@@ -151,14 +152,60 @@ container finds nothing at all (t_da3a9c44, 2026-09-30).
   America/New_York** (measured on both slots, 2026-09-30). The `grocery_complete_pipeline`
   docstring claimed "ET" until this note.
 - It is **armed by provisioning, not by a human**: `infra/scripts/app-layer.sh` step 8
-  (and `infra/restore.md` » "Step 5: Enable Airflow DAGs") unpause all four DAGs on every
-  slot they provision. That unpause is deliberate — "unpausing is what keeps an instance
-  self-driving" — and it means the cadence runs on **every** slot, not only dev.
-  `grocery_ops_volume` is one of the two scheduled DAGs that list does not carry yet
-  (the other is `grocery_retention`): until `app-layer.sh` unpauses it, a freshly
-  provisioned slot records no volume history. `e2e-testing/full-cycle.sh` already
-  unpauses it, so a wipe cycle is covered; the `app-layer.sh` entry is an infra-owned
-  change (tracked separately).
+  (and `infra/restore.md` » "Step 5: Enable Airflow DAGs") unpause **all six** DAGs on
+  every slot they provision — the chain (`grocery_complete_pipeline` plus the two
+  `schedule=None` children it triggers) and the three scheduled housekeeping DAGs
+  (`grocery_freshness`, `grocery_ops_volume`, `grocery_retention`). That unpause is
+  deliberate — "unpausing is what keeps an instance self-driving" — and it means the
+  cadence runs on **every** slot, not only dev. Until infra@`16b1b7f` (t_9d364c98) the
+  list carried only four, so a provisioned slot recorded no volume history and never
+  pruned the raw layer: a DAG missing from that list still parses, still lists, and
+  simply never runs, which is why the omission was invisible (t_ab994210). That is the
+  seventh DAG's story below.
+- **Provisioning state is not running state.** Measured 2026-11-15 21:04Z: dev/106 has
+  all six at `is_paused=f`; test/107 has five, because `grocery_retention` was
+  deliberately re-paused at 19:44Z after its unpause fired a catch-up run that deleted
+  579,073 rows (t_9d364c98). So read the `dag` table before concluding a slot is unarmed
+  — and read *why* it is paused before "fixing" it.
+
+### The one scheduled DAG provisioning still leaves paused: `exec_report_s3_export`
+
+`exec_report_s3_export` (`0 6 * * *`, `catchup=False`) writes the exec dashboard's 8 KPI
+charts as CSVs plus a `manifest.json` to MinIO (`s3://reports/exec-report/<date>/`). It is
+**paused on both slots and has never produced a single run** — zero rows in `dag_run` on
+dev/106 and test/107, not a failed run but no run at all. `app-layer.sh` step 8 does not
+name it, and `reporting/schedule_exec_report.py` only *checks* `is_paused` (it reports it,
+it does not fix it), so a provisioned slot never delivers the daily exec export either.
+
+**Decision (t_ab994210): it should run on every slot.** Nothing about the export is
+slot-specific — `minio` is one of app-layer's 14 required containers, `minio-init` creates
+the `reports` bucket idempotently, and `global.env` carries the `S3_*` keys the DAG
+defaults to, on both slots. The only missing piece is the unpause, which is infra-owned
+(**t_3f6e5dd3**): one name added to step 8's list, and `restore.md`'s "unpause the same
+six" becomes seven.
+
+**It cannot succeed until the export itself is fixed, so arming it is gated on that**
+(**t_79c54bc0**). Measured on dev/106, 2026-11-15 21:05Z: unpausing it created the missed
+`06:00Z` interval (as `catchup=False` still does — it suppresses history, not the current
+interval) and both attempts failed in ~2 s with
+
+```
+429 Client Error: TOO MANY REQUESTS for url: http://superset:8088/api/v1/sqllab/execute/
+```
+
+`superset/superset_config.py` caps any path starting `/api/v1/sqllab` at **5 per minute**
+per source IP (`SUPERSET_RL_SQLLAB`, t_d41042aa), and `export_exec_report.export()` issues
+one SQL Lab query per chart — 8 on this dashboard (chart ids 13/34/35/36/56/85/86/87 as
+measured on dev/106). The Superset access log for that run shows five `200`s and then a
+`429` on the sixth, on both attempts: 8 > 5, so this fails on any slot, not just here.
+The last export in MinIO is `exec-report/2026-10-01/` on dev/106 (test/107's `reports`
+bucket is empty), i.e. from before the rate limit landed. The cap is a deliberate
+control on arbitrary-SQL execution, so the fix is to take the exporter off that path (it
+already reduces every chart to `select * from <schema>.<table> limit 10000`, so it can read
+the mart directly), not to widen the limit.
+
+Do not read "paused" as "not wanted": it is wanted on every slot, and paused only until
+those two cards land.
 
 ### The run history is easy to mistake for a hand-run
 
