@@ -233,16 +233,17 @@ Gitea is the source of truth but has **zero Actions runners** — verified
 → `total_count: 0`; org, admin and user scopes 404). A `.gitea/workflows/` file
 would sit in the repo forever and never run, which is worse than no CI.
 
-Gitea pushes a mirror commit to `smitimus/data-lab` (see `infra/mirrors.conf`),
-and GitHub Actions is the surface the sibling verisim repo already proves works
-(`smitimus/verisim`, workflow "Verisim Grocery CI/CD", state `active`).
+Gitea publishes to `smitimus/data-lab` monthly and one-way (`infra/scripts/sync-github.sh`,
+same commits, fast-forward — see `infra/mirrors.conf`), and GitHub Actions is the surface the
+sibling verisim repo already proves works (`smitimus/verisim`, workflow "Verisim Grocery
+CI/CD", state `active`).
 
 ## ⚠ The gate is INERT until it is observed running
 
-`mirror-push.sh data-lab --publish-github` needs explicit approval in the session
-that runs it, so **a commit to Gitea does not reach GitHub on its own.** Until a
-real PR has been opened and this workflow has been seen green *and* seen failing
-on a broken model:
+The monthly sync does not publish data-lab at all yet — GitHub still holds 15 commits from
+the pre-split lineage, so the sync refuses it by design until a human decides how to clear
+them. So **a commit to Gitea does not reach GitHub on its own.** Until a real PR has been
+opened and this workflow has been seen green *and* seen failing on a broken model:
 
 * treat this directory as unproven in CI, and
 * keep using `e2e-testing/full-cycle.sh` as the release gate — which is the
@@ -359,9 +360,9 @@ Two independent reasons nothing caught it, and both had to be closed:
    real regression.
 
 2. **The gate was not on the path a source change takes.** The workflow runs on
-   GitHub; Gitea is authoritative and `mirror-push.sh --publish-github` needs
-   explicit approval. So the PR-level `dbt build` does not run on a commit to
-   Gitea.
+   GitHub; Gitea is authoritative and the monthly one-way sync is what carries a
+   commit there (and it refuses data-lab entirely for now). So the PR-level
+   `dbt build` does not run on a commit to Gitea.
    * Now:* the freshness check runs as a **static** step too — it needs only
    `information_schema` and `--require` makes an unreachable EDW a failure rather
    than a skip — and `ci/dbt-build-ci.sh` prints the snapshot's counts so a
@@ -416,7 +417,7 @@ throwaway `grocery_ci` database, using this exact `ci/dbt-build-ci.sh`:
 | `dbt build`, `nulls` break | **RED** — `Failure in test not_null_mart_daily_revenue_total_revenue`, `ERROR=1`, exit 1 |
 | `dbt build`, `bad-sql` break | **RED** — `Failure in model mart_daily_revenue` (Database Error), `ERROR=1`, exit 1 |
 | `break_a_model.py` leaves the tree clean | verified — it copies to `<repo>.broken` and deletes that |
-| workflow executed on GitHub | **not yet** — needs the mirror publish approval |
+| workflow executed on GitHub | **not yet** — the monthly sync does not publish data-lab yet |
 
 The `nulls` break is the one that matters. It makes the model emit a NULL
 `total_revenue` while still compiling and building, so the model run succeeds
@@ -439,9 +440,10 @@ bash ci/dbt-build-ci.sh                       # from inside .broken — expect e
 
 ## Not in scope
 
-* **The mirror publish.** `mirror-push.sh data-lab --publish-github` needs an
-  approval in the session that runs it. Until that happens the workflow has
-  never executed, and this README should be believed over a green tick.
+* **The mirror publish.** The monthly one-way sync (`infra/scripts/sync-github.sh`) still
+  refuses data-lab — GitHub holds 15 commits from the pre-split lineage — so until a human
+  clears that the workflow has never executed, and this README should be believed over a
+  green tick.
 * **Gitea Actions runners.** If Gitea ever gets a runner registered, moving the
   workflow to `.gitea/workflows/` would put the gate on the authoritative
   remote instead of the mirror. That is an infra change (t_1b56500e's

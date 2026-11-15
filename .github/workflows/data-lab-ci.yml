@@ -9,16 +9,20 @@
 # `.gitea/workflows/` file would therefore sit in the repo forever and never
 # execute, which is worse than no CI: the card would look satisfied.
 #
-# Upstream pushes a MIRROR COMMIT to GitHub (infra/mirrors.conf: data-lab ->
-# smitimus/data-lab), and GitHub Actions is what the sibling verisim repo proves
-# works end to end (workflow "Verisim Grocery CI/CD", active). So the gate runs
-# on the mirror. The upstream repo remains authoritative for the code.
+# Upstream publishes to GitHub monthly and one-way (infra/mirrors.conf: data-lab
+# -> smitimus/data-lab, pushed by infra/scripts/sync-github.sh as the SAME
+# commits — no mirror commit, no rewriting since 2026-11-15), and GitHub Actions
+# is what the sibling verisim repo proves works end to end (workflow "Verisim
+# Grocery CI/CD", active). So the gate runs on the mirror. The upstream repo
+# remains authoritative for the code.
 #
 # COST AND DEPLOYMENT — read before assuming this runs automatically
 # -----------------------------------------------------------------
 # These jobs need GitHub-hosted minutes and a PostgreSQL service container.
-# `mirror-push.sh data-lab --publish-github` needs explicit approval in the
-# session that runs it, so a commit to Gitea does NOT reach GitHub on its own.
+# The monthly sync does not publish data-lab at all yet — GitHub still holds 15
+# commits from the pre-split lineage, so `sync-github.sh` refuses it until a human
+# decides how to clear them. So a commit to Gitea does NOT reach GitHub on its own,
+# and the gate below lags by up to a month.
 # Until the workflow's first run is observed green on a real PR, treat this file
 # as INERT and keep using e2e-testing/full-cycle.sh as the release gate — which
 # is the correct heavyweight gate regardless (t_7561c4b8).
