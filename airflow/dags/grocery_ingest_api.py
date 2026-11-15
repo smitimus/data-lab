@@ -16,7 +16,11 @@ pick up a generator tick the parent's window had already closed over — events
 whose orders never landed, and a failing staging FK test on a healthy ingest.
 The referenced route's window then ends where its referencing routes' reads ended
 (`cut_from`), not at its own task start: both sides of a foreign key are judged
-at one instant, so the tick that would otherwise fall between them cannot.
+at one instant, so the tick that would otherwise fall between them cannot. A cut
+is that INSTANT, never a window bound: a DAG-param reload's `end_dt` is a
+coverage bound (2000-01-01 → 2100-01-01) that nothing was read at, so a param
+window reports its own read end as its cut instead (`operator_bound` in
+`ingest_table`, and the refusal in `_assert_cut_is_an_instant`).
 
 One pair needs a third thing on top of the read order and the cut, because its
 rows MUTATE after they are inserted: an online order's `status` moves long after
@@ -194,6 +198,11 @@ _PAGE_LIMIT_CACHE: dict = {}  # path -> largest `limit` the route accepts (probe
 _WINDOW_CACHE: dict = {}  # path -> (start_param, end_param) the route accepts, or None
 _ROUTE_PARAMS_CACHE: dict = {}  # path -> set of query parameters the route declares (None = spec unreadable)
 WINDOW_FAR_FUTURE = "2100-01-01"  # end bound for a full load: history tables hold future-dated rows (schedules)
+# How far a read cut may sit ahead of this worker's clock before it is refused.
+# A cut is an INSTANT a read provably ended at, so it can never be in the
+# future — see `_assert_cut_is_an_instant`. The slack is for the same-second
+# case and for a cut taken on a task that started while this one was parsing.
+CUT_FUTURE_SLACK = timedelta(minutes=5)
 INCREMENTAL_FALLBACK_DAYS = 365  # lookback when raw table is empty
 FETCH_RETRIES = 4  # attempts per page request before failing the task (no partial-load-on-error)
 FETCH_RETRY_BACKOFF = 2.0  # seconds; exponential per attempt, capped at 30s
@@ -2394,14 +2403,36 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
     start_raw, end_raw = params[start_key], params[end_key]
     start_dt, date_only = _parse_window(start_raw)
     end_dt, _ = _parse_window(end_raw)
+    # The two bounds can arrive on different FOOTING, and every comparison and
+    # subtraction below is between them. A DAG-param window's `start_dt` is
+    # whatever the operator typed — usually naive (`2000-01-01T00:00:00`) — while
+    # a window END that is a READ INSTANT (`cut_from`, or this task's own read
+    # start) always carries an offset. Parsed as they arrive, the two cannot be
+    # compared: `TypeError: can't compare offset-naive and offset-aware
+    # datetimes`, measured as the first param run of t_53815d68 (the items route,
+    # 119345 rows, task failed — the end had just become an instant; while the
+    # operator's 2100-01-01 end was naive too, the mix never happened).
+    #
+    # So the naive side is read as UTC **for the arithmetic only**. The value SENT
+    # for a bound the caller supplied is not rewritten (see `depth == 0` below):
+    # a naive bound means whatever the source's session timezone says it means,
+    # and that is the only place the reading is defined. Derived split points are
+    # new instants this function invents, so they are emitted in UTC and stay
+    # contiguous with each other.
+    if (start_dt.tzinfo is None) != (end_dt.tzinfo is None):
+        if start_dt.tzinfo is None:
+            start_dt = start_dt.replace(tzinfo=timezone.utc)
+        else:
+            end_dt = end_dt.replace(tzinfo=timezone.utc)
     url = f"{VERISIM_API_URL}{path}"
 
     stack = [(start_dt, end_dt, 0)]
     depth_cap = 60
     while stack:
         lo, hi, depth = stack.pop()
-        sub = {**params, start_key: _fmt_window(lo, date_only),
-               end_key: _fmt_window(hi, date_only)}
+        sub = {**params,
+               start_key: start_raw if depth == 0 else _fmt_window(lo, date_only),
+               end_key: end_raw if depth == 0 else _fmt_window(hi, date_only)}
         total = _probe_window(path, sub)
         if total == 0:
             continue
@@ -3016,6 +3047,38 @@ def _load_gap_window(route: str, start: str, end: str, conn, why: str) -> int:
     return written
 
 
+def _assert_cut_is_an_instant(task_id: str, provider: str, raw_cut: str,
+                              parsed: datetime) -> None:
+    """Refuse a read cut that cannot be one: a bound wearing a cut's clothes.
+
+    A cut is the INSTANT a route's reads provably ended at (see the `cut` return
+    at the end of `ingest_table` and the `cut_from` contract above). Nothing can
+    have been read in the future, so a cut later than this worker's clock is a
+    window BOUND being advertised as if it were an instant — the failure this
+    check exists for is a DAG-param reload: `{"start_dt": "2000-01-01T00:00:00",
+    "end_dt": "2100-01-01T00:00:00"}` used to hand `2100-01-01` on as the
+    events route's cut, the parent took it as its as-of upper bound, and its
+    window then had no bound at all: 4 orders landed `completed` with their
+    terminal event one run behind (t_53815d68, CT107 2026-11-15).
+
+    The param branch below is what makes this unreachable; this is the second
+    lock, and it fails the task loudly rather than letting a consumer use a
+    bound that says nothing about what was read. The slack admits the ordinary
+    same-second case (two tasks on one worker) and nothing wider.
+    """
+    if parsed <= datetime.now(timezone.utc) + CUT_FUTURE_SLACK:
+        return
+    raise RuntimeError(
+        f"[{task_id}] {provider} returned a read cut of {raw_cut}, which is in "
+        f"the future — a cut is the instant that route's reads ended at, and "
+        f"nothing was read at {raw_cut}. This is a window BOUND advertised as a "
+        f"cut (a DAG-param window end is a coverage bound, not an instant: see "
+        f"the param branch of ingest_table). Refusing to load: a bound of "
+        f"{raw_cut} is no bound at all, and an as-of route using it loads state "
+        f"the child's snapshot cannot explain."
+    )
+
+
 def _repair_as_of_gap(task_id: str, as_of: dict, read_cut: str | None, conn) -> dict:
     """Load what the as-of bound excluded, in the order that makes it consistent.
 
@@ -3350,6 +3413,10 @@ def ingest_table(
                 continue
             cuts[name] = (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc),
                           raw_cut)
+            # A cut is an instant, so one in the future is a bound mislabelled
+            # as a cut — refuse it here, before any consumer can use it as a
+            # window end. See `_assert_cut_is_an_instant`.
+            _assert_cut_is_an_instant(task_id, name, raw_cut, cuts[name][0])
         if as_of:
             # An as-of route's bound is not a choice between its children: it is
             # the window end of the one that shares its clock. Without it the load
@@ -3436,6 +3503,11 @@ def ingest_table(
         # for the reach guard: only the incremental branches set it.
         start = None
         end = None
+        # True when `end` is the OPERATOR's coverage bound (a DAG-param window)
+        # rather than an instant this load read to. The two are not the same
+        # thing, and only one of them can be a read cut: see the `cut` return at
+        # the end of this function.
+        operator_bound = False
 
         # Before the truncate and before the window is computed, for the same
         # ordering reason as `_assert_payload_present`: a route the source does
@@ -3515,13 +3587,32 @@ def ingest_table(
                     # route's END at the instant the route it shares the cluster
                     # with read to. Capping the end cannot narrow the reload: that
                     # route is windowed (test_load_order.py 5d/6c) and a param run
-                    # gives it the same `end_dt`, so its cut is that value. It is
+                    # gives it the same `end_dt`, so its window covers the whole
+                    # history the operator asked for — its CUT, however, is its
+                    # own read instant (see `operator_bound` below), and this
+                    # route's state has to stop where that snapshot stopped. It is
                     # what keeps a wide-window run from loading a state newer than
                     # the events snapshot it was read against — or an item whose
                     # order that snapshot does not carry.
                     end = read_cut
+                else:
+                    # An ordinary route's `end_dt` is a COVERAGE bound: it says
+                    # which rows the reload must reach back over, not an instant
+                    # anything was read at. Advertising it as this load's read cut
+                    # is what made a wide-window reload inconsistent (t_53815d68):
+                    # `online_order_events` returned 2100-01-01 as its cut,
+                    # `online_orders` took it as its as-of upper bound, and an
+                    # order that completed between the two reads landed
+                    # `completed` with its terminal event one run behind — 4 rows,
+                    # and `assert_online_orders_reconcile` red after a green
+                    # 42/42 reload. The window below still sends `end_dt`; only
+                    # the cut differs (see the return at the end of this task).
+                    operator_bound = True
                 log.info("[%s] param window: %s → %s%s", task_id, start, end,
-                         " (end held at the cluster instant)" if (as_of or instant) else "")
+                         " (end held at the cluster instant; the cut stays this "
+                         "task's read instant)" if (as_of or instant)
+                         else " (end_dt is a coverage bound — the read cut this "
+                              "task hands on is its own read instant)")
             elif table_exists and watermark_col in raw_cols:
                 start = _get_watermark(conn, raw_schema, raw_table, watermark_col)
                 end = read_cut or now_iso
@@ -3791,15 +3882,28 @@ def ingest_table(
         log.info("[%s] done — %d total rows written to %s.%s", task_id, written, raw_schema, raw_table)
 
         # The cut this route offers the routes it references. An incremental
-        # load's coverage ends at its window end (`end`): rows newer than that
-        # are filtered out of the load even though they were physically read. A
-        # whole-table load has no window, so its coverage ends where its reads
-        # did — and everything it read, it read before `read_end`.
+        # load's coverage ends at its window end (`end`) when that end IS an
+        # instant this load read to: rows newer than it are filtered out of the
+        # load even though they were physically read — which is exactly the
+        # bound an as-of consumer needs. A whole-table load has no window, so its
+        # coverage ends where its reads did — everything it read, it read before
+        # `read_end`.
+        #
+        # The operator's DAG-param `end_dt` is NOT such an instant (`end` came
+        # from `params_conf`, see `operator_bound`): it is a coverage bound, and
+        # a 2100-01-01 "cut" is no bound at all for the route that consumes it.
+        # A param window therefore reports the instant its own reads ended, the
+        # same answer a full load gives and by the same argument. Keeping
+        # `end_dt` here is what let a wide-window reload land an order
+        # `completed` with its terminal event unread (t_53815d68).
+        if strategy != "incremental" or operator_bound:
+            cut = read_end.isoformat()
+        else:
+            cut = end or read_end.isoformat()
         return {
             "task_id": task_id,
             "rows": written,
-            "cut": (end or read_end.isoformat()) if strategy == "incremental"
-                   else read_end.isoformat(),
+            "cut": cut,
         }
 
     finally:

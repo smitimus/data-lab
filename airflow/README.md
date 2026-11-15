@@ -1144,6 +1144,21 @@ put `"full"` back on that entry, or drop just its raw table and run with the par
 above (an emptied table alone is not enough: the incremental fallback is the last
 365 days).
 
+**What a param window does not change is the read CUT.** The operator's `end_dt` is a
+coverage bound — it says which rows the reload must reach back over — and nothing was
+read at `2100-01-01`, so a param-window load hands on the instant its own reads ended
+at instead (the `full` load's rule, for the same reason). The log line says which case
+it is: `param window: 2000-01-01T00:00:00 → 2100-01-01T00:00:00 (end_dt is a coverage
+bound — the read cut this task hands on is its own read instant)`. This matters for the
+one pair judged at a single instant: `online_orders` takes `online_order_events`'s cut
+as its as-of upper bound, so a `2100-01-01` "cut" would leave the parent with no bound
+at all and land an order `completed` with its terminal event one run behind — measured
+on CT107 2026-11-15 as 4 rows and a red `assert_online_orders_reconcile` after an
+otherwise green 42/42 reload, healed only by the NEXT run (t_53815d68). A cut that is
+not an instant is now refused outright (`_assert_cut_is_an_instant`), so a far-future
+value on that log line means a real misconfiguration rather than a wide window — and a
+wide window is a repair that leaves the EDW consistent in the run that performed it.
+
 ## Backfill through the umbrella DAG (t_0149de31)
 
 The recipe above hand-triggers `grocery_ingest_api`, which runs the ingest alone —

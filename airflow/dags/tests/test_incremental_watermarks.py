@@ -74,8 +74,12 @@ What it proves, and why each part is load-bearing:
          UndefinedColumn or loading a narrower window;
        - an explicit DAG-param window (`{"start_dt", "end_dt"}`) is passed
          through onto the configured bounds — the documented full reload, and the
-         one caveat the config comments carry — except that an as-of route holds
-         its END at the child's instant (section 5f);
+         one caveat the config comments carry — except that an as-of or
+         snapshot-bound route holds its END at the cluster's instant (5f/6f);
+       - the CUT a param-window load hands on is its own read instant, not the
+         operator's `end_dt` (5g/5h): `end_dt` is a coverage bound, and a
+         2100-01-01 "cut" deletes the as-of bound of every route that takes it
+         (t_53815d68). A cut that is not an instant is refused outright (5i/6g);
        - the reach-back mechanism still shifts a window when a table IS
          registered in `INCREMENTAL_LOOKBACK_DAYS`, so the retained branch is
          proven working rather than dead code.
@@ -98,14 +102,20 @@ What it proves, and why each part is load-bearing:
      `AS_OF_ROUTES[...]["bounded_by"]`, NOT the latest of its children's cuts
      (5b/5d), with a state-clock start (5c), and it refuses to load at all when
      that cut is missing rather than silently widening to its own task start
-     (5e). A param-driven reload holds the same bound (5f).
+     (5e). A param-driven reload holds the same bound (5f) and hands that instant
+     on as its own cut (5g) — the operator's `end_dt` is a coverage bound, never
+     a cut, and the route that PROVIDES the cut says so too (5h). A cut that is
+     not an instant (a far-future bound) is refused rather than used as a window
+     end (5i). 5j drives the windowed fetcher itself, because `drive()` stubs it:
+     a param window now has one naive bound (the operator's start) and one aware
+     one (the read instant), and splitting it must not raise.
 
   6. Snapshot-bound behaviour (t_5a16129f). The insert-clock route of the same
      cluster ends at that same instant (`SNAPSHOT_BOUND_ROUTES`) instead of at its
      own task start, so the rows it loads cannot reference a parent the
      state-bounded window does not carry (6b), while it keeps its own clock and
      watermark (6c) and hands the same instant on (6d). No instant, no load (6e);
-     a param-driven reload holds it (6f).
+     a param-driven reload holds it (6f) and a far-future one is refused (6g).
 
   7. The reach guard (t_64da90fb). The residue a bounded reach cannot take is
      measured rather than assumed: `_assert_no_stranded_rows` fails the load when
@@ -841,20 +851,31 @@ def main():
 
     # Explicit DAG params still win — the documented full-reload recipe. They
     # now land on the configured bounds (the caveat the config comments carry):
-    # harmless for 2000->2100, but it is not a date-column window any more. An
-    # as-of route keeps its END at the child's instant (see section 5c) — in a
-    # real param run the child is windowed with the same `end_dt`, so its cut is
-    # that value and the end is unchanged.
+    # harmless for 2000->2100, but it is not a date-column window any more.
+    #
+    # The END is the operator's only for the ordinary routes. An as-of or
+    # snapshot-bound route holds it at its cluster's read instant instead
+    # (5f/6f), which is the whole point of section 5: its window must not carry
+    # state newer than the snapshot it is judged against. Its START is still the
+    # operator's, which is what makes the reload cover everything.
     params = {"start_dt": "2000-01-01T00:00:00", "end_dt": "2100-01-01T00:00:00"}
+    # The cluster's instant, for the routes that hold their end. A real instant
+    # and not the param end: since t_53815d68 the provider's CUT is its own read
+    # instant under a param window, so this is what a cluster route receives.
+    cluster_cut = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
     for label, routes, want in sets:
         for task_id in routes:
+            held = (task_id in (getattr(gia, "AS_OF_ROUTES", {}) or {})
+                    or task_id in (getattr(gia, "SNAPSHOT_BOUND_ROUTES", {}) or {}))
+            want_end = cluster_cut if held else params["end_dt"]
             got = drive(gia, task_id, wm, params=params,
-                        **as_of_kwargs(gia, task_id, params["end_dt"],
-                                       params["end_dt"]))
+                        **as_of_kwargs(gia, task_id, cluster_cut, cluster_cut))
             check(f"3e {task_id}: an explicit param window is passed through onto "
-                  f"its configured bounds",
+                  f"its configured bounds"
+                  + (" — except the END, which stays the cluster's instant"
+                     if held else ""),
                   got.get(configs[task_id][7]) == params["start_dt"]
-                  and got.get(configs[task_id][8]) == params["end_dt"], str(got))
+                  and got.get(configs[task_id][8]) == want_end, str(got))
 
     # ------------------------------------------------------------------
     # 4. live contract — the routes really declare the bounds, and really filter
@@ -1033,6 +1054,11 @@ def main():
     as_of = dict(getattr(gia, "AS_OF_ROUTES", {}) or {})
     check("5a the as-of set is declared", bool(as_of), str(as_of))
 
+    # The documented full-reload window, used by every param case below. Its
+    # `end_dt` is the operator's COVERAGE bound — the value a load must never
+    # report as its read cut (5g/5h).
+    param_end = "2100-01-01T00:00:00"
+
     for route, decl in sorted(as_of.items()):
         cfg = configs.get(route)
         provider = decl.get("bounded_by")
@@ -1067,14 +1093,170 @@ def main():
               bool(cap.get("error")), f"error={cap.get('error')}")
         # A param-driven reload keeps the same bound (checked in 3e with the real
         # value; here with a param end LATER than the provider's instant, which is
-        # what a wide-window run asks for).
+        # what a wide-window run asks for). A real instant, not the param end: the
+        # provider's cut IS its read instant under a param window (5h).
+        cap = {}
         got = drive(gia, route, wm,
                     params={"start_dt": "2000-01-01T00:00:00",
-                            "end_dt": "2100-01-01T00:00:00"},
-                    **as_of_kwargs(gia, route, provider_cut, sibling_cut))
+                            "end_dt": param_end},
+                    **as_of_kwargs(gia, route, provider_cut, sibling_cut),
+                    capture=cap)
         check(f"5f {route} holds its end at the as-of instant even on a param-driven "
               f"reload",
               got.get(end_param) == provider_cut, f"{end_param}={got.get(end_param)}")
+        # ... and hands that instant on as its own cut. Its window really did end
+        # at the provider's read, so that is its coverage; the operator's
+        # `end_dt` is a coverage bound and would report a window end nothing was
+        # read at (t_53815d68).
+        check(f"5g {route}'s cut on a param-driven reload is the as-of instant, "
+              f"not the operator's end_dt",
+              cap.get("cut") == provider_cut,
+              f"cut={cap.get('cut')} provider={provider_cut} end_dt={param_end}")
+
+    # 5h. The PROVIDER side of the same rule, and the defect this section was
+    # extended for (t_53815d68). `online_order_events` is an ordinary incremental
+    # route: under a param window its window END is `end_dt` (2000→2100), and
+    # that value used to be handed on as its read cut — so `online_orders`, which
+    # takes that cut as its as-of upper bound, had no bound at all. An order that
+    # completed between the two reads then landed `completed` with its terminal
+    # event one run behind: 4 rows on CT107, `assert_online_orders_reconcile`
+    # red after a green 42/42 reload, healed only by the NEXT run. The cut must
+    # be an instant this load's reads ended at, which is what a full reload
+    # reports for the same reason.
+    for route, decl in sorted(as_of.items()):
+        provider = decl.get("bounded_by")
+        if configs.get(provider) is None:
+            check(f"5h {provider} is a configured route", False,
+                  f"{provider} not in TABLE_CONFIGS")
+            continue
+        started = datetime.now(timezone.utc)
+        cap = {}
+        # No cut_from: the provider is a leaf, and that is the point — nothing
+        # bounds it, so its own window end is all it has to report.
+        got = drive(gia, provider, wm,
+                    params={"start_dt": "2000-01-01T00:00:00",
+                            "end_dt": param_end},
+                    capture=cap)
+        finished = datetime.now(timezone.utc)
+        cut = cap.get("cut")
+        parsed = None
+        try:
+            parsed = datetime.fromisoformat(cut) if isinstance(cut, str) else None
+        except ValueError:
+            parsed = None
+        check(f"5h {provider}'s cut under a param window is its own read instant, "
+              f"not the operator's end_dt",
+              cut not in (None, param_end) and parsed is not None
+              and started - timedelta(seconds=1) <= parsed
+              <= finished + timedelta(seconds=1),
+              f"cut={cut} end_dt={param_end} drove {started.isoformat()} → "
+              f"{finished.isoformat()}")
+        # The reload itself still covers everything: only the CUT moved, so a
+        # wide window keeps meaning what the README says it means.
+        check(f"5h-ii {provider}'s param window still sends the operator's bounds "
+              f"(the fix moved the cut, not the coverage)",
+              got.get(configs[provider][7]) == "2000-01-01T00:00:00"
+              and got.get(configs[provider][8]) == param_end, str(got))
+        break
+
+    # 5i. A cut that is not an instant is refused, not used. A route advertising
+    # a far-future bound as its cut is the shape that produced the defect above,
+    # and a consumer that uses it ends its window nowhere. Nothing can have been
+    # read in the future, so this is a misconfiguration of the CUT, and the load
+    # fails loudly instead of landing state the child's snapshot cannot explain.
+    now_cut = datetime.now(timezone.utc) - timedelta(seconds=5)
+    far_cut = f"{gia.WINDOW_FAR_FUTURE}T00:00:00"
+    accepted = True
+    try:
+        gia._assert_cut_is_an_instant("probe_route", "probe_provider",
+                                      now_cut.isoformat(), now_cut)
+    except Exception as exc:  # noqa: BLE001 — the guard must not fire here
+        accepted = f"{type(exc).__name__}: {exc}"
+    check("5i a real instant passes the cut guard (the check is not vacuous)",
+          accepted is True, str(accepted))
+    refused = ""
+    try:
+        gia._assert_cut_is_an_instant("probe_route", "probe_provider",
+                                      far_cut,
+                                      datetime.fromisoformat(far_cut).replace(
+                                          tzinfo=timezone.utc))
+    except Exception as exc:  # noqa: BLE001 — it has to raise
+        refused = f"{type(exc).__name__}: {exc}"
+    check(f"5i-ii a far-future cut ({far_cut}) is refused as a read instant",
+          "RuntimeError" in refused and "in the future" in refused, refused)
+    for route, decl in sorted(as_of.items()):
+        provider = decl.get("bounded_by")
+        cap = {}
+        drive(gia, route, wm, **as_of_kwargs(gia, route, far_cut),
+              capture=cap, expect_error=True)
+        check(f"5i-iii {route} refuses to load with a {far_cut} cut from "
+              f"{provider} rather than taking it as its as-of bound",
+              bool(cap.get("error")) and "in the future" in str(cap.get("error")),
+              f"error={cap.get('error')}")
+
+    # 5j. The windowed FETCHER, which `drive()` stubs and therefore cannot cover.
+    # Making the cut an instant is what put the two bounds of a param window on
+    # different footing: the operator's `start_dt` is naive
+    # (`2000-01-01T00:00:00`) and the window end is now an aware read instant, and
+    # `_fetch_all` splits a window by comparing them. Measured on the first param
+    # run of this fix (CT107 items route, 119345 rows): `TypeError: can't compare
+    # offset-naive and offset-aware datetimes`, task failed. Drive it over both
+    # shapes and require a fetch, not a crash.
+    def fetcher_survives(start_raw, end_raw):
+        seen = []
+        calls = {"n": 0}
+
+        def fake_probe(path, params):
+            calls["n"] += 1
+            return 3 if calls["n"] == 1 else 1  # force exactly one split
+
+        class _Resp:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return []
+
+        def fake_page(url, params, timeout, path):
+            seen.append(dict(params))
+            return _Resp()
+
+        saved = {n: getattr(gia, n) for n in ("_probe_window", "_request_page",
+                                              "_effective_limit")}
+        try:
+            # setattr, not attribute assignment: the module is loaded dynamically
+            # and is not the one this file's `import` statements call `gia`.
+            setattr(gia, "_probe_window", fake_probe)
+            setattr(gia, "_request_page", fake_page)
+            setattr(gia, "_effective_limit", lambda *a, **k: 1)
+            err = ""
+            try:
+                list(gia._fetch_all("/probe", {"created_after": start_raw,
+                                               "created_before": end_raw},
+                                    "created_after", "created_before", single_limit=1))
+            except Exception as exc:  # noqa: BLE001 — the failure IS the check
+                err = f"{type(exc).__name__}: {exc}"
+        finally:
+            for name, fn in saved.items():
+                setattr(gia, name, fn)
+        return err, seen
+
+    aware_end = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    for label, start_raw, end_raw in (
+        ("naive start / aware end", "2000-01-01T00:00:00", aware_end),
+        ("aware start / naive end", aware_end, "2100-01-01T00:00:00"),
+    ):
+        err, seen = fetcher_survives(start_raw, end_raw)
+        check(f"5j a window with a {label} splits without a naive/aware TypeError "
+              f"(the param end is an instant since t_53815d68)",
+              err == "" and seen,
+              err or f"{len(seen)} request(s), first={seen[0] if seen else None}")
+        check(f"5j-ii ... and the derived split bounds it sends are instants "
+              f"({label})",
+              bool(seen) and all("T" in str(p.get("created_after"))
+                                 and "T" in str(p.get("created_before"))
+                                 for p in seen),
+              f"{seen[0] if seen else None}")
 
     # ------------------------------------------------------------------
     # 6. snapshot-bound behaviour (t_5a16129f) — the insert-clock route of the
@@ -1115,12 +1297,27 @@ def main():
         check(f"6e {route} refuses to load with no {instant_route} cut (no silent "
               f"fallback to its own task start)",
               bool(cap.get("error")), f"error={cap.get('error')}")
+        cap = {}
         got = drive(gia, route, wm,
                     params={"start_dt": "2000-01-01T00:00:00",
                             "end_dt": "2100-01-01T00:00:00"},
-                    **as_of_kwargs(gia, route, instant_cut))
+                    **as_of_kwargs(gia, route, instant_cut),
+                    capture=cap)
         check(f"6f {route} holds its end at the instant even on a param-driven reload",
               got.get(end_param) == instant_cut, f"{end_param}={got.get(end_param)}")
+        check(f"6f-ii {route}'s cut on a param-driven reload is that instant, not "
+              f"the operator's end_dt",
+              cap.get("cut") == instant_cut, f"cut={cap.get('cut')}")
+        # A far-future "instant" is refused here too: this route's whole wiring is
+        # that the row it loads and the row the state route loaded were read at
+        # ONE point in time, and 2100-01-01 is not a point anything was read at.
+        cap = {}
+        drive(gia, route, wm, **as_of_kwargs(gia, route, far_cut),
+              capture=cap, expect_error=True)
+        check(f"6g {route} refuses to load with a {far_cut} instant from "
+              f"{instant_route}",
+              bool(cap.get("error")) and "in the future" in str(cap.get("error")),
+              f"error={cap.get('error')}")
 
     # ------------------------------------------------------------------
     # 7. the reach guard (t_64da90fb) — the residue the reach cannot take is
