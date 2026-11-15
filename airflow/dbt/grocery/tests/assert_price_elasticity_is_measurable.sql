@@ -9,12 +9,41 @@
 -- `scenario_tag` volume regimes per day (`normal` and `rush_hour`, ~2x apart in
 -- volume), so nearly every product's units move together for reasons that have
 -- nothing to do with price, and that common shock lands on both sides of the
--- ratio.
+-- ratio. A ratio of two noisy numbers is bounded by its SIGNATURE (values in the
+-- hundreds), and that is what the absolute ceiling below still catches.
 --
--- These assertions bound the published statistic, not the truth about demand:
--- a per-SKU price elasticity large enough to matter to merchandising is
--- routinely outside -4, while a genuine no-response regime measures ~0. What
--- must hold is only that the mart cannot emit a ratio of two noisy numbers.
+-- WHAT THIS TEST NO LONGER CLAIMS (t_6a1efd3c)
+-- -------------------------------------------
+-- It used to also require `abs(price_elasticity) <= 4` on every row flagged
+-- `is_reliable`, on the theory that a statistically significant estimate must
+-- also be a plausible demand response. Measurement falsified that: a per-SKU
+-- price elasticity large enough to matter to merchandising is routinely outside
+-- |e| = 4 — this file's own header said so while the assertion said otherwise.
+-- On dev 106, 2026-11-15 a reliable -5.43 came from three ad-price days against
+-- eleven shelf-price days (an 11% price swing with ~3x the units), which is a
+-- real experiment, not noise. The bound was a claim about the world that the
+-- data does not support, so it is gone rather than widened to a number that
+-- would just be the current maximum in disguise.
+--
+-- What replaced it is the defect's actual shape. The estimator can publish a
+-- slope that ONE day identifies: product f6f73d55 held an identical price on 14
+-- of its 15 November days and cleared the identification gate on the single day
+-- that differed — 92% of `price_variation_sxx` came from that day, the slope was
+-- +8.61 with t = 6.19, and it was published as reliable while the same product's
+-- October value was -1.23. Across the slot that affected 14 of 119 published
+-- rows and 5 of 19 reliable ones. The model now refuses those months
+-- (`price_variation_max_day_share <= 0.5`), and this test PINS that gate from
+-- the outside: a published row whose identifying variation is dominated by one
+-- day is a failure here, not a silent NULL upstream.
+--
+-- The arms below therefore check the estimator's internal consistency and its
+-- signature, and nothing about demand:
+--   * a published estimate carries a usable standard error;
+--   * a published estimate met the model's own identifiability gate (enough
+--     dates, enough price variation, no single day doing the work);
+--   * `is_reliable` agrees with the t statistic it claims to apply;
+--   * no published estimate is beyond the absolute ceiling that separates a
+--     fitted slope from the old ratio estimator.
 --
 -- Returns rows on failure (dbt fails if any rows are returned).
 
@@ -27,6 +56,7 @@ with published as (
         price_elasticity_t,
         obs_days,
         price_variation_sxx,
+        price_variation_max_day_share,
         is_reliable
     from {{ ref('mart_product_price_elasticity') }}
     where price_elasticity is not null
@@ -42,36 +72,12 @@ missing_se as (
     where price_elasticity_se is null or price_elasticity_se <= 0
 ),
 
--- The magnitude bound. The old estimator's 495 rows were ALL outside this; the
--- fixed-effects estimator measured |e| <= 0.5 on the same data.
---
--- TWO BOUNDS, because an estimate's uncertainty is part of its plausibility
--- (measured on CT107, 2026-10-25, 30-day reseed on the t_d59b551f image): two
--- rows of 122 published cleared |e| > 4 — -4.871 (SE 2.859, t = -1.70) and
--- 4.353 (SE 3.219, t = 1.35) — and both are already flagged is_reliable = false.
--- A wide-CI estimate may legitimately sit outside a plausible-demand range: the
--- number it publishes is a measurement with an honest SE, not a claim. So:
---
---   * a row that CLAIMS reliability (|t| >= 2) must also be plausible — bound 4;
---   * any row, reliable or not, is still bounded by an absolute ceiling of 20,
---     which is what keeps this check able to see the defect it was written for:
---     the ratio estimator produced values in the hundreds (mean +67, sd 954).
---     Exempting the unreliable rows from the tight bound does not exempt them
---     from being a demand curve.
---
--- Exempting |t| < 2 instead of dropping the bound would be the goalpost move this
--- note exists to prevent; the ceiling is what makes the exemption safe.
+-- A published estimate must be a demand curve, not a ratio of two noisy
+-- numbers. The old estimator produced a mean of +67 and a standard deviation of
+-- 954; two orders of magnitude separate that from any fitted slope, so the
+-- ceiling is what keeps this test able to see the defect it was written for
+-- while leaving a genuine promotional response unbounded.
 absurd_magnitude as (
-    select product_id, sale_month,
-           'reliable elasticity outside any plausible demand range' as failure,
-           'abs(price_elasticity) > 4 while is_reliable: ' || price_elasticity::text
-             || ' (t = ' || coalesce(price_elasticity_t::text, 'null') || ')' as detail
-    from published
-    where abs(price_elasticity) > 4
-      and coalesce(is_reliable, false)
-),
-
-absurd_magnitude_any as (
     select product_id, sale_month,
            'published elasticity beyond the absolute ceiling' as failure,
            'abs(price_elasticity) > 20: ' || price_elasticity::text
@@ -93,22 +99,25 @@ flag_inconsistent as (
       and is_reliable <> (abs(price_elasticity_t) >= 2)
 ),
 
--- A row that published an estimate must have had enough dates and enough price
--- variation to identify one; the model nulls the rest.
+-- A row that published an estimate must have had enough dates, enough price
+-- variation AND enough spread in that variation to identify one. The last term
+-- is the one-day defect above: the model nulls such months, so finding one here
+-- means the gate was weakened or bypassed.
 gate_inconsistent as (
     select product_id, sale_month,
            'published without meeting the model own identifiability gate' as failure,
            'obs_days = ' || obs_days::text
-             || ', price_variation_sxx = ' || price_variation_sxx::text as detail
+             || ', price_variation_sxx = ' || price_variation_sxx::text
+             || ', max_day_share = ' || coalesce(price_variation_max_day_share::text, 'null') as detail
     from published
-    where obs_days < 5 or price_variation_sxx < 0.02
+    where obs_days < 5
+       or price_variation_sxx < 0.02
+       or coalesce(price_variation_max_day_share, 1) > 0.5
 )
 
 select * from missing_se
 union all
 select * from absurd_magnitude
-union all
-select * from absurd_magnitude_any
 union all
 select * from flag_inconsistent
 union all

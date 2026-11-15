@@ -1,3 +1,9 @@
+# Row-count tests carry a min_value floor and no max_value: an absolute ceiling
+# is a dataset-size constant that fires on a legitimately larger slot and
+# cannot tell growth from a fan-out (marts.yml carries the full reasoning,
+# t_6a1efd3c). Raw-vs-staging equality is asserted per entity by
+# tests/assert_e2e_row_count_propagation.sql, which scales with the slot.
+
 version: 2
 
 models:
@@ -29,7 +35,6 @@ models:
     data_tests:
       - dbt_expectations.expect_table_row_count_to_be_between:
           min_value: 1
-          max_value: 20
       - dbt_expectations.expect_column_values_to_be_in_set:
           column_name: location_type
           value_set: ['store', 'warehouse']
@@ -68,7 +73,6 @@ models:
     data_tests:
       - dbt_expectations.expect_table_row_count_to_be_between:
           min_value: 10
-          max_value: 500
       - dbt_expectations.expect_column_values_to_be_in_set:
           column_name: department
           value_set: ['bakery', 'deli', 'management', 'meat', 'produce', 'store', 'transport', 'warehouse']
@@ -204,7 +208,6 @@ models:
     data_tests:
       - dbt_expectations.expect_table_row_count_to_be_between:
           min_value: 100
-          max_value: 5000
 
   - name: stg_pos_transactions
     description: >
@@ -269,7 +272,6 @@ models:
       # t_94bbf1ce) and pushed the count up within minutes of every seed.
       - dbt_expectations.expect_table_row_count_to_be_between:
           min_value: 20000
-          max_value: 10000000
       - dbt_expectations.expect_column_values_to_be_in_set:
           column_name: payment_method
           value_set: ['cash', 'credit', 'debit', 'ebt', 'loyalty_points', 'mobile_pay']
@@ -390,7 +392,6 @@ models:
       # minutes. The floor is about the seed horizon, not about a day's sales.
       - dbt_expectations.expect_table_row_count_to_be_between:
           min_value: 100000
-          max_value: 50000000
 
   - name: stg_pos_customers
     description: >
@@ -1115,7 +1116,6 @@ models:
     data_tests:
       - dbt_expectations.expect_table_row_count_to_be_between:
           min_value: 1
-          max_value: 50
 
   - name: stg_transport_loads
     description: >

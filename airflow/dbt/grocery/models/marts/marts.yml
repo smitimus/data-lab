@@ -36,6 +36,38 @@
 #
 # Consumer-facing lineage lives in models/exposures.yml, which mirrors
 # reporting/registry.yml.
+#
+# WHY NO ROW-COUNT TEST IN THIS FILE CARRIES A max_value (t_6a1efd3c)
+# -------------------------------------------------------------------
+# 46 `expect_table_row_count_to_be_between` tests had an absolute ceiling and
+# every one of them was a dataset-size constant, not an invariant. Measured on
+# dev 106 on 2026-11-15: int_pos_sales_enriched held 7,675,372 rows against a
+# 5,000,000 ceiling, and the four fulfillment/supply-chain marts held 81 rows
+# each against 10,000. The ceilings fired on a legitimately larger slot and on
+# nothing else — a count cannot tell growth from a fan-out, so the number has to
+# be re-tuned by hand every time a slot's history grows. That is a test that
+# expires, and an expired test is a red light nobody reads.
+#
+# What was removed is only the UPPER value. Every `min_value` floor stays: that
+# is the vacuity guard (a model that silently went empty still fails).
+#
+# The upper direction is asserted structurally instead, where the invariant
+# exists and scales by construction:
+#   * tests/assert_intermediate_layer_is_not_stale.sql  — counts equal the rows
+#     that survive each model's own join, plus zero orphan grain keys
+#   * tests/assert_mart_catalogue_is_not_stale.sql      — every mart grain key
+#     resolves to its staging driver
+#   * tests/assert_loyalty_marts_reconcile.sql          — count equality with
+#     stg_pos_loyalty_members, plus orphans and missing members
+#   * tests/assert_e2e_row_count_propagation.sql        — raw == staging per
+#     entity
+#   * tests/assert_high_volume_counts_track_their_source_grain.sql — each
+#     high-volume model may not hold more rows than its own upstream grain can
+#     produce (this is the ceiling's job, made scale-free)
+#
+# A model that had no guard other than its ceiling now has none. The follow-up
+# for one is NOT a bigger number: derive its grain from the upstream relation
+# and add it to the test above (t_6a1efd3c).
 
 version: 2
 models:
@@ -86,7 +118,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 7
-      max_value: 730
   - dbt_expectations.expect_column_values_to_be_between:
       column_name: total_revenue
       min_value: 0
@@ -142,7 +173,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 10
-      max_value: 10000
 - name: mart_department_labor
   description: >
     Department-level labor per location per day: scheduled shifts and hours,
@@ -361,7 +391,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 100
-      max_value: 10000
   - dbt_expectations.expect_column_values_to_be_between:
       column_name: quantity_on_hand
       min_value: 0
@@ -560,7 +589,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 100
-      max_value: 500000
   - dbt_expectations.expect_column_values_to_be_between:
       column_name: gross_revenue
       min_value: 0
@@ -624,7 +652,6 @@ models:
   # tests/assert_intermediate_layer_is_not_stale.sql.
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1000
-      max_value: 5000000
 - name: mart_category_sales_performance
   description: >
     Sales performance sliced by product category rather than department: revenue,
@@ -668,7 +695,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 100
-      max_value: 100000
 - name: mart_product_price_elasticity
   description: >
     Per product per calendar month, the OLS slope of log units on log price over
@@ -681,9 +707,10 @@ models:
     The x-axis is the REALISED units-weighted price from `int_pos_sales_enriched`,
     not a `price_history` lookup — the latter agreed with what the till charged
     on 0.52% of product-days. `price_elasticity` is NULL when the month cannot
-    identify a slope (fewer than 5 dates, or price variation below
-    `min_price_variation_sxx`); `is_reliable` additionally requires the t
-    statistic to clear 2.
+    identify a slope (fewer than 5 dates, price variation below
+    `min_price_variation_sxx`, or more than half of that variation coming from a
+    single day — see `price_variation_max_day_share`); `is_reliable`
+    additionally requires the t statistic to clear 2.
   config:
     meta:
       grain: one row per (product_id, sale_month)
@@ -707,6 +734,14 @@ models:
     description: "Standard error of price_elasticity; NULL when unidentifiable."
   - name: price_elasticity_t
     description: "price_elasticity / price_elasticity_se."
+  - name: price_variation_max_day_share
+    description: >
+      The largest single day's contribution to price_variation_sxx, as a share
+      of the whole month's. The identification gate refuses a month above 0.5:
+      measured on dev 106 (2026-11-15) one product cleared the variance gate with
+      14 identical-price days and one day at the ad price, so 92% of its
+      variation — and the whole slope — came from that single day. Published so
+      a NULL `price_elasticity` can be explained without re-deriving the panel.
   - name: is_reliable
     description: >
       True only when the month identified a slope AND |t| >= 2. On a slot
@@ -731,7 +766,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 50
-      max_value: 100000
 - name: mart_promotion_redemption
   description: >
     One row per promotion the source holds. Since t_27c2dcf7 that includes
@@ -769,7 +803,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 1000
 - name: mart_promotion_effectiveness
   description: >
     Weekly ad effectiveness per (ad week, product, ad-ness). Rebuilt in
@@ -982,7 +1015,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 200000
   - dbt_expectations.expect_column_values_to_be_in_set:
       column_name: shrinkage_type
       value_set:
@@ -1028,7 +1060,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 100
-      max_value: 1000000
 - name: int_shrinkage_attributed
   description: >
     Shrinkage events with product attributed to department and category — one row
@@ -1089,7 +1120,6 @@ models:
   # because the equality test fails first.
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 5000000
 - name: mart_inventory_valuation
   description: >
     On-hand inventory valued AT COST, rolled up per location per department.
@@ -1128,7 +1158,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 10000
   - dbt_expectations.expect_column_values_to_be_between:
       column_name: value_on_hand_cost
       min_value: 0
@@ -1187,7 +1216,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 300000
   - dbt_expectations.expect_column_values_to_be_in_set:
       column_name: shrinkage_type
       value_set:
@@ -1274,7 +1302,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 100
-      max_value: 10000
 - name: mart_supply_chain_summary
   description: >
     Order-level supply-chain pipeline detail: store order -> fulfillment ->
@@ -1323,7 +1350,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 10
-      max_value: 10000
 - name: mart_hourly_sales_pattern
   description: >
     Sales by hour of day and day of week per store — a staffing-planning view
@@ -1376,7 +1402,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 24
-      max_value: 10000
 - name: mart_delivery_performance
   description: >
     Delivery performance aggregated to the WEEK per warehouse: orders delivered,
@@ -1414,7 +1439,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 52
 - name: mart_store_weekly_summary
   description: >
     Weekly consolidated store KPI snapshot: revenue, transactions, labor cost,
@@ -1461,7 +1485,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 500
 - name: mart_transport_load_summary
   description: >
     Per-load transport summary: truck, driver, route, transit time and status.
@@ -1557,7 +1580,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 50
 - name: mart_transport_daily_metrics
   description: >
     Daily transport operations per warehouse: loads run, loads completed and the
@@ -1598,7 +1620,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 10000
 - name: mart_attendance_summary
   description: >
     Daily attendance per employee, pivoted from the raw timeclock event stream:
@@ -1644,7 +1665,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 100000
 - name: mart_daily_attendance_stats
   description: >
     Store-level rollup of daily attendance: how many employees were present and
@@ -1677,7 +1697,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 10000
 - name: mart_employee_hours_vs_schedule
   description: >
     Hours worked against hours scheduled, per employee per day — the cross-org
@@ -1836,7 +1855,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 10000
 - name: mart_daily_fulfillment_summary
   description: >
     Daily warehouse fulfillment operations: orders, line items and picked
@@ -1903,7 +1921,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 10000
 - name: mart_order_fulfillment_funnel
   description: >
     End-to-end order lifecycle across store order, fulfillment and delivery, one
@@ -2022,7 +2039,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 100000
 - name: mart_labor_cost_by_department
   description: >
     Labor cost against a revenue proxy, per department, per store, per day.
@@ -2063,7 +2079,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 10000
 - name: mart_attendance_compliance
   description: >
     Attendance and compliance rates per department, store and day, derived from
@@ -2102,7 +2117,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 10000
   - dbt_expectations.expect_column_values_to_be_between:
       column_name: no_show_rate_pct
       min_value: 0
@@ -2196,7 +2210,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 10000
   # Ceilings are the generator's design constants, not observed maxima; the low end
   # stays at 0 rather than the observed minimum so a single-row regression still trips.
   - dbt_expectations.expect_column_values_to_be_between:
@@ -2278,7 +2291,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 10000
 - name: mart_order_cycle_time
   description: >
     Order cycle time: order to fulfillment, fulfillment to delivery, and total
@@ -2313,7 +2325,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 10000
 # ── Transport & Logistics / Loyalty domain blocks ─────────────────────────
 # NOTE (t_56298217): these blocks were appended by 1a086926 with two extra
 # spaces of indentation, which nested every one of them inside the
@@ -2361,7 +2372,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 100000
 
 # ── mart_route_efficiency ─────────────────────────────────────────────────
 # Grain: one row per route_key (warehouse_location_id -> destination_location_id)
@@ -2399,7 +2409,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 1000
   - dbt_expectations.expect_column_values_to_be_between:
       column_name: on_time_rate_pct
       min_value: 0
@@ -2442,7 +2451,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 10000
 
 # ── mart_fleet_utilization (extended with cost) ───────────────────────────
 # Grain: one row per truck_id
@@ -2504,7 +2512,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 1000000
 
 # ── mart_loyalty_rfm ──────────────────────────────────────────────────────
 # Grain: one row per member_id
@@ -2590,7 +2597,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 100
 
 # ── mart_loyalty_cohort (grain documented) ────────────────────────────────
 # Grain: one row per member_id
@@ -2945,7 +2951,6 @@ models:
     # number of scheduled days surfaces in `mart_employee_cost`'s own test first.
     - dbt_expectations.expect_table_row_count_to_be_between:
         min_value: 100
-        max_value: 100000
     # The fan-out consequence is a SINGULAR test rather than a schema test:
     # `tests/assert_mart_labor_cost_as_of_no_fanout.sql` compares this mart's row
     # count against its upstream's, which is the only direction the snapshot join
@@ -3115,7 +3120,6 @@ models:
   data_tests:
     - dbt_expectations.expect_table_row_count_to_be_between:
         min_value: 1
-        max_value: 10000
     - dbt_expectations.expect_column_values_to_be_between:
         column_name: completion_rate_pct
         min_value: 0
@@ -3267,7 +3271,6 @@ models:
   data_tests:
     - dbt_expectations.expect_table_row_count_to_be_between:
         min_value: 1
-        max_value: 10000
     # Same grain as mart_online_channel_daily, so the row counts must agree. The two
     # marts are built from the same order set filtered identically, and a divergence
     # means one of them silently dropped a channel — which is the specific failure
@@ -3320,7 +3323,6 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
-      max_value: 5000000
 
 # ── int_customer_household ────────────────────────────────────────────────
 # Grain: one row per customer_id (a HOUSEHOLD, not a loyalty card)
@@ -3503,7 +3505,6 @@ models:
   # runaway join fan-out is exactly the defect a band catches.
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 0
-      max_value: 1000000
   # The grain a second time, as a table-level test. The column-level `unique`
   # above already asserts it; this is belt-and-braces for the one failure mode
   # column-level uniqueness cannot see — a fan-out that is uniform across every

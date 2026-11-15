@@ -50,11 +50,28 @@
 -- HONESTY OF THE NUMBERS
 -- ----------------------
 -- `price_elasticity` is null unless the month's panel can identify the slope:
--- at least `min_obs_days` dates for the product and enough within-month price
--- variation. `price_elasticity_se` and `price_elasticity_t` are published so a
--- consumer sees the uncertainty, and `is_reliable` applies a fixed t threshold
--- rather than leaving "trust me" to the reader. A 10-day month legitimately
--- produces a wider standard error; that is reported, not hidden.
+-- at least `min_obs_days` dates for the product, enough within-month price
+-- variation, AND — since t_6a1efd3c — no single day supplying more than
+-- `max_single_day_variation_share` of that variation.
+--
+-- WHY THE CONCENTRATION GATE EXISTS. The first two gates count variation; they
+-- do not ask WHERE it came from, and a month can clear them on one observation.
+-- Measured on dev 106, 2026-11-15: product f6f73d55 sold at an identical price
+-- on 14 of its 15 November days and at the ad price on the other one (2 units
+-- against ~40), so 92% of `price_variation_sxx` came from that single day and
+-- the fitted slope was +8.61 with a t of 6.19 — published as `is_reliable`.
+-- Its October value for the same product was -1.23. Across the slot, 14 of 119
+-- published estimates and 5 of the 19 flagged reliable had >90% of their
+-- identifying variation in one day; every one of those is a one-observation
+-- slope wearing a monthly label. The gate is a share rather than a variance
+-- floor because the defect is not "the price barely moved", it is "one day is
+-- doing all the work": 0.5 lets a genuine two-level experiment through (three
+-- ad days out of fourteen measure ~0.26) and refuses a single-day one.
+--
+-- `price_elasticity_se` and `price_elasticity_t` are published so a consumer
+-- sees the uncertainty, and `is_reliable` applies a fixed t threshold rather
+-- than leaving "trust me" to the reader. A 10-day month legitimately produces a
+-- wider standard error; that is reported, not hidden.
 
 {{
     config(
@@ -68,6 +85,9 @@
 -- did not move within the month has no variation to regress on.
 {% set min_obs_days = 5 %}
 {% set min_price_variation_sxx = 0.02 %}
+-- A share, not a level: the largest single day's contribution to
+-- price_variation_sxx may not exceed this. See the header.
+{% set max_single_day_variation_share = 0.5 %}
 {% set reliability_t_threshold = 2.0 %}
 
 with panel as (
@@ -102,6 +122,9 @@ per_product as (
         sum(day_units * day_paid_price)
             / nullif(sum(day_units), 0)            as effective_price,
         sum(dx_price * dx_price)                   as price_variation_sxx,
+        -- The largest single day's contribution to that variation. Divided by
+        -- price_variation_sxx below to give the share the gate reads.
+        max(dx_price * dx_price)                    as max_day_price_variation,
         sum(dx_price * dy_units)                   as price_units_covar,
         sum(dy_units * dy_units)                   as units_variation_syy
     from panel
@@ -118,6 +141,9 @@ coefficients as (
         round(revenue, 2)                          as revenue,
         round(effective_price, 4)                  as effective_price,
         price_variation_sxx,
+        case when price_variation_sxx > 0
+             then max_day_price_variation / price_variation_sxx
+        end                                        as price_variation_max_day_share,
         case when price_variation_sxx > 0
              then price_units_covar / price_variation_sxx
         end                                        as raw_slope,
@@ -143,6 +169,7 @@ final as (
         p.reference_price,
         p.unit_price_elasticity                   as source_price_elasticity,
         c.price_variation_sxx,
+        c.price_variation_max_day_share,
         c.df_units,
         round(c.raw_slope, 4)                      as price_elasticity_raw,
         case
@@ -184,19 +211,27 @@ select
     reference_price,
     source_price_elasticity,
     avg_price_ratio,
-    -- Nulled unless the panel could identify the slope at all.
+    -- Nulled unless the panel could identify the slope at all: enough dates,
+    -- enough price variation, and no single day carrying more than
+    -- max_single_day_variation_share of that variation (a one-observation
+    -- slope is not a monthly elasticity — see the header).
     case when obs_days >= {{ min_obs_days }}
           and price_variation_sxx >= {{ min_price_variation_sxx }}
+          and price_variation_max_day_share <= {{ max_single_day_variation_share }}
          then price_elasticity_raw
     end                                           as price_elasticity,
     price_elasticity_se,
     price_elasticity_t,
     price_variation_sxx,
+    -- The share the gate above reads, published so a consumer can see WHY a
+    -- month is null (or why the row it is looking at survived).
+    round(price_variation_max_day_share, 4)       as price_variation_max_day_share,
     df_units,
     -- ... and flagged as trustworthy only when it is also distinguishable from
     -- zero at the stated t threshold.
     case when obs_days >= {{ min_obs_days }}
           and price_variation_sxx >= {{ min_price_variation_sxx }}
+          and price_variation_max_day_share <= {{ max_single_day_variation_share }}
           and price_elasticity_t is not null
           and abs(price_elasticity_t) >= {{ reliability_t_threshold }}
          then true
