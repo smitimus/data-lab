@@ -160,7 +160,7 @@
   {
    "table": "staging.stg_timeclock_events",
    "column": "notes",
-   "n": 31209,
+   "n": 31248,
    "rule": "all_null",
    "detail": "100% NULL"
   },
@@ -209,7 +209,7 @@
   {
    "table": "intermediate.int_pos_sales_enriched",
    "column": "discount",
-   "n": 767600,
+   "n": 768627,
    "rule": "all_zero",
    "detail": "every value is 0"
   },
@@ -433,7 +433,7 @@
   {
    "table": "staging.stg_pos_loyalty_point_transactions",
    "column": "points_redeemed",
-   "n": 534209,
+   "n": 534282,
    "rule": "all_zero",
    "detail": "every value is 0"
   },
@@ -524,14 +524,14 @@
   {
    "table": "intermediate.int_pos_sales_enriched",
    "column": "discount",
-   "n": 767600,
+   "n": 768627,
    "rule": "constant",
    "detail": "single value '0.0'"
   },
   {
    "table": "intermediate.int_pos_sales_enriched",
    "column": "location_type",
-   "n": 767600,
+   "n": 768627,
    "rule": "constant",
    "detail": "single value 'store'"
   },
@@ -958,7 +958,7 @@
   {
    "table": "raw_pos.transaction_items",
    "column": "discount",
-   "n": 772471,
+   "n": 766739,
    "rule": "constant",
    "detail": "single value '0.0'"
   },
@@ -1058,7 +1058,7 @@
    "column": "_extracted_at",
    "n": 1485,
    "rule": "constant",
-   "detail": "single value '2026-11-15T17:24:31.813953+00:00'"
+   "detail": "single value '2026-11-15T18:01:17.780327+00:00'"
   },
   {
    "table": "staging.stg_inv_stock_levels",
@@ -1070,9 +1070,16 @@
   {
    "table": "staging.stg_inv_stockout_events",
    "column": "_extracted_at",
-   "n": 104541,
+   "n": 104562,
    "rule": "constant",
-   "detail": "single value '2026-11-15T17:23:14.807414+00:00'"
+   "detail": "single value '2026-11-15T18:00:21.149774+00:00'"
+  },
+  {
+   "table": "staging.stg_online_order_events",
+   "column": "_extracted_at",
+   "n": 2000000,
+   "rule": "constant",
+   "detail": "single value '2026-10-25T15:42:55.693532+00:00'"
   },
   {
    "table": "staging.stg_online_order_items",
@@ -1133,7 +1140,7 @@
   {
    "table": "staging.stg_pos_loyalty_point_transactions",
    "column": "points_redeemed",
-   "n": 534209,
+   "n": 534282,
    "rule": "constant",
    "detail": "single value '0'"
   },
@@ -1163,21 +1170,21 @@
    "column": "_extracted_at",
    "n": 283,
    "rule": "constant",
-   "detail": "single value '2026-11-15T17:24:31.499008+00:00'"
+   "detail": "single value '2026-11-15T18:01:30.733435+00:00'"
   },
   {
    "table": "staging.stg_timeclock_events",
    "column": "_extracted_at",
-   "n": 31209,
+   "n": 31248,
    "rule": "constant",
-   "detail": "single value '2026-11-15T17:24:38.385459+00:00'"
+   "detail": "single value '2026-11-15T18:02:18.998938+00:00'"
   },
   {
    "table": "staging.stg_transport_loads",
    "column": "_extracted_at",
    "n": 16658,
    "rule": "constant",
-   "detail": "single value '2026-11-15T17:24:24.552679+00:00'"
+   "detail": "single value '2026-11-15T18:01:23.711716+00:00'"
   },
   {
    "table": "staging.stg_transport_loads",
@@ -1197,43 +1204,50 @@
    "rule": "empty_table",
    "table": "mart.mart_vendor_performance",
    "column": "*",
-   "detail": "0 rows"
+   "detail": "0 rows",
+   "n": 0
   },
   {
    "rule": "empty_table",
    "table": "staging.stg_inv_dsd_deliveries",
    "column": "*",
-   "detail": "0 rows"
+   "detail": "0 rows",
+   "n": 0
   },
   {
    "rule": "empty_table",
    "table": "staging.stg_inv_dsd_delivery_items",
    "column": "*",
-   "detail": "0 rows"
+   "detail": "0 rows",
+   "n": 0
   },
   {
    "rule": "empty_table",
    "table": "staging.stg_inv_short_ship_events",
    "column": "*",
-   "detail": "0 rows"
+   "detail": "0 rows",
+   "n": 0
   },
   {
    "rule": "empty_table",
    "table": "staging.stg_inv_supplier_credit_memos",
    "column": "*",
-   "detail": "0 rows"
+   "detail": "0 rows",
+   "n": 0
   },
   {
    "rule": "empty_table",
    "table": "staging.stg_inv_supplier_delivery_schedules",
    "column": "*",
-   "detail": "0 rows"
+   "detail": "0 rows",
+   "n": 0
   },
   {
    "rule": "empty_table",
    "table": "staging.stg_inv_suppliers",
    "column": "*",
-   "detail": "0 rows"
+   "detail": "0 rows",
+   "n": 0
   },
   {
    "table": "intermediate.int_hr_labor_enriched",
