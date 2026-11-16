@@ -96,8 +96,45 @@ with ads as (
     select * from {{ ref('stg_pricing_weekly_ads') }}
 ),
 
+products as (
+    select
+        product_id,
+        product_name,
+        sku,
+        category,
+        reference_price
+    from {{ ref('stg_pos_products') }}
+),
+
+-- ---------------------------------------------------------------------------
+-- ONLY ADS THAT PUBLISH A DISCOUNT OFF THE SKU'S REFERENCE PRICE (t_8686afda)
+-- ---------------------------------------------------------------------------
+-- Since verisim c0e1da4 an ad item's price is
+--     promoted_price = reference_price * (1 - discount_pct)
+-- and that identity is what `ad_item_reference_basis` tests. Rows materialised by
+-- the PRE-fix code carry `current_price * (1 - discount_pct)` instead, against a
+-- shelf price that ran away from its pivot (7.38x median / 61.4x max on test/107)
+-- — measured on test/107, `promoted_price / reference_price` reaches 5.70 on the
+-- 2026-11-09 window and 36.08 on 2026-11-16, against a 0.60-0.90 band everywhere
+-- the shelf price still sat near its pivot. Those rows advertise a price no till
+-- charged and are EXCLUDED, not recomputed: recomputing would invent a price the
+-- source never published. Their sale lines fall back to off-ad rows, which is
+-- what they were at the till (the discount never reached it).
+--
+-- This is deliberately an identity test rather than a `created_at >= deploy`
+-- cut-over: a reseed re-materialises the whole ad history at a new clock, so on a
+-- reseeded slot every row is newer than any deploy instant — a date boundary
+-- would exclude the very rows the fix repaired. See the macro.
 ad_items as (
-    select * from {{ ref('stg_pricing_ad_items') }}
+    select
+        ai.ad_item_id,
+        ai.ad_id,
+        ai.product_id,
+        ai.promoted_price,
+        ai.discount_pct
+    from {{ ref('stg_pricing_ad_items') }} ai
+    join products p on p.product_id = ai.product_id
+    where {{ ad_item_reference_basis('ai', 'p') }}
 ),
 
 txn_items as (
@@ -109,16 +146,6 @@ transactions as (
         transaction_id,
         transaction_date    as sale_date
     from {{ ref('stg_pos_transactions') }}
-),
-
-products as (
-    select
-        product_id,
-        product_name,
-        sku,
-        category,
-        reference_price
-    from {{ ref('stg_pos_products') }}
 ),
 
 labeled as (
@@ -134,6 +161,17 @@ labeled as (
         ai.discount_pct,
         ai.promoted_price,
         p.reference_price,
+        -- The advertised discount on the source's OWN basis, as a ratio. On a
+        -- post-c0e1da4 row this is exactly `1 - discount_pct / 100` by
+        -- construction (that identity is what the ad_items filter tests), and
+        -- that is the point: comparisons against a live/current shelf price now
+        -- read the mean-reverting walk's +-5% noise rather than a real
+        -- difference, so the promoted-vs-shelf comparison is anchored here.
+        case
+            when p.reference_price > 0
+             and nullif(ai.promoted_price, '') is not null
+            then round(nullif(ai.promoted_price, '')::numeric / p.reference_price, 4)
+        end                                             as promoted_price_ratio,
         ti.quantity,
         ti.unit_price,
         ti.line_total,
@@ -169,7 +207,10 @@ weekly_summary as (
         -- between the two instead of something inferred from discount_pct.
         -- Aggregated from `labeled.reference_price` (carried through the join)
         -- rather than from the products CTE, which the GROUP BY folds away.
-        avg(reference_price)::numeric(10,2)        as avg_shelf_price
+        avg(reference_price)::numeric(10,2)        as avg_shelf_price,
+        -- Constant within the group: one ad item per (ad, product). Carried with
+        -- max() because it is a per-group attribute, not an average.
+        max(promoted_price_ratio)                  as promoted_price_ratio
     from labeled
     where ad_week_start is not null
     group by
@@ -380,6 +421,13 @@ select
     w.avg_unit_price,
     w.avg_shelf_price,
     round(w.avg_shelf_price - w.avg_unit_price, 2)          as avg_shelf_vs_charged,
+    -- The advertised discount, measured on the source's own basis. NULL on
+    -- off-ad rows by construction. `promoted_vs_reference_pct` must agree with
+    -- `discount_pct` on every published ad row; a divergence is asserted by
+    -- tests/assert_promoted_price_is_a_reference_discount.sql rather than left
+    -- for a reader to notice.
+    w.promoted_price_ratio,
+    round((1 - w.promoted_price_ratio) * 100, 2)            as promoted_vs_reference_pct,
     b.baseline_units_per_day,
     nb.baseline_weekly_units,
     l.off_ad_days,

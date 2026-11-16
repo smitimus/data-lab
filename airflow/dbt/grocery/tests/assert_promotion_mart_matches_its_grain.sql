@@ -91,6 +91,15 @@ with source_grain as (
     left join {{ ref('stg_pricing_ad_items') }} ai
            on ai.ad_id      = wa.ad_id
           and ai.product_id = ti.product_id
+    left join {{ ref('stg_pos_products') }} p
+           on p.product_id = ti.product_id
+    -- The SAME reference-basis predicate the mart applies
+    -- (macros/ad_item_reference_basis.sql, t_8686afda): an ad item whose
+    -- advertised price is not `reference_price * (1 - discount_pct)` is dropped
+    -- from the mart, so the recomputed grain must drop it too or this test
+    -- reports the exclusion as a missing row. Non-ad lines (ai is NULL) stay.
+    where ai.ad_item_id is null
+       or {{ ad_item_reference_basis('ai', 'p') }}
 ),
 
 mart_grain as (
