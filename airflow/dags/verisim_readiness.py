@@ -442,7 +442,8 @@ def _get(path: str, params: Mapping[str, Any] | None = None,
     ``status_code`` is None for a transport-level failure; ``json_body`` is None when
     the response was not JSON. The body may be a dict *or* a bare list: the source
     serves some endpoints as ``{"data": [...], "total": n}`` and others as ``[...]``
-    (``/hr/locations``, ``/pos/coupons``), and the ingest handles both.
+    (``/hr/locations``, ``/pos/departments``, ``/pos/combo-deals``,
+    ``/transport/trucks``), and the ingest handles both.
     """
     url = f"{API_BASE}{path}"
     try:

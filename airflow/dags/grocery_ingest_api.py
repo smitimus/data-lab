@@ -624,13 +624,15 @@ TABLE_CONFIGS = [
     # `raw_pos.coupons.is_active` is written by every load that has ever run
     # against this route, and `stg_pos_coupons` already carries the column.
     #
-    # CEILING, not a page: the route takes `limit` (le=1000) and NO `offset`, so
-    # this is one request whose length is bounded at 1000. That is far above the
-    # relation (8 named coupons, and `seed_coupons` retires the expired ones
-    # rather than accumulating them), so the whole relation fits — but there is
-    # no `total` in the response to reconcile against, which is the deeper
-    # reason a shortfall here has never been a loud failure. See
-    # SOURCE_PARTIAL below.
+    # COUNTED AND PAGEABLE since verisim 2f38b64 (t_e3008391, t_0f5225d0). This
+    # was the LAST route in the API whose `limit` could silently truncate a read:
+    # `limit` le=1000, no `offset`, a bare list with no `total`. It now answers
+    # `{data, total, limit, offset}`, honours `offset` and orders on the primary
+    # key, so this load is reconciled by count like any other. The relation is
+    # still far below one page (8 named coupons, and `seed_coupons` retires the
+    # expired ones rather than accumulating them) — but "it fits today" was never
+    # the proof, and a shortfall against `pos.coupons` is now a real failure
+    # instead of a subset this set excuses (SOURCE_PARTIAL, below).
     ("pos_coupons", "/grocery/pos/coupons?active_only=false",
      "raw_pos", "coupons",    "coupon_id",
      "full", None, None, None),
@@ -1288,28 +1290,32 @@ SOURCE_RELATIONS = {
 # WHAT MEMBERSHIP HAS AND HAS NOT EVER DONE, because it is easy to over-read this
 # set in both directions. It is empty, so there is nothing to say about the
 # present — but removing a name is not what makes a shortfall loud for a route
-# whose payload is a bare list. `pos_coupons` returns a BARE LIST, not a
-# `{data, total}` envelope, so `_probe_window` returns None for it, leaving
-# `expected` None and skipping the landed-vs-advertised reconciliation in
-# `ingest_table` entirely; and with no `total` in the response,
-# `_assert_complete`'s advertised-row check is inert for it too.
+# whose payload is a bare list. Until verisim 2f38b64 `pos_coupons` returned a
+# BARE LIST, not a `{data, total}` envelope, so `_probe_window` returned None for
+# it, leaving `expected` None and skipping the landed-vs-advertised reconciliation
+# in `ingest_table` entirely; and with no `total` in the response,
+# `_assert_complete`'s advertised-row check was inert for it too. That route is
+# counted now (below), so no configured route carries that gap.
 #
-# THAT GAP IS NOW CLOSED IN THE READ, not by a count (t_6b215e70). Five configured
-# routes report no `total` — `hr_locations`, `pos_departments`, `pos_coupons`,
-# `pos_combo_deals`, `transport_trucks` — and four of them return the whole relation
-# with no `limit` at all, so there is nothing a cap could truncate.
-# `pos_coupons` is the one exception: it declares `limit<=1000` and no `offset`, so a
-# 1,000-row page from it is still unprovable. `inv_receipts` used to be the member
-# that mattered — its route capped at `limit<=1000`, declared no `offset` and
-# reported no `total`, so a 32-day window holding 6804 receipts landed as ONE full
-# page of 1000 and the task went green (297k orphaned receipt_items overnight). The
-# source fixed that route (verisim acd6784): it now declares `offset` and advertises
-# `total`, so its loads are reconciled by count at every leaf and it is no longer in
-# this set (measured 6807/6807 on test/107, t_f8ff244a).
+# THAT GAP IS CLOSED IN THE READ, not by a count (t_6b215e70). Four configured
+# routes report no `total` — `hr_locations`, `pos_departments`, `pos_combo_deals`,
+# `transport_trucks` — and every one of them returns the whole relation with no
+# `limit` at all, so there is nothing a cap could truncate.
+# `inv_receipts` used to be the member that mattered — its route capped at
+# `limit<=1000`, declared no `offset` and reported no `total`, so a 32-day window
+# holding 6804 receipts landed as ONE full page of 1000 and the task went green
+# (297k orphaned receipt_items overnight). The source fixed that route (verisim
+# acd6784): it now declares `offset` and advertises `total`, so its loads are
+# reconciled by count at every leaf and it is no longer in this set (measured
+# 6807/6807 on test/107, t_f8ff244a). `pos_coupons` was the last capping route and
+# got the same fix (verisim 2f38b64, t_0f5225d0): `{data, total=8, limit, offset}`,
+# disjoint pages, `limit=1001` -> 422. No route in the API now caps a read without
+# also advertising `total` and accepting `offset`.
 # `_fetch_all` still treats a full page from a count-less route as UNPROVEN and
 # splits the window until every leaf comes back short (or refuses, if the window
 # cannot shrink) — completeness is a property of the read, so no post-hoc count is
-# needed. A shortfall on these tables is therefore still not what
+# needed, and the rule stays as the guard for the next route to grow a cap without
+# a count. A shortfall on these tables is therefore still not what
 # `verify_raw_vs_source` asserts (it counts EXCESS over its own connection), but a
 # truncated read can no longer reach it: the load fails first.
 SOURCE_PARTIAL: set[str] = set()
@@ -2606,8 +2612,10 @@ def _route_takes(path: str, param: str) -> bool | None:
     a bare list with no `total`. A loader that pages such a route re-reads its first
     page forever; a loader that trusts one full page as the whole window loses every
     row past the cap (6804 receipts landed as 1000). That route declares `offset`
-    now, so the surviving example of the shape is `/grocery/pos/coupons`
-    (t_e3008391) — but the answer here must not depend on which route is which.
+    now, and `/grocery/pos/coupons` — the last capping route — advertises `total`
+    and honours `offset` since verisim 2f38b64 (t_0f5225d0). No configured route
+    has this shape today; the answer here must not depend on which route is which,
+    which is why the check reads the route's own spec rather than a list of names.
 
     `None` (unknown) is treated by the caller as "cannot page", because the
     window that gets split instead is complete either way.
@@ -2757,9 +2765,11 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
     window that cannot shrink further (0-width, or day granularity for a
     `*_date` parameter) falls back to the offset pager with a warning.
 
-    A route that reports NO `total` (a bare JSON list — `/grocery/pos/coupons` is the
-    only one left that also caps: the other four return the whole relation with no
-    `limit` at all) cannot be verified after the fact at all, so the proof has to
+    A route that reports NO `total` (a bare JSON list — no configured route is one
+    any more: the four left serve the whole relation with no `limit` at all, and
+    `/grocery/pos/coupons`, the last one that also capped, advertises `total` and
+    accepts `offset` since verisim 2f38b64) cannot be verified after the fact at
+    all, so the proof has to
     come from the response itself: **a short page**. A window is complete when the
     source returned fewer rows than the page size, because that is the only response
     a capped route cannot truncate. A FULL page from such a route proves nothing — a
@@ -4622,7 +4632,9 @@ def ingest_table(
                 # row like every other table). NOTE the route behind a name in
                 # this set must also report a `total`, or `_probe_window` returns
                 # None and `expected` is None and this whole branch is never
-                # reached — which is the case for pos_coupons.
+                # reached — which was pos_coupons until verisim 2f38b64 made it
+                # counted, and is the reason every member of this set is gated on
+                # a count these days.
                 log.info("[%s] subset endpoint — %d distinct rows landed vs %d "
                          "advertised; shortfall expected, not a failure",
                          task_id, landed, bar)
@@ -5592,7 +5604,8 @@ def verify_raw_vs_source(source_days=None, **context) -> None:
     and t_8f7268ae). Partial loads are otherwise fatal in _assert_complete, which
     compares rows written against the API's own total — but note that is inert
     for a route returning a bare list rather than a {data, total} envelope,
-    which both promo routes do.
+    which `/grocery/pos/combo-deals` still does (`/grocery/pos/coupons` stopped
+    at verisim 2f38b64 and is reconciled by count now).
 
     Plus a fourth, orthogonal channel — RUN STATE (t_17137bf4). A task instance
     in this run that is `failed` or `upstream_failed` is checked first and, when

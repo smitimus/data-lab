@@ -28,10 +28,21 @@ declares `offset`, advertises `{data, total, limit, offset}`, and orders by
 `received_dt DESC, receipt_id DESC`, so its loads are reconciled by count at every
 leaf and it no longer exercises case 1 (measured on test/107: 6807 rows, 13
 leaves, largest 714, `reconciliation ok — 6807 distinct vs 6807 advertised`; the
-short-page line is gone from its log). The count-less capped shape is now
-`/grocery/pos/coupons` (limit 200/le=1000, no offset, no total, ~8 rows) — the
-only route left that this file's fixture models. The other four count-less routes
-return the whole relation with no `limit` at all, so nothing there can truncate.
+short-page line is gone from its log).
+
+AND SINCE (t_0f5225d0, verisim 2f38b64 / PR #22) NO CONFIGURED ROUTE IS
+COUNT-LESS AND CAPPED. `/grocery/pos/coupons` — the last one: `limit` le=1000, no
+`offset`, bare list, ~8 rows — now answers `{data, total=8, limit, offset}` and
+honours `offset` (measured on test/107 after the roll: 3/3/2 disjoint rows at
+offsets 0/3/6, `limit=1001` → 422, `offset` declared in `/openapi.json`; the old
+bytes returned the same three rows three times), and its loads are reconciled by
+count like receipts'. The four remaining no-`total` routes serve the whole
+relation with no `limit` at all, so there is nothing there to page.
+
+So every count-less fixture below is a FABRICATED shape now, not a live route.
+The rule is kept — and this file with it — because the next route to grow a cap
+without a count must find the loader already refusing to trust a full page; this
+file pins the loader, not any route's current shape.
 
 THE RULE. For a route that reports no `total`, the only proof a window was read
 whole is a SHORT PAGE. A full page is unprovable — a window holding exactly
@@ -203,8 +214,10 @@ def main() -> int:
     WIN = ("2026-10-15T00:00:00-04:00", "2026-11-17T00:00:00-05:00")
 
     # ------------------------------------------------------------------
-    # 1. the measured defect SHAPE — receipts before acd6784, live today as
-    #    `pos_coupons`: 6804 rows behind a 1000-row cap, bare list, no offset
+    # 1. the measured defect SHAPE — receipts before acd6784: 6804 rows behind a
+    #    1000-row cap, bare list, no offset. No configured route has this shape
+    #    any more (`pos_coupons`, the last, became counted at verisim 2f38b64), so
+    #    the fixture is the only place it survives.
     # ------------------------------------------------------------------
     f = Fabric(DATA, total=False, offset_ok=False)
     pages = run(f, *WIN, declared={"start_dt", "end_dt", "limit"})
@@ -287,19 +300,24 @@ def main() -> int:
           f"offsets used: {sorted({c.get('offset', 0) for c in f6.calls})[:6]}")
 
     # ------------------------------------------------------------------
-    # 7. the capability is DERIVED from the route's declared parameters
+    # 7. the capability is DERIVED from the route's declared parameters.
+    #    The two paths are deliberately FABRICATED: `_route_query_params` is
+    #    stubbed underneath, so the only thing under test is the derivation.
+    #    Naming a live route here is what made this case rot twice — receipts
+    #    stopped being count-less at verisim acd6784 (t_f8ff244a) and coupons at
+    #    2f38b64 (t_0f5225d0) — which turned a real assertion about `_route_takes`
+    #    into a claim about a route's current shape. With no configured route
+    #    count-less and capped any more, this is the ONLY place the derivation is
+    #    pinned, so it must not name a route that can change shape under it.
     # ------------------------------------------------------------------
     saved = gia._route_query_params
     try:
-        # Cosmetic but deliberate: these two paths are the LIVE shapes they model.
-        # `pos_coupons` is the route that still caps with no offset and no total;
-        # `inventory/receipts` is the one that declares `offset` since acd6784.
         gia._route_query_params = lambda p: {"start_dt", "end_dt", "limit"}
-        capped = gia._route_takes("/grocery/pos/coupons", "offset")
+        capped = gia._route_takes("/grocery/fake/count-less-route", "offset")
         gia._route_query_params = lambda p: {"start_dt", "end_dt", "limit", "offset"}
-        pageable = gia._route_takes("/grocery/inventory/receipts", "offset")
+        pageable = gia._route_takes("/grocery/fake/counted-route", "offset")
         gia._route_query_params = lambda p: None
-        unknown = gia._route_takes("/grocery/pos/coupons", "offset")
+        unknown = gia._route_takes("/grocery/fake/count-less-route", "offset")
     finally:
         gia._route_query_params = saved
     check("7a a route with no `offset` is read as capped", capped is False)

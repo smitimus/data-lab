@@ -328,7 +328,9 @@ below).
   invariant violation. Partial loads are otherwise fatal in `_assert_complete`
   (rows written vs the API's own advertised total), but that check is inert for a
   route returning a bare list rather than a `{data, total}` envelope, which
-  `/grocery/pos/coupons` and `/grocery/pos/combo-deals` both do.
+  `/grocery/pos/combo-deals` still does — `/grocery/pos/coupons` stopped being one
+  at verisim `2f38b64` (it advertises `total` and honours `offset`, so its loads
+  reconcile like every other route's).
 - `SOURCE_PARTIAL` is **empty**. Both promo routes are called with
   `active_only=false`, so the whole relation is mirrored and retired promotions
   are included:

@@ -448,7 +448,7 @@ the original repair target is gone. On both slots the prune reports **0 rows acr
 all 23 edges** today, which is the mode's live measurement; its ability to find and
 delete them is proven on a scratch schema (below).
 
-### 3b. The load, not the prune: a page the loader could not prove complete (t_6b215e70; source half closed by verisim acd6784, t_f8ff244a)
+### 3b. The load, not the prune: a page the loader could not prove complete (t_6b215e70; both source halves closed — receipts verisim acd6784/t_f8ff244a, pos_coupons 2f38b64/t_0f5225d0)
 
 A non-zero prune count is a load defect, and on test/107 one existed: 296,842
 `raw_inv.receipt_items` rows were deleted between `apply_raw_retention` and `verify`,
@@ -532,9 +532,9 @@ Separately, this replay read receipts past `transport_loads`' last read and brie
 edge (3 rows, all source-valid); re-mirroring the loads route closed it, the missing read-order
 declaration is carded separately, and §5 is why the prune never sees it.
 
-**The short-page rule stays, and it is load-bearing for exactly one route.** Five configured
-routes report no `total` at all (measured against verisim main `acd6784`, `base/api/main.py`);
-receipts is no longer one of them:
+**The short-page rule stays — as defence-in-depth, with no live dependency.** Five configured
+routes report no `total` at all (measured against verisim main `2f38b64`, `base/api/main.py`),
+and **none of them can truncate**:
 
 | route | shape | can it truncate? |
 |---|---|---|
@@ -542,17 +542,42 @@ receipts is no longer one of them:
 | `/grocery/pos/departments` | returns everything, no `limit` | no |
 | `/grocery/transport/trucks` | returns everything, no `limit` | no |
 | `/grocery/pos/combo-deals` | returns everything (`active_only` only) | no |
-| `/grocery/pos/coupons` | `limit: Query(200, le=1000)`, no `offset`, no `total`, bare list | **yes, latent** — ~8 rows today |
+| `/grocery/pos/coupons` | **counted since verisim `2f38b64`** — `{data, total, limit, offset}`, `limit` still `le=1000` | no — reconciled by count, and `offset` pages |
 
-The rule `_fetch_all` applies to a count-less route is unchanged, and it is still the only one
-that holds: **a window is complete when its page is SHORT**. A full page proves nothing — a
-window holding exactly `limit` rows and a window truncated at `limit` are the same payload — so a
-full page from a count-less route is split until every leaf comes back short, or (when the route
-declares `offset`) handed to the pager, which stops on a short page too. A window that cannot
-shrink further — one second, or one day for a `*_date` parameter — **fails the load** instead of
-reporting a page it cannot prove complete. After acd6784 that rule protects `pos_coupons` alone;
-a verisim card (t_e3008391) tracks closing it at the source the same way, and until it lands
-`pos_coupons` keeps the read-time proof while every other route carries a count.
+`pos_coupons` was the last route in the API whose `limit` could silently truncate a read
+(verisim `t_e3008391`, PR #22). It now advertises `total` — counting `pos.coupons` rows under
+the same filter (`active_only` included), the `LEFT JOIN` on `pos.departments` being on its
+primary key and therefore non-multiplying — accepts `offset`, and orders on the primary key.
+Probed over HTTP on test/107 after the roll (2026-11-16 05:06Z): `limit=3` at `offset=0/3/6`
+returned 3/3/2 disjoint rows (8 distinct of 8, `total=8` echoed on every page), `limit=1001` →
+**422**, and `/openapi.json` declares `offset`; the old bytes returned the same three rows three
+times. **No route in the API now caps a read without also advertising `total` and accepting
+`offset`** — receipts and coupons were the last two.
+
+The rule `_fetch_all` applies to a count-less route is unchanged, and it is worth keeping with
+no route to apply it to: **a window is complete when its page is SHORT**. A full page proves
+nothing — a window holding exactly `limit` rows and a window truncated at `limit` are the same
+payload — so a full page from a count-less route is split until every leaf comes back short, or
+(when the route declares `offset`) handed to the pager, which stops on a short page too. A
+window that cannot shrink further — one second, or one day for a `*_date` parameter — **fails
+the load** instead of reporting a page it cannot prove complete. That is the argument
+(t_6b215e70), and it is about the loader, not about any one route: the defect was a loader that
+read "the route advertises no `total`" as "one request is complete by construction", and it
+landed 1,000 of 6,804 receipts with the task green. A rule that only holds while every route
+happens to carry a count would re-open exactly that hole on the next count-less route, so it
+stays as the guard for one — defence-in-depth, not a live dependency.
+
+**The coupons load takes the counted path** (measured on test/107, the DAG run
+`t_0f5225d0_posc_20261116T052216Z`, task `ingest_pos.pos_coupons`, 2026-11-16 05:23:07Z, after the
+roll): `source reports 8 rows for the requested window` (the `_probe_window` request, which
+returned `None` for this route until `2f38b64`), `API reports total=8 rows` from the pager, one
+page of 8, `reconciliation ok — 8 distinct rows landed vs 8 advertised`, and `raw_pos.coupons` =
+**8** rows / 8 distinct `coupon_id` = the source's own `total`, with the same 8 ids the route
+serves. The pager is
+the right transport here — this is a whole-table route with no window to partition (`full`), so
+`paging with limit=` is how it reads, not a completeness decision: the count and the
+reconciliation are the proof. Before `2f38b64` the same load logged a short-page decision
+instead, because the payload carried nothing else to check.
 
 ### 4. A relation that is not loaded yet is skipped, not a crash
 
