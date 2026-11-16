@@ -121,16 +121,18 @@ BACKFILL_CONF_TEMPLATE = (
 # plus 3 `raw_inv.receipts` naming a dropped load. Every one of them is stale;
 # the `relationships` test failing on them is correct.
 #
-# WHY NOT ALIGN THE TWO RETENTION WINDOWS INSTEAD. Because the +1 day is
-# load-bearing, not slack: the two halves run minutes apart, and with equal
-# windows the source half (which runs second) would delete rows the EDW still
-# serves — and an incremental child deleted that way is never re-landed, so the
-# hole is permanent (t_dcc91646). It also would not fix this class: 4 of the 82
-# rows are dated 2026-10-12..14, older than every window, and are still in raw
-# only because a credit memo holds them while the ingest's fetch floor can never
-# return their parents again. The edge is real in the source schema and holds for
-# every row the source still serves; the stale rows have to be removed, not the
-# edge.
+# WHY NOT ALIGN THE TWO RETENTION WINDOWS INSTEAD. Because the +1 day is what
+# keeps the EDW's cutoff strictly OLDER than the source's at every run. With
+# equal windows the two cutoffs differ only by the seconds between the two
+# halves, so the EDW half finishes having deleted rows the source is still
+# serving until its own half completes; an ingest that lands in that gap re-reads
+# a child the source still has while its parent is gone from raw and is not
+# re-read — the t_dcc91646 defect, free to run every night. Alignment also would
+# not fix this class: 4 of the 82 rows are dated 2026-10-12..14, older than every
+# window, and are still in raw only because a credit memo holds them while the
+# ingest's fetch floor can never return their parents again. The edge is real in
+# the source schema and holds for every row the source still serves; the stale
+# rows have to be removed, not the edge.
 #
 # WHY IT IS SAFE HERE. It runs only when the ingest DAG run SUCCEEDED: a route
 # that failed or degraded fails that run (`verify_raw_vs_source`'s run-state

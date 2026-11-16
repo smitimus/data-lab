@@ -227,10 +227,12 @@ vanished with no load to explain it".
 **Why not simply align the two windows.** Considered and rejected, for two measured
 reasons:
 
-* The `+1` day is load-bearing, not slack. The two halves run minutes apart; with
-  equal windows the source half (which runs second) deletes rows the EDW still keeps,
-  and an incremental child deleted that way is never re-landed — the permanent hole
-  the ordering exists to prevent (t_dcc91646).
+* The `+1` day is what keeps the EDW's cutoff strictly older than the source's at
+  every run. With equal windows the two cutoffs differ only by the seconds between
+  the two halves: the EDW half finishes having deleted rows the source is still
+  serving until its own half completes, and an ingest in that gap re-reads a child
+  the source still has while its parent is gone from raw and is not re-read — the
+  permanent hole the ordering exists to prevent (t_dcc91646).
 * It would not fix this class anyway. 4 of the 82 rows are dated 2026-10-12..14 —
   older than every window — and are still in raw only because a credit memo still
   references them while the ingest's fetch floor can never return their parents
