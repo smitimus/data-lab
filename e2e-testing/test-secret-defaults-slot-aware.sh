@@ -42,8 +42,12 @@ PASS=0; FAIL=0
 ok()  { echo "  PASS  $*"; PASS=$((PASS + 1)); }
 bad() { echo "  FAIL  $*"; FAIL=$((FAIL + 1)); }
 rc_is()   { if [ "$2" = "$3" ]; then ok "$1: exit $2"; else bad "$1: exit $2 (want $3)"; fi; }
-has()     { if printf '%s' "$2" | grep -qF -- "$3"; then ok "$1: $3"; else bad "$1: missing '$3'"; fi; }
-lacks()   { if printf '%s' "$2" | grep -qF -- "$3"; then bad "$1: should not say '$3'"; else ok "$1: no '$3'"; fi; }
+# here-strings, NOT `printf … | grep -q`: grep -q exits at the first match, printf
+# takes SIGPIPE, and under `set -o pipefail` the pipeline reports 141 — so a match
+# reads as a MISS. It fires depending on where the needle sits in the buffer, which
+# is how a longer guard output turned one of these into a flaky single failure.
+has()     { if grep -qF -- "$3" <<< "$2"; then ok "$1: $3"; else bad "$1: missing '$3'"; fi; }
+lacks()   { if grep -qF -- "$3" <<< "$2"; then bad "$1: should not say '$3'"; else ok "$1: no '$3'"; fi; }
 eq()      { if [ "$2" = "$3" ]; then ok "$1: $2"; else bad "$1: $2 (want $3)"; fi; }
 
 [ -f "$GUARD" ] || { echo "guard not found at $GUARD"; exit 1; }

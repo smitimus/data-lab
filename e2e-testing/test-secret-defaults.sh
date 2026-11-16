@@ -386,7 +386,7 @@ for f in "$WORK"/*/.env; do
 done
 check_eq "global.env is still 0600 after the second sync" "$(mode_of "$WORK/global.env")" 600
 check "no .env.tmp is left behind in the fixture" \
-  "$(find "$WORK" -name '.env.tmp' -print -quit | grep -q . && echo 1 || echo 0)"
+  "$([ -z "$(find "$WORK" -name '.env.tmp' -print -quit)" ] && echo 0 || echo 1)"
 echo
 
 # --- part 5: red control — the b18088e shape is NOT replaced ----------------
