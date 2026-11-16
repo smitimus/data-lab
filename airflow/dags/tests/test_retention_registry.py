@@ -622,6 +622,31 @@ def main() -> int:
         r.ok("the source registry's presence check uses source names",
              f"all {len(src_registry)} entries are `schema.table` on the source")
 
+    # 22. a parent-mode child whose PARENT is absent is skipped with it ────────
+    # Its statement is `parent_key IN (SELECT … FROM <parent>)`, so the parent's
+    # absence crashes the child exactly as its own would. Measured on test/107 the
+    # same night: the ingest had created `raw_pos.loyalty_point_transactions` but
+    # not `raw_pos.transactions`, so the child passed the presence check and
+    # `plan` died on the parent — one relation past the original fix.
+    graph = ar.apply_raw_graph(ar.resolve_registry("edw"))
+    child = "raw_pos.loyalty_point_transactions"
+    parent = "raw_pos.transactions"
+    child_entry = next(e for e in graph if e["rel"] == child)
+    present = {e["rel"] for e in graph} - {parent}
+    kept, skipped = ar.without_absent(graph, present)
+    kept_rels = {e["rel"] for e in kept}
+    if child_entry.get("parent") != parent:
+        r.fail("a parent-mode child needs its parent to plan", 
+               f"{child}.parent = {child_entry.get('parent')!r}")
+    elif child in kept_rels:
+        r.fail("a parent-mode child whose parent is absent is skipped",
+               f"{child} survived while {parent} is absent")
+    elif skipped != [parent]:
+        r.fail("the absent parent is named once", f"skipped={skipped}")
+    else:
+        r.ok("a parent-mode child whose parent is absent is skipped",
+             f"{child} dropped with {parent} (named once)")
+
     print()
     if r.failures:
         print(f"FAILED ({len(r.failures)} of {r.checks} checks):")

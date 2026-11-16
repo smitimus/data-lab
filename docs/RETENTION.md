@@ -413,6 +413,22 @@ nothing to do yet (`absent_relations` = the whole registry, 0 rows planned) and 
 That is the shape a fresh provision's catch-up run must have, and it is what
 `e2e-testing/full-cycle.sh` phase 6 now asserts instead of hoping for.
 
+**Presence is a snapshot, and the layer is being built underneath it.** A parent-mode
+entry has no business date of its own — its statement is `parent_key IN (SELECT … FROM
+<parent>)` — so it needs BOTH ends present, and an entry is skipped when either is
+missing. That was learned the hard way: on test/107 the catch-up `plan` asked the
+catalog at 00:17:45.97, was told 21 relations were absent and 7 present, and then died
+on `raw_pos.transactions` — a relation its own snapshot had just called present a
+moment before (the ingest had created `raw_pos.loyalty_point_transactions` and not yet
+its parent). Every count/delete/verify statement therefore runs inside a savepoint and
+an `UndefinedTable` (SQLSTATE 42P01) skips that relation with a note instead of the
+run: the same red-for-a-table-that-is-not-there-yet defect, one timestamp later.
+
+`apply` commits per relation, so a skipped one costs nothing already deleted; the JSON
+report carries `"skipped": "relation absent"` on the row, and `verify` uses the same
+field so a green verify on a half-built slot cannot be read as "the delete reached
+everywhere".
+
 ### Proving the guard fires
 
 Two suites, both plain scripts (no pytest):

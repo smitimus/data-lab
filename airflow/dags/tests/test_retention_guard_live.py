@@ -358,6 +358,36 @@ def main() -> int:
         else:
             r.ok("an absent relation is skipped, and so is its guard clause",
                  f"{CHILD} dropped -> {PARENT} keeps 0 blocking children")
+
+        # ── 4b. the STATEMENT is the last word, not the snapshot ──────────────
+        # Presence is a snapshot of a layer the ingest is BUILDING in the same
+        # minutes: on test/107 2026-11-15 the catch-up run asked the catalog at
+        # 00:17:45.97, was told "21 absent, 7 present", and then died on a table
+        # its own snapshot had just called present — the ingest had created
+        # `raw_pos.loyalty_point_transactions` and not yet `raw_pos.transactions`,
+        # and the child's SQL names its parent. So an `UndefinedTable` raised by a
+        # real statement has to skip that relation, not the run.
+        ghost = dict(registry[0])
+        ghost["rel"] = f"{SCRATCH}.nothing_here"
+        ghost.pop("blocking_children", None)
+        planned = ar.plan(conn, [ghost], days, log=lambda *_: None)
+        if planned and planned[0].get("skipped") and planned[0]["planned"] == 0:
+            r.ok("a statement on an absent relation skips it",
+                 f"{ghost['rel']} -> planned 0, skipped")
+        else:
+            r.fail("a statement on an absent relation skips it", f"{planned}")
+        # …and the same one level down: a parent whose guard clause names a child
+        # that is gone is the shape that crashed `verify` (a NOT EXISTS against an
+        # absent table); it must report the relation as skipped instead.
+        guarded = dict(next(e for e in registry if e["rel"] == PARENT))
+        guarded["blocking_children"] = [{"rel": CHILD, "fk_col": "transaction_id",
+                                        "pk_col": "transaction_id"}]
+        checked = ar.verify(conn, [guarded], days)
+        if checked and checked[0].get("skipped"):
+            r.ok("a guard clause on an absent table skips the parent",
+                 f"{PARENT} -> skipped, no UndefinedTable")
+        else:
+            r.fail("a guard clause on an absent table skips the parent", f"{checked}")
     finally:
         try:
             with conn.cursor() as cur:

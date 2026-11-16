@@ -136,6 +136,10 @@ MIN_EDW_OVER_SOURCE_DAYS = 1
 DEFAULT_MAX_ROWS = 5_000_000
 AUDIT_SCHEMA = "ops"
 AUDIT_TABLE = "retention_runs"
+# PostgreSQL `undefined_table`. A relation the ingest has not created yet (or one
+# the catalog snapshot saw a moment before the statement did) is this, not a
+# defect in the run: see `exec_or_absent`.
+UNDEFINED_TABLE = "42P01"
 
 # Every relation is `schema.table` in the EDW, and the same relation exists in the
 # verisim source under `table`'s own schema (raw_pos.transactions -> pos.transactions).
@@ -844,19 +848,81 @@ def relations_present(conn, registry: list[dict]) -> set[str]:
 def without_absent(registry: list[dict], present: set[str]) -> tuple[list[dict], list[str]]:
     """Split the registry into the relations this run may touch and the absent ones.
 
-    Pure, so the suite can check it: an absent entry is dropped from the plan AND
-    from every parent's `blocking_children` — a `NOT EXISTS (SELECT 1 FROM
-    <absent>)` is exactly the same crash one level down.
+    Pure, so the suite can check it. An entry survives only when EVERY relation its
+    SQL names is there:
+
+      * its own `rel` — the table the count/delete runs against;
+      * its `parent`, for a `mode="parent"` child. That entry has no business
+        date of its own, so its statement is
+        `parent_key IN (SELECT … FROM <parent>)` and an absent parent crashes it
+        exactly as an absent self would. Measured on test/107 2026-11-15, one
+        relation past the original fix: the ingest had created
+        `raw_pos.loyalty_point_transactions` but not `raw_pos.transactions` yet,
+        the child passed the presence check, and `plan` died on
+        `relation "raw_pos.transactions" does not exist`. Presence is a snapshot
+        of a layer that is being BUILT in the same minutes, so it has to be
+        applied to both ends of every entry.
+
+    An absent child is also dropped from every parent's `blocking_children` — a
+    `NOT EXISTS (SELECT 1 FROM <absent>)` is the same crash one level down.
+
+    `skipped` is the relations that are absent, deduplicated and in registry
+    order, so a parent that is both an entry of its own and the missing half of a
+    child is named once.
     """
-    kept, skipped = [], []
+    kept, absent = [], []
     for entry in registry:
-        if entry["rel"] not in present:
-            skipped.append(entry["rel"])
+        needed = [entry["rel"]]
+        if entry.get("parent"):
+            needed.append(entry["parent"])
+        missing = [rel for rel in needed if rel not in present]
+        for rel in missing:
+            if rel not in absent:
+                absent.append(rel)
+        if missing:
             continue
         entry["blocking_children"] = [c for c in entry.get("blocking_children") or []
                                       if c["rel"] in present]
         kept.append(entry)
-    return kept, skipped
+    return kept, absent
+
+
+def is_absent_relation(exc: BaseException) -> bool:
+    """`the table this statement names is not there`, from the driver's own code.
+
+    PostgreSQL's `undefined_table` is SQLSTATE 42P01, which psycopg2 exposes as
+    `pgcode` and `errors.UndefinedTable`. The class-name check is the fallback for
+    a driver/stub that does not carry the code.
+    """
+    return (getattr(exc, "pgcode", None) == UNDEFINED_TABLE
+            or type(exc).__name__ == "UndefinedTable")
+
+
+def exec_or_absent(cur, sql: str, params=None) -> bool:
+    """Run one statement; ``False`` when the relation it names is not there.
+
+    A presence snapshot is not enough on its own, because the layer it asks about
+    is being BUILT while the run executes: on a fresh provision the catch-up run's
+    `plan` asks the catalog at 00:17:45.97 and the ingest creates tables
+    underneath it in the same second. Presence answered "21 relations absent, 7
+    present" on test/107 — and the statement on the next line still died, on the
+    PARENT of one of the seven (see `without_absent`). A crashed run is a red
+    slot; a skipped relation is a note.
+
+    So the statement has the last word, and a savepoint keeps the failure from
+    aborting the run's transaction (which `apply` would otherwise lose, having
+    already committed the relations before it).
+    """
+    cur.execute("SAVEPOINT retention_step")
+    try:
+        cur.execute(sql, params)
+    except Exception as exc:                              # noqa: BLE001 - classified
+        if not is_absent_relation(exc):
+            raise
+        cur.execute("ROLLBACK TO SAVEPOINT retention_step")
+        return False
+    cur.execute("RELEASE SAVEPOINT retention_step")
+    return True
 
 
 def _orphan_predicate(edge: dict) -> str:
@@ -995,7 +1061,7 @@ def resolve_registry(target: str, only: list[str] | None = None) -> list[dict]:
     return out
 
 
-def plan(conn, registry: list[dict], days: int) -> list[dict]:
+def plan(conn, registry: list[dict], days: int, log=print) -> list[dict]:
     rows = []
     with conn.cursor() as cur:
         cur.execute(f"SELECT {cutoff_sql(days)}")
@@ -1004,7 +1070,21 @@ def plan(conn, registry: list[dict], days: int) -> list[dict]:
             # Unguarded: the plan is "what is older than the window", and a parent
             # held by a surviving child becomes deletable in the same run, once
             # that child is gone (children are processed first).
-            cur.execute(count_sql(item, guard=False), {"cutoff": cutoff})
+            if not exec_or_absent(cur, count_sql(item, guard=False),
+                                  {"cutoff": cutoff}):
+                # Not there yet — the ingest is still building this layer. The
+                # run reports it and moves on: a red slot for a table that does
+                # not exist yet is the defect this whole path exists to avoid.
+                rows.append({
+                    "relation": item["rel"],
+                    "mode": item.get("mode", "date"),
+                    "by": item.get("date_col") or item.get("parent"),
+                    "cutoff": cutoff.isoformat(),
+                    "planned": 0,
+                    "skipped": "relation absent",
+                })
+                log(f"  {item['rel']:38s} skipped — not there (yet)")
+                continue
             planned = cur.fetchone()[0]
             rows.append({
                 "relation": item["rel"],
@@ -1026,7 +1106,17 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
             # The candidate count (unguarded) is what `--max-rows` guards: it is
             # "everything older than the window on this relation", independent of
             # whether a child currently holds some of it.
-            cur.execute(count_sql(item, guard=False), {"cutoff": cutoff})
+            if not exec_or_absent(cur, count_sql(item, guard=False),
+                                  {"cutoff": cutoff}):
+                # The layer is still being built under this run (see
+                # `exec_or_absent`). Nothing to delete from a table that is not
+                # there; a savepoint already cleared the failure, so the relations
+                # before this one stay committed.
+                rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
+                             "planned": 0, "deleted": 0,
+                             "skipped": "relation absent"})
+                log(f"  {item['rel']:38s} skipped — not there (yet)")
+                continue
             planned = cur.fetchone()[0]
             guarded = bool(item.get("blocking_children"))
             if planned == 0 and not guarded:
@@ -1039,7 +1129,12 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
                     f"REFUSED: {item['rel']} would delete {planned:,} rows, over "
                     f"--max-rows {max_rows:,}. That is a window/threshold error, "
                     f"not a retention run. Nothing was deleted.")
-            cur.execute(delete_sql(item), {"cutoff": cutoff})
+            if not exec_or_absent(cur, delete_sql(item), {"cutoff": cutoff}):
+                rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
+                             "planned": planned, "deleted": 0,
+                             "skipped": "relation absent"})
+                log(f"  {item['rel']:38s} skipped — not there (yet)")
+                continue
             deleted = cur.rowcount
             conn.commit()
             row = {"relation": item["rel"], "cutoff": cutoff.isoformat(),
@@ -1074,7 +1169,14 @@ def verify(conn, registry: list[dict], days: int) -> list[dict]:
         cur.execute(f"SELECT {cutoff_sql(days)}")
         cutoff = cur.fetchone()[0]
         for item in registry:
-            cur.execute(count_sql(item), {"cutoff": cutoff})
+            if not exec_or_absent(cur, count_sql(item), {"cutoff": cutoff}):
+                # Absent, not clean: report it as skipped so a green verify cannot
+                # be mistaken for "the delete reached everywhere" (see
+                # `exec_or_absent`).
+                rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
+                             "remaining_older_than_cutoff": 0,
+                             "skipped": "relation absent"})
+                continue
             remaining = cur.fetchone()[0]
             rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
                          "remaining_older_than_cutoff": remaining})
