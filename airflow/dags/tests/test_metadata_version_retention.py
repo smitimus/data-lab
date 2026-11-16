@@ -34,9 +34,12 @@ What this proves, and why each part is load-bearing:
     a `BashOperator` running the tool cannot see the metastore. The task must
     re-export it from `AIRFLOW_METADATA_DSN` (compose-carried, value from
     `global.env`) in its own shell — never as an `env={…}` operator field, which
-    would serialize the credential into `serialized_dag` (cases 1f-1k, 9e), and
+    would serialize the credential into `serialized_dag` (cases 1f-1i, 9e), and
     an unset name must fail by name rather than as a SQLAlchemy parse error
-    (cases 1h, 8e, 8f).
+    (cases 1h, 8e, 8f). Cases 1j/1k read `compose.yaml` when the tree is next to
+    this suite and SKIP in the worker (the compose file is not mounted there);
+    case 9f is the in-container equivalent — the two names must resolve to the
+    same DSN.
 
 Run INSIDE the airflow-worker container (needs airflow to import the DAG; the
 last case needs the metadata DB and is skipped when it is unreachable):
@@ -367,6 +370,13 @@ def main():
         dsn = os.environ.get("AIRFLOW_METADATA_DSN", "")
         check("9e the worker carries the DSN under the un-scrubbed name",
               dsn.startswith("postgresql+psycopg2://"), f"len={len(dsn)}")
+        # …and it must be the SAME DSN, or the maintenance job would prune a
+        # different database than the one Airflow runs from (a compose anchor
+        # that drifts from the base line is exactly that). Both names are real
+        # here: this is a docker exec, not a task, so nothing is scrubbed.
+        check("9f it is the same DSN Airflow itself is configured with",
+              dsn == os.environ.get("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", "<unset>"),
+              "AIRFLOW_METADATA_DSN differs from the base connection")
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:
