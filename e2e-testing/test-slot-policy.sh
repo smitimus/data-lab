@@ -49,7 +49,7 @@ run_case() {
   rm -rf "$WORK/state" "$WORK/logs"; mkdir -p "$WORK/state"
   if [ "$state" = "-" ]; then rm -f "$WORK/state/slot.json"; else printf '%s\n' "$state" > "$WORK/state/slot.json"; fi
   set +e
-  ( PATH="$WORK/bin:$PATH" DATALAB="$WORK/no-stack" LOG_DIR="$WORK/logs" IP=127.0.0.1 \
+  ( PATH="$WORK/bin:$PATH" DATALAB="$WORK/no-stack" LOG_DIR="$WORK/logs" \
     SLOT_STATE_FILE="$WORK/state/slot.json" "$@" \
     timeout 60 bash "$SCRIPT" --verify ) > "$WORK/out" 2>&1
   RC=$?
@@ -70,8 +70,9 @@ forbid "did not start a phase"  "$OUT" "PASS  "
 
 echo
 echo "== a staging slot passes the gate =="
-run_case staging '{"vmid": 106, "name": "staging", "role": "staging", "e2e": true}'
+run_case staging '{"vmid": 106, "name": "staging", "role": "staging", "e2e": true, "ip": "10.9.9.6"}'
 needs "reports the slot it thinks it is" "$OUT" "slot: staging role=staging e2e=true"
+needs "probes the slot's DECLARED address, not the route's" "$OUT" "ip=10.9.9.6"
 forbid "was not refused"                 "$OUT" "REFUSED: slot"
 [ "$RC" = "2" ] && bad "gate refused a staging slot (exit 2)" || ok "gate passed (exit $RC)"
 

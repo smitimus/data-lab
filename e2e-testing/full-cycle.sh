@@ -37,7 +37,10 @@ DATALAB="${DATALAB:-/opt/data-lab}"
 # Default to THIS host's address, never a hardcoded one: a baked-in IP makes the gate
 # probe a different machine and report on the wrong instance (found 2026-09-20 — this
 # defaulted to <retired-host>, the address of the host being replaced — that host is
-# retired now and <test-slot> is the current test slot).
+# retired now and <test-slot> is the current test slot). When the slot's identity is
+# known (below), its `ip` from infra/slots.yaml wins over the route lookup — the gate
+# then probes the address the description names, not whatever interface answered.
+IP_EXPLICIT="${IP:-}"
 IP="${IP:-$(ip route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}')}"
 LOG_DIR="${LOG_DIR:-/tmp/e2e-full-cycle}"
 LOG_FILE="$LOG_DIR/full-cycle-$(date +%Y%m%d-%H%M%S).log"
@@ -97,7 +100,7 @@ try:
     d = json.load(open(sys.argv[1]))
 except Exception:
     sys.exit(0)
-for key, name in (("vmid", "SLOT_VMID"), ("name", "SLOT_NAME"), ("role", "SLOT_ROLE")):
+for key, name in (("vmid", "SLOT_VMID"), ("name", "SLOT_NAME"), ("role", "SLOT_ROLE"), ("ip", "SLOT_IP")):
     if d.get(key) not in (None, ""):
         print("%s=%s" % (name, shlex.quote(str(d[key]))))
 if d.get("e2e") is not None:
@@ -105,6 +108,8 @@ if d.get("e2e") is not None:
 PY
 )"
 fi
+# The slot's declared address, when nothing named one explicitly.
+if [ -z "$IP_EXPLICIT" ] && [ -n "${SLOT_IP:-}" ]; then IP="$SLOT_IP"; fi
 if [ "$SLOT_E2E" = "0" ]; then
   echo "REFUSED: slot ${SLOT_NAME:-?} has role '${SLOT_ROLE:-?}' with e2e: false in infra/slots.yaml."
   echo "         This is not an e2e target: full-cycle.sh wipes _conf, re-seeds Superset and"
@@ -118,7 +123,7 @@ if [ -z "$SLOT_E2E" ]; then
   echo "NOTE: slot identity unknown (no $SLOT_STATE, no SLOT_E2E) — the e2e policy was NOT"
   echo "      checked. Deploy the slot with infra/scripts/deploy.sh to record its role."
 else
-  echo "slot: ${SLOT_NAME:-?} role=${SLOT_ROLE:-?} e2e=true (from $SLOT_STATE)"
+  echo "slot: ${SLOT_NAME:-?} role=${SLOT_ROLE:-?} e2e=true ip=$IP (from $SLOT_STATE)"
 fi
 
 mkdir -p "$LOG_DIR"
