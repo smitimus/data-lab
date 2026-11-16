@@ -63,6 +63,14 @@ _STRICT_DIRECTIVES: tuple[str, ...] = (
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
     "connect-src 'self'",
+    # worker-src is not optional here. Airflow's UI builds a Web Worker from a
+    # blob: URL (observed in a real browser on 2026-11-16: "Creating a worker
+    # from 'blob:http://host:8080/<uuid>' violates the following Content
+    # Security Policy directive: script-src 'self' 'unsafe-inline'"). Without
+    # this line worker-src falls back to script-src, which does not list blob:,
+    # so the worker is refused and whatever feature uses it breaks. Superset's
+    # own Talisman policy carries the same directive for the same reason.
+    "worker-src 'self' blob:",
 )
 
 

@@ -101,7 +101,7 @@ print("\n=== 7. policy contents ===")
 policy = client.get("/health").headers["Content-Security-Policy"]
 print("  " + policy)
 for needle in ("default-src 'self'", "object-src 'none'", "frame-ancestors 'self'",
-               "form-action 'self'", "script-src", "style-src"):
+               "form-action 'self'", "script-src", "style-src", "worker-src 'self' blob:"):
     assert needle in policy, f"policy is missing {needle!r}"
 
 print("\n=== 8. report-only mode emits the -Report-Only header name ===")

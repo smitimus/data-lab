@@ -66,6 +66,11 @@ _COMMON = (
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
     "connect-src 'self'",
+    # Same reason as the Airflow plugin: a UI that builds a Worker from a blob:
+    # URL is refused when worker-src is absent, because it falls back to
+    # script-src. Cheap to allow, and it stops a policy from silently disabling
+    # a feature in a single-page app.
+    "worker-src 'self' blob:",
 )
 
 # Headers that must be re-injected on every response.

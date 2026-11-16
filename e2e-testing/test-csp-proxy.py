@@ -94,11 +94,13 @@ for surface, public_port, direct_port, host_header in SURFACES:
     # --- a real subresource must survive the proxy --------------------------
     # Parsed out of the served HTML rather than hardcoded: the old harness pinned
     # a hashed webpack filename and would start failing on an image bump for a
-    # reason unrelated to the proxy.
+    # reason unrelated to the proxy. Same-origin only — a protocol-relative URL
+    # (`//cdn.example/x.js`) is a THIRD-PARTY load, and those are reported below
+    # instead, because the policy is meant to block them.
     text = body_pub.decode("utf-8", "replace")
-    m = re.search(r'(?:src|href)="(/[^"#?]+\.(?:js|css|json))"', text)
+    m = re.search(r'(?:src|href)="(/[^/"#?][^"#?]*\.(?:js|css|json))"', text)
     if not m:
-        print("    (no hashed subresource in the page — skipped)")
+        print("    (no same-origin hashed subresource in the page — skipped)")
     else:
         sub = m.group(1)
         try:
@@ -112,6 +114,16 @@ for surface, public_port, direct_port, host_header in SURFACES:
             failures.append(f"{surface}: subresource {sub} -> HTTP {st_sub}")
         if "content-security-policy" not in h_sub:
             failures.append(f"{surface}: subresource {sub} came back without CSP")
+
+    # --- what the policy will block, stated rather than discovered later -----
+    # Reported, never failed: an external script in a page is precisely what a
+    # CSP exists to stop, so finding one is the policy working, not a breakage.
+    # It is listed here so the next person reading a console error knows which
+    # refusal is intended.
+    external = sorted(set(re.findall(
+        r'(?:src|href)="((?:https?:)?//[^/"][^"]*\.(?:js|css))"', text)))
+    for url in external:
+        print(f"    BLOCKED BY POLICY (third-party, intended): {url}")
 
 print("\n=== summary ===")
 if failures:
