@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import os
+import select
 import socket
 import sys
 import threading
@@ -134,7 +135,96 @@ class CspProxyHandler(BaseHTTPRequestHandler):
         )
         return name, policy
 
+    def _tunnel_websocket(self) -> None:
+        """Relay a WebSocket upgrade end-to-end, adding the CSP to the 101.
+
+        Why this exists: CloudBeaver opens `ws://<host>/api/ws` on load and keeps
+        it open for the session. Without this, the request is forwarded as a
+        plain GET (Upgrade is hop-by-hop and the HTTP path strips it), Jetty
+        answers 404, and the browser reports
+
+            WebSocket connection to 'ws://.../api/ws' failed: Error during
+            WebSocket handshake: Unexpected response code: 404
+
+        Measured with a real browser: direct 8978 -> 101 Switching Protocols,
+        through the proxy -> 404. CloudBeaver still renders, so the breakage is
+        silent — the same class as the HomePage Host-header trap, and the reason
+        a header-only proxy is not automatically safe.
+
+        The tunnel is deliberately dumb: replay the client's handshake headers
+        (Host included, verbatim), read the upstream's response head, add the CSP
+        to a 101, then shovel bytes both ways until either side closes. It does
+        not parse frames and must not: a proxy that understands the protocol is
+        a proxy that can corrupt it.
+        """
+        upstream = socket.create_connection(
+            (self.upstream_host, self.upstream_port), timeout=30
+        )
+        try:
+            lines = [f"{self.command} {self.path} HTTP/1.1"]
+            for k, v in self.headers.items():
+                if k.lower() in ("proxy-connection", "x-forwarded-for",
+                                 "x-forwarded-proto", "x-forwarded-host"):
+                    continue
+                lines.append(f"{k}: {v}")
+            lines.append(f"X-Forwarded-For: {self.client_address[0]}")
+            lines.append(f"X-Forwarded-Host: {self.headers.get('Host', '')}")
+            upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+
+            # Read the response head only. Anything after it belongs to the
+            # socket stream and is relayed untouched.
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = upstream.recv(4096)
+                if not chunk:
+                    break
+                head += chunk
+            if b"\r\n\r\n" not in head:
+                self.send_error(502, "upstream closed during WebSocket handshake")
+                return
+            head, rest = head.split(b"\r\n\r\n", 1)
+
+            head_lines = head.decode("latin-1").split("\r\n")
+            status_line, resp_headers = head_lines[0], head_lines[1:]
+            if " 101 " in status_line + " ":
+                csp_name, policy = self._policy_header()
+                resp_headers.extend(f"{k}: {v}" for k, v in _EXTRA_HEADERS.items())
+                resp_headers.append(f"{csp_name}: {policy}")
+            self.wfile.write(
+                (status_line + "\r\n" + "\r\n".join(resp_headers) + "\r\n\r\n").encode("latin-1")
+            )
+            if rest:
+                self.wfile.write(rest)
+            self.wfile.flush()
+
+            if " 101 " not in status_line + " ":
+                # Not an upgrade after all — the response is complete, nothing
+                # to tunnel.
+                self.close_connection = True
+                return
+
+            self.close_connection = True
+            client = self.connection
+            while True:
+                readable, _, _ = select.select([client, upstream], [], [], 300)
+                if not readable:
+                    break
+                for sock in readable:
+                    data = sock.recv(65536)
+                    if not data:
+                        return
+                    (upstream if sock is client else client).sendall(data)
+        finally:
+            upstream.close()
+
     def _proxy(self) -> None:
+        # WebSocket first: it is the one request shape this handler cannot treat
+        # as request/response, and the HTTP path below would strip the Upgrade
+        # headers and silently downgrade it (see _tunnel_websocket).
+        if self.headers.get("Upgrade", "").lower() == "websocket":
+            self._tunnel_websocket()
+            return
+
         parsed = urlparse(self.path)
         # Preserve the original path + query verbatim; only re-point the host.
         upstream_path = self.path
