@@ -1134,9 +1134,11 @@ models:
       Normalises raw_transport.loads. Grain is one row per load — the load is the
       unit that actually moves goods, and every transport mart rolls up from here.
 
-      Verisim carries NO fuel, distance or cost columns on this table. Any cost
-      figure downstream is therefore either a dbt-configured rate
-      (transport_cost_per_mile) or a labor proxy, never a sourced cost.
+      Verisim computes `distance_miles` at dispatch (haversine origin→destination,
+      verisim#13) and the source serves it on every load; `route_cost` is still a
+      dbt figure — distance × the configured rate (transport_cost_per_mile) — never
+      a sourced cost. There is no fuel column: the only sourced inputs are distance
+      and the driver's labour.
     config:
       meta:
         grain: one row per transport.loads.load_id
@@ -1144,8 +1146,7 @@ models:
       - name: load_id
         description: >
           The grain: one load, the unit that actually moves goods. Every transport
-          mart rolls up from here. Note Verisim carries NO fuel, distance or cost
-          columns on this table.
+          mart rolls up from here.
         tests: [unique, not_null]
       - name: truck_id
         tests:
@@ -1171,6 +1172,13 @@ models:
           - relationships:
               to: ref('stg_locations')
               field: location_id
+      - name: distance_miles
+        description: >
+          Haversine distance from the origin warehouse to the destination store,
+          computed by Verisim at dispatch time (verisim#13). NUMERIC(8,2) at the
+          source; raw carries it as text and this model casts it. Non-NULL on every
+          load served by a #13-or-later image; a source that predates the column
+          cannot build this model at all, which is deliberate (t_a4583658).
 
   - name: stg_transport_load_items
     description: >
