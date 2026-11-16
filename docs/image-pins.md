@@ -49,14 +49,14 @@ bash e2e-testing/verify-image-pins.sh --online                 # + registry reac
 bash e2e-testing/verify-image-pins.sh --host root@192.168.3.7 --ssh-key ~/.ssh/hermes_migration
 bash e2e-testing/verify-image-pins.sh --json /tmp/pins.json   # machine-readable
 bash e2e-testing/verify-image-pins.sh --require-digest         # promote version tags to failures
-bash e2e-testing/test-image-pins.sh                            # the 11 negative tests
+bash e2e-testing/test-image-pins.sh                            # the negative tests
 ```
 
 What each mode proves:
 
 | Mode | Proves | Needs |
 |---|---|---|
-| default | no floating tag; every pin is a well-formed digest; `pull_policy` present; record matches `image-pins.lock` | nothing |
+| default | no floating tag; every pin is a well-formed digest; `pull_policy` present; record matches `image-pins.lock` (each `${VAR:-default}` reduced to its default on both sides) | nothing |
 | `--online` | each pinned digest **still resolves** in its registry | network |
 | `--host <t>` | the **running** container's image id equals the pin, read from `docker` | ssh + docker on the target |
 | `--require-digest` | version tags fail too (not H6; opt-in) | — |
@@ -65,6 +65,42 @@ What each mode proves:
 compose file that disagrees with what runs, so the runtime check reads the digest
 back off the container rather than trusting the record. A pin that no longer
 matches a running slot is reported as **divergence**, not silently accepted.
+
+### Interpolated refs are compared by their DEFAULT
+
+An `image:` line may name its registry host or its digest through compose
+interpolation — `${MINIO_REGISTRY:-registry.invalid}/admin/minio@sha256:…`,
+`…/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:…}`. A slot supplies the real value
+in its `.env`; the default is what a clone with no `.env` gets.
+
+`verify-image-pins.sh` therefore reduces every `${VAR:-default}` group to `default`
+on **both** sides — the compose `image:` line and the lock key — before it classifies
+or compares anything, and then compares the reduced forms exactly. Three
+consequences worth knowing:
+
+- A lock key may be written either way, the interpolation or the resolved text. They
+  are the same claim, and both are compared as the same string.
+- A group with **no** default (`${VAR}`) is a **hard failure**, not a warning: its
+  address depends on a slot's environment, so no committed record can be compared to
+  it. Refusing to guess is what keeps the next env indirection from re-blinding the
+  gate.
+- The default is a statement about the *tree*, not about a running slot. What a slot
+  actually pulls is a different question, asked of docker by `--host` (check F). A
+  default that diverges between compose and the lock still fails, which is the case
+  that matters for a fresh clone.
+
+**The 261116 regression this closes (t_3ad51939).** `t_66647bbd` (261025) moved the
+verisim digest behind `${VERISIM_IMAGE_DIGEST:-sha256:…}` while the lock kept the bare
+digest. The checker compared exact strings, so the pair never matched — and worse, the
+ref no longer contained a literal `@sha256:`, so it did not even classify as a digest
+pin. It was reported as *"pinned to a VERSION tag, not a digest"* and skipped checks
+B, C, D-forward and E. Measured on origin/main `b873e9f`: the same **4 BAD / 23
+assertions** on a correct tree and on a tree whose verisim digest had been re-pointed
+to an unreviewed one — the gate could not tell the two apart. That is H6's thesis
+applied to the checker itself, and it landed on the one pin whose loss has already
+cost data dirs. Cases 9d–9g of `e2e-testing/test-image-pins.sh` now hold it: a
+re-point inside the interpolation fails, a re-point in the lock fails, a group with no
+default fails as not-checkable, and a resolved-literal lock key still passes.
 
 ### The three states, and why the distinction matters
 
@@ -83,9 +119,14 @@ A grep cannot tell these apart, which is the whole reason the script exists:
 3. **Pinned, locally-only** — consequence of (2): the bytes exist only where they
    already are. Before 261001, dev 106 and test 107 were the only holders of both
    minio images, so a prune on either was unrecoverable. **No pin is in this state
-   now** — all five resolve (`e2e-testing/verify-registry-recovery.sh` asks the
-   registry, not the image store, so it can tell the two apart). It stays in the
-   taxonomy because the next orphan will look exactly like this.
+   now**: python, dockhand, homepage and verisim resolve from any host (re-measured
+   261116), and minio's two resolve through the estate's own `admin/*` namespace —
+   but only once `MINIO_REGISTRY` is supplied. The tracked default is
+   `registry.invalid`, deliberately unresolvable, so `--online` off-slot cannot probe
+   those two and says so as a transport failure rather than a verdict
+   (`e2e-testing/verify-registry-recovery.sh` asks the registry, not the image store,
+   so it can tell the two apart). It stays in the taxonomy because the next orphan
+   will look exactly like this.
 
 `--allow-unreachable` downgrades state 2 to a warning. It is off by default because
 the point of surfacing it is that the rebuild path is broken and needs an owner.

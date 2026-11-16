@@ -149,6 +149,64 @@ else
 fi
 rm -rf "$d"
 
+# --- 9d. THE REGRESSION t_3ad51939 exists for: a digest re-point INSIDE ${…:-…} --
+# Since 261025 the verisim digest lives behind `${VERISIM_IMAGE_DIGEST:-sha256:…}`,
+# so the compose text and the lock text stopped being the same string. The checker
+# compared exact strings, which meant this edit produced no comparison at all: the
+# line was classified "pinned to a VERSION tag" (it contained no literal `@sha256:`)
+# and skipped checks B, C, D-forward and E. Re-pointing the most safety-critical pin
+# in the repo therefore PASSED the gate — H6's thesis, on the one image whose loss
+# has already cost data dirs. The digest below is deliberately a well-formed
+# different one: nothing about it is invalid, only not the digest we reviewed.
+REPIN=sha256:c8d0439793b0d9a1f6a1e0e0d6a1c5c8e0a8c0f4b0a2d3e4f5a6b7c8d9e0f1a2
+d="$(fresh)"
+sed -i "s|VERISIM_IMAGE_DIGEST:-sha256:b19b86c1f85592d06d90d46a37da6a1a6f2693580e10e44d3b20f2f7acca4123|VERISIM_IMAGE_DIGEST:-$REPIN|" \
+  "$d/verisim-grocery/compose.yaml"
+expect "verisim digest re-pointed INSIDE the interpolation FAILS" fail "$(run "$d")"
+grep -q "does NOT match the reviewed record" /tmp/pinout.$$ \
+  && echo "         (the interpolated ref was compared — the gate sees this pin again)" \
+  || echo "         MISSING the reviewed-record diagnosis"
+rm -rf "$d"
+
+# --- 9e. the lock re-pointed to a different VALID digest ----------------------
+# The card's stated negative control, and the half 9d does not cover: a reviewed
+# record edited on its own. Before 261116 this was the ONLY shape that could fail,
+# and it could not fail for an interpolated pin at all.
+d="$(fresh)"
+sed -i "s|verisim-grocery@sha256:b19b86c1f85592d06d90d46a37da6a1a6f2693580e10e44d3b20f2f7acca4123|verisim-grocery@$REPIN|" \
+  "$d/docs/image-pins.lock"
+expect "lock digest re-pointed to another valid digest FAILS" fail "$(run "$d")"
+grep -q "does NOT match the reviewed record" /tmp/pinout.$$ \
+  && echo "         (named the reviewed-record mismatch)" \
+  || echo "         MISSING the reviewed-record diagnosis"
+rm -rf "$d"
+
+# --- 9f. an interpolation with NO default is a failure, not a warning ----------
+# The hardening that stops the NEXT env indirection from silently re-blinding the
+# gate. `${VAR}` cannot be reduced, so the pin's address depends on a slot's
+# environment and nothing can compare it to the record. Before this, such a ref fell
+# through to the version-tag warning and the digest went unchecked — the exact shape
+# of the 261025 defect, one `:-` away.
+d="$(fresh)"
+sed -i 's|^    image: [$][{]VERISIM_IMAGE_PREFIX.*|    image: ${VERISIM_IMAGE_PREFIX}/verisim-grocery@sha256:b19b86c1f85592d06d90d46a37da6a1a6f2693580e10e44d3b20f2f7acca4123|' \
+  "$d/verisim-grocery/compose.yaml"
+expect "interpolation with no default FAILS as not-checkable" fail "$(run "$d")"
+grep -q "not checkable" /tmp/pinout.$$ \
+  && echo "         (said the pin cannot be compared, not that it is a version tag)" \
+  || echo "         MISSING the not-checkable diagnosis"
+rm -rf "$d"
+
+# --- 9g. the resolved literal is an equally valid key -------------------------
+# The other side of the relaxation: reducing means a lock key may EITHER carry the
+# `${VAR:-default}` group (preferred — it shows the value is slot-supplied) OR the
+# resolved text. Both must match the same interpolated compose ref, or the fix above
+# would be "compare exact strings again, but only sometimes".
+d="$(fresh)"
+sed -i 's|^${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@|docker.io/smiti/verisim-grocery@|' \
+  "$d/docs/image-pins.lock"
+expect "lock key written as the resolved literal still PASSES" pass "$(run "$d")"
+rm -rf "$d"
+
 # --- 10. a stack with no image: line at all must not pass silently ----------
 # Both images of a stack must be removed, and the LOCK edit has to follow the same
 # shape. `sed '/minio/d'` was the whole edit when this case was written, and it

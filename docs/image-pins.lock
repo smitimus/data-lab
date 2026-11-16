@@ -57,7 +57,23 @@
 #
 # The keys below must therefore be byte-identical to the `image:` values in
 # compose.yaml, interpolation included — verify-image-pins.sh compares the two as
-# exact strings. Do NOT "tidy" the `${…}` away.
+# exact strings, after reducing each `${VAR:-default}` group to its default (see the
+# revision note below).
+#
+# REVISED 261116 (t_3ad51939) — "byte-identical" now means byte-identical AFTER each
+# `${VAR:-default}` group is reduced to its default, on both sides. The old rule is
+# what silently un-checked the verisim pin: compose carried
+# `${VERISIM_IMAGE_DIGEST:-sha256:b19b…}` and this file carried `sha256:b19b…`, so
+# the two texts differed for one pin, the ref no longer contained a literal
+# `@sha256:` at all, and the checker classified the most safety-critical pin in the
+# repo as "a VERSION tag, not a digest" and skipped every check on it. Both sides
+# are now reduced before comparing, so: a `${VAR:-default}` group still works and is
+# still the preferred form for a value a slot supplies; a group with NO default
+# (`${VAR}`) is a hard failure, because a pin whose address depends on a slot's
+# environment cannot be compared to this record; and writing the resolved literal
+# (`docker.io/smiti/verisim-grocery@sha256:…`) is now equally valid, which is why
+# "do not tidy it away" is no longer a correctness requirement (the minio entries
+# keep the interpolation because a reader needs to see the value is slot-supplied).
 #
 # The digests BELOW are new real manifest digests, not the old local-only values.
 # The old pins (14cea493…, a7fe349e…) were image IDs / config digests — provable
@@ -207,3 +223,31 @@ ghcr.io/gethomepage/homepage@sha256:643bd0be730d40f69d58028a55d1a896739333e88157
 # durable fix is a second publish target in verisim's CI (or a mirror job keyed on
 # the Hub's tag webhook) — filed separately, because verisim-dev owns that repo.
 ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:b19b86c1f85592d06d90d46a37da6a1a6f2693580e10e44d3b20f2f7acca4123	# verisim c63ba74a — the VENDOR build: t_bed5eab3 merged the t_57b1a1ab vendor layer to main (b047608 + b5c822e) and grocery's route table reached the 40 routes grocery_ingest_api.TABLE_CONFIGS expects; every earlier digest 404s the six /{industry}/inventory vendor routes (t_7e0a5412). Docker Hub tag `c63ba74a…`/`latest`, index sha256:b19b86c1… (amd64 + arm64 children plus a provenance attestation), CI-pushed 2026-10-04T15:25Z, re-mirrored into the estate registry at the SAME digest (tag dev-2026-10-04-1541) by the verisim-dev mirror. Verified 2026-11-16 by running this exact digest in a throwaway container on dev 106: all six vendor routes answer 200 and /openapi.json publishes limit max 2000 (suppliers) / 5000 (five siblings). Previous pin 416ea83… (b1589f84…, the pos/price-history fix 4 hours earlier — still resolvable, kept so a rollback resolves), before that 03a0692e… (52a93b5, dev-2026-10-04-0845)
+
+# --- python:3.12-slim — the CSP sidecars' interpreter (t_3ad51939, 261116) ------
+# Three stacks run this ONE image and none of them recorded it: the csp-* sidecars
+# in cloudbeaver/, dbt-docs/ and homepage/ (cloudbeaver/compose.yaml:75,
+# dbt-docs/compose.yaml:73, homepage/compose.yaml:96), all added by cd58426
+# (t_f4202b79). They were pinned by digest from the start, so this is not a re-pin
+# and no bytes moved — it is the reviewed-record half that the same commit did not
+# include. That omission is why the gate reported
+#   "pins a digest that is not in docs/image-pins.lock at all (python:3.12-slim)"
+# three times on every run, on a tree where nothing was actually wrong: a gate with
+# a standing false failure is a gate people learn to skip.
+#
+# Measured 261116 over the registry API (no docker needed, so this is exact):
+# the digest resolves on Docker Hub as library/python; PYTHON_VERSION=3.12.16;
+# config digest sha256:78976a69c067520ef8be34cde307ef9f6fea6dcefa50edb57039773d241ca0db;
+# image config created 2026-11-05T08:00:30Z; a 14-child OCI index (7 architectures
+# plus provenance/attestation children), so it is a genuine multi-arch index.
+# The tag stays in the key because the lock key must name the same repo text the
+# `image:` line names (`python:3.12-slim`, not `library/python`).
+#
+# CVE SCAN: NOT RUN. cve-scan.sh needs trivy plus either a local image store or
+# --host, and neither was available where this record was written. Be clear about
+# what that means: the digest and the version above are measured facts, the
+# vulnerability position is not. Before treating this line as reviewed in the full
+# sense, run
+#   bash e2e-testing/cve-scan.sh --host root@192.168.3.6 --out docs/cve-scan-<date>.md
+# and record the outcome here — the same bar every other entry in this file meets.
+python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b	# 3.12.16 — CSP sidecar interpreter for cloudbeaver/dbt-docs/homepage (cd58426, t_f4202b79); recorded 261116 by t_3ad51939; CVE scan outstanding

@@ -148,12 +148,13 @@ bash verify-image-pins.sh       # the repo-wide image-pin check (audit H6, t_c7a
                                 # images a running slot actually has. Offline and
                                 # fast by default; exit 1 on any failure.
 
-bash test-image-pins.sh         # the 11 NEGATIVE tests for the checker above: every
+bash test-image-pins.sh         # the NEGATIVE tests for the checker above: every
                                 # case breaks the tree on purpose (floating tag,
                                 # re-pointed valid digest, missing/stale lock entry,
-                                # malformed digest, missing pull_policy) and asserts
-                                # the checker FAILS. A pin checker that has only ever
-                                # reported PASS is not a checker.
+                                # malformed digest, missing pull_policy, a digest
+                                # re-pointed INSIDE a ${VAR:-…} group, a group with no
+                                # default) and asserts the checker FAILS. A pin checker
+                                # that has only ever reported PASS is not a checker.
 
 bash cve-scan.sh [--host <t>]   # Trivy CVE scan of the pinned image set (t_c7a88c03).
                                 # Reads docs/image-pins.lock — the reviewed set, not

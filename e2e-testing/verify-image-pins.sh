@@ -32,6 +32,8 @@
 #      that already holds the bytes does not chase a manifest
 #   D. every digest in the record matches docs/image-pins.lock — the digest a human
 #      actually reviewed. THIS is the check that makes the pin mean something.
+#      Interpolated refs are compared with each `${VAR:-default}` reduced to its
+#      default first — see "WHY THE DEFAULT, NOT THE TEXT" below.
 #   E. every pinned digest still resolves in its registry (--online; needs network)
 #   F. with --host: the running container's image id is the pinned digest, read back
 #      from docker, not read out of the compose file
@@ -58,6 +60,34 @@
 # the digest anyway. Pinning the digest and recording the version in a comment
 # (the convention in minio/compose.yaml) gives both: bytes that cannot move, and a
 # human-readable version that survives a re-pin.
+#
+# WHY THE DEFAULT, NOT THE TEXT — `${VAR:-…}` is reduced before comparing
+# ----------------------------------------------------------------------
+# Until 261116 this script compared the compose `image:` text to the lock key as an
+# EXACT string. That was correct while both sides were literals, and it went blind
+# the moment a pin moved behind an env indirection: since 261025 verisim-grocery
+# reads
+#   ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:b19b…}
+# while the lock records
+#   ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:b19b…
+# Two different strings for one pin. The damage was worse than a failed comparison:
+# the ref no longer contained a literal `@sha256:`, so it did not even classify as a
+# digest pin — it was reported as "pinned to a VERSION tag" and skipped checks B, C,
+# D-forward and E entirely. The ONE pin whose loss has already cost data dirs was the
+# one pin the gate did not check. Nobody would have noticed a silent re-point.
+#
+# So both sides are reduced: every `${VAR:-default}` (or `${VAR-default}`) group
+# becomes `default`, on the compose ref AND on the lock key, before anything is
+# classified or compared. That is not a convenience, it is the right semantic — this
+# checker runs offline against the TREE, and the default is exactly what a clone with
+# no slot `.env` gets. What a particular slot actually runs is a different question,
+# and it is asked of docker by --host (check F), never of the text.
+#
+# A group with NO default (`${VAR}`) cannot be reduced, so it is a hard failure, not a
+# warning: a pin whose address depends on a slot's environment cannot be compared to
+# the reviewed record, which is precisely the silent-blindness this gate exists to
+# prevent. Give it a `:-` default — the repo's idiom for a value a slot must supply is
+# `${MINIO_REGISTRY:-registry.invalid}`.
 #
 # USAGE
 #   bash verify-image-pins.sh [--repo <path>] [--online] [--host <ssh-target>]
@@ -112,12 +142,30 @@ ok()   { CHECKS=$((CHECKS+1)); say "  ok   $*"; }
 bad()  { CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); FAILED_LABELS+=("$*"); echo "  BAD  $*" >&2; }
 note() { say "       $*"; }
 
+# --- reduce an interpolated ref to what a fresh clone would pull --------------
+# normalise_ref <ref> -> <ref with every ${VAR:-default} / ${VAR-default} replaced
+# by `default`. Nested groups are reduced one level per pass (bounded, because a
+# pathological ref should not hang the gate). A group with NO default survives —
+# the caller detects the leftover `$` and fails it, since such a pin is not
+# comparable to anything. See "WHY THE DEFAULT, NOT THE TEXT" in the header.
+normalise_ref() {
+  local s="$1" prev="" i=0
+  while [ "$s" != "$prev" ] && [ "$i" -lt 8 ]; do
+    prev="$s"
+    s="$(printf '%s' "$s" | sed -E 's/\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^}]*)\}/\1/g')"
+    i=$((i+1))
+  done
+  printf '%s' "$s"
+}
+
 # --- collect the image: lines -------------------------------------------------
 # Every `image:` line in every compose file under the tree. A stack may declare
 # more than one (superset does, three times), so this is a list, not a single value.
 # grep -n prefixes each hit with its real line number; keep that rather than
 # counting, so a failure points at the line an operator will actually open.
-# Format collected: <file>|<line-no>|<ref>
+# Format collected: <file>|<line-no>|<ref as written>|<ref reduced to defaults>
+# Both forms are kept: the raw one is what the operator must see in a message (it
+# is the text in their file), the reduced one is what every check compares.
 COLLECT="$(mktemp)"; trap 'rm -f "$COLLECT"' EXIT
 while IFS= read -r f; do
   while IFS= read -r hit; do
@@ -126,7 +174,7 @@ while IFS= read -r f; do
     ref="$(printf '%s' "$raw" \
       | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/[[:space:]]*#.*$//; s/[[:space:]]+$//')"
     [ -n "$ref" ] || continue
-    printf '%s|%s|%s\n' "$f" "$ln" "$ref" >> "$COLLECT"
+    printf '%s|%s|%s|%s\n' "$f" "$ln" "$ref" "$(normalise_ref "$ref")" >> "$COLLECT"
   done < <(grep -nE '^[[:space:]]*image:' "$f" 2>/dev/null)
 done < <(find "$ROOT" \( -name 'compose.yaml' -o -name 'docker-compose*.yml' \
            -o -name 'docker-compose*.yaml' \) 2>/dev/null | sort)
@@ -160,15 +208,26 @@ FLOATING_RE='^[^[:space:]]+:(latest|stable|main|master|edge|dev|nightly|rolling)
 WARN_COUNT=0
 WARNED=""
 PINNED_LIST="$(mktemp)"; trap 'rm -f "$COLLECT" "$PINNED_LIST"' EXIT
-while IFS='|' read -r f ln ref; do
+while IFS='|' read -r f ln ref nref; do
   rel="${f#$ROOT/}"
-  case "$ref" in
+  # An interpolation with no default cannot be reduced, so nothing below can
+  # compare this pin to the reviewed record. That is not a warning: a pin the gate
+  # cannot see is the failure mode this whole file exists to prevent.
+  if printf '%s' "$nref" | grep -q '\$'; then
+    bad "$rel:$ln image ref is not checkable — interpolation with no default ($ref)"
+    note 'A pin whose address depends on a slot'"'"'s environment cannot be compared to'
+    note 'docs/image-pins.lock, so a re-point of its digest would pass unexamined.'
+    note 'Give the group a default: ${VAR:-<default>} — for a value every slot must'
+    note 'supply, the repo idiom is ${MINIO_REGISTRY:-registry.invalid}.'
+    continue
+  fi
+  case "$nref" in
     *@sha256:*)
-      dig="${ref#*@}"
+      dig="${nref#*@}"
       hex="${dig#sha256:}"
       if [ "${#hex}" = 64 ] && [ "$(printf '%s' "$hex" | tr -cd '0-9a-f' | wc -c | tr -d ' ')" = 64 ]; then
         ok "$rel:$ln pinned by digest — ${hex:0:12}…"
-        printf '%s|%s|%s|%s\n' "$(dirname "$rel")" "$ln" "$ref" "$dig" >> "$PINNED_LIST"
+        printf '%s|%s|%s|%s\n' "$(dirname "$rel")" "$ln" "$nref" "$dig" >> "$PINNED_LIST"
       else
         bad "$rel:$ln digest is not 64 hex chars: $ref"
       fi
@@ -234,8 +293,28 @@ if [ ! -f "$LOCK" ]; then
   note "Create it (see its header) or run with --allow-missing-lock to skip this check."
 else
   ok "docs/image-pins.lock present"
-  # lock keys: repo@sha256:… (tag-less, digest-full), one per line, '#' comments
+  # lock keys: repo@sha256:… (tag-less, digest-full), one per line, '#' comments.
+  # Each key is reduced the same way a compose ref is (see "WHY THE DEFAULT, NOT THE
+  # TEXT" in the header), so the record may carry `${VAR:-default}` exactly as the
+  # compose file writes it — and a literal key still matches an interpolated ref.
   LOCK_KEYS="$(sed -E 's/[[:space:]]*#.*$//; s/[[:space:]]+$//' "$LOCK" | grep -E '@sha256:' || true)"
+  LOCK_NORM=""
+  while IFS= read -r k; do
+    [ -n "$k" ] || continue
+    LOCK_NORM="${LOCK_NORM}$(normalise_ref "$k")"$'\n'
+  done <<< "$LOCK_KEYS"
+  LOCK_KEYS="${LOCK_NORM%$'\n'}"
+  # A key that could not be reduced can never be matched, so say THAT rather than
+  # letting the reverse direction call it a stale entry with a misleading reason.
+  while IFS= read -r k; do
+    case "$k" in
+      *'$'*)
+        bad "docs/image-pins.lock entry is not checkable — interpolation with no default ($k)"
+        note "The record must name what a fresh clone pulls; give the group a default"
+        note '(${VAR:-<default>}) or write the resolved value literally.'
+        ;;
+    esac
+  done <<< "$LOCK_KEYS"
   while IFS='|' read -r stackdir ln ref dig; do
     repo="${ref%@sha256:*}"
     key="$repo@$dig"

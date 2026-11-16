@@ -32,6 +32,19 @@ ACCEPT='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribut
 
 # Split repo into registry host + path. Anything with a dot or : before the first
 # slash is an explicit registry; otherwise it is Docker Hub.
+#
+# A caller may pass a TAGGED repo (`python:3.12-slim`, as verify-image-pins.sh does
+# for an official image). The tag is not part of the repository path and leaving it
+# on is not cosmetic — the `*:*` test below reads that colon as a `host:port`
+# separator, so host became `python:3.12-slim`, the request went to a hostname that
+# cannot exist, and the answer came back `ERROR no-http-status … (transport failed)`,
+# i.e. a false "not evidence either way" about a perfectly pullable image. Measured
+# 261116 against python:3.12-slim@sha256:5e2bdb1b… . Strip it, and strip it here
+# rather than in each caller: this function's whole job is turning a caller's ref
+# into the registry's addressing.
+case "${REPO##*/}" in
+  *:*) REPO="${REPO%:*}" ;;
+esac
 host="registry-1.docker.io"; path="$REPO"
 case "${REPO%%/*}" in
   *.*|*:*) host="${REPO%%/*}"; path="${REPO#*/}" ;;
@@ -78,6 +91,17 @@ case "$host" in
     # `smiti/verisim-grocery@sha256:b1589f84…` -> OK, `docker.io/smiti/…` -> http-302.
     # The redirect target is the registry API, not a CDN, so normalising the host
     # here is exact, not a heuristic.
+    #
+    # Official images live under `library/`: `python` is `library/python` in the
+    # registry API, and a token scoped to `repository:python:pull` grants nothing, so
+    # the manifest request comes back 401 and this script would report a working
+    # image as `UNREACHABLE 401-unauthorized` — the "image is retired" wording, about
+    # an image that pulls fine. Measured 261116. Single-component paths only: a path
+    # with a slash in it already names an owner.
+    case "$path" in
+      */*) ;;
+      *) path="library/${path}" ;;
+    esac
     host="registry-1.docker.io"
     auth_url="https://auth.docker.io/token?service=registry.docker.io&scope=repository:${path}:pull"
     api="https://${host}/v2/${path}"
