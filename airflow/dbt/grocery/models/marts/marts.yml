@@ -714,6 +714,19 @@ models:
     `min_price_variation_sxx`, or more than half of that variation coming from a
     single day — see `price_variation_max_day_share`); `is_reliable`
     additionally requires the t statistic to clear 2.
+
+    THE FLOOR MOVED TO 0.005 IN t_8686afda (was 0.02). Measured on dev/106 after
+    the 2026-11-16 reseed on verisim c0e1da4 (990 product-months over two
+    monthly grains): median within-month `price_variation_sxx` 0.0012, p75
+    0.0050, p90 0.0577, p95 0.167. The anchored walk changes a SKU ~2.14 times
+    per 30 days in ~5% steps, so a single mid-month step measures 0.018 — under
+    the old floor, which had become a ceiling. 0.02 published 86 rows (14
+    reliable); 0.005 publishes 197 (21 reliable). The published distribution at
+    0.005 is mean -0.80, sd 3.54, median -0.45, p05/p95 -7.0/+5.3. It does NOT
+    recover the per-SKU configured slope (corr -0.00, mean absolute error 2.35)
+    although the aggregate sign is right (125 of 197 negative; mean -0.80 against
+    a configured mean of -0.50): read one row as a directional estimate with its
+    standard error, not as a validated parameter.
   config:
     meta:
       grain: one row per (product_id, sale_month)

@@ -49,6 +49,43 @@
 --
 -- HONESTY OF THE NUMBERS
 -- ----------------------
+-- WHAT THE ANCHORED WALK CHANGED (measured 2026-11-16, dev/106 reseeded on
+-- verisim c0e1da4; 30-day seed, 2 monthly grains, 990 product-months).
+--
+-- The x-axis this model regresses on is the price the TILL charged, so the
+-- source's price SHAPE decides how much identifying variation a month holds.
+-- Before c0e1da4 the shelf price was a +1%-mean walk with no anchor: it moved
+-- every SKU ~11 times a day and ran to 7.38x its pivot, so a month carried
+-- dozens of price levels and almost every month cleared any variance gate.
+-- The anchored walk changes a SKU about 2.14 times per 30 days in ~5% steps, so
+-- a month now holds 2-4 price levels:
+--
+--   median within-month price_variation_sxx        0.0012   (0.02 was the gate)
+--   p75 / p90 / p95                                0.0050 / 0.0577 / 0.167
+--   product-months published at the old 0.02 floor 86 of 990, 14 reliable
+--   product-months published at 0.005              197 of 990, 21 reliable
+--
+-- 0.02 therefore stopped being a floor and became a CEILING: a textbook single
+-- mid-month 5% step measures 30 * 0.25 * (ln 1.05)^2 = 0.018, i.e. under it. The
+-- band the old floor refused (0.005-0.02, 116 product-months) is not noise: it
+-- has 3.7-3.9 distinct price levels per month and a 5.8% mean max/min spread —
+-- a real two-or-three-level experiment. So the floor moved to 0.005 and the
+-- concentration gate (0.5) and the |t| >= 2 reliability flag still decide what
+-- is trustworthy. The published distribution at 0.005 is mean -0.80, sd 3.54,
+-- median -0.45, p05/p95 -7.0/+5.3, min/max -13.5/+13.1 — wider than the old
+-- floor's sd 1.35, which is the honest cost of admitting the noisier months.
+--
+-- WHAT THE NUMBERS CAN AND CANNOT SAY. On the reseeded slot the measured slope
+-- has the right SIGN in aggregate — 125 of 197 published rows are negative, mean
+-- -0.797 against the catalogue's configured mean of -0.501 — but it does not
+-- recover the per-SKU configured elasticity: corr(measured, configured) = -0.00
+-- over the 197 rows (0.06 over the 86 the old floor published), mean absolute
+-- error 2.35. Treat a single row as a directional demand-response estimate with
+-- its standard error attached, NOT as a validated per-SKU parameter. That is a
+-- statement about this source's signal-to-noise at a 2-change month, not a
+-- defect in the estimator: the marts' own `assert_price_elasticity_is_measurable`
+-- bounds the estimator's construction, and no test here claims a demand value.
+--
 -- `price_elasticity` is null unless the month's panel can identify the slope:
 -- at least `min_obs_days` dates for the product, enough within-month price
 -- variation, AND — since t_6a1efd3c — no single day supplying more than
@@ -84,7 +121,14 @@
 -- one date in the month has no within-month slope, and a product whose price
 -- did not move within the month has no variation to regress on.
 {% set min_obs_days = 5 %}
-{% set min_price_variation_sxx = 0.02 %}
+-- RECALIBRATED 2026-11-16 (t_8686afda) from 0.02 to 0.005 — see the header's
+-- "WHAT THE ANCHORED WALK CHANGED" block. 0.02 was a ceiling, not a floor, for
+-- the new price shape: the source now changes a SKU ~2.14 times per 30 days in
+-- steps of about 5%, so a textbook single mid-month step puts
+-- price_variation_sxx at 30 * 0.25 * (ln 1.05)^2 = 0.018 and the gate refused
+-- it. Measured on dev/106: the 0.02 floor published 86 of 990 product-months,
+-- 0.005 publishes 197.
+{% set min_price_variation_sxx = 0.005 %}
 -- A share, not a level: the largest single day's contribution to
 -- price_variation_sxx may not exceed this. See the header.
 {% set max_single_day_variation_share = 0.5 %}

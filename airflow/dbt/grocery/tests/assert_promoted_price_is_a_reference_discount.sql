@@ -29,11 +29,15 @@
 -- exclusion while failing the identity, which is the failure mode that would make
 -- the published discount a lie.
 --
--- Tolerance is a five-thousandth on the ratio: the source rounds price and
--- discount to 2 dp, so `reference * (1 - d)` and `promoted` can differ by half a
--- cent ($0.005); on the cheapest SKU in the catalogue (about $0.42) that is a
--- ratio of 0.012, so the ratio is compared with an absolute tolerance that a
--- cent-sized rounding cannot trip and a real basis error (>= 5%) cannot hide in.
+-- Tolerance is a cent on the MONEY, not a share of the ratio: the source rounds
+-- price and discount to 2 dp, so `reference * (1 - d)` and `promoted` can differ
+-- by half a cent. Comparing the ratio instead was the first attempt and it is
+-- wrong at the bottom of the catalogue — measured on dev/106, a $0.72 SKU at a
+-- 30% tier has promoted $0.50 against an exact $0.504, and that half-cent of
+-- rounding is 0.0056 of the RATIO, larger than any share that still leaves a
+-- 10% basis error visible on an expensive SKU. Both sides are published here
+-- (`promoted_price`, `avg_shelf_price`), so the comparison is done in dollars:
+-- 0.011 passes a half-cent rounding and cannot hide a tier-sized error.
 --
 -- Returns rows on failure (dbt fails if any rows are returned).
 
@@ -46,6 +50,7 @@ with published as (
         is_ad_item,
         nullif(discount_pct, '')::numeric        as discount_pct_num,
         nullif(promoted_price, '')::numeric      as promoted_price_num,
+        avg_shelf_price,
         promoted_price_ratio,
         promoted_vs_reference_pct
     from {{ ref('mart_promotion_effectiveness') }}
@@ -64,14 +69,16 @@ ad_row_missing_discount as (
 ad_row_off_its_own_discount as (
     select ad_week_start, ad_week_end, ad_name, product_id,
            'advertised price is not reference_price * (1 - discount_pct)' as failure,
-           'ratio = ' || promoted_price_ratio::text
-             || ', expected 1 - ' || discount_pct_num::text || '/100'
-             || ', promoted_price = ' || promoted_price_num::text as detail
+           'promoted_price = ' || promoted_price_num::text
+             || ' but reference_price * (1 - ' || discount_pct_num::text || '/100) = '
+             || round((avg_shelf_price * (1 - discount_pct_num / 100))::numeric, 4)::text
+             || ' (ratio ' || promoted_price_ratio::text || ')' as detail
     from published
     where is_ad_item
-      and promoted_price_ratio is not null
+      and promoted_price_num is not null
       and discount_pct_num is not null
-      and abs(promoted_price_ratio - (1 - discount_pct_num / 100)) > 0.005
+      and avg_shelf_price is not null
+      and abs(promoted_price_num - avg_shelf_price * (1 - discount_pct_num / 100)) > 0.011
 ),
 
 off_ad_row_carrying_a_discount as (

@@ -45,6 +45,19 @@
 --   * no published estimate is beyond the absolute ceiling that separates a
 --     fitted slope from the old ratio estimator.
 --
+-- THE PRICE-VARIATION FLOOR MOVED TO 0.005 (t_8686afda, 2026-11-16)
+-- ----------------------------------------------------------------
+-- The gate this file pins was 0.02, chosen when the source's shelf price was an
+-- unanchored walk that moved every SKU ~11 times a day. verisim c0e1da4 replaced
+-- it with a mean-reverting walk that changes a SKU ~2.14 times per 30 days in
+-- ~5% steps, so a month holds 2-4 price levels and the median within-month
+-- price_variation_sxx is 0.0012 (dev/106, 990 product-months). A textbook single
+-- mid-month 5% step measures 0.018 — under the old floor. Measured: 0.02
+-- published 86 of 990 rows (14 reliable), 0.005 publishes 197 (21 reliable), and
+-- the band between them is real experiments (3.7-3.9 distinct price levels,
+-- 5.8% mean spread), not noise. The constant below tracks the model's default;
+-- the model's header carries the full measurement.
+--
 -- Returns rows on failure (dbt fails if any rows are returned).
 
 with published as (
@@ -111,7 +124,7 @@ gate_inconsistent as (
              || ', max_day_share = ' || coalesce(price_variation_max_day_share::text, 'null') as detail
     from published
     where obs_days < 5
-       or price_variation_sxx < 0.02
+       or price_variation_sxx < 0.005
        or coalesce(price_variation_max_day_share, 1) > 0.5
 )
 
