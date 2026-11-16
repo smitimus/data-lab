@@ -32,8 +32,14 @@
 #  4. Edit BOTH files in ONE commit: the `image:` line in the stack's compose.yaml
 #     AND the line below. Write what the bump is and why in the commit message.
 #  5. Prove it on both slots, reading the digest back off the running container:
+#       set -a; . ./global.env; set +a      # supplies MINIO_REGISTRY for the minio pins
 #       bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.6
 #       bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.7
+#
+#     Without that source, --online reports the two minio pins as NOT PROBED (counted,
+#     never silent): their host is the registry.invalid sentinel and no probe can say
+#     anything about it. With it, they are really asked, which is the only way a digest
+#     re-pointed in BOTH files gets caught (t_606fd550).
 #
 # Editing only the compose file is a silent unaudited redeploy and the checker fails
 # on it. That is the whole point of this file.

@@ -134,6 +134,7 @@ docker login "$MINIO_REGISTRY" --username admin --password-stdin
 docker tag  <image> "$MINIO_REGISTRY/admin/<name>:<tag>"
 docker push "$MINIO_REGISTRY/admin/<name>:<tag>"
 # then edit minio/compose.yaml AND docs/image-pins.lock in ONE commit
+set -a; . ./global.env; set +a                     # MINIO_REGISTRY must be in scope
 bash e2e-testing/verify-image-pins.sh --online     # confirms the new digest resolves
 ```
 

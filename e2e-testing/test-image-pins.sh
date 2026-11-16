@@ -235,11 +235,118 @@ fi
 code="$(run "$d")"
 if [ "$code" = 0 ] && [ "$(grep -c 'image: lines found' /tmp/pinout.$$)" = 1 ] \
    && [ "$(grep -oE 'image: lines found: [0-9]+' /tmp/pinout.$$ | grep -oE '[0-9]+')" -gt 0 ]; then
+  # The count, not the whole `found: N` phrase: this message used to read
+  # "(found found: 11)" because the printf added "found" to a grep that already
+  # carried it. The gate's own output has to be readable to be trusted.
   PASS=$((PASS+1)); printf '  %sok%s   removing stacks still leaves a real assertion count (found %s)\n' \
-    "$GREEN" "$OFF" "$(grep -oE 'found: [0-9]+' /tmp/pinout.$$)"
+    "$GREEN" "$OFF" "$(grep -oE 'image: lines found: [0-9]+' /tmp/pinout.$$ | grep -oE '[0-9]+')"
 else
   FAIL=$((FAIL+1)); printf '  %sBAD%s  removing stacks broke the collection (exit %s)\n' "$RED" "$OFF" "$code"
 fi
+rm -rf "$d"
+
+# --- 11-14. --online: the sentinel is NOT PROBED, a supplied host IS -----------
+# t_606fd550. Until 261116 `--online` could not pass on ANY correct tree: minio's
+# registry is `${MINIO_REGISTRY:-registry.invalid}` and the committed default is a
+# reserved, by-design unresolvable name, so check E handed it to the registry probe
+# and failed on the transport error — a standing false failure in the mode
+# docs/image-pins.md prescribes for proving a pin on a slot.
+#
+# These cases need NO network. The probe is replaced by a stub that records exactly
+# what check E asked for and answers on request, which is what makes the assertions
+# possible at all: the point of the fix is *which host and which digest* gets probed,
+# and that is only observable by watching the call.
+mkstub() { # <dir> -> writes a network-free registry-digest.sh into the copy
+  cat > "$1/e2e-testing/lib/registry-digest.sh" <<'STUB'
+#!/usr/bin/env bash
+# test stub for check E: no network, answers from $STUB_FAIL
+printf '%s %s\n' "$1" "$2" >> "${STUB_LOG:?STUB_LOG unset}"
+case "${STUB_FAIL:-}" in
+  *"$1@$2"*) echo "UNREACHABLE 404-not-found $1 (image deleted upstream)"; exit 1 ;;
+esac
+echo "OK $1@$2"; exit 0
+STUB
+}
+
+# 11. no MINIO_REGISTRY: the sentinel pins are NOT PROBED, said out loud, and the run
+#     PASSES. Both halves matter — failing is the bug being fixed, and passing
+#     silently would turn a skip into a green light.
+d="$(fresh)"; mkstub "$d"; : > "$d/calls.log"
+code="$(STUB_LOG="$d/calls.log" run "$d" --online)"
+expect "--online with no MINIO_REGISTRY PASSES (sentinel not probed)" pass "$code"
+grep -q "NOT PROBED" /tmp/pinout.$$ \
+  && echo "         (said which pins were not probed, and why)" \
+  || echo "         MISSING the not-probed note"
+grep -q "registry.invalid" "$d/calls.log" 2>/dev/null \
+  && echo "         BAD: the sentinel WAS handed to the registry probe" \
+  || echo "         (the sentinel never reached the probe — the bug is gone)"
+grep -q "3.12-slim" "$d/calls.log" \
+  && echo "         (the probeable pins still were probed)" \
+  || echo "         MISSING the real probes"
+# --quiet must not bury it: a skip that only shows in chatty mode is a silent skip.
+code="$(STUB_LOG="$d/calls.log" run "$d" --online --quiet)"
+code_q="$code"
+if [ "$code_q" = 0 ] && grep -q "NOT PROBED" /tmp/pinout.$$; then
+  PASS=$((PASS+1)); printf '  %sok%s   --quiet still reports the not-probed pins\n' "$GREEN" "$OFF"
+else
+  FAIL=$((FAIL+1)); printf '  %sBAD%s  --quiet hid the not-probed pins\n' "$RED" "$OFF"
+fi
+rm -rf "$d"
+
+# 12. MINIO_REGISTRY supplied: the probe goes to THAT host, with the digest the TREE
+#     pins. Both halves are the fix: expanding the host is what makes the documented
+#     slot procedure possible, and NOT expanding the digest is what keeps a
+#     re-pointed pin red regardless of what the environment happens to say.
+d="$(fresh)"; mkstub "$d"; : > "$d/calls.log"
+code="$(MINIO_REGISTRY=mirror.example.net:5000 STUB_LOG="$d/calls.log" run "$d" --online)"
+expect "--online with MINIO_REGISTRY supplied PASSES" pass "$code"
+grep -qxF "mirror.example.net:5000/admin/minio sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2" "$d/calls.log" \
+  && echo "         (probed the supplied host with the pinned minio digest)" \
+  || echo "         BAD: did not probe mirror.example.net:5000/admin/minio with the tree digest"
+grep -qxF "mirror.example.net:5000/admin/mc sha256:eb4ea9884b77704230e2423e9004d2fa738dc272876b9cc41a297d29443b8780" "$d/calls.log" \
+  && echo "         (and admin/mc, at the same host)" \
+  || echo "         BAD: mc was not probed at the supplied host"
+grep -q "registry.invalid" "$d/calls.log" \
+  && echo "         BAD: the sentinel was still probed as well" \
+  || echo "         (the sentinel default was not probed — the host won)"
+# An env-supplied DIGEST must not move the probe: check E asks what the tree pins.
+: > "$d/calls.log"
+code="$(VERISIM_IMAGE_DIGEST=sha256:aeb119a8ad1082e112396b9fad60e83419318dfe6bd84ecccf99f6339a169cfc \
+        STUB_LOG="$d/calls.log" run "$d" --online)"
+if [ "$code" = 0 ] && grep -q "docker.io/smiti/verisim-grocery sha256:b19b86c1f855" "$d/calls.log" \
+   && ! grep -q "aeb119a8ad10" "$d/calls.log"; then
+  PASS=$((PASS+1)); printf '  %sok%s   an exported digest does not move what check E probes\n' "$GREEN" "$OFF"
+else
+  FAIL=$((FAIL+1)); printf '  %sBAD%s  the exported digest changed the probe target\n' "$RED" "$OFF"
+fi
+rm -rf "$d"
+
+# 13. a wrong digest at a supplied host goes RED, and the probe is why. The compose
+#     AND lock are edited together, so check D cannot see it — only asking the
+#     registry can, which is precisely what supplying a host buys.
+OTHER=sha256:aeb119a8ad1082e112396b9fad60e83419318dfe6bd84ecccf99f6339a169cfc
+d="$(fresh)"; mkstub "$d"; : > "$d/calls.log"
+sed -i "s|admin/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2|admin/minio@$OTHER|" \
+  "$d/minio/compose.yaml" "$d/docs/image-pins.lock"
+code="$(MINIO_REGISTRY=mirror.example.net:5000 STUB_LOG="$d/calls.log" \
+        STUB_FAIL="mirror.example.net:5000/admin/minio@$OTHER" run "$d" --online)"
+expect "--online FAILS on a re-pointed digest at a supplied host" fail "$code"
+grep -q "does NOT resolve" /tmp/pinout.$$ \
+  && echo "         (named the digest the registry does not serve)" \
+  || echo "         MISSING the does-NOT-resolve diagnosis"
+rm -rf "$d"
+
+# 14. a REAL host that will not answer is still a failure, never a skip. The sentinel
+#     test is on a reserved `.invalid` name only; a broken slot must not be able to
+#     disguise itself as "registry supplied per slot".
+d="$(fresh)"; mkstub "$d"; : > "$d/calls.log"
+code="$(MINIO_REGISTRY=no-such-registry.example.test STUB_LOG="$d/calls.log" \
+        STUB_FAIL="no-such-registry.example.test/admin/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2" \
+        run "$d" --online)"
+expect "--online FAILS when a supplied host does not serve the pin" fail "$code"
+grep -q "NOT PROBED" /tmp/pinout.$$ \
+  && echo "         BAD: reported a broken slot as not-probed" \
+  || echo "         (a broken host is a failure, not a sentinel)"
 rm -rf "$d"
 
 rm -f /tmp/pinout.$$

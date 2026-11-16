@@ -143,7 +143,10 @@ bash verify-image-pins.sh       # the repo-wide image-pin check (audit H6, t_c7a
                                 # `image:` line to a different VALID digest passes
                                 # every other test and is exactly H6's "a pin that is
                                 # never verified is a slower :latest". Add --online to
-                                # resolve each pinned digest against its registry, and
+                                # resolve each pinned digest against its registry (an
+                                # interpolated host is taken from the environment, and a
+                                # pin whose host is still the .invalid sentinel is
+                                # reported as NOT PROBED and counted, not failed), and
                                 # --host <ssh-target> to compare the pins against the
                                 # images a running slot actually has. Offline and
                                 # fast by default; exit 1 on any failure.
@@ -153,8 +156,13 @@ bash test-image-pins.sh         # the NEGATIVE tests for the checker above: ever
                                 # re-pointed valid digest, missing/stale lock entry,
                                 # malformed digest, missing pull_policy, a digest
                                 # re-pointed INSIDE a ${VAR:-…} group, a group with no
-                                # default) and asserts the checker FAILS. A pin checker
-                                # that has only ever reported PASS is not a checker.
+                                # default) and asserts the checker FAILS. The --online
+                                # cases use a stub probe, so they need no network: the
+                                # sentinel is skipped not failed, a supplied host is
+                                # probed with the tree's digest, a wrong digest at that
+                                # host still goes red, and a broken host is never
+                                # mistaken for a sentinel. A pin checker that has only
+                                # ever reported PASS is not a checker.
 
 bash cve-scan.sh [--host <t>]   # Trivy CVE scan of the pinned image set (t_c7a88c03).
                                 # Reads docs/image-pins.lock — the reviewed set, not

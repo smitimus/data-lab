@@ -34,7 +34,11 @@
 #      actually reviewed. THIS is the check that makes the pin mean something.
 #      Interpolated refs are compared with each `${VAR:-default}` reduced to its
 #      default first — see "WHY THE DEFAULT, NOT THE TEXT" below.
-#   E. every pinned digest still resolves in its registry (--online; needs network)
+#   E. every pinned digest still resolves in its registry (--online; needs network).
+#      Probed at the host the ENVIRONMENT supplies when the ref is interpolated, and
+#      always at the digest the TREE pins — see "WHY CHECK E EXPANDS THE HOST" below.
+#      A host that is a reserved `.invalid` sentinel is reported as NOT PROBED (with a
+#      count), never as a failed probe, because such a host cannot resolve by design.
 #   F. with --host: the running container's image id is the pinned digest, read back
 #      from docker, not read out of the compose file
 #
@@ -89,12 +93,45 @@
 # prevent. Give it a `:-` default — the repo's idiom for a value a slot must supply is
 # `${MINIO_REGISTRY:-registry.invalid}`.
 #
+# WHY CHECK E EXPANDS THE HOST, AND ONLY THE HOST
+# ----------------------------------------------
+# Checks A–D ask questions about the TREE, so they use the default and nothing else.
+# Check E asks a question about a REGISTRY, and the default is not an address: minio's
+# registry is `${MINIO_REGISTRY:-registry.invalid}` and `registry.invalid` is a
+# deliberate, by-design unresolvable sentinel (RFC 2606), because no public registry
+# serves those digests. Until 261116 check E handed that sentinel to
+# lib/registry-digest.sh as a hostname, got a transport failure back, and failed the
+# run — so `--online`, the mode docs/image-pins.md prescribes for proving a pin on a
+# slot, could NEVER exit 0 on a correct tree. A gate with a standing false failure is
+# a gate people learn to skip; that is the same defect class as the reduction bug
+# above, one check over.
+#
+# So check E alone resolves interpolation against the ENVIRONMENT (compose
+# precedence: an exported variable wins, otherwise the default), and probes that host.
+# Two limits, both deliberate:
+#
+#   * The DIGEST stays the tree's. Check E's question is "can a fresh slot re-fetch
+#     the bytes this record claims?" — an env-supplied digest would answer a
+#     different question (what one slot happens to run), which is check F's job. So
+#     a re-pointed digest goes red under --online exactly as it does offline,
+#     whatever the environment says.
+#   * A host that is still `*.invalid` after expansion is NOT PROBED: it cannot
+#     resolve by design, so a transport error there is not evidence about the image
+#     and must not be reported as one. It is counted, named and printed on every run
+#     (stderr, so --quiet cannot hide it) with the one thing that would change it
+#     (supply the variable). Silence would be the other failure mode.
+#
+# Everything else — a real host that will not answer — is still a failed probe, and
+# still a BAD: that is a broken slot, not a sentinel.
+#
 # USAGE
 #   bash verify-image-pins.sh [--repo <path>] [--online] [--host <ssh-target>]
 #                            [--json <outfile>] [--quiet]
 #
 #   --repo <path>   tree to check (default: parent of this script's directory)
-#   --online         also resolve every pinned digest against its registry (network)
+#   --online         also resolve every pinned digest against its registry (network).
+#                   Interpolated hosts are resolved from the environment; a host that
+#                   is still a reserved `.invalid` sentinel is reported as not probed
 #   --host <target> ssh target; verifies the RUNNING containers there match the pins
 #   --json <file>    write the machine-readable result to <file>
 #   --require-digest  also fail on version tags (postgres:18, superset:4.1.2), not
@@ -127,7 +164,7 @@ while [ $# -gt 0 ]; do
     --require-digest) REQUIRE_DIGEST=1; shift ;;
     --strict-local) STRICT_LOCAL=1; shift ;;
     --allow-unreachable) STRICT_LOCAL=0; shift ;;
-    -h|--help) sed -n '2,60p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR>1{print} /^# Exit:/{exit}' "$0"; exit 0 ;;
     *) echo "verify-image-pins: unknown argument '$1'" >&2; exit 2 ;;
   esac
 done
@@ -136,11 +173,16 @@ ROOT="$(cd "$ROOT" 2>/dev/null && pwd)" || { echo "verify-image-pins: bad --repo
 FAILS=0
 CHECKS=0
 FAILED_LABELS=()
+NOT_PROBED=0            # --online: pins whose registry host is a `.invalid` sentinel
+NOT_PROBED_LINES=""     # one "<ref>  <reason>" line per such pin
 
 say() { [ "$QUIET" = 1 ] || echo "$@"; }
 ok()   { CHECKS=$((CHECKS+1)); say "  ok   $*"; }
 bad()  { CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); FAILED_LABELS+=("$*"); echo "  BAD  $*" >&2; }
 note() { say "       $*"; }
+# A note that --quiet must NOT swallow. "Some pins were not probed" is not a pass and
+# not a failure, and hiding it under --quiet is how a skip becomes a silent pass.
+note_always() { echo "$@" >&2; }
 
 # --- reduce an interpolated ref to what a fresh clone would pull --------------
 # normalise_ref <ref> -> <ref with every ${VAR:-default} / ${VAR-default} replaced
@@ -156,6 +198,56 @@ normalise_ref() {
     i=$((i+1))
   done
   printf '%s' "$s"
+}
+
+# --- expand an interpolated ref against the ENVIRONMENT (check E only) --------
+# expand_ref <text> -> <text with every ${VAR} / ${VAR:-default} / ${VAR-default}
+# resolved against the exported environment, falling back to the default exactly as
+# compose does: `:-` and `-` mean the same thing here because an exported-but-empty
+# registry host is no more an address than an unset one.
+#
+# Used ONLY to find the HOST check E probes. Checks A–D must not call this: they ask
+# about the tree, and using the environment there would make a verdict depend on whose
+# shell ran it. See "WHY CHECK E EXPANDS THE HOST, AND ONLY THE HOST" in the header.
+#
+# The parsing is the same shape as verify-registry-recovery.sh's expand_ref (which
+# needed it for the same reason, 261004): walk `${…}` groups, no eval, no nesting
+# beyond a bounded number of passes, and anything this cannot parse is left alone in
+# the string — where the `.invalid` sentinel test or a failed probe still sees it.
+# `eval` is not used deliberately: the text comes from a compose file, and a gate that
+# executes what it is checking is a gate that can be turned into a shell.
+expand_ref() {
+  local s="$1" out rest body name dflt guard=0
+  while [[ "$s" == *'${'* ]] && [ "$guard" -lt 8 ]; do
+    guard=$((guard+1)); out=""; rest="$s"
+    while [[ "$rest" == *'${'* ]]; do
+      out+="${rest%%\$\{*}"
+      body="${rest#*\$\{}"; body="${body%%\}*}"
+      case "$body" in
+        *:-*) name="${body%%:-*}"; dflt="${body#*:-}"
+              [ -n "${!name:-}" ] && out+="${!name}" || out+="$dflt" ;;
+        *-*)  name="${body%%-*}"; dflt="${body#*-}"
+              if [ -n "${!name+set}" ]; then out+="${!name}"; else out+="$dflt"; fi ;;
+        *)    if [ -n "${!body+set}" ]; then out+="${!body}"; else out+='${'"$body"'}'; fi ;;
+      esac
+      rest="${rest#*\}}"
+    done
+    s="${out}${rest}"
+  done
+  printf '%s' "$s"
+}
+
+# is_sentinel_host <repo-or-host> -> 0 when the registry HOST is a reserved `.invalid`
+# name. RFC 2606 reserves that TLD so it can never resolve, which is exactly why the
+# repo uses it as the "no registry configured on this slot" placeholder: a transport
+# error for such a host is created by the placeholder, not by the image, so check E
+# must report it as NOT PROBED rather than as a failed probe about the pin.
+is_sentinel_host() {
+  local host="${1%%/*}"
+  case "$host" in
+    *.invalid|*.invalid:*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # --- collect the image: lines -------------------------------------------------
@@ -227,7 +319,12 @@ while IFS='|' read -r f ln ref nref; do
       hex="${dig#sha256:}"
       if [ "${#hex}" = 64 ] && [ "$(printf '%s' "$hex" | tr -cd '0-9a-f' | wc -c | tr -d ' ')" = 64 ]; then
         ok "$rel:$ln pinned by digest — ${hex:0:12}…"
-        printf '%s|%s|%s|%s\n' "$(dirname "$rel")" "$ln" "$nref" "$dig" >> "$PINNED_LIST"
+        # Field 5 is the repo check E will probe: the raw ref's repo part expanded
+        # against the environment (see "WHY CHECK E EXPANDS THE HOST"). It is computed
+        # here, once, so every consumer sees the same host — and so the digest in
+        # field 4 stays the TREE's, never the environment's.
+        printf '%s|%s|%s|%s|%s\n' "$(dirname "$rel")" "$ln" "$nref" "$dig" \
+          "$(expand_ref "${ref%%@*}")" >> "$PINNED_LIST"
       else
         bad "$rel:$ln digest is not 64 hex chars: $ref"
       fi
@@ -268,7 +365,7 @@ fi
 # a locally-only one, so it is required for all of them.
 say ""
 say "  pull_policy on pinned stacks:"
-while IFS='|' read -r stackdir ln ref dig; do
+while IFS='|' read -r stackdir ln ref dig probed_repo; do
   rel="$stackdir/compose.yaml"
   stack="$(basename "$stackdir")"
   if grep -qE '^[[:space:]]*pull_policy:[[:space:]]*missing[[:space:]]*$' "$ROOT/$rel" 2>/dev/null; then
@@ -315,7 +412,7 @@ else
         ;;
     esac
   done <<< "$LOCK_KEYS"
-  while IFS='|' read -r stackdir ln ref dig; do
+  while IFS='|' read -r stackdir ln ref dig probed_repo; do
     repo="${ref%@sha256:*}"
     key="$repo@$dig"
     if printf '%s\n' "$LOCK_KEYS" | grep -Fxq "$key"; then
@@ -369,11 +466,29 @@ REG_STATE="$(mktemp)"; trap 'rm -f "$COLLECT" "$PINNED_LIST" "$REG_STATE"' EXIT
 if [ "$ONLINE" = 1 ]; then
   say ""
   say "  registry re-resolvability (--online):"
-  while IFS='|' read -r stackdir ln ref dig; do
+  while IFS='|' read -r stackdir ln ref dig probed_repo; do
     repo="${ref%%@sha256:*}"
-    if out="$(bash "$HERE/lib/registry-digest.sh" "$repo" "$dig" 2>&1)"; then
-      ok "$repo@${dig:7:12}… still resolves in its registry"
-      printf 'ok|%s|%s\n' "$repo" "$dig" >> "$REG_STATE"
+    # NOT PROBED: the host is still a reserved `.invalid` name after expansion, i.e.
+    # no slot has told this run where the registry is. Such a host cannot resolve by
+    # design, so probing it produces a transport error that is evidence about the
+    # placeholder and nothing about the image. Counting it as a failure is what made
+    # `--online` unable to pass on a correct tree (t_606fd550); counting it as a pass
+    # would be a silent skip. It is named, counted and printed unconditionally.
+    if is_sentinel_host "$probed_repo"; then
+      NOT_PROBED=$((NOT_PROBED+1))
+      NOT_PROBED_LINES="${NOT_PROBED_LINES}  ${probed_repo}@${dig:7:12}…  (host is the committed placeholder)\n"
+      printf 'not-probed|%s|%s\n' "$probed_repo" "$dig" >> "$REG_STATE"
+      continue
+    fi
+    # Say which host was actually asked when it did not come from the ref's default:
+    # a reader must never have to guess whether `registry.invalid` or the slot's real
+    # registry was probed.
+    if [ "$probed_repo" != "$repo" ]; then
+      note "probing $repo at the host the environment supplies — $probed_repo"
+    fi
+    if out="$(bash "$HERE/lib/registry-digest.sh" "$probed_repo" "$dig" 2>&1)"; then
+      ok "$probed_repo@${dig:7:12}… still resolves in its registry"
+      printf 'ok|%s|%s\n' "$probed_repo" "$dig" >> "$REG_STATE"
     else
       case "$out" in
         *UNREACHABLE*)
@@ -390,7 +505,7 @@ if [ "$ONLINE" = 1 ]; then
           # that matters; the distinction decides who fixes it. The compose file's
           # own comment says which one this is — look there before re-pinning.
           if [ "$STRICT_LOCAL" = 1 ]; then
-            bad "$repo@${dig:7:12}… does NOT resolve in any registry"
+            bad "$probed_repo@${dig:7:12}… does NOT resolve in any registry"
             note "  registry said: $(printf '%s' "$out" | sed -E 's/^(UNREACHABLE|ERROR) [0-9a-z-]+ //')"
             note "A fresh slot CANNOT rebuild this stack — there is nothing to pull. The pin"
             note "itself is still correct and locally verifiable; the bytes just live only where"
@@ -399,18 +514,35 @@ if [ "$ONLINE" = 1 ]; then
             note "bytes (t_03f13a8f), or re-pin to a digest the registry does serve."
             printf 'unreachable|%s|%s\n' "$repo" "$dig" >> "$REG_STATE"
           else
-            note "warn $repo@${dig:7:12}… does not resolve (allowed by --allow-unreachable)"
-            printf 'unreachable|%s|%s\n' "$repo" "$dig" >> "$REG_STATE"
+            note "warn $probed_repo@${dig:7:12}… does not resolve (allowed by --allow-unreachable)"
+            printf 'unreachable|%s|%s\n' "$probed_repo" "$dig" >> "$REG_STATE"
           fi
           ;;
         *)
-          bad "$repo@${dig:7:12}… registry check failed: $(printf '%s' "$out" | tr '\n' ' ')"
+          bad "$probed_repo@${dig:7:12}… registry check failed: $(printf '%s' "$out" | tr '\n' ' ')"
           note "A failed PROBE is not evidence about the image. Re-run before acting on it."
-          printf 'error|%s|%s\n' "$repo" "$dig" >> "$REG_STATE"
+          note "The probe went to $probed_repo — a transport failure here is a fact about that"
+          note "host (DNS/TLS/credential), not a verdict on the pin."
+          printf 'error|%s|%s\n' "$probed_repo" "$dig" >> "$REG_STATE"
           ;;
       esac
     fi
   done < "$PINNED_LIST"
+  # The third outcome, kept separate from pass and fail on purpose. It must never be
+  # silent (a skip nobody sees is a gate that stopped checking) and it must never be a
+  # failure (a placeholder is not the image's fault). Printed on stderr so --quiet
+  # cannot hide it, and counted in the JSON as "not_probed".
+  if [ "$NOT_PROBED" -gt 0 ]; then
+    note_always ""
+    note_always "  NOTE: $NOT_PROBED pin(s) NOT PROBED — registry host supplied per slot:"
+    note_always "$(printf '%b' "$NOT_PROBED_LINES")"
+    note_always "        That host is the committed sentinel (a reserved .invalid name), so it"
+    note_always "        cannot resolve anywhere. Nothing was checked about these images in this"
+    note_always "        run, and nothing was failed about them either. To probe them, supply the"
+    note_always "        variable the ref interpolates, e.g.:"
+    note_always "          MINIO_REGISTRY=<registry-host> bash $0 --online"
+    note_always "        (on a slot: set -a; . ./global.env; set +a, then the same command)"
+  fi
 else
   say ""
   note "skipping registry re-resolvability (pass --online to include it;"
@@ -480,7 +612,7 @@ if [ -n "$HOST" ]; then
     # image, so `mc` was checked against the `minio` container and reported a
     # fabricated mismatch. Pair each image with the SERVICE it belongs to instead:
     # the image: line and the container_name: of the same service block.
-    while IFS='|' read -r stackdir rel ref dig; do
+    while IFS='|' read -r stackdir rel ref dig probed_repo; do
       stack="$(basename "$stackdir")"
       cfile="$ROOT/$stackdir/compose.yaml"
       cname="$(service_container_for "$cfile" "$rel")"
@@ -506,8 +638,8 @@ if [ -n "$JSON_OUT" ]; then
   {
     printf '{\n  "tree": "%s",\n  "image_lines": %s,\n  "checks": %s,\n  "failures": %s,\n  "warnings": %s,\n' \
       "$ROOT" "$TOTAL" "$CHECKS" "$FAILS" "$WARN_COUNT"
-    printf '  "online": %s,\n  "require_digest": %s,\n  "host": "%s",\n  "failed": [' \
-      "$ONLINE" "$REQUIRE_DIGEST" "$HOST"
+    printf '  "not_probed": %s,\n  "online": %s,\n  "require_digest": %s,\n  "host": "%s",\n  "failed": [' \
+      "$NOT_PROBED" "$ONLINE" "$REQUIRE_DIGEST" "$HOST"
     first=1
     for l in ${FAILED_LABELS+"${FAILED_LABELS[@]}"}; do
       [ $first = 1 ] || printf ','
@@ -524,6 +656,11 @@ fi
 say ""
 if [ "$FAILS" = 0 ]; then
   echo "IMAGE PIN CHECK: PASS ($CHECKS assertions)"
+  # A pass that skipped pins must say so on the verdict line too — the assertion count
+  # is not the same number as the pin count, and a reader who only looks at the last
+  # line must not read "PASS" as "every pin was verified against a registry".
+  [ "$NOT_PROBED" = 0 ] || \
+    echo "  ($NOT_PROBED pin(s) not probed — registry host supplied per slot; see the NOTE above)" >&2
   exit 0
 else
   echo "IMAGE PIN CHECK: FAIL ($FAILS of $CHECKS assertions)" >&2

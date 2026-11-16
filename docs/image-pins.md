@@ -57,7 +57,7 @@ What each mode proves:
 | Mode | Proves | Needs |
 |---|---|---|
 | default | no floating tag; every pin is a well-formed digest; `pull_policy` present; record matches `image-pins.lock` (each `${VAR:-default}` reduced to its default on both sides) | nothing |
-| `--online` | each pinned digest **still resolves** in its registry | network |
+| `--online` | each pinned digest **still resolves** in its registry — probed at the host the *environment* supplies for an interpolated ref, always at the digest the *tree* pins. A pin whose host is still a reserved `.invalid` sentinel is reported as **not probed** (named and counted, never a failure and never silent) | network, plus the hop variable for sentinel-referenced images (`MINIO_REGISTRY`) |
 | `--host <t>` | the **running** container's image id equals the pin, read from `docker` | ssh + docker on the target |
 | `--require-digest` | version tags fail too (not H6; opt-in) | — |
 
@@ -102,6 +102,52 @@ cost data dirs. Cases 9d–9g of `e2e-testing/test-image-pins.sh` now hold it: a
 re-point inside the interpolation fails, a re-point in the lock fails, a group with no
 default fails as not-checkable, and a resolved-literal lock key still passes.
 
+### `--online` probes the host the environment supplies — and says when it cannot
+
+Checks A–D use the default and nothing else, because they ask about the *tree*. Check E
+asks a *registry* a question, and for minio the default is not an address:
+`${MINIO_REGISTRY:-registry.invalid}` resolves to `registry.invalid`, a reserved
+(RFC 2606) name that can never resolve, because no public registry serves those
+digests. Handing it to the probe produced a transport error and a **standing false
+failure**: `--online` could not exit 0 on a correct tree, anywhere — including on a
+slot, since the documented slot procedure supplied nothing. A gate that always fails
+is a gate people learn to skip, so check E alone resolves interpolation against the
+**environment** (compose precedence: exported wins, otherwise the default) and probes
+that host. Two limits, both deliberate:
+
+- **The digest stays the tree's.** Check E asks whether the *recorded* digest can still
+  be re-fetched, so an exported `VERISIM_IMAGE_DIGEST` cannot move the probe target. A
+  re-pointed digest therefore goes red under `--online` exactly as it does offline.
+- **A host that is still `*.invalid` is NOT PROBED.** It cannot resolve by design, so a
+  transport failure there is a fact about the placeholder, not about the image. The
+  pins are named, counted (`"not_probed": N` in `--json`) and printed on **stderr** so
+  `--quiet` cannot bury them, with the one command that would change it. Anything else
+  — a real host that will not answer — is still a failed probe and still a failure.
+
+So `--online` has three outcomes per pin rather than two, and they must not be
+conflated:
+
+| outcome | meaning | verdict |
+|---|---|---|
+| resolves | the registry serves that digest | pass |
+| does not resolve | the registry answered, and the digest is gone | **failure** (unless `--allow-unreachable`) |
+| not probed | the host is the committed sentinel — no slot told this run where its registry is | neither: counted and named |
+
+To make the two minio pins probeable, supply the variable the ref interpolates:
+
+```bash
+MINIO_REGISTRY=<registry-host> bash e2e-testing/verify-image-pins.sh --online
+# on a slot, from the tree whose global.env carries the value:
+set -a; . ./global.env; set +a; bash e2e-testing/verify-image-pins.sh --online
+```
+
+That is worth doing rather than accepting the skip: with the host supplied, a digest
+re-pointed in **both** files — the shape that leaves check D nothing to compare — is
+still caught by the probe, and without it, that pin is unverified. Measured 261116:
+the re-pointed tree passes with the sentinel and **FAILS** with the host supplied.
+Cases 11–14 of `e2e-testing/test-image-pins.sh` hold all of this with a stub probe, so
+they hold with no network.
+
 ### The three states, and why the distinction matters
 
 A grep cannot tell these apart, which is the whole reason the script exists:
@@ -122,11 +168,13 @@ A grep cannot tell these apart, which is the whole reason the script exists:
    now**: python, dockhand, homepage and verisim resolve from any host (re-measured
    261116), and minio's two resolve through the estate's own `admin/*` namespace —
    but only once `MINIO_REGISTRY` is supplied. The tracked default is
-   `registry.invalid`, deliberately unresolvable, so `--online` off-slot cannot probe
-   those two and says so as a transport failure rather than a verdict
-   (`e2e-testing/verify-registry-recovery.sh` asks the registry, not the image store,
-   so it can tell the two apart). It stays in the taxonomy because the next orphan
-   will look exactly like this.
+   `registry.invalid`, deliberately unresolvable, so `--online` off-slot reports
+   those two as **not probed** — named, counted, and neither a pass nor a failure
+   (see the `--online` section above). Supplying `MINIO_REGISTRY` turns them into
+   real probes; `e2e-testing/verify-registry-recovery.sh` asks the registry *and* the
+   local image store, so it can tell "registry says no" from "this host holds it".
+   The state stays in the taxonomy because the next orphan will look exactly like
+   this.
 
 `--allow-unreachable` downgrades state 2 to a warning. It is off by default because
 the point of surfacing it is that the rebuild path is broken and needs an owner.
@@ -160,9 +208,12 @@ bash e2e-testing/cve-scan.sh --host root@192.168.3.7 --out docs/cve-scan-$(date 
 why in the commit message. The lock's per-line comment should carry the version and
 anything the next re-pin needs to know.
 
-**5. Prove it on both slots, reading the digest back off the running containers:**
+**5. Prove it on both slots, reading the digest back off the running containers.**
+Supply the hop variable for the sentinel-referenced pins, or `--online` will report
+them as *not probed* and leave the minio digests unverified:
 
 ```bash
+set -a; . ./global.env; set +a           # MINIO_REGISTRY, from the slot's own record
 bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.6 --ssh-key ~/.ssh/hermes_migration
 bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.7 --ssh-key ~/.ssh/hermes_migration
 ```
