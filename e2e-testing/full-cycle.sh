@@ -49,7 +49,12 @@ EXIT_CANNOT_VERIFY=3
 # DAGs whose in-flight runs invalidate a data verdict. A bare grocery_dbt run
 # leaves the marts half-built just as surely as the umbrella pipeline does, and
 # grocery_ingest_api is still writing raw_* while it runs.
-TRACKED_DAGS="${TRACKED_DAGS:-grocery_complete_pipeline grocery_dbt grocery_ingest_api}"
+# `grocery_retention` is here for the same reason in the other direction: it
+# DELETES from raw_* and from the source DB, so a phase that counted rows while
+# it was mid-run would be describing a half-trimmed layer — and, because phase 6
+# unpauses it, draining it is also how the cycle proves its catch-up run green
+# instead of leaving a red one behind at birth (t_010b12d5).
+TRACKED_DAGS="${TRACKED_DAGS:-grocery_complete_pipeline grocery_dbt grocery_ingest_api grocery_retention}"
 # DAGs that (re)load the raw layer. Used only to answer "did the last load end
 # in success?" when a layer is empty: a bare grocery_dbt run cannot empty the
 # raw layer, and empty marts behind a *successful* load are a real data verdict
@@ -619,8 +624,30 @@ phase_pipeline() {
     # Retention (t_6159aa95): the DAG now deletes from BOTH the raw layer and the
     # source DB on a schedule, so a cycle that leaves it paused tests a slot whose
     # policy never runs — and the source half is the half a reseed cannot recover
-    # without a fresh 30-day backfill. Its windows (30 EDW / 31 source) are wider
-    # than a fresh backfill, so it deletes nothing during a cycle.
+    # without a fresh backfill.
+    #
+    # IT DOES NOT DELETE NOTHING. That was this comment's claim and it was wrong
+    # twice (measured on test/107, 2026-11-15, fresh wipe + cycle; t_010b12d5):
+    #
+    #   * the verisim SEED is deeper than the policy — pos.transactions came back
+    #     at 2026-10-02 (45 days), pos.price_history at 2026-08-17 (91 days) — so
+    #     a `--days 32` plan on that slot held 40,381 rows across 29 relations;
+    #   * the windows are 32 EDW / 31 source, not 30/31: the EDW must stay one day
+    #     ABOVE the source (MIN_EDW_OVER_SOURCE_DAYS) or the ingest re-creates a
+    #     child whose parent the policy dropped (docs/RETENTION.md).
+    #
+    # Two things follow, and the phases below are built around them:
+    #
+    #   * `grocery_retention` is in TRACKED_DAGS, so phase 6 DRAINS its catch-up
+    #     run BEFORE triggering the cycle's own pipeline run. Unpausing a
+    #     scheduled DAG runs it NOW, and on a wiped slot "now" is minutes before
+    #     the ingest has created the raw layer it reads — which is how every
+    #     fresh provision got one red run at birth. Serialised, the EDW half
+    #     legitimately reports "nothing to do yet" (docs/RETENTION.md §4) and
+    #     the source half trims the seed's pre-policy band.
+    #   * after both halves have run the EDW holds one policy-band day MORE than
+    #     the source by construction, so 8b-ii compares the two layers inside the
+    #     window they both still hold instead of on total counts.
     airflow dags unpause -y grocery_retention >/dev/null 2>&1'
   # Unpausing on a fresh metadata db hands the slot a scheduler-created catch-up
   # run (see the phase-6 slot drain above). Drain whatever it created BEFORE
@@ -630,6 +657,30 @@ phase_pipeline() {
   if ! drain_slot; then
     fail "pipeline (slot never came to rest — see the DRAIN lines above)"
     return
+  fi
+  # The retention catch-up run is the birth defect this phase now proves fixed
+  # (t_010b12d5): unpausing a scheduled DAG runs it NOW, and on a wiped slot that
+  # is before the ingest has created the raw layer it reads — it used to die at
+  # `plan` with `UndefinedTable: relation "raw_pos.transactions" does not exist`
+  # and red the slot on every fresh provision. It is drained above so it cannot
+  # overlap this phase's pipeline run; its OUTCOME is asserted here, because a
+  # drained run that ended red is a defect in the code under test, not a
+  # scheduling detail. Absence is a NOTE, not a failure: whether the scheduler
+  # mints a catch-up run on unpause is Airflow's business, and the cycle still
+  # has to produce its data verdict either way.
+  local ret_rows ret_states
+  ret_rows=$(run_rows $DRAINED_RUN_IDS | grep '^grocery_retention ' || true)
+  if [ -z "$ret_rows" ]; then
+    echo "  NOTE: no grocery_retention catch-up run was drained — the scheduler"
+    echo "        minted none on unpause, so this cycle did not exercise it"
+  else
+    printf '%s\n' "$ret_rows" | sed 's/^/  retention: /'
+    ret_states=$(printf '%s\n' "$ret_rows" | awk '{print $3}' | sort -u | tr '\n' ' ')
+    if [ "$ret_states" = "success " ]; then
+      pass "retention catch-up run green"
+    else
+      fail "retention catch-up run ended $ret_states"
+    fi
   fi
   curl -s -X POST "http://localhost:8080/api/v2/dags/grocery_complete_pipeline/dagRuns" \
     -H "Authorization: Bearer $tok" -H "Content-Type: application/json" \
@@ -806,16 +857,39 @@ phase_verify() {
   [ "$RAW_ROWS" -gt "$RAW_ROWS_MIN" ] && pass "raw populated ($RAW_ROWS rows)" || fail "raw empty-ish ($RAW_ROWS)"
   mart_gate
 
-  # 8b-ii: the EDW must not hold MORE rows than the source it was loaded from.
+  # 8b-ii: the EDW must not hold MORE rows than the source it was loaded from,
+  # over the window BOTH layers still hold.
   # A row-count floor is not a data-correctness check: on 2026-09-21 the ingest
   # was reading the *previous* host's Verisim through a stale IP and loaded
   # 1,136,360 foreign transactions against a 98,112-row source, and every check
   # above still passed (t_05b48b69). The full per-table invariant runs in the
   # ingest DAG (verify_raw_vs_source); these are the load-bearing tables.
-  check_no_excess() {  # check_no_excess <raw relation> <source relation>
-    local r s
-    r=$(docker exec postgres psql -U postgres -d grocery -tAc "select count(*) from $1" 2>/dev/null | tr -d ' ')
-    s=$(docker exec verisim-grocery psql -U verisim -d grocery -tAc "select count(*) from $2" 2>/dev/null | tr -d ' ')
+  #
+  # WHY A WINDOW AND NOT WHOLE TABLES (t_010b12d5). Both halves of
+  # `grocery_retention` have run by the time this phase reports — phase 6 drains
+  # the catch-up run — and the policy deliberately keeps the EDW ONE DAY WIDER
+  # than the source (32 vs 31: the ingest can re-read anything the source still
+  # holds, so a tighter EDW window re-creates a child whose parent is gone).
+  # After a trim, total counts therefore differ by construction on a perfectly
+  # healthy slot, and this gate failed every cycle that ran retention after the
+  # seed came back deeper than the policy. Comparing inside the source's own
+  # retention window keeps the invariant that matters ("the EDW never holds a row
+  # the source does not, within the span both are required to keep") and the
+  # excess it exists for — foreign rows, dated in the recent window — is inside
+  # that span. `employees` is a dimension, never trimmed, so it stays a total.
+  local src_window cut
+  src_window=$(docker exec postgres psql -U postgres -d airflow -tAc \
+      "select value from variable where key = 'grocery_retention_source_days'" 2>/dev/null | tr -d ' \r')
+  case "$src_window" in ''|*[!0-9]*) src_window=31 ;; esac
+  cut="now() - make_interval(days => $src_window)"
+  echo "  parity window: the ${src_window}d the source half keeps (the EDW keeps one day more by policy)"
+  check_no_excess() {  # <raw rel> <source rel> [<raw date col> [<source predicate>]]
+    local r s where_r="true" where_s="true"
+    [ -n "${3:-}" ] && where_r="$3 >= $cut"
+    [ -n "${4:-}" ] && where_s="$4"
+    [ -n "${3:-}" ] && [ -z "${4:-}" ] && where_s="$3 >= $cut"
+    r=$(docker exec postgres psql -U postgres -d grocery -tAc "select count(*) from $1 where $where_r" 2>/dev/null | tr -d ' ')
+    s=$(docker exec verisim-grocery psql -U verisim -d grocery -tAc "select count(*) from $2 where $where_s" 2>/dev/null | tr -d ' ')
     if [ -z "$r" ] || [ -z "$s" ]; then fail "parity $1 vs $2 (unreadable)"; return; fi
     echo "  parity $1=$r <= $2=$s"
     if [ "$r" -gt "$s" ]; then
@@ -824,9 +898,10 @@ phase_verify() {
       pass "parity $2 ($r of $s rows)"
     fi
   }
-  check_no_excess raw_pos.transactions pos.transactions
-  check_no_excess raw_pos.transaction_items pos.transaction_items
-  check_no_excess raw_timeclock.events timeclock.events
+  check_no_excess raw_pos.transactions pos.transactions transaction_dt
+  check_no_excess raw_pos.transaction_items pos.transaction_items transaction_dt \
+      "transaction_id in (select transaction_id from pos.transactions where transaction_dt >= $cut)"
+  check_no_excess raw_timeclock.events timeclock.events event_dt
   check_no_excess raw_hr.employees hr.employees
 
   # 8b-iii: field-level column profile — REPORT ONLY (t_0845f224).

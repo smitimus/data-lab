@@ -104,6 +104,131 @@ def scratch_registry(ar) -> tuple[list[dict], list[dict]]:
     return [child, parent], [scratch_edge]
 
 
+SRC_SCRATCH = "retention_selftest_src"
+SRC_PARENT = f"{SRC_SCRATCH}.transactions"
+SRC_CHILD = f"{SRC_SCRATCH}.return_items"
+
+
+def source_registry(ar) -> list[dict]:
+    """Two real registry entries, mapped the way `--target source` maps them.
+
+    Built from `RELATION_REGISTRY` + `SOURCE_OVERRIDES` rather than typed out, so
+    this suite cannot drift from what the tool actually plans: `return_items` is
+    parent-mode on the source (it has no business date of its own), and that is
+    the shape whose guard the prune has to fix.
+    """
+    rels = {e["rel"]: e for e in ar.RELATION_REGISTRY}
+    child = dict(rels[CHILD_SRC])
+    child.update(ar.SOURCE_OVERRIDES[CHILD_SRC])
+    child.pop("date_col", None)
+    parent = dict(rels[PARENT_SRC])
+    for entry, rel in ((child, SRC_CHILD), (parent, SRC_PARENT)):
+        entry["rel"] = rel
+        entry["typed_dates"] = True
+    child["parent"] = SRC_PARENT
+    return [child, parent]
+
+
+def check_source_half(ar, r: Result) -> None:
+    """The source half fails DIFFERENTLY, and the prune has to come first.
+
+    The EDW's absent relation raises `UndefinedTable` from the count SQL; the
+    source's does not raise at all. `preflight_source_columns` reads
+    `information_schema`, which holds no columns for a relation that does not
+    exist, so an absent relation answers "every column it names is missing" and
+    the run refuses with a sentence about the EDW/source schema mismatch that is
+    not the problem (t_010b12d5). Pruning by presence before the preflight is the
+    whole fix, and the guard is derived from the pruned registry so an absent
+    child stops holding its parent.
+
+    Proven on the real source DB in a scratch schema (created and dropped here),
+    with a real foreign key, because that is where `apply_source_graph` reads the
+    edges from — the EDW half's edges are declared, so nothing above exercises
+    this code path. Skipped, not failed, when the source is unreachable: this
+    suite runs on a host shell too, where the source container is not resolvable.
+    """
+    try:
+        src = ar.connect(profiles_dir=ar.PROFILES_DIR,
+                         dsn=ar.source_dsn(), profile_name=ar.PROFILE_NAME)
+    except Exception as exc:                              # noqa: BLE001 - diagnostic
+        print(f"  SKIP  source half — no source DB connection here "
+              f"({type(exc).__name__}); run this in the worker for it")
+        return
+    src.autocommit = False
+    try:
+        with src.cursor() as cur:
+            cur.execute(f"DROP SCHEMA IF EXISTS {SRC_SCRATCH} CASCADE")
+            cur.execute(f"CREATE SCHEMA {SRC_SCRATCH}")
+            cur.execute(f"CREATE TABLE {SRC_PARENT} ("
+                        f"transaction_id text PRIMARY KEY, "
+                        f"transaction_dt timestamptz)")
+            cur.execute(f"CREATE TABLE {SRC_CHILD} ("
+                        f"return_item_id text PRIMARY KEY, transaction_id text "
+                        f"REFERENCES {SRC_PARENT}(transaction_id))")
+        src.commit()
+
+        # 5a. with both relations present the PRINTED edge is found and the
+        #     parent is guarded on it — the baseline the absent case is judged by.
+        graph = ar.apply_source_graph(src, source_registry(ar))
+        parent = next(e for e in graph if e["rel"] == SRC_PARENT)
+        guards = [c["rel"] for c in parent.get("blocking_children") or []]
+        if guards != [SRC_CHILD]:
+            r.fail("the source parent is guarded on its real FK",
+                   f"{SRC_PARENT} guards on {guards}, expected [{SRC_CHILD}]")
+        else:
+            r.ok("the source parent is guarded on its real FK",
+                 f"{SRC_PARENT} <- {SRC_CHILD}")
+
+        with src.cursor() as cur:
+            cur.execute(f"DROP TABLE {SRC_CHILD}")
+        src.commit()
+
+        # 5b. the defect, in one line: unpruned the preflight says "every column
+        #     is missing" (which REFUSES the run); pruned it says nothing.
+        registry = source_registry(ar)
+        present = ar.relations_present(src, registry)
+        kept, skipped = ar.without_absent(registry, present)
+        before = ar.preflight_source_columns(src, registry)
+        after = ar.preflight_source_columns(src, kept)
+        if skipped != [SRC_CHILD]:
+            r.fail("an absent source relation is skipped", f"skipped={skipped}")
+        elif not before:
+            r.fail("an absent source relation reads as missing columns",
+                   "the preflight found nothing wrong — this check no longer "
+                   "describes the refusal it exists for")
+        elif after:
+            r.fail("the pruned registry passes the preflight", f"still missing {after}")
+        else:
+            r.ok("an absent source relation is skipped before the preflight",
+                 f"{SRC_CHILD} absent → {len(before)} column(s) before the prune, "
+                 f"{len(after)} after it")
+
+        # 5c. and the guard is rebuilt from the pruned registry, so the parent's
+        #     statement never names the absent child.
+        graph = ar.apply_source_graph(src, kept)
+        parent = next(e for e in graph if e["rel"] == SRC_PARENT)
+        guards = [c["rel"] for c in parent.get("blocking_children") or []]
+        if guards:
+            r.fail("an absent source child stops holding its parent",
+                   f"{SRC_PARENT} still guards on {guards}")
+        else:
+            r.ok("an absent source child stops holding its parent",
+                 f"{SRC_PARENT} keeps 0 guard clauses")
+        gone = [e["rel"] for e in graph]
+        r.ok("the absent relation is not in the delete order",
+             f"order={gone}") if SRC_CHILD not in gone \
+            else r.fail("the absent relation is not in the delete order",
+                        f"{SRC_CHILD} survived in {gone}")
+    finally:
+        try:
+            with src.cursor() as cur:
+                cur.execute(f"DROP SCHEMA IF EXISTS {SRC_SCRATCH} CASCADE")
+            src.commit()
+        except Exception as exc:                          # noqa: BLE001 - diagnostic
+            print(f"cleanup: could not drop {SRC_SCRATCH} ({exc})")
+        src.close()
+
+
 def main() -> int:
     ar = load_tool()
     try:
@@ -241,6 +366,9 @@ def main() -> int:
         except Exception as exc:                          # noqa: BLE001 - diagnostic
             print(f"cleanup: could not drop {SCRATCH} ({exc})")
         conn.close()
+
+    # ── 5. the SOURCE half's absent-relation rule, on the real source DB ──────
+    check_source_half(ar, r)
 
     print()
     if r.failures:

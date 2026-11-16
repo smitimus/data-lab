@@ -56,6 +56,16 @@ The ingest decides which raw tables can grow, and the answer is not "none of the
   `"full"` load left, forever — dev/106 had 162 failed DAG runs in the two days
   before the audit, which is how a raw table can hold a September burst that the
   ingest would otherwise have truncated.
+* **A freshly seeded slot is deeper than the window, so the FIRST run deletes.**
+  Measured on test/107 after the 2026-11-15 wipe + cycle (t_010b12d5): the source
+  seed came back with `pos.transactions` from 2026-10-02 (45 days) and
+  `pos.price_history` from 2026-08-17 (91 days), so raw held the same depth and a
+  `--dry-run --days 32` planned **40,381 rows across 29 relations**. The earlier
+  measurement quoted above (exactly 30 days back, after the 13:00 run) was a
+  *converged* slot: the ingest's as-of window is bounded by what the SOURCE holds,
+  and a seed reaches further back than the steady-state backfill bound. Read this
+  as "the window converges to the policy after one run, not that a fresh slot is
+  already inside it" — the e2e's phase 6 depends on it (`e2e-testing/full-cycle.sh`).
 
 So "the EDW only grows" is precisely true for the incremental half (and for a slot
 that is red), and that half is what retention covers.
@@ -382,11 +392,26 @@ Provisioning and the e2e both `drop schema raw_* cascade` and load again, and a 
 stale source image never gets the relations its API does not serve. The first scheduled
 run after such a cycle failed outright (`plan`, test/107 2026-11-15 18:17:
 `psycopg2.errors.UndefinedTable: relation "raw_pos.transactions" does not exist`). Every
-mode now asks the catalog which relations exist and skips the absent ones, dropping them
-from the parents' guard clauses as well — a `NOT EXISTS` against an absent table is the
-same crash one level down. The report names what was skipped
+mode on **both** halves now asks the catalog which relations exist and skips the absent
+ones, dropping them from the parents' guard clauses as well — a `NOT EXISTS` against an
+absent table is the same crash one level down. The report names what was skipped
 (`absent_relations`), so a green run on a half-loaded slot is explainable rather than
 silent.
+
+The two halves fail differently and the fix has to cover both:
+
+* **EDW** — the count/delete SQL runs against a relation the ingest has not created
+  yet: `UndefinedTable`, mid-`plan()` (the measured failure above).
+* **source** — `preflight_source_columns` reads `information_schema`, which has no
+  columns for a table that does not exist, so an absent relation reads as *every
+  column it names is missing* and the run refuses with a sentence about a schema
+  mismatch. Pruning by presence before the preflight is what makes that check mean
+  what it says (t_010b12d5).
+
+A run that can see none of the layer it is responsible for is not an error: it reports
+nothing to do yet (`absent_relations` = the whole registry, 0 rows planned) and exits 0.
+That is the shape a fresh provision's catch-up run must have, and it is what
+`e2e-testing/full-cycle.sh` phase 6 now asserts instead of hoping for.
 
 ### Proving the guard fires
 

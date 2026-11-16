@@ -1269,10 +1269,6 @@ def main(argv: list[str] | None = None) -> int:
                 wanted = {e["rel"] for e in registry}
                 graph = [e for e in graph if e["rel"] in wanted]
             registry = graph
-            report["edw_delete_order"] = [e["rel"] for e in registry]
-            report["edw_parent_guards"] = {
-                e["rel"]: [c["rel"] for c in e.get("blocking_children") or []]
-                for e in registry if e.get("blocking_children")}
 
             # A relation the ingest has not created on this slot yet (a reseed, a
             # fresh provision, a stale source image) is SKIPPED, not a crash: see
@@ -1284,6 +1280,16 @@ def main(argv: list[str] | None = None) -> int:
             if absent:
                 print(f"absent on this slot — skipped ({len(absent)}): "
                       f"{', '.join(absent)}")
+
+            # Reported AFTER the prune so the order and the guards describe the
+            # run that follows, not the registry it started from: a reader of
+            # `retention-plan.json` on a half-loaded slot must not find a relation
+            # in `edw_delete_order` that `absent_relations` says was skipped.
+            report["edw_delete_order"] = [e["rel"] for e in registry]
+            report["edw_parent_guards"] = {
+                e["rel"]: [c["rel"] for c in e.get("blocking_children") or []]
+                for e in registry if e.get("blocking_children")}
+
 
             if not args.prune_orphans:
                 # The contract half of the window floor: it can only TIGHTEN the
@@ -1339,6 +1345,34 @@ def main(argv: list[str] | None = None) -> int:
                     report["refused"] = refusal
                     raise SystemExit(refusal)
 
+            # ── a relation the generator has not created yet is SKIPPED ────────
+            # The same rule the EDW half applies (`relations_present`), for the
+            # same measured reason: a slot is provisioned and reseeded while its
+            # databases are still filling, and a scheduled run that fires in that
+            # window must report "nothing to do yet" rather than red the slot
+            # (t_010b12d5).
+            #
+            # On the source the failure looks different to the EDW's and worse:
+            # `preflight_source_columns` asks `information_schema`, which has no
+            # columns at all for a relation that does not exist, so an absent
+            # relation reads as "every column it names is missing" and the run
+            # REFUSES with a sentence about a schema mismatch that is not the
+            # problem. Pruning by presence FIRST is what makes the preflight mean
+            # what it says.
+            #
+            # The window, the guard and the order all come from the pruned
+            # registry: an absent child must stop holding its parent (a
+            # `NOT EXISTS` against an absent table is the same crash one level
+            # down), and an absent parent must leave the plan.
+            full = resolve_registry("source")
+            present = relations_present(conn, full)
+            full, absent = without_absent(full, present)
+            registry = [e for e in registry if e["rel"] in present]
+            report["absent_relations"] = absent
+            if absent:
+                print(f"absent on this source — skipped ({len(absent)}): "
+                      f"{', '.join(absent)}")
+
             # The registry is written against the EDW's shape; check it against
             # the source's before counting or deleting anything (t_6bd8199e).
             missing = preflight_source_columns(conn, registry)
@@ -1357,12 +1391,13 @@ def main(argv: list[str] | None = None) -> int:
             # BEFORE any count or delete, and it is the step that can REFUSE
             # (composite FK) or refuse a cyclic graph.
             #
-            # Built from the FULL registry, then filtered to `--table`: the guard is
+            # Built from the FULL registry (pruned by presence, above), then
+            # filtered to `--table`: the guard is
             # `NOT EXISTS (<child>)`, so a graph computed over the requested subset
             # alone would not know the children outside it and would delete a parent
             # they still reference — the ForeignKeyViolation this guard exists to
             # prevent, re-introduced by a targeted run.
-            graph = apply_source_graph(conn, resolve_registry("source"))
+            graph = apply_source_graph(conn, full)
             if args.table:
                 wanted = {e["rel"] for e in registry}
                 graph = [e for e in graph if e["rel"] in wanted]

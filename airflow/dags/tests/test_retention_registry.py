@@ -598,6 +598,30 @@ def main() -> int:
              f"{gone} skipped and dropped from raw_online.orders' guard "
              f"({len(orders_children)} clauses left)")
 
+    # 21. …and on the SOURCE half the presence question is asked in SOURCE names ──
+    # The source half's registry is name-MAPPED (`raw_pos.transactions` →
+    # `pos.transactions`), and `relations_present` asks `to_regclass(<rel>)`. Ask
+    # it with the EDW names — the shape of a copy/paste from the EDW block — and
+    # every source relation reads as absent, so the run reports "nothing to do
+    # yet" forever and the source half silently stops deleting anything. The
+    # failure is silent in the direction that matters, so the mapping is pinned
+    # here rather than left to the reader of `main()`.
+    src_registry = ar.resolve_registry("source")
+    mapped_schemas = set(ar.SOURCE_SCHEMA_MAP.values())
+    unmapped = [e["rel"] for e in src_registry
+                if e["rel"].partition(".")[0] in ar.SOURCE_SCHEMA_MAP]
+    wrong = [e["rel"] for e in src_registry
+             if e["rel"].partition(".")[0] not in mapped_schemas]
+    if unmapped:
+        r.fail("the source registry's presence check uses source names",
+               f"{len(unmapped)} entr(ies) still carry an EDW schema: {unmapped[:3]}")
+    elif wrong:
+        r.fail("the source registry's presence check uses source names",
+               f"unmapped source schema(s): {wrong[:3]}")
+    else:
+        r.ok("the source registry's presence check uses source names",
+             f"all {len(src_registry)} entries are `schema.table` on the source")
+
     print()
     if r.failures:
         print(f"FAILED ({len(r.failures)} of {r.checks} checks):")
