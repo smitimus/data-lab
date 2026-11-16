@@ -79,12 +79,14 @@ formula_check as (
 ),
 
 -- Check: line_total formula consistency
--- line_total = (unit_price - discount) * quantity
+-- line_total = quantity * unit_price - discount
+-- (discount is the dollar amount off the LINE, not per-unit: verisim d7f9942 /
+-- t_dc3748b7. The quantity multiplies the price only, never the discount.)
 line_total_formula_check as (
     select 'line_total_formula_mismatch' as check_name,
            count(*) as bad_count
     from {{ ref('stg_pos_transaction_items') }}
-    where abs(line_total - ((unit_price - coalesce(discount, 0)) * quantity)) > 0.01
+    where abs(line_total - (quantity * unit_price - coalesce(discount, 0))) > 0.01
     having count(*) > 0
 )
 

@@ -2,17 +2,26 @@
 -- location, loyalty member, and transaction-level promotion flags/savings.
 -- This is the single source for downstream POS marts (mart_category_sales_performance, etc.)
 --
--- Promotion attribution note (data-lab#26, superseded in part by t_f0bdffaf):
--- stg_pos_transaction_items now carries coupon_id / deal_id, so per-item promo
--- attribution IS possible and mart_promotion_redemption does it directly. This
--- model deliberately keeps the TRANSACTION-level allocation below: what it
--- distributes is the transaction's coupon_savings + deal_savings, which the
--- source reports only as transaction-level dollar amounts, and the items carry
--- one promo id each rather than a per-item saving. Allocating that total
--- proportionally to each item's share of the transaction line_total, so
--- summing allocated_promo_savings across a transaction's items recovers the
--- transaction's coupon_savings + deal_savings exactly. Changing this to
--- item-level savings would be a modelled change, not a correction.
+-- PROMOTION ATTRIBUTION IS PER LINE SINCE verisim d7f9942 (t_dc3748b7).
+-- transaction_items.discount is the dollar amount taken off that LINE, and every
+-- coupon/deal dollar now sits on the line that carries the tag, so
+-- allocated_promo_savings is the line's own money — not a pro-rata share of the
+-- transaction's coupon_savings + deal_savings. The pro-rata allocation that used
+-- to live here is gone on purpose: the header figure it distributed was the
+-- source's own approximation of money the lines now report exactly, and
+-- re-deriving a share of it would double-count on a line that already carries it.
+-- (The column keeps its name for consumers; it is no longer an allocation.)
+-- Two edges worth knowing, both deliberate:
+--   * a line tagged by BOTH a coupon and a deal carries their SUM in one
+--     discount, so this model cannot split it between coupon and deal;
+--   * a scenario-activated department promotion (manual control.active_scenarios,
+--     never part of a normal backfill) writes line discount with no coupon/deal
+--     tag and with no header column of its own, so those lines report 0 here.
+-- Rows written by the pre-fix generator (transaction_dt < 2026-11-16, the date the
+-- source rolled d7f9942 to the slots) carry a coupon_id/deal_id with
+-- discount = 0; they report 0, which is what their line actually holds. The
+-- source does not rewrite history, so that era is a level change, not a gap.
+-- mart_promotion_redemption does the per-promotion join (t_f0bdffaf).
 
 {{
     config(
@@ -36,14 +45,6 @@ txns as (
         has_coupon,
         has_deal
     from {{ ref('stg_pos_transactions') }}
-),
-
-txn_totals as (
-    select
-        transaction_id,
-        sum(line_total) as txn_line_total
-    from items
-    group by transaction_id
 ),
 
 products as (
@@ -107,14 +108,12 @@ joined as (
         i.line_total,
         (i.line_total - coalesce(p.unit_cost, 0) * i.quantity) as line_margin_proxy,
         case
-            when tt.txn_line_total > 0
-                then (t.coupon_savings + t.deal_savings)
-                     * (i.line_total / tt.txn_line_total)
+            when i.coupon_id is not null or i.deal_id is not null
+                then coalesce(i.discount, 0)
             else 0
         end as allocated_promo_savings
     from items i
     join txns t          on t.transaction_id = i.transaction_id
-    join txn_totals tt   on tt.transaction_id = i.transaction_id
     left join products p on p.product_id = i.product_id
     left join locations l on l.location_id = t.location_id
     left join members m   on m.member_id = t.member_id

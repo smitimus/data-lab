@@ -27,8 +27,13 @@ red for the wrong reason and the gate stops meaning anything:
 
   * `assert_transaction_totals_balance` — total == subtotal + tax
     - coupon_savings - deal_savings, per transaction.
-  * `assert_line_totals_balance`        — line_total == (unit_price
-    - discount) * quantity, per item.
+  * `assert_line_totals_balance`        — line_total == quantity *
+    unit_price - discount, per item, where discount is the DOLLAR amount taken
+    off that LINE (verisim d7f9942; it was a per-unit amount before) and
+    `assert_promo_tag_carries_discount` — a line carrying coupon_id/deal_id has
+    discount > 0. So the promo money is written on the tagged line, and the
+    transaction's coupon_savings is exactly the sum of its line discounts
+    (subtotal is the gross, so subtotal = sum(line_total) + coupon_savings).
   * `assert_online_orders_reconcile`    — total == subtotal + service_fee
     + tax; delivery carries a fee and pickup carries none; completed_dt is
     set iff status = 'completed'; a completed order has a picked_up/delivered
@@ -537,17 +542,27 @@ def build(fx: Fixture) -> None:
         coupon_savings: str = "0"
         deal_savings: str = "0"
         subtotal = 0.0
+        promo_line_discounts = 0.0
         line_rows = []
         for k in range(ITEMS_PER_TXN):
             item_no += 1
             pid = prod_ids[(n * ITEMS_PER_TXN + k) % N_PRODUCTS]
             up = price_on(pid, d)
             qty = 1 + (k % 3)
+            # discount is LINE money, not a per-unit amount (verisim d7f9942), so
+            # it is subtracted ONCE from the line: line_total = qty*up - discount,
+            # and the quantity never multiplies it. The tagged line carries the
+            # transaction's whole promo saving, which is what the header reports.
+            # The tagged line is the SECOND one (qty = 2 on purpose): a discount
+            # on a single-unit line cannot tell the per-unit formula from the
+            # line-level one, and this fixture has to be able to.
+            gross = round(up * qty, 2)
             discount = 0.0
-            if n % 10 == 0 and k == 0:
-                discount = round(up * 0.05, 2)
-            line_total = round((up - discount) * qty, 2)
-            subtotal += line_total
+            if n % 10 == 0 and k == 1:
+                discount = round(gross * 0.05, 2)
+                promo_line_discounts += discount
+            line_total = round(gross - discount, 2)
+            subtotal += gross
             line_rows.append({
                 "item_id": f"ITM{item_no:08d}", "transaction_id": f"TXN{n:06d}",
                 "product_id": pid, "product_name": next(
@@ -556,11 +571,14 @@ def build(fx: Fixture) -> None:
                 "unit_price": f"{up}", "discount": f"{discount}",
                 "line_total": f"{line_total}", "transaction_dt": fx.ts(d_i, hour),
                 "location_id": loc,
-                "coupon_id": f"CPN{n % 20:03d}" if n % 10 == 0 and k == 0 else None,
+                "coupon_id": f"CPN{n % 20:03d}" if n % 10 == 0 and k == 1 else None,
                 "deal_id": None,
                 "created_at": fx.ts(d_i, hour),
             })
-        coupon_savings_f: float = round(subtotal * 0.02, 2) if n % 10 == 0 else 0.0
+        # subtotal is the GROSS (the year's contract: subtotal = sum(line_total)
+        # + coupon_savings + deal_savings), and the header saving is the sum of
+        # the line discounts, so the two identities reconcile by construction.
+        coupon_savings_f: float = round(promo_line_discounts, 2)
         deal_savings_f: float = 0.0
         coupon_savings = str(coupon_savings_f)
         deal_savings = str(deal_savings_f)

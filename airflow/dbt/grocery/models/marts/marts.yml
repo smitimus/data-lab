@@ -601,19 +601,22 @@ models:
     item, joined to product, location, loyalty member and transaction-level
     promotion flags.
 
-    PROMOTION ATTRIBUTION IS AN ALLOCATION, NOT A JOIN. The source reports
-    coupon_savings and deal_savings only as transaction-level dollar amounts, and
-    the items carry a promotion ID but no per-item saving. So the transaction's
-    combined savings are allocated across its items PROPORTIONALLY TO EACH ITEM'S
-    SHARE OF line_total — which makes the allocation recoverable: summing
-    allocated_promo_savings over a transaction's items returns that transaction's
-    coupon_savings + deal_savings exactly.
+    PROMOTION ATTRIBUTION IS PER LINE SINCE verisim d7f9942 (2026-11-16), and
+    this model no longer allocates. transaction_items.discount is the dollar
+    amount taken off the LINE and every coupon/deal dollar now sits on the line
+    that carries the tag, so allocated_promo_savings is that line's own money
+    (the column keeps its name for consumers; it is no longer a pro-rata share
+    of the transaction's coupon_savings + deal_savings).
 
-    That is a deliberate choice over per-item attribution, which became possible
-    when stg_pos_transaction_items gained coupon_id / deal_id (data-lab#26,
-    t_f0bdffaf) and which mart_promotion_redemption now does directly. If you
-    need true per-promotion attribution, read that mart; if you need the
-    transaction total to reconcile exactly, this one is the right source.
+    Two edges: a line tagged by BOTH a coupon and a deal carries their sum in
+    one discount, so it cannot be split here; and a scenario-activated
+    department promotion writes line discount with no tag and no header column,
+    so those lines report 0. Rows written by the pre-fix generator
+    (transaction_dt < 2026-11-16) carry a tag with discount = 0 and report 0 —
+    that is a level change at the fix date, not a gap.
+
+    For per-promotion attribution read mart_promotion_redemption, which does the
+    item-level join directly (t_f0bdffaf).
   config:
     meta:
       grain: one row per transaction_items.item_id

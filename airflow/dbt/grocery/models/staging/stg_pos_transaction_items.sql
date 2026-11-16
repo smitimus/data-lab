@@ -1,3 +1,13 @@
+-- DISCOUNT IS LINE MONEY, NOT A PER-UNIT AMOUNT (t_dc3748b7, verisim d7f9942).
+-- pos.transaction_items.discount is the DOLLAR amount discounted off that line,
+-- so line_total = quantity * unit_price - discount. Until the source fix of
+-- 2026-11-16 it was a per-unit amount and this model read it that way
+-- (line_total = (unit_price - discount) * quantity), which multiplied the
+-- discount by the quantity a second time on every multi-unit or weighed line
+-- and silently understated net_revenue. History written by the old generator
+-- keeps discount = 0, which is the degenerate but consistent case of the same
+-- formula — do not "restore" the per-unit reading.
+--
 -- Coupon / combo-deal attribution (t_f0bdffaf). coupon_id / deal_id were
 -- hardcoded NULL here until the promotion windows upstream agreed with the
 -- usage (t_01b4fe4f): the ids were always present and FK-valid on the API
@@ -53,7 +63,8 @@ renamed as (
         s.quantity::numeric                             as quantity,
         s.unit_price::numeric                           as unit_price,
         s.discount::numeric                             as discount,
-        (s.unit_price::numeric - s.discount::numeric) * s.quantity::numeric as line_total,
+        s.quantity::numeric * s.unit_price::numeric
+            - coalesce(s.discount::numeric, 0)             as line_total,
         s.transaction_dt::timestamptz                   as transaction_dt,
         s.coupon_id::text                               as coupon_id,
         s.deal_id::text                                 as deal_id

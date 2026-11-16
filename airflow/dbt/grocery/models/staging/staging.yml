@@ -337,6 +337,15 @@ models:
         tests: [not_null]
       - name: unit_price
         tests: [not_null]
+      - name: discount
+        description: >-
+          Line-level dollar amount discounted off THIS line — not a per-unit
+          amount (verisim d7f9942, 2026-11-16). `line_total = quantity *
+          unit_price - discount`. Rows written by the pre-fix source carry 0
+          here even when `coupon_id` / `deal_id` names a promotion: the source
+          does not rewrite history, and the discount the old generator left on
+          every line was structurally zero.
+        tests: [not_null]
       - name: line_total
         tests: [not_null]
       # Promotion attribution (t_f0bdffaf). Both were exposed as `null::text`
