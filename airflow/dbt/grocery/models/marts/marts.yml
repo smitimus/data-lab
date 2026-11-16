@@ -933,6 +933,33 @@ models:
       discount; on a pre-t_08deeddf slot `reference_price` falls back to
       `current_price`, so it reports historical price drift instead. Use
       discount_pct / promoted_price as the authoritative discount.
+
+      Since verisim c0e1da4 the shelf price is a mean-reverting walk anchored on
+      `reference_price` (median ratio 1.0000, p05/p95 0.9531/1.0546, max 1.0934
+      on dev/106 after the 2026-11-16 reseed), so on an OFF-AD row this column
+      now reads the walk's +-5% noise rather than a difference worth
+      interpreting. On an ad row it still reads the discount, because the till
+      charges the promoted price.
+  - name: promoted_price_ratio
+    description: >
+      promoted_price / reference_price: the advertised price on the SOURCE'S OWN
+      basis, and the comparison this mart is built on since t_8686afda. Since
+      verisim c0e1da4 an ad item's price IS `reference_price * (1 -
+      discount_pct)`, so on every published ad row this equals
+      `1 - discount_pct / 100` — pinned by
+      assert_promoted_price_is_a_reference_discount. NULL on off-ad rows.
+
+      It exists because the alternative baseline moved under us: comparing
+      `promoted_price` to `current_price` (of the ad's day or of today) reads the
+      anchored walk's +-5% noise, which is smaller than every discount tier the
+      source publishes (10/15/20/25/30/33 %) and would therefore read as a
+      discount on rows that have none.
+  - name: promoted_vs_reference_pct
+    description: >
+      (1 - promoted_price_ratio) * 100 — the published discount depth measured
+      on the reference basis. Must agree with `discount_pct` on every ad row;
+      they are the same number from two directions, and the agreement is the
+      source guarantee this mart consumes.
   data_tests:
   # The 1..200,000 band this model carried is retired, its CEILING only: the
   # invariant it was reaching for — that the rows ARE the grain recomputed from

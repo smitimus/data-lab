@@ -54,8 +54,8 @@ with published as (
 ad_row_missing_discount as (
     select ad_week_start, ad_week_end, ad_name, product_id,
            'ad row published without a promoted_price_ratio' as failure,
-           'discount_pct = ' || coalesce(discount_pct::text, 'null')
-             || ', promoted_price = ' || coalesce(promoted_price::text, 'null') as detail
+           'discount_pct = ' || coalesce(discount_pct_num::text, 'null')
+             || ', promoted_price = ' || coalesce(promoted_price_num::text, 'null') as detail
     from published
     where is_ad_item
       and (promoted_price_ratio is null or discount_pct_num is null)
