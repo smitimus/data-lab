@@ -429,6 +429,32 @@ report carries `"skipped": "relation absent"` on the row, and `verify` uses the 
 field so a green verify on a half-built slot cannot be read as "the delete reached
 everywhere".
 
+### 5. The run waits for the loads, because it deletes what they write
+
+`grocery_retention` opens with `wait_for_loads_at_rest` (`loads_at_rest`): a
+reschedule sensor that returns true only when no `grocery_ingest_api` /
+`grocery_complete_pipeline` run is running or queued in the metadata DB.
+
+This is the other half of §4, and it is the half that makes a fresh slot's run
+*correct* rather than merely non-crashing. The ingest lands a table's whole source
+history into `raw_*`; the policy deletes the part outside the window. Serialised,
+the trim sticks. Overlapped, on test/107 2026-11-15 19:29 ET:
+
+* `plan` was green (the absent relations were skipped), `apply_raw_retention`
+  deleted 1,301 rows from the five relations the ingest had already created, and
+  `verify` then found rows older than the cutoff in one of them — the ingest's
+  COPY of that table landed after the delete. A green plan and a red verify is the
+  worst combination available: it reads as "the policy ran".
+* the source half has the same shape from the other side: it deletes rows the
+  ingest is reading, and the ingest's reach guard counts what the source held when
+  its window started.
+
+`mode="reschedule"` means the wait costs no worker slot, and `timeout=3h` is sized
+to dev/106's 85-minute ingest: a wait that long is a load problem, not a busy slot.
+Unpausing a scheduled DAG still fires the catch-up run immediately; it now waits
+instead of racing (`e2e-testing/full-cycle.sh` phase 6 drains it and asserts it
+ended `success`).
+
 ### Proving the guard fires
 
 Two suites, both plain scripts (no pytest):

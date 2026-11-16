@@ -14,8 +14,16 @@ intermediate/mart need no task of their own — is `docs/RETENTION.md`.
 
 Both halves run every night, EDW first:
 
+    WAIT     wait_for_loads_at_rest (no ingest/pipeline run in flight)
     EDW      plan (dry run) → apply_raw → prune_orphans → verify
     SOURCE   report (dry run) → apply_source → verify_source
+
+The WAIT is not politeness. The ingest lands a table's whole source history into
+raw_* while this DAG deletes the part of it outside the window, and on a fresh
+provision the two catch-up runs are created seconds apart — which is how every
+fresh slot got one red `grocery_retention` run at birth (t_010b12d5), and, when the
+load happened to win, a red `verify` after a delete the load had already undone.
+`loads_at_rest` gates both halves on the metadata DB having no load run in flight.
 
 The window is an Airflow **Variable**, not a constant in this file, because it is
 an operational decision that differs per slot:
@@ -69,8 +77,13 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from airflow.operators.bash import BashOperator
+from airflow.providers.standard.sensors.python import PythonSensor
 
 from pipeline_dag import build_dag
+
+# DAGs that WRITE the layers this one deletes from: the ingest fills raw_* and
+# reads the source, the umbrella pipeline owns both ends of that.
+LOAD_DAGS = ("grocery_ingest_api", "grocery_complete_pipeline")
 
 # `{{ var.value.get(...) }}` rather than a required Variable: an unset Variable on
 # a freshly provisioned slot must fall back to the documented policy default, not
@@ -116,6 +129,49 @@ SOURCE_VERIFY = (f"{TOOL} {PROFILES} --target source --verify "
 
 default_args = {"execution_timeout": timedelta(minutes=30)}
 
+
+def loads_at_rest() -> bool:
+    """True when no load run is in flight — the retention interlock's callable.
+
+    Retention and the ingest are the only two things that WRITE this slot, and
+    they write the same relations in opposite directions: the ingest lands a
+    table's whole source history into `raw_*` while retention deletes the part of
+    it outside the window; on the source they are the reader and the deleter of
+    the same rows. Overlapping them is not a slowdown, it is two statements
+    disagreeing about what the layer holds. Measured on a fresh test/107
+    (t_010b12d5):
+
+      * unpausing this DAG runs it NOW, seconds after the umbrella's catch-up run
+        started, so `plan` asked the catalog about a raw layer that was still
+        being created — one red run per fresh provision. (The absent-relation rule
+        in `apply_retention.py` is the defence in depth for that same window; it
+        makes the run survive the overlap, not correct.)
+      * and when the LOAD wins the race the delete is undone rather than skipped:
+        19:29 ET, `apply_raw_retention` removed 1,301 rows from the five relations
+        that already existed, and `verify` then found rows older than the cutoff in
+        one of them because the ingest's COPY of that table landed afterwards. A
+        green `plan` with a red `verify` is worse than a crash — it reads as "the
+        policy ran".
+
+    So the run waits for the loads to finish first, in `mode="reschedule"` so the
+    wait costs no worker slot. Serialised, a fresh slot's catch-up run is what the
+    policy is for: a real 32-day trim of a complete raw layer.
+    """
+    from airflow.models.dagrun import DagRun
+    from airflow.utils.session import create_session
+    from airflow.utils.state import DagRunState
+
+    with create_session() as session:
+        inflight = (session.query(DagRun)
+                    .filter(DagRun.dag_id.in_(LOAD_DAGS),
+                            DagRun.state.in_([DagRunState.RUNNING, DagRunState.QUEUED]))
+                    .count())
+    if inflight:
+        print(f"{inflight} load run(s) in flight — retention deletes what they "
+              f"write, so this waits")
+    return inflight == 0
+
+
 with build_dag(
     dag_id="grocery_retention",
     description="Delete-by-date retention on the raw layer and the verisim source (docs/RETENTION.md)",
@@ -128,6 +184,19 @@ with build_dag(
     max_active_runs=1,
     tags=["grocery", "maintenance", "retention"],
 ) as dag:
+
+    # The interlock (see `loads_at_rest`): retention deletes what the ingest
+    # writes, and on a fresh provision their catch-up runs are created seconds
+    # apart. `timeout` is three hours because dev/106's ingest alone is 85 minutes;
+    # a wait that long means something is wrong with the loads, which is a real
+    # failure and not a busy slot. `execution_timeout` overrides the 30-minute
+    # default, which a reschedule sensor would otherwise trip between pokes.
+    wait_loads = PythonSensor(task_id="wait_for_loads_at_rest",
+                              python_callable=loads_at_rest,
+                              poke_interval=30,
+                              timeout=3 * 60 * 60,
+                              mode="reschedule",
+                              execution_timeout=timedelta(hours=3))
 
     plan = BashOperator(task_id="plan", bash_command=PLAN,
                         execution_timeout=timedelta(minutes=15))
@@ -165,4 +234,7 @@ with build_dag(
     # The EDW chain is a prerequisite of the source chain: once the EDW has
     # dropped a day, the origin holds the only copy of it, so the EDW must have
     # (a) deleted and (b) verified clean before the source loses anything.
-    plan >> apply_raw >> prune >> verify >> source_report >> source_apply >> source_verify
+    # Nothing is deleted until the loads have stopped writing the same relations
+    # (`wait_loads`), then the EDW chain, then the source chain.
+    wait_loads >> plan >> apply_raw >> prune >> verify \
+        >> source_report >> source_apply >> source_verify

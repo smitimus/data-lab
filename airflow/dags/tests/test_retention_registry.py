@@ -647,6 +647,23 @@ def main() -> int:
         r.ok("a parent-mode child whose parent is absent is skipped",
              f"{child} dropped with {parent} (named once)")
 
+    # 23. retention waits for the loads — the interlock that makes a fresh slot's
+    #     catch-up run a real trim instead of a race (t_010b12d5). Static on the
+    #     DAG source: the wiring is the claim ("nothing deletes before the loads
+    #     have stopped"), and it is invisible in any run that happens to be serial.
+    if DAG_PATH.exists():
+        dag_src = DAG_PATH.read_text()
+        gated = ("wait_loads >> plan" in dag_src
+                 and "loads_at_rest" in dag_src
+                 and "DagRun.state.in_" in dag_src
+                 and 'mode="reschedule"' in dag_src)
+        if not gated:
+            r.fail("retention waits for the loads before deleting",
+                   "the DAG has no gate before `plan` (see loads_at_rest)")
+        else:
+            r.ok("retention waits for the loads before deleting",
+                 "wait_for_loads_at_rest gates plan (metadata DB, reschedule)")
+
     print()
     if r.failures:
         print(f"FAILED ({len(r.failures)} of {r.checks} checks):")
