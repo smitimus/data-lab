@@ -3853,7 +3853,9 @@ def _explain_shortfall(task_id: str, api_path: str, params: dict, start_key: str
         total_rows = sum(e["rows"] for e in ledger)
         lines.append(
             f"  LEAVES: {len(ledger)} leaf window(s), {total_rows} row(s) returned "
-            f"against {total_adv} advertised across the leaves that report a total.")
+            f"against {total_adv} advertised across the leaves that report a total "
+            f"({advertised - total_adv:+d} vs the whole-window probe — the leaves "
+            "asked for that much less than was requested).")
         if short:
             lines.append(
                 f"  VERDICT: TRUNCATION — {len(short)} leaf window(s) returned fewer "
