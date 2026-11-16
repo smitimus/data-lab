@@ -2498,6 +2498,43 @@ def _split_window(lo, hi, pieces: int) -> list:
     return list(zip(edges, edges[1:]))
 
 
+def _partition(lo, hi, pieces: int, lo_sent: str, hi_sent: str,
+               date_only: bool) -> list[tuple]:
+    """Cut [lo, hi] into sub-windows that PARTITION the window actually requested.
+
+    Returns `(lo, hi, lo_sent, hi_sent)` per piece: the two datetimes are what the
+    arithmetic and the split decisions use, and the two strings are what the route
+    is ASKED for. The outer edges keep the PARENT'S own strings — `lo_sent` on the
+    first piece, `hi_sent` on the last — and only the interior edges are derived,
+    which are emitted with an explicit offset so the route reads them as the
+    instants computed here.
+
+    Why the outer edges are not re-formatted (t_4fd1809a). A bound can arrive with
+    no UTC offset, and `_fetch_all` reads such a bound as UTC for its arithmetic
+    while the SOURCE reads it in its own session timezone: on test/107 the same
+    request `end_dt=2026-11-16T01:16:47` covers up to 06:16:47Z (the source's
+    session timezone is America/New_York) and advertises 107,530 rows, while the
+    same instant written `+00:00` covers 107,425. Re-formatting an outer edge into
+    UTC therefore asks for a DIFFERENT — shorter — window than the parent asked
+    for, and everything in between is advertised by every probe and reachable by
+    no leaf. Measured on the 32-day param window that opened this card: 107,435
+    advertised, 107,425 reachable, and the 10 rows in the seam were exactly the
+    rows written between the naive bound's UTC reading and the read instant.
+
+    Keeping the parent's strings makes the partition exact by construction,
+    whatever footing the route gives a bound: the union of the children IS the
+    parent's request, with no assumption about how the route parses it.
+    """
+    splits = _split_window(lo, hi, pieces)
+    last = len(splits) - 1
+    return [
+        (a, b,
+         lo_sent if i == 0 else _fmt_window(a, date_only),
+         hi_sent if i == last else _fmt_window(b, date_only))
+        for i, (a, b) in enumerate(splits)
+    ]
+
+
 def _discover_window(path: str) -> tuple[str, str] | None:
     """Window parameters this route accepts even though TABLE_CONFIGS names none.
 
@@ -2556,7 +2593,7 @@ def _probe_window(path: str, params: dict) -> int | None:
 
 
 def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
-               single_limit: int | None = None):
+               single_limit: int | None = None, ledger: list | None = None):
     """Yield every row matching `params` without ever paging inside a window.
 
     Why this exists (t_7c88f2f9): the source views page with
@@ -2608,12 +2645,41 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
     then recursed down to day granularity — 1155 HTTP requests to load 210114
     order items, against 45 for the pager at the adjacent change to
     PAGE_OVERLAP_FRACTION. The two were measured together and land together.
+
+    What a split is allowed to change (t_4fd1809a). A split may not narrow the
+    window the caller asked for, and the reason it could is worth stating: the
+    bounds a DAG-param load passes are usually NAIVE (`end_dt=2026-11-16T01:16:47`),
+    the arithmetic here reads a naive bound as UTC, and the SOURCE reads it in its
+    own session timezone — 06:16:47Z on test/107, five hours past the instant this
+    function believed in. Re-formatting the outer edges of a split into UTC
+    therefore derived leaves that stopped five hours short of the request: every
+    probe advertised 107,435 rows, the leaves could reach 107,425, and the 10 rows
+    in between were in no leaf at all. So every piece keeps its PARENT'S OWN bound
+    strings at the two outer edges (`_partition`), and the union of the leaves is
+    exactly the request whatever footing the route gives it. Interior edges are
+    still derived, and still emitted with an explicit offset.
+
+    `ledger`, when a list is passed, receives one entry per leaf — the strings that
+    were asked for, the route's `advertised` total and the rows yielded — so a
+    load that comes up short can say whether a PAGE was truncated or a part of the
+    window was never asked for (see `_explain_shortfall`).
     """
     if not single_limit:
         single_limit = _effective_limit(path, params)
     start_raw, end_raw = params[start_key], params[end_key]
     start_dt, date_only = _parse_window(start_raw)
     end_dt, _ = _parse_window(end_raw)
+    # A bound that arrives with NO offset (both bounds of a DAG-param window usually
+    # do) is read below as UTC for the arithmetic while the SOURCE reads it in its
+    # own session timezone — so the window this function derives is NOT the window
+    # the route serves, and the gap between them is the whole of t_4fd1809a. That
+    # reading is not rewritten (a naive bound means whatever the source's session
+    # timezone says it means, and that is the only place it is defined); the split
+    # keeps the caller's own strings at every leaf's outer edges instead (see
+    # `_partition`). Say it out loud, because nothing else in the log lets a reader
+    # know the two readings differ.
+    naive_bounds = [k for k, v in ((start_key, start_dt), (end_key, end_dt))
+                    if v.tzinfo is None]
     # The two bounds can arrive on different FOOTING, and every comparison and
     # subtraction below is between them. A DAG-param window's `start_dt` is
     # whatever the operator typed — usually naive (`2000-01-01T00:00:00`) — while
@@ -2637,17 +2703,25 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
             end_dt = end_dt.replace(tzinfo=timezone.utc)
     url = f"{VERISIM_API_URL}{path}"
 
-    stack = [(start_dt, end_dt, 0)]
+    if naive_bounds:
+        log.info("%s: window bound(s) %s carry no UTC offset — the source reads them "
+                 "in its own session timezone, so this split keeps the requested "
+                 "bounds at every leaf's outer edges rather than re-formatting them",
+                 path, ", ".join(naive_bounds))
+
+    stack = [(start_dt, end_dt, start_raw, end_raw, 0)]
     depth_cap = 60
     # A route that reports no `total` once reports none for every window, so the
     # per-node probe is skipped after the first answer instead of paying one
     # request per split.
     no_total = False
     while stack:
-        lo, hi, depth = stack.pop()
-        sub = {**params,
-               start_key: start_raw if depth == 0 else _fmt_window(lo, date_only),
-               end_key: end_raw if depth == 0 else _fmt_window(hi, date_only)}
+        lo, hi, lo_sent, hi_sent, depth = stack.pop()
+        # The strings this node was ASKED for. At the root they are the caller's
+        # own bounds; below it they are the parent's partition edges, whose outer
+        # two keep the caller's strings (see _partition) so the union of the leaves
+        # is exactly the window that was requested.
+        sub = {**params, start_key: lo_sent, end_key: hi_sent}
         total = None if no_total else _probe_window(path, sub)
         if total == 0:
             continue
@@ -2670,6 +2744,7 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
                     log.info(
                         "%s: window %s..%s → %d rows (short page: complete)",
                         path, sub[start_key], sub[end_key], len(page))
+                    _ledger_add(ledger, lo_sent, hi_sent, None, len(page))
                     yield page
                 continue
             log.warning(
@@ -2681,7 +2756,11 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
             if _route_takes(path, "offset"):
                 log.info("%s: route declares `offset` — paging to a short page "
                          "rather than trusting the full one", path)
-                yield from _fetch_pages(path, sub, max_page_fetch=single_limit)
+                got = 0
+                for page in _fetch_pages(path, sub, max_page_fetch=single_limit):
+                    got += len(page)
+                    yield page
+                _ledger_add(ledger, lo_sent, hi_sent, None, got, paged=True)
                 continue
             if not _window_can_split(lo, hi, depth, depth_cap, date_only):
                 raise RuntimeError(
@@ -2690,8 +2769,9 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
                     f"`total`, declares no `offset`, and the window cannot be "
                     f"split further — refusing to report a page it cannot prove "
                     f"complete (see t_6b215e70)")
-            for a, b in reversed(_split_window(lo, hi, 2)):
-                stack.append((a, b, depth + 1))
+            for a, b, a_sent, b_sent in reversed(
+                    _partition(lo, hi, 2, lo_sent, hi_sent, date_only)):
+                stack.append((a, b, a_sent, b_sent, depth + 1))
             continue
 
         if total <= single_limit:
@@ -2705,6 +2785,7 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
             if page:
                 log.info("%s: window %s..%s → %d rows (single request)",
                          path, sub[start_key], sub[end_key], len(page))
+                _ledger_add(ledger, lo_sent, hi_sent, total, len(page))
                 yield page
             continue
 
@@ -2717,13 +2798,34 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
                 "if a row turns out to be unreachable)", path, sub[start_key],
                 sub[end_key], total, single_limit,
             )
-            yield from _fetch_pages(path, sub)
+            got = 0
+            for page in _fetch_pages(path, sub):
+                got += len(page)
+                yield page
+            _ledger_add(ledger, lo_sent, hi_sent, total, got, paged=True)
             continue
 
         pieces = max(2, -(-total // single_limit))  # ceil
         pieces = min(pieces, 4096)
-        for a, b in reversed(_split_window(lo, hi, pieces)):
-            stack.append((a, b, depth + 1))
+        for a, b, a_sent, b_sent in reversed(
+                _partition(lo, hi, pieces, lo_sent, hi_sent, date_only)):
+            stack.append((a, b, a_sent, b_sent, depth + 1))
+
+
+def _ledger_add(ledger, lo_sent, hi_sent, advertised, rows, paged: bool = False) -> None:
+    """Record one leaf of a `_fetch_all` walk: what was asked for, what came back.
+
+    `advertised` is the route's own `total` for that leaf (None when the route
+    reports none) and `rows` is what the leaf actually yielded. A leaf whose
+    `rows` is SHORT of its `advertised` is a truncated page; a walk whose leaves
+    all match yet whose union is short of the whole-window probe is a COVERAGE
+    gap. The two want different fixes, and before t_4fd1809a the refusal could
+    not tell them apart — it printed three counts and left the reader to guess.
+    """
+    if ledger is None:
+        return
+    ledger.append({"lo": lo_sent, "hi": hi_sent, "advertised": advertised,
+                   "rows": rows, "paged": paged})
 
 
 def _fetch_pages(path: str, params: dict, max_page_fetch: int | None = None):
@@ -3636,6 +3738,173 @@ def _assert_row_clock_order(task_id: str, conn, raw_schema: str,
 
 
 # ---------------------------------------------------------------------------
+# Naming a shortfall — what the refusal owes the next reader (t_4fd1809a)
+# ---------------------------------------------------------------------------
+SHORTFALL_KEY_REPORT_MAX = 20      # keys named in the log, in order of clock
+SHORTFALL_BUCKET_REPORT_MAX = 8    # minute buckets drawn from the missing keys
+SHORTFALL_BUCKET_SCAN_MAX = 100_000  # missing keys bucketed, at most
+SHORTFALL_SCAN_MAX = 500_000       # source rows read to name the loss, at most
+
+
+def _source_keys_missing(task_id: str, relation: str, pk_col, clock_col: str,
+                         params: dict, start_key: str, end_key: str,
+                         seen_pks: set, scan_max: int = SHORTFALL_SCAN_MAX) -> dict:
+    """Name the source rows in the requested window that the load never reached.
+
+    Reads the SOURCE relation with the SAME bound strings the route was given, so
+    the footing is the route's: a naive bound means what the source's session
+    timezone says it means here too. That is the whole point of the diagnostic —
+    it reproduces the window the source SERVED, not the one this module's own
+    arithmetic believed in, which on t_4fd1809a differed by five hours and 10 rows.
+
+    Returns `{"count", "scanned", "truncated", "sample", "buckets"}`:
+      * `count`     — missing keys found (before the sample cap),
+      * `sample`    — up to SHORTFALL_KEY_REPORT_MAX `(clock, key)` pairs, oldest first,
+      * `buckets`   — `(minute, count)` for the missing keys, busiest first, so the
+                      seam is visible as a shape rather than re-derived by hand.
+    Never raises: a diagnostic that fails must not mask the shortfall it explains.
+    """
+    key_expr = " || '\u241f' || ".join(f"({c})::text" for c in _pk_cols(pk_col))
+    clock = f"({clock_col})::timestamptz"
+    out = {"count": 0, "scanned": 0, "truncated": False, "sample": [], "buckets": [],
+           "error": None}
+    missing: list[tuple] = []
+    minutes: list[str] = []
+    try:
+        src = _source_conn()
+        try:
+            with src.cursor(name="shortfall_scan") as cur:
+                cur.itersize = 20_000
+                cur.execute(
+                    f"SELECT {clock}::text, {key_expr} FROM {relation} "
+                    f"WHERE {clock} >= %s::timestamptz "
+                    f"  AND {clock} <= %s::timestamptz",
+                    [params[start_key], params[end_key]],
+                )
+                for clock_txt, key in cur:
+                    out["scanned"] += 1
+                    if out["scanned"] > scan_max:
+                        out["truncated"] = True
+                        break
+                    if key in seen_pks:
+                        continue
+                    out["count"] += 1
+                    if len(missing) < SHORTFALL_KEY_REPORT_MAX:
+                        missing.append((clock_txt, key))
+                    if len(minutes) < SHORTFALL_BUCKET_SCAN_MAX:
+                        minutes.append(clock_txt[:16])
+        finally:
+            src.close()
+    except Exception as exc:                                   # noqa: BLE001 - diagnostic
+        out["error"] = f"{type(exc).__name__}: {exc}"
+        return out
+    out["sample"] = missing
+    counts: dict[str, int] = {}
+    for minute in minutes:
+        counts[minute] = counts.get(minute, 0) + 1
+    out["buckets"] = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[
+        :SHORTFALL_BUCKET_REPORT_MAX]
+    return out
+
+
+def _explain_shortfall(task_id: str, api_path: str, params: dict, start_key: str,
+                       end_key: str, advertised: int, landed: int,
+                       ledger: list | None, relation: str | None = None,
+                       pk_col=None, clock_col: str | None = None,
+                       seen_pks: set | None = None) -> str:
+    """One paragraph that says WHERE a load came up short, not just how much.
+
+    The refusal used to carry three counts and leave the seam to be re-derived by
+    hand; on t_4fd1809a that meant re-implementing the fetch to find out that the
+    rows were not truncated out of a page but simply never asked for. So:
+
+      * the leaf ledger decides TRUNCATION vs COVERAGE — a leaf that returned less
+        than the route advertised for it is a page problem, and the leaves are
+        named; if every leaf matched its advertised total, no page lost a row and
+        the loss is in what the walk asked for;
+      * the requested bounds are quoted with their FOOTING, because a naive bound
+        is read in the source's session timezone while this module's arithmetic
+        reads it as UTC — the discrepancy that produced this incident;
+      * and, when a source clock is registered, the missing keys themselves are
+        named (bounded) with the minute buckets they fall into.
+
+    Returns the multi-line detail; the caller logs it and puts the first line in
+    the exception so Airflow's UI stays readable.
+    """
+    lines = [
+        f"[{task_id}] {api_path}: source advertised {advertised} rows for "
+        f"{start_key}={params[start_key]!r}..{end_key}={params[end_key]!r}, "
+        f"{landed} distinct keys were reached — short by {advertised - landed}."
+    ]
+
+    naive = [k for k, v in ((start_key, params[start_key]), (end_key, params[end_key]))
+             if isinstance(v, str) and _is_naive_bound(v)]
+    if naive:
+        lines.append(
+            f"  FOOTING: bound(s) {', '.join(naive)} carry NO UTC offset. The route "
+            "reads such a bound in the source's own session timezone; this module's "
+            "split arithmetic reads it as UTC. When the two disagree the walk covers "
+            "less than the request, with nothing in the payload to show it.")
+
+    if ledger:
+        short = [e for e in ledger
+                 if e["advertised"] is not None and e["rows"] < e["advertised"]]
+        total_adv = sum(e["advertised"] for e in ledger if e["advertised"] is not None)
+        total_rows = sum(e["rows"] for e in ledger)
+        lines.append(
+            f"  LEAVES: {len(ledger)} leaf window(s), {total_rows} row(s) returned "
+            f"against {total_adv} advertised across the leaves that report a total.")
+        if short:
+            lines.append(
+                f"  VERDICT: TRUNCATION — {len(short)} leaf window(s) returned fewer "
+                "rows than the route advertised for that same window:")
+            for e in short[:5]:
+                lines.append(f"    {e['lo']}..{e['hi']}: advertised {e['advertised']}, "
+                             f"got {e['rows']}")
+        else:
+            lines.append(
+                "  VERDICT: COVERAGE — every leaf returned exactly what the route "
+                "advertised for it, so no page was truncated: the rows are in a part "
+                "of the requested window that no leaf ever asked for.")
+            if ledger:
+                last = ledger[-1]
+                lines.append(
+                    f"    the walk's last leaf ends at {last['hi']!r}; the requested "
+                    f"window ends at {params[end_key]!r}")
+
+    if relation and pk_col is not None and clock_col and seen_pks is not None:
+        found = _source_keys_missing(task_id, relation, pk_col, clock_col,
+                                     params, start_key, end_key, seen_pks)
+        if found["error"]:
+            lines.append(f"  KEYS: could not name them ({found['error']}).")
+        elif not found["count"]:
+            lines.append(
+                f"  KEYS: the source holds no key in this window that raw does not "
+                f"({found['scanned']} source row(s) compared) — the source moved "
+                "between the read and this check.")
+        else:
+            note = " (scan capped)" if found["truncated"] else ""
+            lines.append(
+                f"  KEYS: {found['count']} source row(s) in the window were never "
+                f"reached{note}; first {min(len(found['sample']), 5)}:")
+            for clock_txt, key in found["sample"][:5]:
+                lines.append(f"    {key}  ({clock_col}={clock_txt})")
+            if found["buckets"]:
+                lines.append("  BUCKETS (minute, missing rows): " + ", ".join(
+                    f"{minute}={n}" for minute, n in found["buckets"]))
+    return "\n".join(lines)
+
+
+def _is_naive_bound(val: str) -> bool:
+    """Does this bound carry no UTC offset (so the source reads it locally)?"""
+    try:
+        parsed, date_only = _parse_window(val)
+    except (TypeError, ValueError):
+        return False
+    return not date_only and parsed.tzinfo is None
+
+
+# ---------------------------------------------------------------------------
 # Core callable — one PythonOperator per table calls this
 # ---------------------------------------------------------------------------
 
@@ -4131,8 +4400,13 @@ def ingest_table(
                 "by the read itself: each window must end on a page shorter than %d "
                 "rows, and a full page is split until it does",
                 task_id, api_path, limit)
+        # The leaf ledger: one entry per window the walk actually asked for, so a
+        # shortfall can say whether a PAGE came back truncated or a part of the
+        # window was never requested (t_4fd1809a, see _explain_shortfall).
+        ledger: list = []
         page_iter = (
-            _fetch_all(api_path, fetch_params, *window_keys, single_limit=limit)
+            _fetch_all(api_path, fetch_params, *window_keys, single_limit=limit,
+                       ledger=ledger)
             if window_keys
             else _fetch_pages(api_path, fetch_params, max_page_fetch=limit)
         )
@@ -4199,12 +4473,44 @@ def ingest_table(
                          "advertised; shortfall expected, not a failure",
                          task_id, landed, bar)
             elif landed < bar:
+                # Say WHERE, not just how much (t_4fd1809a). The count triple this
+                # used to carry was true and unusable: the next reader had to
+                # re-implement the fetch to find out that the 10 rows were never
+                # truncated out of a page at all — the walk had simply stopped
+                # asking five hours early, because a naive window bound is read in
+                # the source's session timezone while this module's arithmetic read
+                # it as UTC. `_explain_shortfall` decides TRUNCATION vs COVERAGE from
+                # the leaf ledger and names the missing keys from the source.
+                if window_keys:
+                    detail = _explain_shortfall(
+                        task_id, api_path, fetch_params, window_keys[0], window_keys[1],
+                        bar, landed, ledger,
+                        relation=SOURCE_RELATIONS.get(task_id),
+                        pk_col=pk_col,
+                        clock_col=(REACH_WINDOW_CLOCKS.get(task_id, (None,))[0]
+                                   or watermark_col),
+                        seen_pks=seen_pks,
+                    )
+                else:
+                    # A whole-table paged read has no window to partition, so every
+                    # row the route advertises was in some page request: the loss is
+                    # a page that came back short (or a page it never reached), and
+                    # the page log above is the evidence.
+                    detail = (
+                        f"[{task_id}] {api_path}: paged read, no window — "
+                        f"{landed} distinct keys landed against {bar} advertised. "
+                        "Every advertised row was inside some page request, so this "
+                        "is a page-level loss, not a window the walk never asked "
+                        "for: check the page log above for a short page or a "
+                        "truncated tail.")
+                for line in detail.splitlines():
+                    log.error(line)
                 raise RuntimeError(
                     f"[{task_id}] {api_path}: source advertised {bar} rows for the "
                     f"requested window (probes {expected}/{expected_after}) but only "
                     f"{landed} distinct rows could be loaded — {bar - landed} row(s) "
                     f"are unreachable through the API's paging. Refusing to report a "
-                    f"partial load as success (see _fetch_all)."
+                    f"partial load as success (see _fetch_all).\n{detail}"
                 )
             else:
                 log.info("[%s] reconciliation ok — %d distinct rows landed vs %d advertised",

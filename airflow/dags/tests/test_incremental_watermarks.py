@@ -512,7 +512,10 @@ def drive(mod, task_id, watermark, params=None, raw_cols=None, log_capture=None,
         guard_calls.append(args)
         captured.setdefault("guard_kwargs", []).append(dict(kwargs))
 
-    def fake_fetch_all(path, params, start_key, end_key, single_limit=None):
+    def fake_fetch_all(path, params, start_key, end_key, single_limit=None,
+                       ledger=None):
+        # `ledger` is the shortfall diagnostic's per-leaf record (t_4fd1809a); the
+        # stub drives no leaves, so there is nothing to record into it.
         captured["fetch_params"] = dict(params)
         return iter(())
 

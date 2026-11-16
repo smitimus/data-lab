@@ -1180,6 +1180,25 @@ not an instant is now refused outright (`_assert_cut_is_an_instant`), so a far-f
 value on that log line means a real misconfiguration rather than a wide window — and a
 wide window is a repair that leaves the EDW consistent in the run that performed it.
 
+**A param window's bounds are read in the SOURCE's timezone, not in UTC (t_4fd1809a).**
+The bounds an operator types are naive (`2026-11-16T01:16:47`), and the route applies
+them in its own session timezone (America/New_York on the slots), so that window ends at
+`06:16:47Z`, not `01:16:47Z`. The loader's split arithmetic reads a naive bound as UTC —
+which is legitimate, the reading is only defined at the source — but it used to
+re-format every sub-window's outer edge into UTC, so a window large enough to be split
+covered five hours less than the request: on 2026-11-15 a 32-day `pos.price_history`
+reload advertised 107,435 rows and could reach 107,425, and the 10 rows in the seam
+between the two readings failed the load with `10 row(s) are unreachable through the
+API's paging`. Every leaf now keeps the caller's own bound strings at its outer edges
+(`_partition`), so the union of the leaves is exactly the request whatever footing the
+route gives it. Two log lines make the footing visible: the loader prints
+`window bound(s) end_dt carry no UTC offset — the source reads them in its own session
+timezone`, and a shortfall now prints a verdict — `TRUNCATION` (a leaf came back short of
+its own advertised total, and the leaf is named) vs `COVERAGE` (every leaf matched and
+the loss is a part of the window no leaf asked for), plus the missing keys and the
+minute buckets they fall into (`_explain_shortfall`). Nothing in the counts alone could
+tell those two apart, and that is what made the first report of this defect unusable.
+
 ## Backfill through the umbrella DAG (t_0149de31)
 
 The recipe above hand-triggers `grocery_ingest_api`, which runs the ingest alone —
