@@ -1294,13 +1294,19 @@ SOURCE_RELATIONS = {
 # `ingest_table` entirely; and with no `total` in the response,
 # `_assert_complete`'s advertised-row check is inert for it too.
 #
-# THAT GAP IS NOW CLOSED IN THE READ, not by a count (t_6b215e70). Six configured
+# THAT GAP IS NOW CLOSED IN THE READ, not by a count (t_6b215e70). Five configured
 # routes report no `total` — `hr_locations`, `pos_departments`, `pos_coupons`,
-# `pos_combo_deals`, `transport_trucks`, `inv_receipts` — and five are small
-# masters that fit one page. `inv_receipts` does not: its route caps at
-# `limit<=1000`, declares no `offset` and reports no `total`, so a 32-day window
-# holding 6804 receipts landed as ONE full page of 1000 and the task went green.
-# `_fetch_all` now treats a full page from a count-less route as UNPROVEN and
+# `pos_combo_deals`, `transport_trucks` — and four of them return the whole relation
+# with no `limit` at all, so there is nothing a cap could truncate.
+# `pos_coupons` is the one exception: it declares `limit<=1000` and no `offset`, so a
+# 1,000-row page from it is still unprovable. `inv_receipts` used to be the member
+# that mattered — its route capped at `limit<=1000`, declared no `offset` and
+# reported no `total`, so a 32-day window holding 6804 receipts landed as ONE full
+# page of 1000 and the task went green (297k orphaned receipt_items overnight). The
+# source fixed that route (verisim acd6784): it now declares `offset` and advertises
+# `total`, so its loads are reconciled by count at every leaf and it is no longer in
+# this set (measured 6807/6807 on test/107, t_f8ff244a).
+# `_fetch_all` still treats a full page from a count-less route as UNPROVEN and
 # splits the window until every leaf comes back short (or refuses, if the window
 # cannot shrink) — completeness is a property of the read, so no post-hoc count is
 # needed. A shortfall on these tables is therefore still not what
@@ -2485,11 +2491,13 @@ def _route_takes(path: str, param: str) -> bool | None:
     This is the difference between a route that pages and one that only caps.
     FastAPI ignores an unknown query parameter silently, so an `offset` sent to a
     route that does not declare one changes nothing at all — measured on
-    `/grocery/inventory/receipts` (t_6b215e70): `offset=900` and `offset=1000`
-    return the same 1000 rows as `offset=0`, and the payload is a bare list with
-    no `total`. A loader that pages such a route re-reads its first page forever;
-    a loader that trusts one full page as the whole window loses every row past
-    the cap (6804 receipts landed as 1000).
+    `/grocery/inventory/receipts` before verisim acd6784 (t_6b215e70): `offset=900`
+    and `offset=1000` returned the same 1000 rows as `offset=0`, and the payload was
+    a bare list with no `total`. A loader that pages such a route re-reads its first
+    page forever; a loader that trusts one full page as the whole window loses every
+    row past the cap (6804 receipts landed as 1000). That route declares `offset`
+    now, so the surviving example of the shape is `/grocery/pos/coupons`
+    (t_e3008391) — but the answer here must not depend on which route is which.
 
     `None` (unknown) is treated by the caller as "cannot page", because the
     window that gets split instead is complete either way.
@@ -2639,20 +2647,31 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
     window that cannot shrink further (0-width, or day granularity for a
     `*_date` parameter) falls back to the offset pager with a warning.
 
-    A route that reports NO `total` (a bare JSON list — `/grocery/pos/coupons`,
-    `/grocery/inventory/receipts`, …) cannot be verified after the fact at all, so
-    the proof has to come from the response itself: **a short page**. A window is
-    complete when the source returned fewer rows than the page size, because that
-    is the only response a capped route cannot truncate. A FULL page from such a
-    route proves nothing — a window holding exactly `limit` rows and a window cut
-    off at `limit` are byte-for-byte the same answer — so the window is split and
-    each half asked separately (t_6b215e70: the 32-day receipts window holds 6804
-    rows against a 1000-row cap, and the single full page landed as the whole
-    window). Where the route also declares `offset` the pager is cheaper and does
-    the same thing (it stops on a short page too). Where neither lever exists and
-    the window cannot shrink (a one-second or one-day window that still returns a
-    full page), the load REFUSES: a page it cannot prove complete is a failure,
-    never a success with a short row count.
+    A route that reports NO `total` (a bare JSON list — `/grocery/pos/coupons` is the
+    only one left that also caps: the other four return the whole relation with no
+    `limit` at all) cannot be verified after the fact at all, so the proof has to
+    come from the response itself: **a short page**. A window is complete when the
+    source returned fewer rows than the page size, because that is the only response
+    a capped route cannot truncate. A FULL page from such a route proves nothing — a
+    window holding exactly `limit` rows and a window cut off at `limit` are
+    byte-for-byte the same answer — so the window is split and each half asked
+    separately (t_6b215e70: the 32-day receipts window held 6804 rows against a
+    1000-row cap, and the single full page landed as the whole window; that route
+    advertises `total` since verisim acd6784, see the branch below). Where the route
+    also declares `offset` the pager is cheaper and does the same thing (it stops on
+    a short page too). Where neither lever exists and the window cannot shrink (a
+    one-second or one-day window that still returns a full page), the load REFUSES: a
+    page it cannot prove complete is a failure, never a success with a short row
+    count.
+
+    A route that DOES report a `total` is reconciled by it instead, at every leaf: one
+    request when `total <= limit`, otherwise the window is partitioned into
+    `ceil(total/limit)` pieces and recursed, each leaf proved against its own
+    advertised count, with the whole-window probe re-read at the end. Measured on
+    `/grocery/inventory/receipts` after acd6784 (t_f8ff244a): 6807 rows, 13 leaves,
+    the largest 714 rows, every leaf one request, `reconciliation ok — 6807 distinct
+    rows landed vs 6807 advertised`. Nothing in that walk is inferred from page
+    length.
 
     Status after t_4f3f46fd. The source's ORDER BY is now a total order (verisim
     t_d7892e10), so this is no longer the only way to load a windowed route

@@ -9,8 +9,8 @@ every response is fabricated):
 
 No pytest required — plain asserts, exit code 0 = pass.
 
-THE DEFECT THIS EXISTS FOR. `/grocery/inventory/receipts` declares
-`limit: int = Query(200, le=1000)` and **no `offset`**, and answers with a bare
+THE DEFECT THIS EXISTS FOR. `/grocery/inventory/receipts` used to declare
+`limit: int = Query(200, le=1000)` and **no `offset`**, and answer with a bare
 JSON list (no `{data, total}`). Measured on test/107, 2026-11-15:
 
     window 2026-10-15..2026-11-16 (source: 6804 receipts) -> 1000 rows
@@ -23,6 +23,16 @@ held 1000 of 6804 rows while raw_inv.receipt_items held 44 days of line items,
 leaving ~297k orphan rows that `grocery_retention`'s prune deleted and the next
 ingest reloaded, every night, with the ingest task green throughout.
 
+WHAT CHANGED SINCE (t_f8ff244a, verisim acd6784 / PR #18). That route now
+declares `offset`, advertises `{data, total, limit, offset}`, and orders by
+`received_dt DESC, receipt_id DESC`, so its loads are reconciled by count at every
+leaf and it no longer exercises case 1 (measured on test/107: 6807 rows, 13
+leaves, largest 714, `reconciliation ok — 6807 distinct vs 6807 advertised`; the
+short-page line is gone from its log). The count-less capped shape is now
+`/grocery/pos/coupons` (limit 200/le=1000, no offset, no total, ~8 rows) — the
+only route left that this file's fixture models. The other four count-less routes
+return the whole relation with no `limit` at all, so nothing there can truncate.
+
 THE RULE. For a route that reports no `total`, the only proof a window was read
 whole is a SHORT PAGE. A full page is unprovable — a window holding exactly
 `limit` rows and a window truncated at `limit` are the same payload — so the
@@ -32,7 +42,7 @@ the window cannot shrink (one second, or one day for a `*_date` parameter), the
 load REFUSES: a page it cannot prove complete must never be reported as success.
 
 Cases:
-  1. the measured defect: bare list, no offset, 6804 rows > 1000-row cap
+  1. the measured defect shape: bare list, no offset, 6804 rows > 1000-row cap
      -> every row is yielded (the old code yielded exactly 1000)
   2. a window holding exactly `limit` rows            -> complete, not duplicated
   3. a window that fits one page                      -> exactly one request
@@ -42,10 +52,12 @@ Cases:
                                                          loop of the same day)
   6. bare list WITH `offset`                          -> pages to a short page
   7. the capability is DERIVED from the route's own declared parameters
-  8. a `{data, total}` route is untouched: one request when total <= limit, and
-     every row when it is not
+  8. a `{data, total}` route — the shape `/grocery/inventory/receipts` has now:
+     one request when total <= limit, and every row when it is not
   9. `inv_receipts` still declares the window this proof needs
  10. the server-side cap is what stops a single page, not a client choice
+ 11. a counted window over the page size is PARTITIONED, not paged: every request
+     carries offset=0, each leaf is one request, and the union is the total
 """
 from __future__ import annotations
 
@@ -191,7 +203,8 @@ def main() -> int:
     WIN = ("2026-10-15T00:00:00-04:00", "2026-11-17T00:00:00-05:00")
 
     # ------------------------------------------------------------------
-    # 1. the measured defect: 6804 rows behind a 1000-row cap, bare list, no offset
+    # 1. the measured defect SHAPE — receipts before acd6784, live today as
+    #    `pos_coupons`: 6804 rows behind a 1000-row cap, bare list, no offset
     # ------------------------------------------------------------------
     f = Fabric(DATA, total=False, offset_ok=False)
     pages = run(f, *WIN, declared={"start_dt", "end_dt", "limit"})
@@ -278,12 +291,15 @@ def main() -> int:
     # ------------------------------------------------------------------
     saved = gia._route_query_params
     try:
+        # Cosmetic but deliberate: these two paths are the LIVE shapes they model.
+        # `pos_coupons` is the route that still caps with no offset and no total;
+        # `inventory/receipts` is the one that declares `offset` since acd6784.
         gia._route_query_params = lambda p: {"start_dt", "end_dt", "limit"}
-        capped = gia._route_takes("/grocery/inventory/receipts", "offset")
+        capped = gia._route_takes("/grocery/pos/coupons", "offset")
         gia._route_query_params = lambda p: {"start_dt", "end_dt", "limit", "offset"}
-        pageable = gia._route_takes("/grocery/inventory/receipt-items", "offset")
+        pageable = gia._route_takes("/grocery/inventory/receipts", "offset")
         gia._route_query_params = lambda p: None
-        unknown = gia._route_takes("/grocery/inventory/receipts", "offset")
+        unknown = gia._route_takes("/grocery/pos/coupons", "offset")
     finally:
         gia._route_query_params = saved
     check("7a a route with no `offset` is read as capped", capped is False)
@@ -324,6 +340,33 @@ def main() -> int:
     check("10a the loader's page size honours the probe (limit passed through)",
           all(int(c["limit"]) <= 1000 for c in f.calls),
           f"limits used: {sorted({int(c['limit']) for c in f.calls})}")
+
+    # ------------------------------------------------------------------
+    # 11. a COUNTED window over the page size: partitioned, not paged. This is the
+    #     shape `/grocery/inventory/receipts` has since verisim acd6784 and the path
+    #     its loads actually take (measured on test/107, t_f8ff244a: 6807 rows,
+    #     13 leaves, largest 714, every leaf "(single request)", reconciliation
+    #     6807 distinct vs 6807 advertised). It differs from case 8 in size only:
+    #     8 is the window that fits, this is the window that has to be split — and
+    #     the assertion is that the split is by DATE, never by offset, so no page
+    #     boundary can drop a row.
+    # ------------------------------------------------------------------
+    f11 = Fabric(DATA, total=True, offset_ok=True)
+    pages11 = run(f11, *WIN, declared={"start_dt", "end_dt", "limit", "offset"})
+    check("11a a counted window over the cap still lands every row",
+          f11.ids(pages11) == {r["receipt_id"] for r in DATA},
+          f"{len(f11.ids(pages11))} of 6804")
+    check("11b it is partitioned, not paged: no request carries an offset",
+          not any(int(c.get("offset", 0)) > 0 for c in f11.calls),
+          f"offsets used: {sorted({int(c.get('offset', 0)) for c in f11.calls})}")
+    check("11c no leaf exceeds the route's cap",
+          all(len(p) <= 1000 for p in pages11),
+          f"{len(pages11)} leaves, largest {max((len(p) for p in pages11), default=0)}")
+    check("11d partitioning stayed cheap (a probe per node, one page per leaf, "
+          "never a request per row)",
+          len(f11.calls) <= 60 and len(f11.calls) < len(DATA) / 10,
+          f"{len(f11.calls)} requests for {len(DATA)} rows over "
+          f"{len(pages11)} leaves")
 
     print()
     print(f"{len(PASS)} passed, {len(FAIL)} failed")

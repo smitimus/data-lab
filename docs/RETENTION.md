@@ -432,7 +432,7 @@ the original repair target is gone. On both slots the prune reports **0 rows acr
 all 23 edges** today, which is the mode's live measurement; its ability to find and
 delete them is proven on a scratch schema (below).
 
-### 3b. The load, not the prune: a page the loader could not prove complete (t_6b215e70)
+### 3b. The load, not the prune: a page the loader could not prove complete (t_6b215e70; source half closed by verisim acd6784, t_f8ff244a)
 
 A non-zero prune count is a load defect, and on test/107 one existed: 296,842
 `raw_inv.receipt_items` rows were deleted between `apply_raw_retention` and `verify`,
@@ -460,29 +460,80 @@ of the window. The task reported `success` throughout: with no `total` in the pa
 `_assert_complete` and `ingest_table`'s landed-vs-advertised check are both inert, and
 `verify_raw_vs_source` fails on an **excess** only.
 
-Six of the 41 configured routes report no `total`, and five are small masters that fit
-one page (`hr_locations`, `pos_departments`, `pos_coupons`, `pos_combo_deals`,
-`transport_trucks`). The rule `_fetch_all` now applies is the only one that holds for
-all of them: **a window is complete when its page is SHORT**. A full page proves
-nothing — a window holding exactly `limit` rows and a window truncated at `limit` are
-the same payload — so a full page from a count-less route is split until every leaf
-comes back short, or (when the route declares `offset`) handed to the pager, which
-stops on a short page too. A window that cannot shrink further — one second, or one
-day for a `*_date` parameter — **fails the load** instead of reporting a page it cannot
-prove complete.
+**The source closed its half (verisim `acd6784`, PR #18).** `GET /{industry}/inventory/receipts`
+now declares `offset` (`limit` is still `le=1000`), answers with `{"data", "total", "limit",
+"offset"}` instead of a bare list — where `total` counts receipts, because the row query's
+`LEFT JOIN` on `inv.receipt_items` only computes `line_items` under `GROUP BY r.receipt_id`, so
+the count takes no join — and orders by `received_dt DESC, receipt_id DESC`. The tiebreaker is
+not cosmetic: this route's sort key is the least unique in the family (on the brain-host test
+data dir all 7,232 receipts share `received_dt` with at least one other across 85 distinct
+values, one day holding 711), and paging the old `ORDER BY received_dt DESC` at `limit=1000`
+returned 191 rows twice and 191 never **while the count still matched**. With the PK tiebreaker,
+8 pages reach 7,232 distinct with 0 duplicates and 0 unreachable. Re-probed through the worker on
+test/107 after the roll (2026-11-16 02:55Z):
 
-The same command and window that produced 1000 rows before now produces:
+| request (window 2026-10-15 → 2026-11-16) | answer |
+|---|---|
+| `limit=2` at `offset=0/2/4/6` | four disjoint pairs, 8 distinct of 8, `total=6807` echoed on every page |
+| `limit=1001` | **422** — the cap is still server-side, and now it is the only cap |
+| `/openapi.json` | `industry, location_id, start_dt, end_dt, limit, offset` |
+
+**What the loader does with a counted window (measured, not assumed).** The same command and the
+same window as the defect, replayed on test/107 at 2026-11-16 02:48Z:
 
 ```
-/grocery/inventory/receipts: window 2026-11-12T02:20..2026-11-16T01:40 → 723 rows (short page: complete)
-[inv_receipts] page 11: inserted 723 rows (total so far: 6804)
-[inv_receipts] done — 6804 total rows written to raw_inv.receipts
+[inv_receipts] retention floor: the param window start 2026-10-15T00:00:00 is below the 32 day(s) raw keeps (oldest kept 2026-10-15T02:48:20.499457+00:00) — reading from 2026-10-15T02:48:20.499457+00:00 instead, so no row is re-created outside the window
+[inv_receipts] param window: 2026-10-15T02:48:20.499457+00:00 → 2026-11-16T00:00:00 (start floored at the retention window)
+/grocery/inventory/receipts: page size 1000 accepted (using it for every request)
+[inv_receipts] source reports 6807 rows for the requested window
+/grocery/inventory/receipts: window 2026-10-15T02:48:20..2026-10-19T16:07:08 → 12 rows (single request)
+... 13 leaves in all, the largest 714 rows, every one "(single request)" ...
+[inv_receipts] reconciliation ok — 6807 distinct rows landed vs 6807 advertised
+[inv_receipts] done — 6807 total rows written to raw_inv.receipts
 ```
 
-`raw_inv.receipts` = 6,804 = `inv.receipts`, and the
-`raw_inv.receipt_items → raw_inv.receipts` edge holds **0 orphans**. The durable source
-fix (a `total`/`offset` route like its siblings) is a verisim ticket; the loader is
-complete-by-construction without it.
+A route that advertises a count is neither bisected blind nor handed to the pager on principle: a
+window whose `total` exceeds the page size is partitioned into `ceil(total/limit)` date pieces (7
+here), each piece whose own total still exceeded 1,000 is split again, and **every leaf is fetched
+in one request and compared to its own advertised `total`**; the whole-window probe is re-read at
+the end and the load fails if fewer distinct keys landed. That came to 13 leaves, the largest 714
+rows. `_fetch_pages` is reached only when a window cannot shrink any further. Nothing about this
+walk is inferred from page length — there is a count at every leaf, which is exactly what the
+route's fix buys; the `short page: complete` line is no longer part of the receipts story.
+
+**Verified state after the replay** (test/107, 2026-11-16 02:55Z): `raw_inv.receipts` = **6,807**
+= the source's own `total` for that window (re-probed after the load: `total=6807`, 0 missing
+keys); `raw_inv.receipt_items` = **334,653, unchanged** (its batch clock is still 02:15:19Z — this
+replay did not re-read the items route); the `receipt_items → receipts` edge holds **0 orphans**.
+The items table is 7 rows short of the source's current 334,660 — exactly the 7 lines of the 3
+receipts the generator created at 21:36 ET after the items route was last read, which is also why
+`distinct receipt_id in items` reads 6,804 against 6,807 receipts. That is a lag, not a
+truncation: the next items load closes it, and nothing a capped page produces looks like it.
+Separately, this replay read receipts past `transport_loads`' last read and briefly opened that
+edge (3 rows, all source-valid); re-mirroring the loads route closed it, the missing read-order
+declaration is carded separately, and §5 is why the prune never sees it.
+
+**The short-page rule stays, and it is load-bearing for exactly one route.** Five configured
+routes report no `total` at all (measured against verisim main `acd6784`, `base/api/main.py`);
+receipts is no longer one of them:
+
+| route | shape | can it truncate? |
+|---|---|---|
+| `/{industry}/hr/locations` | returns everything, no `limit` at all | no — nothing to page |
+| `/grocery/pos/departments` | returns everything, no `limit` | no |
+| `/grocery/transport/trucks` | returns everything, no `limit` | no |
+| `/grocery/pos/combo-deals` | returns everything (`active_only` only) | no |
+| `/grocery/pos/coupons` | `limit: Query(200, le=1000)`, no `offset`, no `total`, bare list | **yes, latent** — ~8 rows today |
+
+The rule `_fetch_all` applies to a count-less route is unchanged, and it is still the only one
+that holds: **a window is complete when its page is SHORT**. A full page proves nothing — a
+window holding exactly `limit` rows and a window truncated at `limit` are the same payload — so a
+full page from a count-less route is split until every leaf comes back short, or (when the route
+declares `offset`) handed to the pager, which stops on a short page too. A window that cannot
+shrink further — one second, or one day for a `*_date` parameter — **fails the load** instead of
+reporting a page it cannot prove complete. After acd6784 that rule protects `pos_coupons` alone;
+a verisim card (t_e3008391) tracks closing it at the source the same way, and until it lands
+`pos_coupons` keeps the read-time proof while every other route carries a count.
 
 ### 4. A relation that is not loaded yet is skipped, not a crash
 
