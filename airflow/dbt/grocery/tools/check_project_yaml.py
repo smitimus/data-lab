@@ -185,6 +185,40 @@ for vendor in VENDOR_STAGING:
 assert not shape_problems, "degraded-branch shape problems: " + "; ".join(shape_problems)
 print("every vendor staging model's degraded branch spells the columns it forwards")
 
+# ...and every one of the six must actually PUBLISH the provenance pair (t_98515f00).
+#
+# The assertion above covers one direction only: a column `renamed` FORWARDS must be
+# spelled by the degraded branch. A model that never emits the provenance columns AT
+# ALL forwards nothing to spell, so it satisfies that check vacuously — which is how
+# `stg_inv_supplier_delivery_schedules` shipped with no `source_relation_available`
+# and no `_extract_source` on EITHER branch while this guard stayed green on all six
+# (measured on dev 106, 2026-11-16: five of six models carry the column, this one did
+# not). Nothing referenced it, so no test went red; but that model is the one a BI
+# consumer opens to ask "does any DSD vendor schedule a visit?", and its degraded
+# branch is a typed empty set — so without the pair, an empty table on a pre-card slot
+# reads as "no vendor schedules anything" with no way to tell the two apart.
+#
+# The family contract is therefore: a guarded vendor model publishes BOTH columns, as
+# Jinja literals inside `renamed` (so both branches compile without a source
+# reference). This is the invariant the shape check cannot see.
+PROVENANCE_COLUMNS = ("source_relation_available", "_extract_source")
+
+provenance_problems = []
+for vendor in VENDOR_STAGING:
+    f = STAGING_DIR / f"{vendor}.sql"
+    if not f.exists():
+        continue  # already reported by the shape check above
+    sql = f.read_text()
+    renamed_body = sql.rsplit("renamed as (", 1)[-1] if "renamed as (" in sql else ""
+    aliased = {m.lower() for m in re.findall(r"\bas\s+([a-z_][a-z0-9_]*)", renamed_body, re.I)}
+    missing = [c for c in PROVENANCE_COLUMNS if c not in aliased]
+    if missing:
+        provenance_problems.append(
+            f"{vendor}: `renamed` never produces {missing}, so the live and degraded "
+            f"branches are indistinguishable from the data")
+assert not provenance_problems, ("provenance problems: " + "; ".join(provenance_problems))
+print("all six vendor staging models publish source_relation_available + _extract_source")
+
 # 10. The AGENTS.md source-table contract must AGREE with the ingest registry
 # (t_b332c9f7).
 #

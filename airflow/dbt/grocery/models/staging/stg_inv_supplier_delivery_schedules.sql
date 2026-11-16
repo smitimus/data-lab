@@ -30,6 +30,14 @@
 -- measured 2026-10-04; one unbuilt relation takes `dbt run --select staging` down
 -- because that is one invocation). Empty here means the slot's source predates the
 -- card, NOT "no DSD vendor ever visits".
+--
+-- AND THAT IS WHY THIS MODEL PUBLISHES PROVENANCE. The degraded branch is a typed
+-- empty set, so an empty `staging.stg_inv_supplier_delivery_schedules` says nothing
+-- on its own: "this slot's source has no such relation" and "no DSD vendor visits
+-- any store" produce the SAME empty table, and the second is the reading a BI
+-- consumer would take. `source_relation_available` / `_extract_source` (t_98515f00,
+-- additive, end of the column list) make the two cases distinguishable from inside
+-- the data — the same two columns the other five vendor staging models carry.
 
 {% set relation_exists = raw_relation_exists('raw_inv', 'supplier_delivery_schedules', 'schedule_id') %}
 
@@ -92,7 +100,26 @@ renamed as (
         supplier_name,
         supplier_code,
         location_name,
-        _sdc_extracted_at                         as _extracted_at
+        _sdc_extracted_at                         as _extracted_at,
+        -- Which branch produced this row, i.e. whether the source relation behind
+        -- this slot exists at all. NOT business data and nothing should FILTER on
+        -- it; it is here so an empty table can be read correctly instead of being
+        -- taken for "no DSD vendor schedules anything".
+        --
+        -- COMPUTED HERE, after the if/else block, and not inside the degraded
+        -- branch: these are Jinja literals, not columns, so they need no source
+        -- reference and are valid on both branches. That is the shape the other
+        -- five vendor staging models already had (see the block comment in
+        -- stg_inv_suppliers.sql); this one did not, and so was the only guarded
+        -- vendor model publishing no provenance at all (t_98515f00).
+        --
+        -- Appended AFTER `_extracted_at`, which is what makes this a purely
+        -- ADDITIVE change: the twelve columns above keep their ordinal positions,
+        -- so a `create or replace view` / a consumer reading by position is
+        -- unaffected. Matches the sibling models' order too.
+        {{ 'true' if relation_exists else 'false' }} as source_relation_available,
+        {{ "'inv.supplier_delivery_schedules'" if relation_exists else "'absent'" }}
+                                                  as _extract_source
     from source
 )
 
