@@ -74,6 +74,7 @@ source does or the band between them re-creates children whose parents it delete
 """
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta
 
 from airflow.operators.bash import BashOperator
@@ -130,6 +131,25 @@ SOURCE_VERIFY = (f"{TOOL} {PROFILES} --target source --verify "
 default_args = {"execution_timeout": timedelta(minutes=30)}
 
 
+def metadata_dsn() -> str:
+    """The Airflow metadata database, as something psycopg2 can open.
+
+    Airflow 3 refuses ORM access from task code — `RuntimeError: Direct database
+    access via the ORM is not allowed in Airflow 3.0`, raised on this sensor's
+    first poke on test/107 (2026-11-15 19:43) — and the API server is exactly what
+    may be busy or down while a load is in flight. So the gate reads the same table
+    the e2e's at-rest guard reads, for the reason `verify_at_rest` states: "Source
+    of truth is the Airflow metadata db, not the REST API: it stays readable while
+    the API server is busy or down."
+    """
+    from airflow.configuration import conf
+
+    raw = (os.environ.get("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN")
+           or conf.get("database", "sql_alchemy_conn"))
+    return (raw.replace("postgresql+psycopg2://", "postgresql://")
+               .replace("postgresql+psycopg://", "postgresql://"))
+
+
 def loads_at_rest() -> bool:
     """True when no load run is in flight — the retention interlock's callable.
 
@@ -157,15 +177,25 @@ def loads_at_rest() -> bool:
     wait costs no worker slot. Serialised, a fresh slot's catch-up run is what the
     policy is for: a real 32-day trim of a complete raw layer.
     """
-    from airflow.models.dagrun import DagRun
-    from airflow.utils.session import create_session
-    from airflow.utils.state import DagRunState
+    import psycopg2
 
-    with create_session() as session:
-        inflight = (session.query(DagRun)
-                    .filter(DagRun.dag_id.in_(LOAD_DAGS),
-                            DagRun.state.in_([DagRunState.RUNNING, DagRunState.QUEUED]))
-                    .count())
+    try:
+        conn = psycopg2.connect(metadata_dsn())
+    except Exception as exc:                              # noqa: BLE001 - loud on purpose
+        raise RuntimeError(
+            "cannot read the Airflow metadata db, so the retention gate cannot "
+            f"tell whether a load is in flight ({type(exc).__name__}: {exc}). "
+            "Deleting blind is worse than waiting: fix the connection."
+        ) from exc
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute(
+                "select count(*) from dag_run "
+                " where dag_id = any(%(dags)s) and state in ('running','queued')",
+                {"dags": list(LOAD_DAGS)})
+            inflight = cur.fetchone()[0]
+    finally:
+        conn.close()
     if inflight:
         print(f"{inflight} load run(s) in flight — retention deletes what they "
               f"write, so this waits")

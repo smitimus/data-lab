@@ -655,7 +655,7 @@ def main() -> int:
         dag_src = DAG_PATH.read_text()
         gated = ("wait_loads >> plan" in dag_src
                  and "loads_at_rest" in dag_src
-                 and "DagRun.state.in_" in dag_src
+                 and "from dag_run" in dag_src
                  and 'mode="reschedule"' in dag_src)
         if not gated:
             r.fail("retention waits for the loads before deleting",
