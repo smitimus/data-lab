@@ -37,6 +37,10 @@
 #           also uses to decrypt its stored connection passwords (t_19e41e00);
 #   part 5: a red control — a concrete value in global.env is NOT replaced, so
 #           part 4 is not vacuous. That is the b18088e shape, reproduced.
+#   part 7: the files those two paths write hold live credentials, so they must be
+#           0600 — the sync writes every service .env 0600 on EVERY run (not just
+#           at fill time), and install.sh's own fill and its global.env are 0600
+#           too (t_bec3549f). Both install.sh blocks are extracted and RUN.
 #
 # Nothing here WRITES to the tree it asserts: the whole test runs on copies in a
 # temp dir, so it is safe to run in place on a live slot.
@@ -155,6 +159,9 @@ b64txt() {      # b64txt <value> — decoded text
 }
 sha_of() {      # sha_of <file> — sha256, empty if unreadable
   sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+}
+mode_of() {     # mode_of <file> — permission bits in octal (GNU stat, BSD fallback)
+  stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null
 }
 
 # --- which global.env is asserted (t_5807e8f9) ------------------------------
@@ -358,6 +365,30 @@ SUM_AFTER="$(sed -n 's/^\(AIRFLOW_[A-Z_]*\|SUPERSET_SECRET_KEY\|ENCRYPTION_KEY\)
 check_eq "a second run regenerates nothing (idempotent)" "$SUM_AFTER" "$SUM_BEFORE"
 echo
 
+# --- part 4b: the files the sync writes are 0600, on EVERY run --------------
+# These files carry the host's live credentials. The invariant is not "the install
+# chmod'd them once" — it is that a sync leaves them 0600, because every caller
+# (install.sh, generate-secrets.sh above, an operator following the README) runs it
+# again later and the write goes through a temp file. Measured before the fix
+# (t_bec3549f): `chmod 600 svc/.env; python3 global-env-sync.py` under the default
+# root umask 0022 left 0644, and under umask 002 it left 0664 — so a single-run
+# assertion here would have passed on a fill-time-only fix, and the SECOND run is
+# what actually pins the regression.
+echo "part 4b — the sync writes credential files 0600, on every run"
+check_eq "rotated global.env is 0600" "$(mode_of "$WORK/global.env")" 600
+for f in "$WORK"/*/.env; do
+  check_eq "generated ${f#$WORK/} is 0600" "$(mode_of "$f")" 600
+done
+( cd "$WORK" && python3 global-env-sync.py ) > "$WORK/resync.log" 2>&1
+check "a bare global-env-sync.py run on the fixture exits 0" $?
+for f in "$WORK"/*/.env; do
+  check_eq "a SECOND sync leaves ${f#$WORK/} 0600" "$(mode_of "$f")" 600
+done
+check_eq "global.env is still 0600 after the second sync" "$(mode_of "$WORK/global.env")" 600
+check "no .env.tmp is left behind in the fixture" \
+  "$(find "$WORK" -name '.env.tmp' -print -quit | grep -q . && echo 1 || echo 0)"
+echo
+
 # --- part 5: red control — the b18088e shape is NOT replaced ----------------
 echo "part 5 — red control: a concrete value is not recognised (the b18088e shape)"
 # Deliberately synthetic AND built at runtime (t_e91ab615): the real published
@@ -477,6 +508,97 @@ check_eq_secret "a re-run keeps the per-host AIRFLOW_FERNET_KEY" \
   "$(env_value "$WORK/patchdir/global.env" AIRFLOW_FERNET_KEY)" "$P_FERNET"
 check_eq_secret "a re-run keeps the per-host ENCRYPTION_KEY" \
   "$(env_value "$WORK/patchdir/global.env" ENCRYPTION_KEY)" "$P_ENC"
+echo
+
+# --- part 7: install.sh writes its own .env files 0600 ----------------------
+# The second half of t_bec3549f. global-env-sync.py (part 4b) reaches every stack
+# with a compose.yaml; three files never reach it —
+#   * global.env itself: TRACKED 100755, so a fresh clone arrives world-readable and
+#     git cannot express 0600 (the chmod in install.sh is the only mechanism);
+#   * e2e-testing/.env: has a .env.example and is filled by install.sh, but no
+#     compose.yaml, so the sync skips it;
+#   * any .env that ALREADY exists on a re-run, where install.sh skips the fill.
+#
+# Both blocks are EXTRACTED from install.sh and RUN against a fixture, never
+# re-typed — the rule part 6 follows for the patch functions. A static grep would
+# pass on a chmod in the wrong branch (after the `continue`) or one that only covers
+# the fill path, and the re-run branch is exactly the case with no fill to hang it
+# on. The fixture is a fresh-clone shape: the .env arrives from the template at 0644
+# and global.env at the tracked 0755.
+echo "part 7 — install.sh writes its .env files 0600 (extracted blocks, run on a fixture)"
+mkdir -p "$WORK/gen/host/alpha" "$WORK/gen/host/beta"
+cp "$ROOT/airflow/.env.example"  "$WORK/gen/host/alpha/.env.example"
+cp "$ROOT/dockhand/.env.example" "$WORK/gen/host/beta/.env.example"
+sed -n '/^  # --- Generate \.env files ---/,/^  done < <(find \. -name/p' "$ROOT/install.sh" \
+  > "$WORK/gen-env-block.sh"
+check "the .env-generation block was extracted from install.sh" \
+  "$(grep -q 'fill_env "$example" "$target"' "$WORK/gen-env-block.sh" && echo 0 || echo 1)"
+(
+  cd "$WORK/gen/host" || exit 1
+  umask 022                      # the slot's umask; the block must not move it
+  IP=127.0.0.1 TZ_VAL=UTC INSTALL_DIR=/opt/data-lab CONF_DIR=/opt/data-lab/_conf
+  FERNET_KEY=fx-fernet SHARED_SECRET=fx-shared DOCKHAND_KEY=fx-dock
+  fill_env() { cp "$1" "$2"; }   # stubbed: the mode is what is under test here
+  log() { :; }
+  # shellcheck disable=SC1090
+  . "$WORK/gen-env-block.sh"
+  printf 'umask=%s\n' "$(umask)"
+) > "$WORK/gen.log" 2>&1
+check "the extracted .env-generation block runs" $?
+for f in "$WORK/gen/host"/*/.env; do
+  check_eq "install.sh leaves ${f#$WORK/gen/host/} 0600" "$(mode_of "$f")" 600
+done
+# The card's caution, asserted: a blanket `umask 077` here would also apply to
+# `bash init.sh`, whose mkdir of $CONF/airflow/{logs,config,plugins,data} chmods only
+# `logs` — so config/plugins/data would come out 0700 root:root and airflow
+# (uid 1000) would lose read access to its own mounts. Scope the umask to the .env
+# writes (a subshell) if one is ever added, and relax this assertion deliberately.
+check_eq "the block leaves the ambient umask alone (init.sh needs 022 there)" \
+  "$(sed -n 's/^umask=//p' "$WORK/gen.log")" 0022
+check "install.sh sets no umask of its own" \
+  "$(grep -qE '^[[:space:]]*umask[[:space:]]' "$ROOT/install.sh" && echo 1 || echo 0)"
+# The re-run path: the target exists, so install.sh takes the "already exists"
+# branch, skips the fill, and a chmod there is the only thing holding the mode.
+chmod 644 "$WORK/gen/host/alpha/.env"
+(
+  cd "$WORK/gen/host" || exit 1
+  umask 022
+  IP=127.0.0.1 TZ_VAL=UTC INSTALL_DIR=/opt/data-lab CONF_DIR=/opt/data-lab/_conf
+  FERNET_KEY=fx-fernet SHARED_SECRET=fx-shared DOCKHAND_KEY=fx-dock
+  fill_env() { cp "$1" "$2"; }
+  log() { :; }
+  # shellcheck disable=SC1090
+  . "$WORK/gen-env-block.sh"
+) > "$WORK/gen-rerun.log" 2>&1
+check "the extracted block runs again on an installed tree" $?
+check_eq "a re-run's 'already exists' branch re-asserts 0600" \
+  "$(mode_of "$WORK/gen/host/alpha/.env")" 600
+check_eq "that re-run left the existing .env's contents alone" \
+  "$(sha_of "$WORK/gen/host/alpha/.env")" "$(sha_of "$WORK/gen/host/alpha/.env.example")"
+
+# global.env: extracted from its own marker to the line BEFORE the sync call, so a
+# missing chmod cannot drag install.sh's tail (init.sh, start.sh, adopt_stacks) into
+# this run.
+sed -n '/^  # --- Patch global\.env ---/,/^  # --- Sync global env vars ---/p' "$ROOT/install.sh" \
+  | sed '$d' > "$WORK/patch-block.sh"
+check "the global.env patch block was extracted from install.sh" \
+  "$(grep -q '^  sed -i ' "$WORK/patch-block.sh" && echo 0 || echo 1)"
+mkdir -p "$WORK/gp"
+cp "$GLOBAL" "$WORK/gp/global.env"
+chmod 755 "$WORK/gp/global.env"          # what a fresh clone has (tracked 100755)
+(
+  cd "$WORK/gp" || exit 1
+  IP=127.0.0.1 TZ_VAL=UTC INSTALL_DIR=/opt/data-lab CONF_DIR=/opt/data-lab/_conf
+  SHARED_SECRET=fx-shared FERNET_KEY=fx-fernet DOCKHAND_KEY=fx-dock
+  patch_global_secret() { :; }           # part 6 owns what that function writes
+  generate_cb_admin_name() { echo cb-fixture-user; }
+  generate_cb_admin_password() { echo CbFixturePw99; }
+  log() { :; }
+  # shellcheck disable=SC1090
+  . "$WORK/patch-block.sh"
+) > "$WORK/patch-block.log" 2>&1
+check "the extracted global.env block runs" $?
+check_eq "install.sh leaves global.env 0600" "$(mode_of "$WORK/gp/global.env")" 600
 echo
 
 if [ "$FAILS" = 0 ]; then

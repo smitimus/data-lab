@@ -399,6 +399,18 @@ else
     info "CB_ADMIN_PASSWORD already set — skip"
 fi
 
+# --- Lock down global.env ---------------------------------------------------
+# The writes above are in-place sed/append, which PRESERVE the mode, so a host that
+# install.sh installed stays 0600 through a rotation. A clone that never ran
+# install.sh does not: global.env is tracked 100755, so it arrives world-readable,
+# and this script is documented as runnable standalone on an existing clone. Make
+# the mode explicit here instead of trusting how the file was created — otherwise a
+# rotation on such a host writes live credentials into a world-readable file, and
+# global-env-sync.py then copies them into every service .env (t_bec3549f).
+if [[ -f "$GLOBAL_ENV" ]]; then
+    chmod 600 "$GLOBAL_ENV" || warn "could not chmod 600 $GLOBAL_ENV"
+fi
+
 # --- Sync secrets to service .env files -------------------------------------
 log "Syncing global env vars to service .env files..."
 if [[ -f "$SYNC_SCRIPT" ]]; then

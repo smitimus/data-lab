@@ -1131,17 +1131,29 @@ main() {
   # the final .env alongside the compose.yaml.
   # Existing .env files are never overwritten — safe to re-run after a
   # partial or failed install.
+  #
+  # Both paths chmod 600, because these files hold the host's live credentials
+  # (t_bec3549f). The template being copied is world-readable and the redirect in
+  # fill_env inherits the umask (0644 under the default root umask 0022), and a
+  # file that already exists keeps whatever mode it was created with. The chmod is
+  # PER TARGET on purpose: this loop also matches the e2e-testing/logs fixtures, and
+  # a recursive chmod over those snapshots is not wanted (t_7c92fc5a). It also
+  # covers the two files global-env-sync.py below does not reach — a stack with no
+  # compose.yaml (e2e-testing) has no sync target, and the "already exists" branch
+  # skips the fill.
   log "Generating .env files..."
   while IFS= read -r -d '' example; do
     dir=$(dirname "$example")
     target="${dir}/.env"
     if [[ -f "$target" ]]; then
+      chmod 600 "$target"
       log "Skipping ${target} (already exists)"
       continue
     fi
     fill_env "$example" "$target" \
       "$IP" "$TZ_VAL" "$INSTALL_DIR" \
       "$FERNET_KEY" "$SHARED_SECRET" "$DOCKHAND_KEY" "$CONF_DIR"
+    chmod 600 "$target"
     log "Generated ${target}"
   done < <(find . -name '.env.example' -print0)
 
@@ -1174,6 +1186,17 @@ main() {
   # cloudbeaver stack from starting rather than falling back to a default.
   patch_global_secret CB_ADMIN_NAME       "$(generate_cb_admin_name)"
   patch_global_secret CB_ADMIN_PASSWORD   "$(generate_cb_admin_password)"
+
+  # global.env is TRACKED as 100755, so a fresh clone starts world-readable and git
+  # cannot express 0600 — this chmod is the only mechanism that carries it
+  # (t_bec3549f). It has to run after the secret patches above, which rewrite the
+  # file in place, and before global-env-sync.py reads it as its source of truth:
+  # every service .env inherits these values, and the file sits beside them on disk.
+  # NOT a `umask 077` for the whole script: that would also hit `bash init.sh` below,
+  # whose `mkdir -p $CONF/airflow/{logs,config,plugins,data}` only chmods `logs`, so
+  # config/plugins/data would come out 0700 root:root and airflow (uid 1000) would
+  # lose read access to its own mounts.
+  chmod 600 global.env
 
   # --- Sync global env vars ------------------------------------------------
   # global-env-sync.py reads global.env and pushes every variable it defines

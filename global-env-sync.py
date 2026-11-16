@@ -286,9 +286,20 @@ def sync_service_env(service_dir: Path, global_vars: Dict[str, str], global_var_
         # Create temp file in the same directory (more reliable on network shares)
         temp_file = service_env_path.with_suffix('.env.tmp')
         
-        # Write to temp file first
+        # Write to temp file first.
+        # The mode is set HERE, before a single byte is written, because this temp
+        # file becomes the final .env through shutil.move() below.  open(...'w')
+        # would create it 0666 & ~umask (0644 under the default root umask 0022),
+        # and the chmod further down acts on the OLD inode, which is unlinked
+        # immediately before the move - so a 0600 .env decayed to 0644 on every
+        # sync, on every caller (install.sh, generate-secrets.sh, a manual run).
+        # These files carry the live credentials, so the mode is pinned 0600:
+        # os.open's mode argument is still masked by the umask, hence the explicit
+        # chmod, which also repairs a stale .env.tmp left by a crashed run.
         try:
-            with open(temp_file, 'w', encoding='utf-8', newline='\n') as f:
+            tmp_fd = os.open(str(temp_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            os.chmod(temp_file, 0o600)
+            with os.fdopen(tmp_fd, 'w', encoding='utf-8', newline='\n') as f:
                 content = '\n'.join(new_content)
                 if new_content:  # Add trailing newline if file has content
                     content += '\n'
@@ -321,6 +332,12 @@ def sync_service_env(service_dir: Path, global_vars: Dict[str, str], global_var_
             if service_env_path.exists():
                 service_env_path.unlink()  # Remove old file
             shutil.move(str(temp_file), str(service_env_path))  # Move temp to final location
+            # shutil.move is a rename on one filesystem (mode carried) but a copy
+            # on a network share, so re-assert the invariant on the final path.
+            try:
+                os.chmod(service_env_path, 0o600)
+            except OSError:
+                pass
         except (PermissionError, OSError) as e:
             # Clean up temp file if replace failed
             if temp_file and temp_file.exists():

@@ -114,6 +114,12 @@ bash test-secret-defaults.sh    # offline tests for global.env's shipped secret 
                                 # passwords (t_19e41e00). A red control reproduces the
                                 # b18088e shape (a concrete value survives the generator)
                                 # so the check is not vacuous (t_35b04ad9).
+                                # Part 4b and part 7 assert the MODES: every service
+                                # .env and global.env is 600 — after the sync on a
+                                # SECOND run (a fill-time-only chmod is not enough),
+                                # after generate-secrets.sh, and from install.sh's own
+                                # fill, its already-exists branch and its global.env
+                                # (t_bec3549f).
                                 # Slot-aware: run in place on a live slot it asserts the
                                 # COMMITTED global.env and says so — see "The
                                 # shipped-defaults guard on a slot" below.
@@ -121,7 +127,7 @@ bash test-secret-defaults.sh    # offline tests for global.env's shipped secret 
 bash test-secret-defaults-slot-aware.sh # offline tests for that slot-awareness (t_5807e8f9):
                                 # builds a slot-shaped tree (git index at the committed
                                 # content, working global.env site-local) and asserts the
-                                # in-place run PASSes 42 and names the substitution,
+                                # in-place run PASSes every assertion and names the substitution,
                                 # writes nothing into the tree; that forcing the working
                                 # tree still fails loudly; that a committed concrete
                                 # value is still caught; that no live value is ever
@@ -322,12 +328,12 @@ note: /opt/data-lab/global.env differs from the committed one. On a live slot th
       This is expected on a slot. To assert the working tree instead:
         SECRET_DEFAULTS_SOURCE=worktree bash …/test-secret-defaults.sh
 …
-SECRET-DEFAULT TESTS: PASS (42 assertions)
+SECRET-DEFAULT TESTS: PASS (88 assertions)
 ```
 
 The note is expected on a slot, and the file must **not** be edited to silence it.
 In a clean checkout the two copies are the same bytes, so the run is unchanged:
-42 assertions, no note. `bash e2e-testing/test-secret-defaults-slot-aware.sh`
+88 assertions, no note. `bash e2e-testing/test-secret-defaults-slot-aware.sh`
 asserts all of the above offline (41 assertions) — including that the in-place run
 writes nothing into the tree it asserts, and that no live value is ever printed.
 Both red controls (the guard's part 5 and the slot-aware test's test 7) **build**
@@ -364,7 +370,7 @@ card, so the next refresh does not re-derive it (there is no card template — t
 acceptance text is written per card):
 
 > `bash /opt/data-lab/e2e-testing/test-secret-defaults.sh` reports
-> `PASS (42 assertions)` on both slots. On a slot it also prints the one
+> `PASS (88 assertions)` on both slots. On a slot it also prints the one
 > "working-tree `global.env` differs from the committed one" note — expected,
 > because the slot's `global.env` is site-local (preserved byte-for-byte by the
 > refresh). Do **not** edit the slot's `global.env` to make the note go away: it
