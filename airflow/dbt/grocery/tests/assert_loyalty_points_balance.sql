@@ -1,31 +1,39 @@
 -- Soft tier (t_03a3b9fd), and it has to stay soft (re-measured t_ccbf19f0,
--- dev/106, 2026-11-16). Do NOT try to make this exact with a better tiebreaker —
--- the ordering below cannot be exact, and the reason is not the one the old
--- header gave.
+-- dev/106, 2026-11-16, after verisim a23133b started writing
+-- `reason='redemption'` ledger rows). Do NOT try to make this exact with a
+-- better tiebreaker — the ordering below cannot be exact, and the reason is not
+-- the one the old header gave.
 --
--- MEASURED on dev/106 that day: 546 breaks / 34,351 chain pairs (1.59 %), every
--- one of them purchase→purchase, and only 41 (7.5 %) of those on a same-instant
--- pair. So "same-tick ordering ambiguity" describes a twelfth of the residue, not
--- the bulk of it. The bulk is the generator's write-time balance: balance_after
--- is committed_sum + pending + points_earned evaluated when the row is WRITTEN,
--- so a row re-written by a backfill/re-fill measures a committed sum that does
--- not contain the rows a later pass inserts for an earlier business day.
--- Evidence for that reading, same measurement: comparing all consecutive pairs,
--- balance_after - prev_balance = points_earned - points_redeemed holds on
--- 33,805/34,351 pairs under transaction_dt order (98.4 %) but on only
--- 26,959/34,351 under created_at order (78.5 %) — i.e. the column tracks the
--- business clock closely, so this is NOT insertion-order drift, it is the
--- committed-sum window.
+-- MEASURED on dev/106's CURRENT dir — a fresh 30-day backfill regenerated
+-- 2026-11-16 13:10 EST, 35,071 ledger rows over 31 business days including 704
+-- redemption rows: 33 breaks / 29,428 chain pairs (0.11 %), 16 of them (48 %) on
+-- a same-instant pair. Class split: purchase→purchase 17, purchase→redemption
+-- 11, redemption→purchase 3, purchase→tier_upgrade 1, redemption→redemption 1 —
+-- so redemptions are implicated in 15 of the 33 (45 %) now that the source
+-- writes them, and the pre-existing purchase→purchase class is 17 (52 %).
+-- The two clocks still separate the cause: balance_after - prev_balance =
+-- points_earned - points_redeemed holds on 29,395/29,428 pairs under
+-- transaction_dt order (99.9 %) but on only 28,193/29,727 (94.8 %) under
+-- created_at order — the column tracks the business clock, so this is NOT
+-- insertion-order drift.
 --
--- Redemptions add a further class: once points can be spent, a member with two
+-- The residue is the generator's write-time balance: balance_after is
+-- committed_sum + pending + points_earned evaluated when the row is WRITTEN, so
+-- a row re-written by a backfill/re-fill measures a committed sum that does not
+-- contain the rows a later pass inserts for an earlier business day. Per-dir
+-- numbers move a lot with how the dir was generated: the PRE-reseed dir on this
+-- same slot measured 546 breaks / 34,351 pairs (1.59 %), all
+-- purchase→purchase, of which 41 (7.5 %) were same-instant. Quote the dir
+-- alongside any ratio, and never compare ratios across dirs.
+--
+-- Redemptions add the class above: once points can be spent, a member with two
 -- tickets in one tick can sort out of order even though the source writes a
--- ticket's redemption row before its earn row. An exact chain needs a monotonic
--- sequence on pos.loyalty_point_transactions, i.e. a source schema change — file
--- a verisim card for that rather than tightening this heuristic. Note the
--- upstream measurement of the new class compares two DIFFERENT data dirs
--- (107/10,119 on the post-change dir vs 7,313/800,488 on a pre-change one), so it
--- does not isolate the added class; re-measure after a slot runs a redemption-
--- writing build before quoting any ratio.
+-- ticket's redemption row before its earn row (measured: all 704 redemption rows
+-- have a same-instant earn row). An exact chain needs a monotonic sequence on
+-- pos.loyalty_point_transactions, i.e. a source schema change — file a verisim
+-- card for that rather than tightening this heuristic. The upstream 107/10,119
+-- vs 7,313/800,488 comparison is two DIFFERENT dirs and does not isolate the
+-- added class; the split above does.
 {{ config(severity='warn') }}
 
 -- For each member's loyalty point transactions in chronological order,
