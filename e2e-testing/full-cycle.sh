@@ -879,13 +879,24 @@ phase_verify() {
   # that span. `employees` is a dimension, never trimmed, so it stays a total.
   local src_window cut
   src_window=$(docker exec postgres psql -U postgres -d airflow -tAc \
-      "select value from variable where key = 'grocery_retention_source_days'" 2>/dev/null | tr -d ' \r')
+      "select val from variable where key = 'grocery_retention_source_days'" 2>/dev/null | tr -d ' \r')
   case "$src_window" in ''|*[!0-9]*) src_window=31 ;; esac
   cut="now() - make_interval(days => $src_window)"
   echo "  parity window: the ${src_window}d the source half keeps (the EDW keeps one day more by policy)"
+  # The raw layer's dates are TEXT (dlt lands the API's JSON as text and the ingest
+  # does not retype it), so a bare comparison against `now()` is
+  # `operator does not exist: text >= timestamp with time zone` — measured on the
+  # first draft of this check. The cast is behind the same regex guard the retention
+  # tool uses (`date_expr`): a row whose text is not a date casts to NULL and is not
+  # counted, rather than failing the whole gate on one bad value. The SOURCE side is
+  # real timestamptz/date, where that guard would itself be an error.
+  text_ge() {  # text_ge <column> -> a guarded "column >= the cutoff" predicate
+    printf "(case when %s ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' then (%s)::timestamptz end) >= %s" \
+      "$1" "$1" "$cut"
+  }
   check_no_excess() {  # <raw rel> <source rel> [<raw date col> [<source predicate>]]
     local r s where_r="true" where_s="true"
-    [ -n "${3:-}" ] && where_r="$3 >= $cut"
+    [ -n "${3:-}" ] && where_r="$(text_ge "$3")"
     [ -n "${4:-}" ] && where_s="$4"
     [ -n "${3:-}" ] && [ -z "${4:-}" ] && where_s="$3 >= $cut"
     r=$(docker exec postgres psql -U postgres -d grocery -tAc "select count(*) from $1 where $where_r" 2>/dev/null | tr -d ' ')
