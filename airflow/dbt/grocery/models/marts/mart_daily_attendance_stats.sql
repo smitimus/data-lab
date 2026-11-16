@@ -24,7 +24,10 @@ aggregated as (
             filter (where e.department is not null)                  as employees_with_dept,
         round(sum(a.total_clocked_hours)::numeric, 2)               as total_clocked_hours,
         round(sum(a.total_break_hours)::numeric, 2)                 as total_break_hours,
-        round(sum(a.net_hours_worked)::numeric, 2)                  as total_net_hours,
+        -- COALESCE, because a day in progress has clock-ins and no clock-outs: every
+        -- net_hours_worked is NULL, sum() is NULL, and total_clocked_hours beside it
+        -- already reads 0.00 — the two must not disagree about an unfinished day.
+        round(coalesce(sum(a.net_hours_worked), 0)::numeric, 2)     as total_net_hours,
         case
             when count(distinct a.employee_id) > 0
                 then round(
