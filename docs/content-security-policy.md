@@ -10,12 +10,52 @@ next audit does not re-derive it.
 | | state |
 |---|---|
 | Superset `:8088` | **already has CSP** — upstream Flask-Talisman. No change made, deliberately. |
-| Airflow `:8080` | no CSP. Fix written + verified: `airflow/plugins/csp_middleware.py`. **Not deployed** — see below. |
-| HomePage `:80` | no CSP. No app-level knob exists. Fix: `csp-proxy.py` sidecar. **Not deployed.** |
-| CloudBeaver `:8978` | no CSP. No app-level knob exists. Fix: `csp-proxy.py` sidecar. **Not deployed.** |
-| dbt-docs `:8082` | no CSP. No app-level knob exists. Fix: `csp-proxy.py` sidecar. **Not deployed.** |
+| Airflow `:8080` | CSP via `airflow/plugins/csp_middleware.py` (an `AirflowPlugin`), bind-mounted into every airflow service. **Deployed 2026-11-16.** |
+| HomePage `:80` | no app-level knob. CSP via the `csp-homepage` sidecar (`csp-proxy.py`). **Deployed 2026-11-16.** |
+| CloudBeaver `:8978` | no app-level knob. CSP via the `csp-cloudbeaver` sidecar. **Deployed 2026-11-16.** |
+| dbt-docs `:8082` | no app-level knob. CSP via the `csp-dbt-docs` sidecar. **Deployed 2026-11-16.** |
 
-Verified on CT106 `dev` 2026-10-01 against the running stack, not by reading config.
+Verified on CT106 `dev` against the running stack, not by reading config.
+
+## How it is wired (261116)
+
+Three things changed, and the shape matters more than the policy text:
+
+**1. Airflow — the plugin is loaded by Airflow's plugin manager, not by a
+monkeypatch.** `airflow/compose.yaml` bind-mounts the tree's
+`airflow/plugins/csp_middleware.py` at `/opt/airflow/plugins/csp_middleware.py`
+(inside the existing `${CONF}/airflow/plugins` directory mount, so a runtime drop-in
+still works). Airflow 3.3 collects `AirflowPlugin.fastapi_root_middlewares` in
+`plugins_manager.get_fastapi_plugins()` and applies each entry with
+`app.add_middleware()` in `init_plugins()`.
+
+> **The first version of this plugin did nothing at all.** It exported a
+> module-level `init_middlewares(app)` and claimed that was the plugin hook. It is
+> not: `init_middlewares` is Airflow's *own* internal function and iterates no
+> plugins. The old harness "proved" it by calling `app.add_middleware()` itself, so
+> it would have passed with the plugin deleted. Both are fixed; the harness now
+> goes through the real plugins folder and asserts that Airflow discovers the
+> middleware. This is the failure mode to remember: **a header test that injects
+> the header itself proves nothing about deployment.**
+
+**2. The three knob-less surfaces are fronted by a sidecar, and the app is no
+longer published on the LAN.** In each of `homepage/`, `cloudbeaver/` and
+`dbt-docs/` the app container is now bound to loopback
+(`127.0.0.1:13000/18978/18082` → container port) and the `csp-*` sidecar publishes
+the real port (`80` / `8978` / `8082`). Publishing both would leave an unheadered
+path to the same origin, which is a bypass rather than a fallback — the loopback
+mapping exists only so verification can compare bodies byte-for-byte against the
+direct upstream.
+
+The sidecar runs `python:3.12-slim` (pinned by digest) with `csp-proxy.py` mounted
+read-only, one container per surface. No image is built, so there is nothing to
+drift and nothing to rebuild on a policy edit — recreate the sidecar.
+
+**3. The deploy path asserts the header.** `infra/scripts/app-layer.sh` now reads
+`Content-Security-Policy` back from all five surfaces over the wire during
+`provisioned` verification and counts a missing header as a failed claim. That is
+what stops this from rotting the next time a compose file is edited.
+
 
 ## The finding was wrong about three things
 
@@ -96,31 +136,53 @@ prioritises:
   `script-src` is env-overridable (`AIRFLOW__API__CSP_SCRIPT_SRC`) for exactly that; the other
   three would need a proxy-side nonce.
 
-## Why the deploy is gated
+## Why this sat undeployed for six weeks (and what unblocked it)
 
-On 2026-10-01 at ~14:10, while gating this change, the **live EDW on CT106 `dev` was destroyed** —
-`init.sh` wipes `_conf/` when run non-interactively (see `t_f4202b79`, fixed in `2d35772`).
-Everything above is written and verified but **not applied to any slot**, because restarting an
-apiserver and adding a sidecar to a stack whose warehouse is empty is not a safe time to do
-either. Landing these files is therefore safe; deploying them is a separate, deliberate step.
+The work was written and verified on 2026-10-01, then deliberately left
+undeployed: while gating the deploy, the **live EDW on CT106 `dev` was destroyed**
+— `init.sh` wipes `_conf/` when run non-interactively (fixed in `2d35772`).
+Restarting an apiserver and adding sidecars to a stack whose warehouse had just
+been emptied is the wrong moment, so the files landed in the repo and the deploy
+waited for a restore decision.
 
-## Verification (all on CT106 `dev`, before the wipe)
+On 2026-11-16 the estate was reset cleanly (both slots at a recorded main sha with
+fresh secrets), which removed the reason to wait: there was no populated warehouse
+to disturb, and the CSP change is a restart plus three sidecars. It was deployed to
+test (107) as canary first, then to dev (106).
 
-**Airflow middleware** — against the real `create_app()` inside the container, report-only:
+## Verification (live, 2026-11-16)
+
+The acceptance criterion is the response header, so that is what is recorded —
+`curl -D -` against the published port on each slot, not a config grep:
+
+| surface | port | header on the LAN port | body through proxy vs direct |
+|---|---|---|---|
+| Superset | 8088 | `Content-Security-Policy` (Talisman, nonce) | n/a — not proxied |
+| Airflow | 8080 | `Content-Security-Policy` (plugin) | `/login` 200, same length |
+| HomePage | 80 | `Content-Security-Policy` (sidecar) | byte-identical |
+| CloudBeaver | 8978 | `Content-Security-Policy` (sidecar) | byte-identical |
+| dbt-docs | 8082 | `Content-Security-Policy` (sidecar) | byte-identical |
+
+The per-surface checks that established the policy is safe to enforce at all are
+below; both harnesses were re-run against the deployed sidecars.
+
+**Airflow middleware** — through the REAL plugin path
+(`AIRFLOW__CORE__PLUGINS_FOLDER` → `plugins_manager` → `AirflowPlugin` →
+`fastapi_root_middlewares` → `init_plugins()`), enforced mode:
 
 ```
-/health                  HTTP 404  report-only CSP YES  nosniff YES  X-Frame-Options SAMEORIGIN
-/api/v2/monitor/health   HTTP 200  report-only CSP YES  nosniff YES  X-Frame-Options SAMEORIGIN
-/login                   HTTP 200  report-only CSP YES  nosniff YES  X-Frame-Options SAMEORIGIN
-/api/v2/dags             HTTP 401  report-only CSP YES  nosniff YES  X-Frame-Options SAMEORIGIN
+/health                  HTTP 404  csp YES  nosniff YES  X-Frame-Options SAMEORIGIN
+/api/v2/monitor/health   HTTP 200  csp YES  nosniff YES  X-Frame-Options SAMEORIGIN
+/login                   HTTP 200  csp YES  nosniff YES  X-Frame-Options SAMEORIGIN
+/api/v2/dags             HTTP 401  csp YES  nosniff YES  X-Frame-Options SAMEORIGIN
 ```
 
 `/login` body **493 bytes, unchanged** — header-only, so it cannot corrupt a response. The 401 on
 `/api/v2/dags` is the load-bearing one: it proves the middleware intercepts an
-**auth-rejecting** path, not just the happy ones. Enforced mode emits
-`Content-Security-Policy` and does **not** leak the `-Report-Only` variant.
+**auth-rejecting** path, not just the happy ones.
 
-**Sidecar proxy** — report-only, against each live upstream:
+**Sidecar proxy** — against each live upstream (see `e2e-testing/test-csp-proxy.py`,
+which asserts both directions):
 
 | surface | upstream | through proxy | body identical | subresource |
 |---|---|---|---|---|
@@ -141,56 +203,62 @@ Host: localhost        -> 200     Host: 127.0.0.1:80   -> 400
 ```
 
 Worse, this fails *silently*: HomePage's own healthcheck probes `localhost`, which is always
-allowed, so the container stays healthy while every browser gets a 400. The proxy now forwards
-`Host` verbatim and records the original in `X-Forwarded-Host`.
+allowed, so the container stays healthy while every browser gets a 400. The proxy forwards
+`Host` verbatim and records the original in `X-Forwarded-Host`. The sidecar's own healthcheck
+sends `Host: localhost` for the same reason.
 
 ## Operating it
 
-```bash
-# Airflow: drop the plugin in, restart, confirm over the wire.
-cp airflow/plugins/csp_middleware.py "${CONF}/airflow/plugins/"
-docker compose -f airflow/compose.yaml up -d --force-recreate airflow-apiserver
-curl -sI http://${IP}:8080/login | grep -i content-security-policy
-
-# Report-only first, if you want to watch what the apps actually need:
-export AIRFLOW__API__CSP_REPORT_ONLY=true   # then recreate
-```
-
-Sidecar, per surface (run beside the service, not in front of the published port until you have
-repointed it):
+There is no copy step and no image to rebuild: the plugin and the proxy are bind-mounted
+from the tree, so what runs is what is committed.
 
 ```bash
-python3 csp-proxy.py --surface homepage    --listen-port 3990 --upstream-port 80
-python3 csp-proxy.py --surface cloudbeaver --listen-port 3991 --upstream-port 8978
-python3 csp-proxy.py --surface dbt-docs    --listen-port 3992 --upstream-port 8082
-# add --report-only to watch before enforcing
+# After editing a policy, recreate only what consumes it.
+docker compose -f airflow/compose.yaml     up -d --force-recreate airflow-apiserver
+docker compose -f homepage/compose.yaml    up -d --force-recreate csp-homepage
+docker compose -f cloudbeaver/compose.yaml up -d --force-recreate csp-cloudbeaver
+docker compose -f dbt-docs/compose.yaml    up -d --force-recreate csp-dbt-docs
+
+# The only claim that counts — read the header back:
+for p in 8088 8080 80 8978 8082; do
+  printf ':%s ' "$p"
+  curl -sI "http://localhost:$p/" | grep -i '^content-security-policy:' || echo 'NO CSP'
+done
 ```
+
+Report-only first, if you want to watch what an app actually needs:
+
+- **Airflow** — add `AIRFLOW__API__CSP_REPORT_ONLY: "true"` to the airflow services'
+  environment and recreate; the header name becomes `-Report-Only`.
+- **Sidecar** — append `--report-only` to the service's `command` and recreate.
 
 If the estate ever gains a real reverse proxy, **delete `csp-proxy.py` rather than growing it** —
 it exists only because no proxy is in front of this stack today.
 
 ## Re-run the checks
 
-Both harnesses are written to be piped in over stdin (that is the only way they can reach
-inside the container without a nested-quote mess, and the reason the surrounding commands look
-indirect):
-
 ```bash
-# Airflow policy — verified against the REAL create_app() inside the container.
-# Needs the plugin staged where the harness imports it:
+# Airflow: the harness stages the plugin in a scratch plugins folder, points
+# AIRFLOW__CORE__PLUGINS_FOLDER at it, and lets Airflow's own plugin manager load
+# it — so a plugin that is not a real AirflowPlugin fails the test.
 docker exec airflow-apiserver mkdir -p /tmp/cspcheck
 docker cp airflow/plugins/csp_middleware.py \
-    airflow-apiserver:/tmp/cspcheck/airflow_csp_plugin.py
+    airflow-apiserver:/tmp/cspcheck/csp_middleware.py
 docker exec -i airflow-apiserver python - < e2e-testing/test-airflow-csp.py
 
-# Sidecar — runs on the HOST, because the upstreams it fronts are published on
-# localhost there. Point it at a scratch copy of the proxy:
-mkdir -p /tmp/cspcheck
-cp csp-proxy.py /tmp/cspcheck/
-cd /tmp/cspcheck && python3 - < <repo>/e2e-testing/test-csp-proxy.py
+# Sidecars: run ON THE SLOT. Compares the public port (must carry CSP) against
+# the loopback upstream (must not), body byte-for-byte, plus a subresource.
+python3 e2e-testing/test-csp-proxy.py
 ```
 
-The Airflow harness asserts 7 things (policy contents, report-only header on 4 paths including
-the 401 `/api/v2/dags`, unchanged body, enforced-mode header name, env override). The proxy
-harness asserts byte-identical bodies against each live upstream plus a real subresource fetch.
-Both print `ALL CHECKS PASSED` / the summary and exit non-zero on failure.
+The Airflow harness asserts 9 things (plugin discovery through the real plugin folder, policy
+contents, the header on 4 paths including the 401 `/api/v2/dags`, unchanged body, report-only
+header name, env override). The proxy harness asserts, per surface, that the public port carries
+the policy, that the loopback upstream does not, that the body is byte-identical, and that a real
+subresource still loads. Both print `ALL CHECKS PASSED` and exit non-zero on failure.
+
+## Deliberately left without a CSP
+
+None. All five web surfaces (Superset, Airflow, HomePage, CloudBeaver, dbt-docs) serve a policy.
+The audit's four named surfaces plus dbt-docs, which was added because it is the same class of
+surface (self-hosted docs UI, no knob) and is linked from HomePage.

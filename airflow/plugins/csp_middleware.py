@@ -2,13 +2,34 @@
 
 Airflow 3 removed the Flask webserver that carried Flask-Talisman, and its
 airflow.cfg exposes no CSP key at all (only CORS), so there is no declarative
-toggle to set. `create_app()` -> `init_middlewares(app)` is the supported seam,
-so this adds a pure-ASGI header middleware there.
+toggle to set. The supported seam is a plugin: `AirflowPlugin.fastapi_root_middlewares`
+is collected by `plugins_manager.get_fastapi_plugins()` and applied to the real
+FastAPI app by `airflow.api_fastapi.app.init_plugins()`. This file is therefore a
+plugin *class*, loaded from ${AIRFLOW_HOME}/plugins (bind-mounted by the stack).
 
-Why this file exists as a plugin rather than a monkeypatch: Airflow's plugin
-manager loads plugins from ${AIRFLOW_HOME}/plugins, which this stack already
-bind-mounts (${CONF}/airflow/plugins). That is a supported extension point, so
-the policy is droppable and removable without editing Airflow's own code.
+    ------------------------------------------------------------------------
+    READ THIS BEFORE CHANGING THE SHAPE OF THIS FILE.
+
+    The first version of this plugin exported a module-level function called
+    `init_middlewares(app)` and claimed Airflow called it as a plugin hook.
+    That was wrong, and the test that "proved" it only passed because the test
+    called `app.add_middleware(...)` itself -- it never exercised plugin
+    discovery, so it would have passed with the plugin absent entirely.
+
+    `init_middlewares` is AIRFLOW'S OWN internal function (airflow/api_fastapi/
+    app.py). Its body adds JWTRefreshMiddleware, the auth manager's middlewares,
+    GZipMiddleware and HttpAccessLogMiddleware. It iterates no plugins, so a
+    same-named function in a plugin module is never called by anything.
+
+    The only thing that reaches the app from a plugin is
+    `fastapi_root_middlewares`. Verified against airflow 3.3.0 in the live
+    image, not inferred: `get_fastapi_plugins()` extends from
+    `plugin.fastapi_root_middlewares`, and `init_plugins()` feeds each entry's
+    `middleware`/`args`/`kwargs` to `app.add_middleware()`.
+
+    The harness `e2e-testing/test-airflow-csp.py` now builds the app through
+    the real plugin folder so this class of mistake fails the test.
+    ------------------------------------------------------------------------
 
 The policy is deliberately NOT a naive "default-src 'self'". Airflow's UI ships
 inline <script> blocks and inline styles, so style-src needs 'unsafe-inline'
@@ -27,6 +48,7 @@ from __future__ import annotations
 
 import os
 
+from airflow.plugins_manager import AirflowPlugin
 from starlette.middleware.base import BaseHTTPMiddleware
 
 # Directives that add defence without risking the UI. Kept separate from the
@@ -43,30 +65,25 @@ _STRICT_DIRECTIVES: tuple[str, ...] = (
     "connect-src 'self'",
 )
 
-# script-src: 'self' + 'unsafe-inline' because the React bundle bootstraps with an
-# inline script. There is no external origin to allow, so the only widening is
-# inline execution -- which is what an injected <script> tag needs, so this is a
-# partial mitigation, not a fix. Overridable so a nonce-based deployment can
-# tighten it without editing this file.
-_DEFAULT_SCRIPT_SRC = os.environ.get(
-    "AIRFLOW__API__CSP_SCRIPT_SRC", "'self' 'unsafe-inline'"
-)
-# style-src needs 'unsafe-inline' unconditionally: React inline styles are used
-# throughout the UI and there is no nonce plumbing in Airflow's asset pipeline.
-_DEFAULT_STYLE_SRC = os.environ.get(
-    "AIRFLOW__API__CSP_STYLE_SRC", "'self' 'unsafe-inline'"
-)
+
+def _script_src() -> str:
+    return os.environ.get("AIRFLOW__API__CSP_SCRIPT_SRC", "'self' 'unsafe-inline'")
+
+
+def _style_src() -> str:
+    return os.environ.get("AIRFLOW__API__CSP_STYLE_SRC", "'self' 'unsafe-inline'")
 
 
 def build_content_security_policy() -> str:
     """Assemble the CSP header value.
 
     Kept as a function so a test (and report-only mode) can call it without
-    starting an app.
+    starting an app. Read from the environment at call time rather than import
+    time so a test can flip the knobs without a fresh interpreter.
     """
     parts = list(_STRICT_DIRECTIVES)
-    parts.append(f"script-src {_DEFAULT_SCRIPT_SRC}")
-    parts.append(f"style-src {_DEFAULT_STYLE_SRC}")
+    parts.append(f"script-src {_script_src()}")
+    parts.append(f"style-src {_style_src()}")
     return "; ".join(parts)
 
 
@@ -109,6 +126,18 @@ def _report_only() -> bool:
     )
 
 
-def init_middlewares(app) -> None:  # noqa: D401 - Airflow calls this by name
-    """Airflow plugin hook: called with the FastAPI app during startup."""
-    app.add_middleware(ContentSecurityPolicyMiddleware, report_only=_report_only())
+class ContentSecurityPolicyPlugin(AirflowPlugin):
+    """Airflow plugin: contribute the CSP middleware to the API server's app.
+
+    `name` is mandatory -- AirflowPlugin.validate() rejects a nameless plugin.
+    """
+
+    name = "content_security_policy"
+
+    fastapi_root_middlewares = [
+        {
+            "name": "content_security_policy",
+            "middleware": ContentSecurityPolicyMiddleware,
+            "kwargs": {"report_only": _report_only()},
+        }
+    ]

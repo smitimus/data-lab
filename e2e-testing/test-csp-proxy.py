@@ -1,127 +1,117 @@
 #!/usr/bin/env python3
-"""Verify the CSP sidecar against the three real upstreams on CT106.
+"""Verify the DEPLOYED CSP sidecars, over the wire.
 
-Runs the proxy in-process, points it at each live service, and asserts:
-  1. the proxy is transparent (body + status match upstream)
-  2. the CSP header is actually present on the wire
-  3. report-only and enforced modes emit different header NAMES
-  4. a subresource fetch (JS/CSS) still works through the proxy
+Run this ON THE SLOT (it talks to localhost). It answers the only question the
+card's acceptance criterion asks: does the port a browser uses return a
+Content-Security-Policy, and is the page behind it unchanged?
 
-Nothing is deployed. Read-only against the running stack.
-Piped into: python3 -  (on CT106)
+For each surface it compares two paths to the same service:
+
+    public  :PORT        -> csp-<surface> sidecar   (the LAN path; must carry CSP)
+    direct  127.0.0.1:P  -> the app container       (loopback; must NOT carry CSP)
+
+The second half is not decoration. It proves the sidecar is the thing adding the
+header (rather than the app having grown one), and it proves the app is no longer
+reachable unheadered on the LAN -- a published `80:3000` alongside the sidecar
+would make every check here pass while leaving the bypass wide open, so the
+loopback-bound port is asserted to be loopback-bound.
+
+Nothing is mutated. Exits non-zero on any failure.
 """
+
 import http.client
-import importlib.util
-import os
+import re
 import sys
-import threading
 
-# Take the proxy path from argv[1] or $CSP_PROXY, defaulting to the sibling copy
-# in this directory. Do NOT rely on the filename matching: the repo ships it as
-# `csp-proxy.py` (hyphen, as a repo-root tool) while a staged copy in /tmp may be
-# named anything, and a harness that silently imports nothing reports a
-# FileNotFoundError that looks like a broken proxy rather than a broken test.
-PROXY_PATH = (
-    sys.argv[1]
-    if len(sys.argv) > 1
-    else os.environ.get("CSP_PROXY", "/tmp/cspcheck/csp_proxy.py")
-)
-if not os.path.exists(PROXY_PATH):
-    sys.exit(f"proxy not found at {PROXY_PATH} — pass it as argv[1] or $CSP_PROXY")
-
-spec = importlib.util.spec_from_file_location("csp_proxy", PROXY_PATH)
-if spec is None or spec.loader is None:
-    sys.exit(f"could not load {PROXY_PATH} as a module")
-csp = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(csp)
-
-TARGETS = [
-    ("homepage", 3990, "127.0.0.1", 80),
-    ("cloudbeaver", 3991, "127.0.0.1", 8978),
-    ("dbt-docs", 3992, "127.0.0.1", 8082),
+# surface, public port (LAN), direct port (loopback), Host header to send
+SURFACES = [
+    ("homepage", 80, 13000, "localhost"),
+    ("cloudbeaver", 8978, 18978, None),
+    ("dbt-docs", 8082, 18082, None),
 ]
 
-print("=== policy each surface will get ===")
-for name, _, _, _ in TARGETS:
-    print(f"  {name}: {csp.build_policy(name, False)}")
-
 failures = []
-for surface, lport, host, uport in TARGETS:
-    print(f"\n===== {surface}: proxy :{lport} -> {host}:{uport} =====")
 
-    # --- baseline: what upstream returns directly ---
-    up = http.client.HTTPConnection(host, uport, timeout=20)
-    up.request("GET", "/", headers={"Host": f"127.0.0.1:{uport}"})
-    r0 = up.getresponse()
-    base_status, base_body = r0.status, r0.read()
-    up.close()
-    print(f"  upstream direct: HTTP {r0.status}, {len(base_body)} bytes, "
-          f"CSP={'yes' if r0.getheader('Content-Security-Policy') else 'no'}")
 
-    # --- start the proxy in report-only mode ---
-    t = threading.Thread(
-        target=csp.serve,
-        args=(surface, lport, host, uport, True),
-        daemon=True,
-    )
-    t.start()
+def fetch(port, path, host_header=None, method="GET"):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    headers = {}
+    if host_header:
+        headers["Host"] = host_header
+    conn.request(method, path, headers=headers)
+    r = conn.getresponse()
+    body = r.read()
+    hdrs = {k.lower(): v for k, v in r.getheaders()}
+    conn.close()
+    return r.status, hdrs, body
 
-    import time
-    for _ in range(50):
-        try:
-            socket_up = http.client.HTTPConnection("127.0.0.1", lport, timeout=2)
-            socket_up.request("HEAD", "/")
-            socket_up.getresponse().read()
-            socket_up.close()
-            break
-        except Exception:
-            time.sleep(0.1)
-    else:
-        failures.append(f"{surface}: proxy never came up")
-        print("  PROXY FAILED TO START")
+
+for surface, public_port, direct_port, host_header in SURFACES:
+    print(f"\n===== {surface}: public :{public_port} / direct 127.0.0.1:{direct_port} =====")
+
+    try:
+        st_pub, h_pub, body_pub = fetch(public_port, "/", host_header)
+    except Exception as exc:
+        failures.append(f"{surface}: public port {public_port} failed: {exc}")
+        print(f"  public  :{public_port} FAILED — {exc}")
         continue
+    print(f"  public  :{public_port}  HTTP {st_pub}  {len(body_pub)} bytes  "
+          f"CSP={'YES' if 'content-security-policy' in h_pub else 'MISSING'}")
 
-    # --- through the proxy, report-only ---
-    pc = http.client.HTTPConnection("127.0.0.1", lport, timeout=25)
-    pc.request("GET", "/", headers={"Host": f"127.0.0.1:{uport}"})
-    r1 = pc.getresponse()
-    body1 = r1.read()
-    csp_ro = r1.getheader("Content-Security-Policy-Report-Only")
-    csp_en = r1.getheader("Content-Security-Policy")
-    nosniff = r1.getheader("X-Content-Type-Options")
-    print(f"  via proxy:      HTTP {r1.status}, {len(body1)} bytes")
-    print(f"    Report-Only CSP : {'PRESENT' if csp_ro else 'MISSING'}")
-    print(f"    enforced CSP    : {'PRESENT (wrong!)' if csp_en else 'absent (correct)'}")
-    print(f"    X-Content-Type-Options: {nosniff}")
-
-    if r1.status != base_status:
-        failures.append(f"{surface}: status {r1.status} != upstream {base_status}")
-    if body1 != base_body:
-        failures.append(f"{surface}: body differs from upstream "
-                        f"({len(body1)} vs {len(base_body)} bytes)")
+    if "content-security-policy" not in h_pub:
+        failures.append(f"{surface}: no Content-Security-Policy on the public port")
     else:
-        print("    body byte-identical to upstream: YES")
-    if not csp_ro:
-        failures.append(f"{surface}: no report-only CSP through proxy")
-    if csp_en:
-        failures.append(f"{surface}: enforced CSP present in report-only mode")
+        print(f"    policy: {h_pub['content-security-policy'][:120]}"
+              f"{'…' if len(h_pub['content-security-policy']) > 120 else ''}")
 
-    # --- a real subresource must survive the proxy ---
-    if surface == "homepage":
-        sub = "/_next/static/chunks/webpack-b26ab43191afde71.js"
-    elif surface == "cloudbeaver":
-        sub = "/assets/style-BLNWJOsb.css"
+    for h in ("x-content-type-options", "x-frame-options"):
+        if h not in h_pub:
+            failures.append(f"{surface}: companion header {h} missing on the public port")
+    print(f"    nosniff={h_pub.get('x-content-type-options', '-')} "
+          f"frame={h_pub.get('x-frame-options', '-')}")
+
+    try:
+        st_dir, h_dir, body_dir = fetch(direct_port, "/", host_header)
+    except Exception as exc:
+        failures.append(f"{surface}: direct port {direct_port} failed: {exc}")
+        print(f"  direct  :{direct_port} FAILED — {exc}")
+        continue
+    print(f"  direct  :{direct_port}  HTTP {st_dir}  {len(body_dir)} bytes  "
+          f"CSP={'PRESENT (bypass!)' if 'content-security-policy' in h_dir else 'absent (correct)'}")
+
+    if "content-security-policy" in h_dir:
+        failures.append(f"{surface}: the app itself serves a CSP — the sidecar is not the "
+                        f"layer adding it, or a second policy is being stacked")
+
+    if st_pub != st_dir:
+        failures.append(f"{surface}: status {st_pub} != direct {st_dir}")
+    elif body_pub != body_dir:
+        failures.append(f"{surface}: body differs through the proxy "
+                        f"({len(body_pub)} vs {len(body_dir)} bytes)")
     else:
-        sub = "/manifest.json"
-    sc = http.client.HTTPConnection("127.0.0.1", lport, timeout=25)
-    sc.request("GET", sub, headers={"Host": f"127.0.0.1:{uport}"})
-    r2 = sc.getresponse()
-    b2 = r2.read()
-    print(f"  subresource {sub}: HTTP {r2.status}, {len(b2)} bytes, "
-          f"CSP={'yes' if (r2.getheader('Content-Security-Policy-Report-Only')) else 'no'}")
-    if r2.status != 200:
-        failures.append(f"{surface}: subresource {sub} -> {r2.status}")
-    sc.close()
+        print(f"    body byte-identical through the proxy: YES")
+
+    # --- a real subresource must survive the proxy --------------------------
+    # Parsed out of the served HTML rather than hardcoded: the old harness pinned
+    # a hashed webpack filename and would start failing on an image bump for a
+    # reason unrelated to the proxy.
+    text = body_pub.decode("utf-8", "replace")
+    m = re.search(r'(?:src|href)="(/[^"#?]+\.(?:js|css|json))"', text)
+    if not m:
+        print("    (no hashed subresource in the page — skipped)")
+    else:
+        sub = m.group(1)
+        try:
+            st_sub, h_sub, body_sub = fetch(public_port, sub, host_header)
+        except Exception as exc:
+            failures.append(f"{surface}: subresource {sub} failed through proxy: {exc}")
+            continue
+        print(f"    subresource {sub}: HTTP {st_sub}, {len(body_sub)} bytes, "
+              f"CSP={'YES' if 'content-security-policy' in h_sub else 'MISSING'}")
+        if st_sub != 200:
+            failures.append(f"{surface}: subresource {sub} -> HTTP {st_sub}")
+        if "content-security-policy" not in h_sub:
+            failures.append(f"{surface}: subresource {sub} came back without CSP")
 
 print("\n=== summary ===")
 if failures:
@@ -129,4 +119,5 @@ if failures:
     for f in failures:
         print("  - " + f)
     sys.exit(1)
-print("  all transparency + header assertions PASSED")
+print("  every public port carries a CSP; every direct upstream is unchanged and unheadered")
+print("ALL CHECKS PASSED")

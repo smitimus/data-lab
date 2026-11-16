@@ -154,6 +154,14 @@ x-airflow-common:
     - ${CONF}/airflow/logs:/opt/airflow/logs
     - ${CONF}/airflow/config:/opt/airflow/config
     - ${CONF}/airflow/plugins:/opt/airflow/plugins
+    # CSP plugin (audit H4, t_f4202b79). Airflow 3.3 has no Talisman and no CSP
+    # config key, so the header comes from an AirflowPlugin's
+    # `fastapi_root_middlewares` (see the file's docstring for why the first
+    # version of it was a no-op). Bind-mounted from the tree rather than copied
+    # into ${CONF}/airflow/plugins so the running policy is always the committed
+    # one and there is no copy step to forget; the directory mount above stays
+    # for anything else dropped in at runtime.
+    - ./plugins/csp_middleware.py:/opt/airflow/plugins/csp_middleware.py:ro
     - ${CONF}/airflow/data:/opt/airflow/data
     - ./dbt:/opt/airflow/dbt
     # Trust anchor for the EDW's TLS (t_2cecee9b). Required by the

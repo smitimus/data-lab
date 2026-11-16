@@ -32,8 +32,14 @@ services:
     pull_policy: missing
     container_name: homepage
     restart: unless-stopped
+    # 261116 - the LAN port is served by csp-homepage (below), not by this
+    # container (audit H4, t_f4202b79). HomePage has no CSP knob of any kind, so
+    # the policy has to be injected by a proxy; publishing 80:3000 here as well
+    # would leave an unheadered path to the same origin, which is a bypass, not a
+    # fallback. Loopback-only so a browser-equivalent fetch can still be compared
+    # byte-for-byte against the proxied response during verification.
     ports:
-      - 80:3000
+      - 127.0.0.1:${HOMEPAGE_DIRECT_PORT:-13000}:3000
     volumes:
       - ${CONF}/homepage:/app/config
       - /var/run/docker.sock:/var/run/docker.sock
@@ -61,6 +67,64 @@ services:
     mem_limit: 512m
     mem_reservation: 256m
     cpus: "1.0"
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  # --- CSP sidecar (audit H4, t_f4202b79) -----------------------------------
+  # HomePage exposes no CSP knob: there is no middleware.ts/middleware.js in the
+  # published image and no *_CSP* env var, so the header cannot be set from
+  # inside. This sidecar is the one layer that can add it without forking the
+  # image. It is a pure header injector (see csp-proxy.py) -- it forwards the
+  # request unchanged and rewrites response headers only, so the worst outcome of
+  # a wrong policy is a browser refusing a resource, never a corrupted response.
+  #
+  # It is the only LAN path to HomePage on purpose: the container above is bound
+  # to loopback. Do not re-add a `80:3000` mapping to homepage to "fix" an
+  # outage -- that silently restores the header-less surface this exists to
+  # close.
+  #
+  # Host header is forwarded VERBATIM (never rewritten to upstream:port):
+  # HomePage matches the whole Host header by exact string equality against
+  # HOMEPAGE_ALLOWED_HOSTS, port included. Rewriting it 400s every dashboard
+  # load while the container's own healthcheck (localhost) still says healthy.
+  csp-homepage:
+    image: python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+    pull_policy: missing
+    container_name: csp-homepage
+    restart: unless-stopped
+    command:
+      - python
+      - /csp-proxy.py
+      - --surface=homepage
+      - --listen-port=3990
+      - --upstream-host=homepage
+      - --upstream-port=3000
+    volumes:
+      - ../csp-proxy.py:/csp-proxy.py:ro
+    ports:
+      - "${HOMEPAGE_PORT:-80}:3990"
+    depends_on:
+      - homepage
+    healthcheck:
+      # Host: localhost is the one value HomePage always allows; without it the
+      # proxy's own probe would take a 400 from the host-validation middleware
+      # and read as a dead sidecar.
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys, urllib.request as u
+          req = u.Request("http://127.0.0.1:3990/", headers={"Host": "localhost"})
+          sys.exit(0 if u.urlopen(req, timeout=5).status == 200 else 1)
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    mem_limit: 256m
     logging:
       driver: json-file
       options:

@@ -35,7 +35,9 @@ services:
       - -c
       - "dbt deps && until dbt debug --quiet 2>/dev/null; do sleep 5; done && dbt docs generate && dbt docs serve --host 0.0.0.0 --port 8080"
     ports:
-      - "${DBT_DOCS_PORT:-8082}:8080"
+      # 261116 - LAN port served by csp-dbt-docs (audit H4, t_f4202b79).
+      # Loopback-only here so the unheadered origin is not reachable from the LAN.
+      - "127.0.0.1:${DBT_DOCS_DIRECT_PORT:-18082}:8080"
     restart: unless-stopped
     labels:
       - homepage.group=${HOMEPAGE_GROUP}
@@ -45,8 +47,54 @@ services:
       - homepage.description=Data catalog — dbt model lineage, columns, and tests
     networks:
       - postgres_network
+      - dbt_docs_network
+
+  # --- CSP sidecar (audit H4, t_f4202b79) -----------------------------------
+  # `dbt docs serve` is a bare http.server subclass (dbt/task/docs/serve.py) with
+  # no header hook, so the CSP has to come from in front of it. This is the only
+  # LAN path to dbt-docs (the container above is loopback-bound on purpose).
+  csp-dbt-docs:
+    image: python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+    pull_policy: missing
+    container_name: csp-dbt-docs
+    restart: unless-stopped
+    command:
+      - python
+      - /csp-proxy.py
+      - --surface=dbt-docs
+      - --listen-port=3992
+      - --upstream-host=dbt-docs
+      - --upstream-port=8080
+    volumes:
+      - ../csp-proxy.py:/csp-proxy.py:ro
+    ports:
+      - "${DBT_DOCS_PORT:-8082}:3992"
+    depends_on:
+      - dbt-docs
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys, urllib.request as u
+          sys.exit(0 if u.urlopen("http://127.0.0.1:3992/", timeout=5).status == 200 else 1)
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - dbt_docs_network
 
 networks:
+  dbt_docs_network:
+    driver: bridge
   postgres_network:
     external: true
     name: postgres_postgres_network

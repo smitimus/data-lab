@@ -50,7 +50,9 @@ services:
       # Read-only; a client never writes a trust anchor.
       - ${CONF}/postgres/tls/ca.crt:/etc/pg/tls/ca.crt:ro
     ports:
-      - ${CLOUDBEAVER_PORT:-8978}:8978
+      # 261116 - LAN port served by csp-cloudbeaver (audit H4, t_f4202b79).
+      # Loopback-only here so the unheadered origin is not reachable from the LAN.
+      - 127.0.0.1:${CLOUDBEAVER_DIRECT_PORT:-18978}:8978
     restart: always
     labels:
       - homepage.group=${HOMEPAGE_GROUP}
@@ -61,6 +63,53 @@ services:
     networks:
       - cloudbeaver_network
       - postgres_network
+
+  # --- CSP sidecar (audit H4, t_f4202b79) -----------------------------------
+  # CloudBeaver is Jetty with a `${VAR:default}` HOCON config and ZERO references
+  # to contentSecurityPolicy anywhere under /opt/cloudbeaver/ in the published
+  # image, so there is no in-app knob. This injects the header at the one layer
+  # that can, and is the only LAN path to the service (the container above is
+  # loopback-bound on purpose -- do not re-publish 8978 on the app to "fix" an
+  # outage, that restores the header-less surface).
+  csp-cloudbeaver:
+    image: python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+    pull_policy: missing
+    container_name: csp-cloudbeaver
+    restart: unless-stopped
+    command:
+      - python
+      - /csp-proxy.py
+      - --surface=cloudbeaver
+      - --listen-port=3991
+      - --upstream-host=cloudbeaver
+      - --upstream-port=8978
+    volumes:
+      - ../csp-proxy.py:/csp-proxy.py:ro
+    ports:
+      - "${CLOUDBEAVER_PORT:-8978}:3991"
+    depends_on:
+      - cloudbeaver
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys, urllib.request as u
+          sys.exit(0 if u.urlopen("http://127.0.0.1:3991/", timeout=5).status == 200 else 1)
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - cloudbeaver_network
+
 networks:
   cloudbeaver_network:
     driver: bridge
