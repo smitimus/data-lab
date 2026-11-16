@@ -166,7 +166,18 @@ class CspProxyHandler(BaseHTTPRequestHandler):
             resp = conn.getresponse()
             data = resp.read()
         except Exception as exc:  # upstream down / timeout
+            # The error response carries the policy too. It costs nothing and it
+            # keeps one invariant true for every response this proxy emits: if a
+            # browser is talking to this surface, the answer is headered. A 502
+            # during a slow `dbt docs generate` is the common case here (the
+            # sidecar is up before its upstream is), and a surface that is only
+            # sometimes headered is a surface whose verification cannot be
+            # written as a simple assertion.
             self.send_response(502)
+            csp_name, policy = self._policy_header()
+            for k, v in _EXTRA_HEADERS.items():
+                self.send_header(k, v)
+            self.send_header(csp_name, policy)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             msg = f"upstream {self.upstream_host}:{self.upstream_port} failed: {exc}"
             payload = msg.encode()
