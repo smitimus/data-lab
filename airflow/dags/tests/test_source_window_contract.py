@@ -29,6 +29,7 @@ execute on every parse.
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import os
 import re
@@ -124,6 +125,91 @@ class FakeConn:
         return FakeCursor(self.fk_rows)
 
 
+def rshift_chain(path: Path, needle: str) -> list[str] | None:
+    """The operands of the `>>` chain in `path` that contains `needle`, in order.
+
+    Read from the AST rather than from one source line: `a >> b >> c` parses as
+    `(a >> b) >> c`, so the chain survives a re-wrap (a backslash continuation,
+    or a chain split across parentheses) that a text match on a single line does
+    not. The claim this guards — every EDW task finishes before the source is
+    touched — is a property of the wiring, so the wiring is what is read
+    (t_b65ab61c).
+    """
+
+    def flatten(node):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.RShift):
+            left, right = flatten(node.left), flatten(node.right)
+            return None if left is None or right is None else left + right
+        return [node.id] if isinstance(node, ast.Name) else None
+
+    # `ast.walk` yields the outermost BinOp first, i.e. the whole chain. Only a
+    # BinOp is a chain: a bare task *name* (the assignment target above it) also
+    # matches `needle in operands`, and it is not the wiring.
+    for node in ast.walk(ast.parse(path.read_text())):
+        if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.RShift)):
+            continue
+        operands = flatten(node)
+        if operands and len(operands) > 1 and needle in operands:
+            return operands
+    return None
+
+
+def assigned_values(fn: ast.FunctionDef) -> dict[str, list[tuple[int, ast.expr]]]:
+    """name -> [(lineno, value)] for every assignment in `fn`.
+
+    Tuple targets are recorded as well: `full, absent = without_absent(full, …)`
+    binds `full`, and pretending it does not is how a resolver loses the thread.
+    """
+    found: dict[str, list[tuple[int, ast.expr]]] = {}
+
+    def record(target, value, lineno):
+        if isinstance(target, ast.Name):
+            found.setdefault(target.id, []).append((lineno, value))
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for elt in target.elts:
+                if isinstance(elt, ast.Name):
+                    found.setdefault(elt.id, []).append((lineno, value))
+
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                record(t, node.value, node.lineno)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            record(node.target, node.value, node.lineno)
+    return found
+
+
+def registry_origin(node: ast.expr, before: int,
+                    assigned: dict[str, list[tuple[int, ast.expr]]]
+                    ) -> tuple[str, str]:
+    """Where the value at `node` came from, as (kind, trail).
+
+    `kind` is `"full"` when the value traces back to `resolve_registry("source")`
+    through nothing but the presence prune (`without_absent` — a relation the
+    generator has not created yet cannot be guarded against), and `"subset"`
+    when the `--table` filter (or the per-table registry it produces) is anywhere
+    on the path. The guard is `NOT EXISTS (<child>)`, so a subset graph cannot
+    see the children outside it and would delete a parent they still reference.
+    """
+    if isinstance(node, ast.Name):
+        binds = [b for b in assigned.get(node.id, []) if b[0] < before]
+        if not binds:
+            return "unresolved", f"{node.id} is never assigned before line {before}"
+        lineno, value = max(binds, key=lambda b: b[0])
+        return registry_origin(value, lineno, assigned)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        if node.func.id == "resolve_registry":
+            arg = node.args[0] if node.args else None
+            if isinstance(arg, ast.Constant) and arg.value == "source":
+                return "full", 'resolve_registry("source")'
+            return "subset", "registry resolved with a --table filter"
+        if node.func.id == "without_absent":
+            return registry_origin(node.args[0], before, assigned)
+    if isinstance(node, (ast.ListComp, ast.GeneratorExp)):
+        return "subset", "a filtered list"
+    return "unresolved", type(node).__name__
+
+
 def main() -> int:
     r = Results()
     tool = load_tool()
@@ -214,12 +300,25 @@ def main() -> int:
         r.expect("|| true" not in dag_src,
                  "no source task swallows its failure",
                  "a silent no-op is what this card fixed")
-        chain = [line for line in dag_src.splitlines() if ">>" in line and "source_verify" in line]
-        r.expect(bool(chain) and chain[0].replace(" ", "").startswith(
-                     "plan>>apply_raw>>prune>>verify>>source_report>>source_apply"
-                     ">>source_verify"),
-                 "the EDW chain completes before the source is touched",
-                 chain[0].strip() if chain else "no chain line")
+        # The wiring, not a source line: the chain is wrapped at a backslash, so
+        # the two halves live on separate lines. What must hold is the ORDER —
+        # every EDW task (loads interlock included) ahead of the source chain,
+        # each half internally in its own order (t_b65ab61c).
+        edw_chain = ["wait_loads", "plan", "apply_raw", "prune", "verify"]
+        source_chain = ["source_report", "source_apply", "source_verify"]
+        operands = rshift_chain(DAG_PATH, "source_verify")
+        ok, detail = False, "no >> chain mentioning source_verify"
+        if operands is not None:
+            edw_seen = [t for t in operands if t in edw_chain]
+            src_seen = [t for t in operands if t in source_chain]
+            ok = edw_seen == edw_chain and src_seen == source_chain
+            if ok:
+                ok = max(operands.index(t) for t in edw_chain) < min(
+                    operands.index(t) for t in source_chain)
+            detail = " >> ".join(operands)
+            if not ok:
+                detail += f" (EDW={edw_seen} source={src_seen})"
+        r.expect(ok, "the EDW chain completes before the source is touched", detail)
     else:
         r.fail("the DAG exists", f"{DAG_PATH} not found")
 
@@ -291,9 +390,36 @@ def main() -> int:
                                                                "online.order_events"},
              "a filtered entry keeps EVERY child guard, including the filtered-out ones",
              str(sorted(c["rel"] for c in kept["blocking_children"])))
+
+    # The call site, resolved through the AST: what the argument *traces back to*
+    # is the property (`resolve_registry("source")`, plus at most the presence
+    # prune), not the literal expression — the absent-relation skip rewrote that
+    # expression and a text match called the rewrite a regression (t_b65ab61c).
     tool_src = TOOL_PATH.read_text()
-    r.expect('apply_source_graph(conn, resolve_registry("source"))' in tool_src,
+    tool_main = next((n for n in ast.parse(tool_src).body
+                      if isinstance(n, ast.FunctionDef) and n.name == "main"), None)
+    origin, trail, expr = "unresolved", "main() not found in apply_retention.py", "?"
+    if tool_main is not None:
+        graph_calls = [n for n in ast.walk(tool_main) if isinstance(n, ast.Call)
+                       and isinstance(n.func, ast.Name)
+                       and n.func.id == "apply_source_graph"]
+        if len(graph_calls) == 1:
+            call = graph_calls[0]
+            arg = call.args[1] if len(call.args) > 1 else next(
+                (k.value for k in call.keywords if k.arg == "registry"), None)
+            if arg is None:
+                trail = "no registry argument"
+            else:
+                expr = ast.unparse(arg)
+                origin, trail = registry_origin(arg, call.lineno,
+                                                assigned_values(tool_main))
+        elif graph_calls:
+            trail = f"{len(graph_calls)} apply_source_graph() calls in main()"
+        else:
+            trail = "main() never calls apply_source_graph()"
+    r.expect(origin == "full",
              "main() builds the graph from the FULL source registry, then filters",
+             f"apply_source_graph(_, {expr}) traces to {trail} — "
              "a subset graph is how a targeted run would re-open the FK hole")
 
     print("refusals that must happen BEFORE any delete")
