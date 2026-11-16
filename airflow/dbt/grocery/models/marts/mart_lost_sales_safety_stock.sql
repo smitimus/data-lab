@@ -43,6 +43,21 @@
 --     `fill_rate` here before believing a cover figure: a SKU with high cover
 --     and low fill rate is not overstocked, it is unfulfillable.
 --
+-- 261116 — THE LEDGER COLUMNS CAN READ 2-7x HIGH ON A SLOT INGESTED BEFORE THE
+-- REPAIR. The generator wrote `inv.sku_demand_daily` with
+-- `lost_units = lost_units + EXCLUDED.lost_units`, so a day a forced backfill
+-- re-generated KEPT the row it replaced and added the new one on top — and
+-- `lost_units` / `lost_value` / `fill_rate` here come from that ledger. Measured
+-- on dev/106 before the repair: 309,481.4 lost units against the event feed's
+-- 112,640.7, 13,064 store-SKU-days at 1.90x-8.05x per closed day. verisim 160c473
+-- (t_7e719944) fixes the write — the forced clear now deletes the ledger over its
+-- window — and a slot re-ingested BEFORE it keeps the inflated rows until it is
+-- re-generated on an image that carries the fix; there is no in-place SQL repair,
+-- because requested/fulfilled are not recoverable from the event feed. dev/106 was
+-- repaired on 2026-11-16 exactly that way: every closed day now reads 1.00x and
+-- `ledger_vs_event_unit_gap` is exactly 0, asserted in both directions by
+-- tests/assert_lost_sales_ledger_matches_event_feed.sql.
+--
 -- EMPTY ON A SLOT THAT PREDATES t_959cd040, by construction — both inputs
 -- degrade to empty sets there (see stg_inv_stockout_events.sql). This is a
 -- table for a reseeded slot, not a defect to report against this one.

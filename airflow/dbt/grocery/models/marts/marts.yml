@@ -2881,9 +2881,15 @@ models:
       the t_959cd040 change finally makes possible.
   - name: ledger_vs_event_unit_gap
     description: >
-      The demand ledger's lost units minus the event feed's, per store-SKU-day.
+      The event feed's lost units MINUS the demand ledger's, per store-SKU-day:
+      positive means the events found more lost demand than the ledger recorded,
+      negative means the ledger reports lost demand with no event line behind it.
       Reported side by side rather than reconciled by the join so a divergence
       is visible on the row instead of being dropped by whichever side lost.
+      Both directions are asserted on closed days by
+      tests/assert_lost_sales_ledger_matches_event_feed.sql. Sign note: the
+      description read "ledger minus events" until 2026-11-16 — the model has
+      always subtracted the other way round (t_8f558385).
   - name: lost_margin_estimate
     description: "lost_units * unit_cost. Lost MARGIN, not lost revenue — the revenue was never booked."
   data_tests:
