@@ -528,9 +528,11 @@ truncation: the next items load closes it, and nothing a capped page produces lo
 did — the follow-up run fifteen minutes later, on the normal watermark windows, landed those 7
 lines: `receipt_items` 334,660 = the source's count, `distinct receipt_id in items` 6,807 = the
 receipt count, both edges still 0.)
-Separately, this replay read receipts past `transport_loads`' last read and briefly opened that
-edge (3 rows, all source-valid); re-mirroring the loads route closed it, the missing read-order
-declaration is carded separately, and §5 is why the prune never sees it.
+Separately, this replay read receipts past `transport_loads`' last read and opened that edge (3
+rows); re-mirroring the loads route closed it at the time, but the same 3 rows are open again as
+of 2026-11-16 05:22Z for a different reason: the source no longer holds those load ids (0 of 3
+present in `transport.loads`, and that route is `full` — 6,830 raw rows = the source's 6,830),
+which is the window-regeneration delete carded as t_ddd474f6, not a read-order defect.
 
 **The short-page rule stays — as defence-in-depth, with no live dependency.** Five configured
 routes report no `total` at all (measured against verisim main `2f38b64`, `base/api/main.py`),
@@ -548,7 +550,7 @@ and **none of them can truncate**:
 (verisim `t_e3008391`, PR #22). It now advertises `total` — counting `pos.coupons` rows under
 the same filter (`active_only` included), the `LEFT JOIN` on `pos.departments` being on its
 primary key and therefore non-multiplying — accepts `offset`, and orders on the primary key.
-Probed over HTTP on test/107 after the roll (2026-11-16 05:06Z): `limit=3` at `offset=0/3/6`
+Probed over HTTP on test/107 after the roll (2026-11-16 05:22Z): `limit=3` at `offset=0/3/6`
 returned 3/3/2 disjoint rows (8 distinct of 8, `total=8` echoed on every page), `limit=1001` →
 **422**, and `/openapi.json` declares `offset`; the old bytes returned the same three rows three
 times. **No route in the API now caps a read without also advertising `total` and accepting
@@ -573,8 +575,8 @@ roll): `source reports 8 rows for the requested window` (the `_probe_window` req
 returned `None` for this route until `2f38b64`), `API reports total=8 rows` from the pager, one
 page of 8, `reconciliation ok — 8 distinct rows landed vs 8 advertised`, and `raw_pos.coupons` =
 **8** rows / 8 distinct `coupon_id` = the source's own `total`, with the same 8 ids the route
-serves. The pager is
-the right transport here — this is a whole-table route with no window to partition (`full`), so
+serves. The pager is the right transport here — this is a whole-table route with no window to
+partition (`full`), so
 `paging with limit=` is how it reads, not a completeness decision: the count and the
 reconciliation are the proof. Before `2f38b64` the same load logged a short-page decision
 instead, because the payload carried nothing else to check.
