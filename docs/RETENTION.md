@@ -508,7 +508,10 @@ replay did not re-read the items route); the `receipt_items → receipts` edge h
 The items table is 7 rows short of the source's current 334,660 — exactly the 7 lines of the 3
 receipts the generator created at 21:36 ET after the items route was last read, which is also why
 `distinct receipt_id in items` reads 6,804 against 6,807 receipts. That is a lag, not a
-truncation: the next items load closes it, and nothing a capped page produces looks like it.
+truncation: the next items load closes it, and nothing a capped page produces looks like it. (It
+did — the follow-up run fifteen minutes later, on the normal watermark windows, landed those 7
+lines: `receipt_items` 334,660 = the source's count, `distinct receipt_id in items` 6,807 = the
+receipt count, both edges still 0.)
 Separately, this replay read receipts past `transport_loads`' last read and briefly opened that
 edge (3 rows, all source-valid); re-mirroring the loads route closed it, the missing read-order
 declaration is carded separately, and §5 is why the prune never sees it.
