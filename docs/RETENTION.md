@@ -160,6 +160,18 @@ excused. `airflow/dags/tests/test_verify_raw_vs_source.py` sections 10–11 pin 
 (the measured case replayed numerically, the inside-window key still fatal, a NULL
 date not excused, and an end-to-end run on a dated relation against the live source).
 
+**What this check cannot tell apart, deliberately.** A row that disappears at the
+source INSIDE the retained window and a raw layer loaded from a different generation
+are the same measurement: both leave a primary key raw holds that the source is
+required to still be serving. The verdict is therefore fatal in both cases, and the
+right question at that point is not "is this the guard's noise?" but "what deleted a
+row inside the window?". The band BELOW the cutoff — where the answer legitimately is
+"the source's own retention" — is the only one this check excuses. If a healthy slot
+ever fails it, the generator rewrote history it had already served, and that is a
+Verisim ticket carrying the offending keys, not a change to this window. Measured
+2026-11-16 on test/107 across the 10 previously-flagged tables: 5,644 raw-only keys,
+**0** of them inside the cutoff.
+
 ## Verification (how to know it worked)
 
 `ops.retention_runs` is the audit trail — one row per relation per run, written from
