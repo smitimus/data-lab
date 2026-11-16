@@ -22,7 +22,9 @@
 #                                   #  and while the raw layer is mid-rebuild)
 #
 # Exit 0 = every phase passed with no manual intervention. Exit 1 = failed
-# (see LOG_FILE for the failing phase). Exit 2 = bad usage. Exit 3 = REFUSED:
+# (see LOG_FILE for the failing phase). Exit 2 = bad usage, or the slot's role is
+# not an e2e target (`e2e: false` in infra/slots.yaml — a REFUSAL, before any
+# phase runs). Exit 3 = REFUSED:
 # no data verdict was produced — the platform was not in a state where its data
 # can be judged: a tracked pipeline DAG run was in flight, a Superset re-seed
 # was still writing, the raw layer had been dropped and not yet rebuilt (the
@@ -73,6 +75,51 @@ for arg in "$@"; do
     *) echo "unknown arg: $arg"; exit 2 ;;
   esac
 done
+
+# --- slot policy gate: an e2e is only for a slot whose ROLE says so ----------
+# This harness wipes _conf, re-seeds Superset and triggers the pipeline. Pointing
+# it at a prod-shaped slot looks exactly like a normal run until it is too late,
+# so the slot's role decides — and infra/slots.yaml is the only place a role's
+# policy is written down (`e2e: true|false`). This script runs ON the guest, which
+# has no slots.yaml, so infra/scripts/deploy.sh leaves the answer beside its deploy
+# state (/var/lib/data-lab/slot.json) on every deploy. $SLOT_E2E / $SLOT_ROLE
+# override it, deliberately and visibly, for a slot that predates that file.
+#
+# Unknown identity is reported, not refused: every manual run on a slot deployed
+# before this check existed would otherwise stop working, and the path a PR gate
+# takes (deploy.sh) always writes the file.
+SLOT_STATE="${SLOT_STATE_FILE:-/var/lib/data-lab/slot.json}"
+SLOT_E2E="${SLOT_E2E:-}"; SLOT_ROLE="${SLOT_ROLE:-}"; SLOT_NAME="${SLOT_NAME:-}"
+if [ -z "$SLOT_E2E" ] && [ -f "$SLOT_STATE" ]; then
+  eval "$(python3 - "$SLOT_STATE" <<'PY'
+import json, shlex, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+for key, name in (("vmid", "SLOT_VMID"), ("name", "SLOT_NAME"), ("role", "SLOT_ROLE")):
+    if d.get(key) not in (None, ""):
+        print("%s=%s" % (name, shlex.quote(str(d[key]))))
+if d.get("e2e") is not None:
+    print("SLOT_E2E=%s" % (1 if d["e2e"] else 0))
+PY
+)"
+fi
+if [ "$SLOT_E2E" = "0" ]; then
+  echo "REFUSED: slot ${SLOT_NAME:-?} has role '${SLOT_ROLE:-?}' with e2e: false in infra/slots.yaml."
+  echo "         This is not an e2e target: full-cycle.sh wipes _conf, re-seeds Superset and"
+  echo "         triggers the pipeline, and a prod-shaped slot must not be pointed at by a gate."
+  echo "         Run the e2e on the slot whose role says e2e: true (staging/106, or pr/140-141)."
+  echo "         (identity came from $SLOT_STATE; override deliberately with"
+  echo "          SLOT_E2E=1 SLOT_ROLE=<role> if the recorded identity is wrong)"
+  exit 2
+fi
+if [ -z "$SLOT_E2E" ]; then
+  echo "NOTE: slot identity unknown (no $SLOT_STATE, no SLOT_E2E) — the e2e policy was NOT"
+  echo "      checked. Deploy the slot with infra/scripts/deploy.sh to record its role."
+else
+  echo "slot: ${SLOT_NAME:-?} role=${SLOT_ROLE:-?} e2e=true (from $SLOT_STATE)"
+fi
 
 mkdir -p "$LOG_DIR"
 exec > >(tee -a "$LOG_FILE") 2>&1
