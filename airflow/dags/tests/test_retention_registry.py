@@ -653,16 +653,18 @@ def main() -> int:
     #     have stopped"), and it is invisible in any run that happens to be serial.
     if DAG_PATH.exists():
         dag_src = DAG_PATH.read_text()
+        tool_src = TOOL_PATH.read_text() if TOOL_PATH.exists() else ""
         gated = ("wait_loads >> plan" in dag_src
                  and "loads_at_rest" in dag_src
-                 and "from dag_run" in dag_src
-                 and 'mode="reschedule"' in dag_src)
+                 and "loads_in_flight_now" in dag_src
+                 and 'mode="reschedule"' in dag_src
+                 and "from dag_run" in tool_src)
         if not gated:
             r.fail("retention waits for the loads before deleting",
                    "the DAG has no gate before `plan` (see loads_at_rest)")
         else:
             r.ok("retention waits for the loads before deleting",
-                 "wait_for_loads_at_rest gates plan (metadata DB, reschedule)")
+                 "wait_for_loads_at_rest gates plan (metadata db dag_run, reschedule)")
 
     print()
     if r.failures:

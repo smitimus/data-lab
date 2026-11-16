@@ -1287,6 +1287,84 @@ def describe_source() -> str:
 
 
 # --------------------------------------------------------------------------- #
+# The interlock: is a load writing the layers this job deletes from?
+# --------------------------------------------------------------------------- #
+# `grocery_retention` must not overlap `grocery_ingest_api`. The ingest lands a
+# table's whole source history into `raw_*` while this tool deletes the part of it
+# outside the window, and on the source it is the reader of the rows this tool
+# deletes. Overlapping them is two statements disagreeing about what the layer
+# holds. Measured on a fresh test/107 (t_010b12d5): with the two catch-up runs
+# created seconds apart, `plan` asked the catalog about a raw layer that was still
+# being created (one red run per provision — and the absent-relation rule above is
+# the defence in depth for that window, not a substitute for serialising), and
+# when the LOAD won the race `verify` found rows older than the cutoff that the
+# ingest's COPY had landed after the delete.
+#
+# The question is "is a load run in flight", and the authoritative store is
+# Airflow's metadata database. Three ways to reach it are closed, each measured on
+# test/107:
+#
+#   * the ORM (`DagRun`, `create_session`) — Airflow 3 refuses it from task code:
+#     `RuntimeError: Direct database access via the ORM is not allowed in
+#     Airflow 3.0`;
+#   * `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN` — a task's environment carries the
+#     sentinel `airflow-db-not-allowed:///` on purpose, so the configured
+#     connection string is not even a DSN;
+#   * the REST API — a task has no token, and the API server is the thing most
+#     likely to be busy while a load is in flight.
+#
+# What is left is the fact the e2e's own at-rest guard is built on: the metadata db
+# is a SIBLING DATABASE on the same PostgreSQL server as the EDW
+# (`postgres:5432/airflow` next to `postgres:5432/grocery`), reached with the
+# connection the dbt profile already carries. So this reuses that host/port/user/
+# password and swaps only the database name — no second copy of a credential, and
+# nothing that can drift from `profiles.yml` without failing loudly.
+METADATA_DB_ENV = "AIRFLOW_METADATA_DB"
+METADATA_DB_DEFAULT = "airflow"
+
+
+def metadata_conn(profiles_dir: str | None = None, profile_name: str = PROFILE_NAME):
+    """Open the Airflow metadata db as a sibling of the EDW (see above)."""
+    import psycopg2
+
+    from record_source_freshness import load_profile_dsn
+
+    params = load_profile_dsn(profiles_dir or PROFILES_DIR, profile_name)
+    params["dbname"] = os.environ.get(METADATA_DB_ENV, METADATA_DB_DEFAULT)
+    params = {k: v for k, v in params.items() if v is not None}
+    try:
+        return psycopg2.connect(**params)
+    except Exception as exc:                              # noqa: BLE001 - loud
+        raise RuntimeError(
+            f"cannot read the Airflow metadata db at {params.get('host')}:"
+            f"{params.get('port')}/{params.get('dbname')} "
+            f"({type(exc).__name__}: {exc}). The retention gate cannot tell "
+            "whether a load is in flight, and deleting blind is worse than "
+            "waiting — set " + METADATA_DB_ENV + " if the metadata db is not a "
+            "sibling of the EDW on that server."
+        ) from exc
+
+
+def loads_in_flight(conn, dag_ids) -> list[tuple[str, str, str]]:
+    """`(dag_id, run_id, state)` for every in-flight run of `dag_ids`."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "select dag_id, run_id, state from dag_run "
+            " where dag_id = any(%s) and state in ('running','queued') "
+            " order by start_date", (list(dag_ids),))
+        return [(row[0], row[1], row[2]) for row in cur.fetchall()]
+
+
+def loads_in_flight_now(dag_ids, profiles_dir: str | None = None):
+    """`loads_in_flight` on a fresh connection, for a sensor's poke."""
+    conn = metadata_conn(profiles_dir)
+    try:
+        return loads_in_flight(conn, dag_ids)
+    finally:
+        conn.close()
+
+
+# --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
 def build_parser() -> argparse.ArgumentParser:

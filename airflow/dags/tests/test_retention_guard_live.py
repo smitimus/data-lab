@@ -228,6 +228,37 @@ def check_source_half(ar, r: Result) -> None:
             print(f"cleanup: could not drop {SRC_SCRATCH} ({exc})")
         src.close()
 
+    check_metadata_gate(ar, r)
+
+
+def check_metadata_gate(ar, r: Result) -> None:
+    """Section 6: the interlock can actually read `dag_run` from a task.
+
+    The gate is the one claim in this suite that no scratch schema can prove: it
+    reaches Airflow's own metadata db from inside a worker, where the ORM is
+    refused, the configured connection string is replaced by
+    `airflow-db-not-allowed:///`, and there is no API token. It reads `dag_run` as
+    a sibling database of the EDW, on the connection the dbt profile carries — so
+    what is worth asserting here is that the connection and the query work from
+    this process at all, and that an unknown dag_id is not mistaken for a load.
+    """
+    try:
+        inflight = ar.loads_in_flight_now(("grocery_retention",))
+        nothing = ar.loads_in_flight_now(("no_such_dag_t_010b12d5",))
+    except Exception as exc:                              # noqa: BLE001 - diagnostic
+        r.fail("the interlock can read the Airflow metadata db",
+               f"{type(exc).__name__}: {exc}")
+        return
+    if not isinstance(inflight, list):
+        r.fail("the interlock can read the Airflow metadata db",
+               f"expected a list, got {type(inflight).__name__}")
+    elif nothing:
+        r.fail("an unknown dag_id is not an in-flight load", f"{nothing}")
+    else:
+        r.ok("the interlock can read the Airflow metadata db",
+             f"dag_run query ok ({len(inflight)} in-flight run(s) of "
+             f"grocery_retention seen from this process)")
+
 
 def main() -> int:
     ar = load_tool()
