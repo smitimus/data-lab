@@ -56,9 +56,11 @@ red for the wrong reason and the gate stops meaning anything:
     (>= 5 obs days, price_variation_sxx >= 0.02; >= 3 off-ad days), and the
     tests then assert that every PUBLISHED estimate carries a standard error.
     A flat-price fixture publishes nothing and passes vacuously; a fixture with
-    real within-month price variation publishes real estimates and exercises
-    the assertions. PRICE_WALK below gives every product its own within-month
-    price series.
+    real within-month price variation publishes real estimates and exercises the
+    assertions. PRICE_WALK/units_on below give every product its own
+    within-month price series AND units that respond to it: an elasticity is
+    identified by a price that moves and a quantity that moves with it, and it
+    is only measured (not assumed) if the response carries independent noise.
   * `assert_coupon_dates_valid` / `assert_deal_dates_valid` — window ordering.
   * `assert_e2e_row_count_propagation`  — raw counts == staging counts, and
     sum(mart_daily_revenue.pos_transaction_count) == staging transaction
@@ -128,8 +130,31 @@ N_DAYS = 30                # covers mart_hourly_sales_pattern's 24-day floor
 # Within-month price movement per product. Elasticity only publishes when
 # price_variation_sxx >= 0.02, so the walk has to be real. Distinct prices per
 # product-day is what makes the regression identifiable.
+#
+# t_5b826685: this constant was DECLARED AND NEVER READ for as long as the file
+# existed — `price_on()` returned the base price on every non-ad day, so a
+# product's within-month price took at most two values (shelf, ad) and often
+# one. The elasticity fixture therefore had no walk in it at all, which the
+# panel estimator (t_75b61c1a) needs. It is now wired into price_on().
 PRICE_WALK_PCT = 0.18      # +-18% across the month
+PRICE_WALK_PERIOD_DAYS = 30   # one full walk cycle across the fixture window
 BASE_PRICE_MIN, BASE_PRICE_MAX = 1.5, 24.0
+
+# The demand side of the same experiment. `unit_price` alone is not enough to
+# measure an elasticity: the estimator regresses ln(units) on ln(price) and
+# publishes a slope only when the panel identifies one, so the fixture has to
+# write units that MOVE WITH the price it charges — and with enough independent
+# noise that the residual is not zero. A zero residual (units a deterministic
+# function of price) makes the standard error 0/0 and the estimator refuses to
+# publish it; that is exactly what went wrong before t_5b826685, where every
+# product sold a CONSTANT quantity on every day it appeared (quantity was
+# `1 + k % 3`, and `k` is fixed by the product's index), so
+# units_variation_syy was 0 and 27 product-months published an elasticity of
+# 0.0000 with no standard error.
+DEMAND_ELASTICITY = -1.6   # the fixture's own demand law (ln units on ln price)
+BASE_UNITS = 3             # units per line at the reference price
+DEMAND_JITTER_PCT = 0.15   # +-15% multiplicative, deterministic per product-day
+MAX_UNITS_PER_LINE = 9
 
 # ---------------------------------------------------------------------------
 # Enumerations.
@@ -360,15 +385,21 @@ def build(fx: Fixture) -> None:
     ])
 
     # ---- hr.schedules ---------------------------------------------------
+    # Employee → location/department is the employee's own INDEX, not `hash(eid)`.
+    # `hash()` on a str is salted per process (PYTHONHASHSEED), so the same
+    # command produced different schedules and different timeclock locations on
+    # every run — the file's "same inputs, same rows" promise was false, and a
+    # fixture that moves under the build can turn a real regression into a
+    # one-off red (t_5b826685 measured two consecutive runs disagreeing).
     schedules = []
     for di, d in enumerate(fx.dates):
-        for eid in emp_ids:
-            lid = loc_ids[hash(eid) % N_LOCATIONS]
+        for i, eid in enumerate(emp_ids):
+            lid = loc_ids[i % N_LOCATIONS]
             schedules.append({
                 "schedule_id": f"SCH-{eid}-{d.isoformat()}",
                 "location_id": lid, "employee_id": eid,
                 "scheduled_date": d.isoformat(),
-                "department": dep_names[hash(eid) % N_DEPARTMENTS],
+                "department": dep_names[i % N_DEPARTMENTS],
                 "shift_start": "08:00:00", "shift_end": "16:00:00",
                 "status": "completed", "created_at": f"{d.isoformat()} 06:00:00",
             })
@@ -401,6 +432,13 @@ def build(fx: Fixture) -> None:
             "is_organic": "false", "is_local": "false", "is_active": "true",
             "reference_price": f"{bp}", "price_elasticity": "-1.5",
         })
+    # Per-product index and price-walk phase. The phase spreads each product's
+    # walk around the window so the panel's price variation is product-specific
+    # rather than one shock shared by the whole catalogue — a common shock is
+    # exactly what the date fixed effect removes.
+    prod_index = {pid: i for i, pid in enumerate(prod_ids)}
+    product_phase = {pid: prod_index[pid] * 2.7 for pid in prod_ids}
+
     fx.write("raw_pos", "products", products)
 
     # ---- pos.price_history ---------------------------------------------
@@ -512,21 +550,59 @@ def build(fx: Fixture) -> None:
     # Price walks within each calendar month so the two-way fixed-effect panel
     # has within-month variation to identify a slope. unit_price is the REALISED
     # price: the ad discount when the day falls in a promoted ad week, the
-    # shelf price otherwise. That is the price of record the estimator reads.
+    # walked shelf price otherwise. That is the price of record the estimator
+    # reads, and the units below respond to it — a price series with no demand
+    # response identifies nothing.
     ad_weeks = []
+    promoted_prices: dict[str, float] = {}
     for a in range(N_ADS):
-        s_i = a * (N_DAYS // N_DAYS if False else N_DAYS // N_ADS)
+        s_i = a * (N_DAYS // N_ADS)
         e_i = min(s_i + ADS_PERIOD_DAYS - 1, N_DAYS - 1)
         promoted = {ad_items[k]["product_id"] for k in range(len(ad_items))
                     if ad_items[k]["ad_id"] == f"AD{a:02d}"}
         ad_weeks.append((fx.day(s_i), fx.day(e_i), promoted))
+    for ai in ad_items:
+        # The price the AD publishes is the price the till must charge: it is
+        # what `assert_ad_items_were_charged_at_promoted_price` compares the
+        # rung line against, and taking it from the ad row (rather than
+        # recomputing base*0.8 here) is the only way the two can agree by
+        # construction.
+        promoted_prices[ai["product_id"]] = float(ai["promoted_price"])
 
-    def price_on(pid: str, d: str) -> float:
-        bp = base_prices[pid]
+    def price_on(pid: str, d_i: int) -> float:
+        """The price the till charged this product on this day.
+
+        Two components, both deterministic: on a day the product is advertised
+        it rings the ad's own `promoted_price`; otherwise it rings the walk —
+        the product's base price moved by its own sinusoidal swing through the
+        window (PRICE_WALK_PCT, which this file's header promised and, before
+        t_5b826685, never applied). The walk's phase is offset per product so it
+        is not one common price shock shared by the whole panel.
+        """
+        d = fx.day(d_i)
         for start, end, promoted in ad_weeks:
             if start <= d <= end and pid in promoted:
-                return round(bp * 0.8, 2)
-        return bp
+                return promoted_prices[pid]
+        walk = PRICE_WALK_PCT * math.sin(
+            2 * math.pi * (d_i + product_phase[pid]) / PRICE_WALK_PERIOD_DAYS
+        )
+        return round(base_prices[pid] * (1.0 + walk), 2)
+
+    def units_on(pid: str, d_i: int) -> int:
+        """Units bought of this product on this day — the demand law.
+
+        ln(units) falls with ln(price) at DEMAND_ELASTICITY with a deterministic
+        per-(product, day) multiplicative jitter on top. The jitter is not
+        decoration: with units a noise-free function of price the residual sum
+        of squares is 0, the standard error is 0/0, and the estimator publishes
+        a slope with no uncertainty — the exact t_5b826685 failure.
+        """
+        ratio = price_on(pid, d_i) / base_prices[pid]
+        jitter_bp = (prod_index[pid] * 7919 + d_i * 104729) % 997
+        jitter = (1.0 - DEMAND_JITTER_PCT
+                  + 2.0 * DEMAND_JITTER_PCT * jitter_bp / 996.0)
+        units = BASE_UNITS * (ratio ** DEMAND_ELASTICITY) * jitter
+        return max(1, min(MAX_UNITS_PER_LINE, int(round(units))))
 
     txns, items = [], []
     item_no = 0
@@ -534,7 +610,6 @@ def build(fx: Fixture) -> None:
     # needs >= 24 distinct days, mart_daily_revenue >= 7.
     for n in range(N_TRANSACTIONS):
         d_i = n % N_DAYS
-        d = fx.day(d_i)
         hour = 8 + (n % 14)
         loc = loc_ids[n % N_LOCATIONS]
         emp = emp_ids[n % N_EMPLOYEES]
@@ -547,18 +622,24 @@ def build(fx: Fixture) -> None:
         for k in range(ITEMS_PER_TXN):
             item_no += 1
             pid = prod_ids[(n * ITEMS_PER_TXN + k) % N_PRODUCTS]
-            up = price_on(pid, d)
-            qty = 1 + (k % 3)
+            up = price_on(pid, d_i)
+            # Demand responds to the price charged: this is what makes the
+            # elasticity panel identifiable, so it is read from the same
+            # function the unit_price above comes from.
+            qty = units_on(pid, d_i)
             # discount is LINE money, not a per-unit amount (verisim d7f9942), so
             # it is subtracted ONCE from the line: line_total = qty*up - discount,
             # and the quantity never multiplies it. The tagged line carries the
             # transaction's whole promo saving, which is what the header reports.
-            # The tagged line is the SECOND one (qty = 2 on purpose): a discount
-            # on a single-unit line cannot tell the per-unit formula from the
-            # line-level one, and this fixture has to be able to.
+            # The tagged line is kept MULTI-UNIT: a discount on a single-unit line
+            # cannot tell the per-unit formula from the line-level one, and this
+            # fixture has to be able to.
+            tagged = n % 10 == 0 and k == 1
+            if tagged:
+                qty = max(qty, 2)
             gross = round(up * qty, 2)
             discount = 0.0
-            if n % 10 == 0 and k == 1:
+            if tagged:
                 discount = round(gross * 0.05, 2)
                 promo_line_discounts += discount
             line_total = round(gross - discount, 2)
@@ -708,8 +789,8 @@ def build(fx: Fixture) -> None:
     tc = []
     ev = 0
     for d_i, d in enumerate(fx.dates):
-        for eid in emp_ids:
-            lid = loc_ids[hash(eid) % N_LOCATIONS]
+        for i, eid in enumerate(emp_ids):
+            lid = loc_ids[i % N_LOCATIONS]
             tc.append({"event_id": f"TCE{ev:07d}", "employee_id": eid,
                        "employee_name": "Emp", "location_id": lid, "location_name": "Store",
                        "event_type": "clock_in", "event_dt": f"{d} 08:00:00", "notes": None})
@@ -753,15 +834,33 @@ def build(fx: Fixture) -> None:
     fx.write("raw_ordering", "store_order_items", soi)
 
     # ---- fulfillment.orders / items ------------------------------------
+    # `status` is the SOURCE's lifecycle vocabulary, and 'completed' is not in
+    # it and never was (t_c4ac3a3a; the source CHECK accepts pending / received /
+    # picked / picking / packed / loaded / shipped / delivered / cancelled). This
+    # fixture wrote 'completed' on every row for as long as the fixture existed,
+    # which failed the accepted_values test in marts.yml and, worse, made the
+    # marts' own status filters dead in CI: `fulfilled_count` (picked/packed/
+    # loaded/shipped/delivered) counted 0 and the funnel's FULFILLED_PENDING_DELIVERY
+    # branch could never fire.
+    #
+    # The value is now DERIVED from the fixture's own data rather than picked:
+    # the transport section below puts fo[d_i*3 + j] on a load and every load is
+    # 'delivered' (departed, arrived), so those fulfillments are 'delivered'; the
+    # rest finished their pick but never got a truck, which is 'packed'. Both are
+    # legal source states, and both funnel branches are exercised.
+    on_load = {d_i * 3 + j for d_i in range(N_DAYS) for j in range(3)}
     fo, foi = [], []
     for d_i, d in enumerate(fx.dates):
         for j in range(4):
             fid = f"FO{d_i:03d}{j:02d}"
+            # 'delivered' requires the load to have arrived, 'packed' is the
+            # pick-finished, no-truck state the source writes for the rest.
+            status = "delivered" if (d_i * 4 + j) in on_load else "packed"
             source_order = so[(d_i * 4 + j) % len(so)]["order_id"]
             fo.append({
                 "fulfillment_id": fid, "store_order_id": source_order,
                 "warehouse_location_id": loc_ids[(j + 1) % N_LOCATIONS],
-                "assigned_to": emp_ids[(j + 2) % N_EMPLOYEES], "status": "completed",
+                "assigned_to": emp_ids[(j + 2) % N_EMPLOYEES], "status": status,
                 "started_at": fx.ts(d_i, 9), "completed_at": fx.ts(d_i, 11),
                 "created_at": fx.ts(d_i, 8), "warehouse_name": "Warehouse",
                 "assigned_to_name": "Emp", "lines_picked": "5",

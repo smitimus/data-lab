@@ -283,10 +283,29 @@ So `generate_raw_fixture.py` **generates** it, from the contract:
   green for the right reason: transaction and line-item totals balance, returns
   reconcile to an earlier sale, online orders reconcile, timeclock punches pair,
   and both labour models agree on net hours.
-* prices walk within each calendar month and six ad weeks each promote a fifth
-  of the catalogue, so the two statistical marts **publish** estimates instead of
-  nulling them — a flat-price fixture would make
-  `assert_price_elasticity_is_measurable` pass vacuously.
+* prices walk within each calendar month (one full `PRICE_WALK_PCT` swing, phase
+  offset per product) and **units respond to the price charged** (`units_on` —
+  the fixture's own demand law) with independent per-(product, day) noise, so the
+  two statistical marts publish estimates *with a standard error* instead of
+  nulling them. Both halves are required: a flat-price fixture makes
+  `assert_price_elasticity_is_measurable` pass vacuously, and a fixture whose
+  units are a noise-free function of price publishes a slope with a zero residual
+  — hence no standard error — which the same test refuses. Both halves were
+  missing before t_5b826685 (`PRICE_WALK_PCT` was declared and never read;
+  quantity was `1 + k % 3`, constant per product because `k` is fixed by the
+  product's index), and CI was red on 27 product-months that published an
+  elasticity of 0.0000 with no SE.
+* the ad price IS the published price: on a day a product is advertised the till
+  rings `pricing.ad_items.promoted_price`, the exact value
+  `assert_ad_items_were_charged_at_promoted_price` compares against; the walk
+  prices the non-ad days only.
+* `fulfillment.orders.status` carries the source's own vocabulary and is DERIVED
+  from the fixture's transport rows: `delivered` for the 90 fulfillments that are
+  on a delivered load, `packed` for the 30 that finished their pick with no
+  truck. `'completed'` is not a source value and never was (t_c4ac3a3a); writing
+  it failed the `accepted_values` test in `marts.yml` and, worse, made the supply
+  chain marts' own status filters dead in CI (`fulfilled_count` counted 0 and the
+  funnel's FULFILLED_PENDING_DELIVERY branch could never fire).
 
 Deterministic: seeded (`SEED = 20260930`), dates relative to `--anchor-date`
 (default today). Same inputs, same rows, every run.
@@ -428,6 +447,39 @@ attempt at this break removed `location_id` from the GROUP BY, which made
 Postgres reject the query and produced a model error instead; the test gate was
 never reached. That is why the break is a NULL projection, and why
 `break_a_model.py` says so in its docstring.
+
+### Red-on-main baseline, and the t_5b826685 fixture repair
+
+The table above was taken when the project had 703 nodes. By 2026-11-16 it had
+1,037 and the gate was **RED on `origin/main`** — it had been red since the
+elasticity mart was rebuilt on a daily panel (t_75b61c1a) without the fixture
+being taught to generate the panel that estimator needs:
+
+```
+Done. PASS=1014 WARN=1 ERROR=2 SKIP=14 NO-OP=6 TOTAL=1037
+  accepted_values_int_fulfillment_enriched_fulfillment_status__...  Got 1 result
+  assert_price_elasticity_is_measurable                             Got 27 results
+```
+
+Both were **fixture drift, not model defects** (the model/test contracts are
+documented and deliberate), and both are described in "The raw fixture" above.
+After the fixture repair:
+
+```
+Done. PASS=1029 WARN=1 ERROR=0 SKIP=0 NO-OP=7 TOTAL=1037   # exit 0
+dbt run_results: {'success': 100, 'pass': 929, 'warn': 1, 'no-op': 7}
+  [WARN] test.grocery.assert_loyalty_points_balance (6637 failing rows)
+```
+
+The only warning is the documented `severity: warn` tier (73c3017) — it stays a
+WARN, and nothing was demoted to get there. `SKIP=0` where the red run had
+`SKIP=14` is the build no longer halting mid-DAG.
+
+Two things this changed beyond the two red tests, both visible in the fixture
+database and neither asserted before: `mart_order_fulfillment_funnel` now
+reports `FULFILLED_PENDING_DELIVERY` (its branch was unreachable while the
+fixture wrote `'completed'`), and `mart_supply_chain_kpis.fulfilled_count` is
+non-zero instead of 0 on every row.
 
 ### Reproducing
 
