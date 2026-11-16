@@ -125,7 +125,7 @@ The only thing that ever runs them is `grocery_complete_pipeline`, which *is* sc
 | `grocery_retention` | `0 5 * * *` | the scheduler — delete-by-date retention on the raw layer **and** the verisim source DB (EDW first, then source). Two Airflow Variables: `grocery_retention_raw_days` (default 32) and `grocery_retention_source_days` (default 31, the generator's published minimum — the tool refuses below it). The EDW's MUST stay above the source's (32 vs 31): the ingest can re-read anything the source still holds, so a tighter EDW window re-creates children whose parents it deleted, and the tool refuses an EDW `--apply`/`--verify` below `min_source_retention_days + 1`. The source connection needs no DSN: it reuses the ingest's `VERISIM_DB_*`. Policy: `docs/RETENTION.md` (t_bfeb43d3, t_6bd8199e, t_6159aa95, t_dcc91646) |
 | `grocery_ops_volume` | `35 * * * *` | the scheduler, independently of the chain (t_5a0dbd70) |
 | `airflow_metadata_maintenance` | `45 3 * * *` | the scheduler — bounded retention for Airflow's own version tables: `dag_version` rows older than 14 days, keeping the newest version per `dag_id` and skipping any version a `task_instance` still references (that version is run history). `serialized_dag`/`dag_code` cascade from it and are never deleted directly. Dry run by default; the DAG passes `--apply`. Root cause of the 1,122-row `serialized_dag`, the 3.3.0 de-dup behaviour, and the verification queries: `docs/metadata-db-retention.md` (t_7d7292c1) |
-| `exec_report_s3_export` | `0 6 * * *` | the scheduler — daily CSV export of the exec dashboard's 8 KPI charts to MinIO `s3://reports/exec-report/<date>/`. **Paused on every slot, and provisioned so**: it is not in `app-layer.sh` step 8's list, and it has never delivered a run on any slot (`dag_run` was empty until the measurement below). Decision, evidence and the two cards that fix it: "The one scheduled DAG provisioning still leaves paused" below (t_ab994210) |
+| `exec_report_s3_export` | `0 6 * * *` | the scheduler — daily CSV export of the exec dashboard's 8 KPI charts to MinIO `s3://reports/exec-report/<date>/`. Reads the mart tables **directly from the EDW** (`record_source_freshness.connect`, read-only session) and uses Superset only for the chart→dataset→table map, so it makes zero `/api/v1/sqllab` calls — the SQL Lab path could not work at all (8 charts vs a 5/minute cap, t_79c54bc0). **Still paused on every slot**: it is not in `app-layer.sh` step 8's list, and arming it is t_3f6e5dd3. Evidence, the export rewrite and the first successful runs: "The one scheduled DAG provisioning still leaves paused" below (t_ab994210, t_79c54bc0) |
 
 `grocery_ops_volume` is the volume recorder: hourly it appends the EDW's own size
 (`ops.edw_database_size_history`), one exact row count + byte size per relation
@@ -184,10 +184,11 @@ container finds nothing at all (t_da3a9c44, 2026-09-30).
 
 `exec_report_s3_export` (`0 6 * * *`, `catchup=False`) writes the exec dashboard's 8 KPI
 charts as CSVs plus a `manifest.json` to MinIO (`s3://reports/exec-report/<date>/`). It is
-**paused on both slots and has never delivered** — `dag_run` held **zero rows** on dev/106
-and test/107 until the measurement below, and the only runs that exist anywhere are the two
-that measurement created (both failed, on dev/106; the DAG was re-paused afterwards). So
-this is not a failed report, it is no report: `app-layer.sh` step 8 does not name it, and
+**paused on both slots and had never delivered a run** — `dag_run` held **zero rows** on
+dev/106 and test/107 until 2026-11-15, and the only rows that exist today are the two that
+measurement created (both failed) plus, after the export was fixed, the same two intervals
+re-run to `success` (t_79c54bc0). So for its whole life this was not a failed report, it
+was no report: `app-layer.sh` step 8 does not name it, and
 `reporting/schedule_exec_report.py` only *checks* `is_paused` (it reports it, it does not
 fix it), so a provisioned slot never delivers the daily exec export either.
 
@@ -198,28 +199,50 @@ defaults to, on both slots. The only missing piece is the unpause, which is infr
 (**t_3f6e5dd3**): one name added to step 8's list, and `restore.md`'s "unpause the same
 six" becomes seven.
 
-**It cannot succeed until the export itself is fixed, so arming it is gated on that**
-(**t_79c54bc0**). Measured on dev/106, 2026-11-15 21:05Z: unpausing it created the missed
-`06:00Z` interval (as `catchup=False` still does — it suppresses history, not the current
-interval) and both attempts failed in ~2 s with
+**It could not succeed as written; that is fixed (t_79c54bc0).** Measured on dev/106,
+2026-11-15 21:05Z: unpausing it created the missed `06:00Z` interval (as `catchup=False`
+still does — it suppresses history, not the current interval) and both attempts failed in
+~2 s with
 
 ```
 429 Client Error: TOO MANY REQUESTS for url: http://superset:8088/api/v1/sqllab/execute/
 ```
 
 `superset/superset_config.py` caps any path starting `/api/v1/sqllab` at **5 per minute**
-per source IP (`SUPERSET_RL_SQLLAB`, t_d41042aa), and `export_exec_report.export()` issues
+per source IP (`SUPERSET_RL_SQLLAB`, t_d41042aa), and `export_exec_report.export()` issued
 one SQL Lab query per chart — 8 on this dashboard (chart ids 13/34/35/36/56/85/86/87 as
-measured on dev/106). The Superset access log for that run shows five `200`s and then a
-`429` on the sixth, on both attempts: 8 > 5, so this fails on any slot, not just here.
-The last export in MinIO is `exec-report/2026-10-01/` on dev/106 (test/107's `reports`
-bucket is empty), i.e. from before the rate limit landed. The cap is a deliberate
-control on arbitrary-SQL execution, so the fix is to take the exporter off that path (it
-already reduces every chart to `select * from <schema>.<table> limit 10000`, so it can read
-the mart directly), not to widen the limit.
+measured on dev/106 that day; 92–99 on the rebuilt 2026-11-16 tree). The access log for
+that run shows five `200`s and then a `429` on the sixth, on both attempts: 8 > 5, so it
+failed on any slot, not just there. The last export in MinIO before the fix was
+`exec-report/2026-10-01/` on dev/106 (test/107's `reports` bucket is empty), i.e. from
+before the rate limit landed.
+
+The cap is a deliberate control on arbitrary-SQL execution, so the fix took the exporter
+*off* that path rather than widening the limit. `export()` reduces every chart to
+`select * from <schema>.<table> limit 10000` anyway — it never runs the chart's own query —
+so it now reads the mart directly through the stack's shared EDW connector
+(`record_source_freshness.connect`, the one place EDW credentials + the `verify-full` TLS
+policy live: t_c033bbf2 / t_2cecee9b) in a **read-only** session, and uses Superset only
+for the chart→dataset→table map. A run is 6 API calls on the default budget
+(`security/login`, `dashboard/` list, `dashboard/<id>`, `chart/` list ×2 pages — the list
+endpoint is capped at 100 rows per page regardless of `page_size` — and `dataset/` list)
+and **zero** SQL Lab calls; measured on dev/106 2026-11-16 14:14Z, `docker logs superset`
+for the run window holds no `sqllab/execute` line at all.
+
+Both runs that unpause created that day were redone after the fix and reached `success`,
+and `s3://reports/exec-report/2026-11-16/` holds 8 CSVs plus `manifest.json` (row counts
+96/33/2962/419/84/3/3/3 — two charts, 98 and 99, share one dataset and correctly get
+identical CSVs). A `429` on the metadata reads is now retried after `Retry-After` instead
+of failing the daily report with a bare `raise_for_status()`, and
+`dags/tests/test_exec_report_export.py` fails if a SQL Lab execute comes back as the
+per-chart path (21 cases).
+
+Provisioning still leaves it paused: arming it remains **t_3f6e5dd3**'s one-line change,
+and the slot was re-paused after the proof run so its provisioned state matches
+`restore.md`.
 
 Do not read "paused" as "not wanted": it is wanted on every slot, and paused only until
-those two cards land.
+that card lands.
 
 ### The run history is easy to mistake for a hand-run
 

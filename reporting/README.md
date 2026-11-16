@@ -58,10 +58,10 @@ export runs from the Airflow DAG **`exec_report_s3_export`**
 scheduled `0 6 * * *`. MinIO is provisioned in `minio/compose.yaml` (bucket
 `reports`, creds `admin`/`adminadmin`). The dashboard is resolved **by title**
 ("Store — Executive Performance Overview"), never by id — ids drift across reseeds
-(13 when this section was first written, 10 after the 2026-08 reseed, 4 on dev/106
-today), which is why a hardcoded id here would be a time bomb.
+(13 when this section was first written, 10 after the 2026-08 reseed, 11 on the
+rebuilt dev/106 of 2026-11-16), which is why a hardcoded id here would be a time bomb.
 
-### Status: paused on every slot, and it has never delivered a run (t_ab994210)
+### Status: paused on every slot; the export is fixed, the arming is not (t_ab994210, t_79c54bc0)
 
 Do not read this section as "the export runs daily". Measured 2026-11-15 21:04Z:
 `exec_report_s3_export` is `is_paused=t` on dev/106 **and** test/107, and
@@ -69,27 +69,34 @@ Do not read this section as "the export runs daily". Measured 2026-11-15 21:04Z:
 slots** — no successful run, no failed run, no run. Nothing arms it:
 `infra/scripts/app-layer.sh` step 8's unpause list does not name it, and
 `reporting/schedule_exec_report.py` only *checks* `is_paused` (it reports the state, it
-does not change it). The last export in MinIO is `exec-report/2026-10-01/` on dev/106;
-test/107's `reports` bucket is empty.
+does not change it). The last export in MinIO before the fix was `exec-report/2026-10-01/`
+on dev/106; test/107's `reports` bucket is empty.
 
-The only `dag_run` rows this DAG has ever had are the two failed attempts the measurement
-below created on dev/106 — they are evidence, not history, and the DAG was re-paused after
-them. A reader who sees them and nothing else is looking at the whole record.
+The `dag_run` rows this DAG has are evidence, not history: two failed attempts from that
+measurement (2026-11-15, both 429s), and after the export was rewritten the same two
+intervals re-run to `success` on 2026-11-16 (t_79c54bc0) — see below. The DAG was
+re-paused after each, because arming it on a slot is provisioning's job, not a manual one.
 
 **Decision: it should run on every slot**, not be a manual/opt-in job. Nothing about it
 is slot-specific — MinIO is one of app-layer's 14 required containers, `minio-init`
 creates the `reports` bucket, and `global.env` carries the `S3_*` keys the DAG defaults
 to, on both slots. Two cards carry the fix:
 
-* **t_79c54bc0** (data-lab) — the DAG cannot succeed as written. Unpausing it fires the
-  current `06:00Z` interval, and both attempts fail in ~2 s with
-  `429 Client Error: TOO MANY REQUESTS for url: http://superset:8088/api/v1/sqllab/execute/`:
-  `superset/superset_config.py` caps `/api/v1/sqllab` at **5 per minute** per source IP
-  (`SUPERSET_RL_SQLLAB`, t_d41042aa) while `export()` issues one SQL Lab query per chart
-  (8 here). The access log shows five `200`s then a `429`, every attempt.
+* **t_79c54bc0** (data-lab) — **done.** The DAG could not succeed as originally written:
+  unpausing it fires the current `06:00Z` interval, and both attempts failed in ~2 s with
+  `429 Client Error: TOO MANY REQUESTS for url: http://superset:8088/api/v1/sqllab/execute/`
+  because `superset/superset_config.py` caps `/api/v1/sqllab` at **5 per minute** per
+  source IP (`SUPERSET_RL_SQLLAB`, t_d41042aa) while `export()` issued one SQL Lab query
+  per chart (8 here). Rather than widen a security control, the export now reads the mart
+  tables **straight from the EDW** through the shared connector
+  (`record_source_freshness.connect`, read-only session) and keeps Superset only for the
+  chart→dataset→table map: 6 metadata calls, **zero** SQL Lab calls. Verified on dev/106
+  2026-11-16: both intervals reached `success`, `s3://reports/exec-report/2026-11-16/`
+  holds 8 CSVs + `manifest.json`, and the Superset access log for the window has no
+  `sqllab/execute` line. `dags/tests/test_exec_report_export.py` (21 cases) fails if a
+  per-chart SQL Lab execute is reintroduced.
 * **t_3f6e5dd3** (infra) — add the name to step 8 and `restore.md` step 5 ("the same
-  six" becomes seven). Gated on the card above so no slot starts failing a daily export
-  it cannot deliver.
+  six" becomes seven). No longer gated on a broken export; it can land now.
 
 `airflow/README.md` » "The one scheduled DAG provisioning still leaves paused:
 `exec_report_s3_export`" carries the same decision next to the DAG table.
