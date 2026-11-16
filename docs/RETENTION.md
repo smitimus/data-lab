@@ -378,6 +378,22 @@ Two edges have no dbt test and are listed with their reason in
 9,736-row class: `pos.return_items` has no `transaction_id` at the source, so there is
 no FK for dbt to test).
 
+**The registry's edges are a READ-ORDER contract too, not only a delete order
+(t_98eca7f2).** The prune is the reader's problem as much as the deleter's: an edge
+whose child `grocery_ingest_api` may read *after* its parent is a child that can land
+naming a parent raw does not hold yet — source-valid, and then deleted by the guard
+as an orphan. So the ingest asserts, at DAG import, that every cross-route edge in
+`RAW_FK_EDGES` has a path through `REFERENCING_ROUTES` (transitively — the graph is
+what Airflow orders by), and `dags/tests/test_load_order.py` 2e/2f hold the same
+property against the built DAG. The edge that prompted it: `raw_inv.receipts.load_id
+→ raw_transport.loads` was in this registry and in no read-order pair, and **9 of 9
+complete runs on test/107 had `transport_loads` finish before `inv_receipts` even
+started** — the wrong side, decided by task-creation order, which is how one
+generator tick left 3 receipts naming loads raw had not mirrored. It is declared now,
+and it is the one edge `REFERENCING_ROUTES` carries without a dbt assertion: credited
+from this file's `EDGES_WITHOUT_DBT_TEST` entry (check 1h) because `stg_inv_receipts`
+drops `load_id` on purpose, so nothing in `staging.yml` can assert it.
+
 A parent that a living child still names is **not deleted**; it is HELD, and
 `apply()` reports the count and the relation that held it. From the live suite's
 run on dev/106 (a scratch schema at the real 32-day window):

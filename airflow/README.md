@@ -621,6 +621,19 @@ holds the credit to the test that earns it. Airflow dependencies are
 transitive: `pos_return_items → pos_transaction_items → pos_transactions` needs
 only the two adjacent edges.
 
+**The retention registry is the second source of truth for this list** (t_98eca7f2).
+The raw layer has no constraints, so `apply_retention.RAW_FK_EDGES` (23 edges) is
+the only statement of which child/parent pairs the nightly prune must respect — and
+an edge the ingest leaves unordered is a source-valid child the prune then deletes.
+So `grocery_ingest_api` now refuses to import unless every cross-route registry edge
+has a path through `REFERENCING_ROUTES`, and `test_load_order.py` 2e/2f assert the
+same against the built DAG. One edge is declared that no dbt test can cover:
+`inv_receipts → transport_loads`. `stg_inv_receipts` drops `load_id` on purpose, so
+the credit comes from the registry's own `EDGES_WITHOUT_DBT_TEST` reason (check 1h)
+and is refused the moment dbt gains the test. Measured before the fix on test/107:
+9 of 9 runs read the loads *before* the receipts — the wrong side — and one
+generator tick was enough to leave 3 receipts naming loads raw did not hold.
+
 Reading the child first is what makes the FK hold, and it holds in one direction
 only: the parent's window then ends *after* everything the child could have
 seen, and its start is either `MAX(watermark)` in raw — above which every row it

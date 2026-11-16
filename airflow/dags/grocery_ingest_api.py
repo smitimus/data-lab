@@ -1455,6 +1455,32 @@ REFERENCING_ROUTES = [
     ("transport_loads",                 "transport_trucks"),
     # ── Inventory / pricing ─────────────────────────────────────────────────
     ("inv_receipt_items",               "inv_receipts"),
+    # inv.receipts.load_id → transport.loads (t_98eca7f2). The receipt's parent is
+    # one of our own loads, and this pair is in the RETENTION registry
+    # (`apply_retention.RAW_FK_EDGES`, one of its 23 edges) — so it is a prune edge
+    # whether or not staging ever exposes the column: a receipt whose load_id names
+    # a load raw does not hold yet is a SOURCE-VALID row the nightly prune would
+    # delete ("a green run that leaves something the prune then removes",
+    # t_6b215e70/§3b), and `--prune-orphans` would call it a load defect.
+    #
+    # Measured on test/107 (2026-11-16, task_instance history): 9 of 9 complete runs
+    # had `transport_loads` FINISH before `inv_receipts` started — the wrong order,
+    # decided by task-creation order because `transport_loads` is a `full` reload.
+    # In the 02:50Z replay that gap produced 3 such orphans from a single generator
+    # tick (received_dt 2026-11-15T21:36:21 ET), every load_id present in the
+    # source, and the edge closed to 0 as soon as the loads re-mirror landed.
+    # Declared, the receipts read is always followed in the SAME run by the loads
+    # re-mirror, so every load a receipt could have picked up is in raw by
+    # construction instead of by luck (same reasoning as pos_price_history above).
+    #
+    # THIS IS THE ONE EDGE THE DBT SUITE CANNOT ASSERT, and it is recorded there
+    # rather than here: `stg_inv_receipts` drops `load_id` on purpose (the receipt's
+    # vendor belongs to its LINES — see that model), and the FK is nullable and not
+    # a source FK, so the registry already lists the pair in
+    # `EDGES_WITHOUT_DBT_TEST`. `dags/tests/test_load_order.py` credits this
+    # declaration from that entry (1h) instead of from staging.yml, and holds the
+    # credit to a stated reason — not to an exemption anyone can add silently.
+    ("inv_receipts",                    "transport_loads"),
     ("inv_products",                    "pos_products"),
     ("inv_stock_levels",                "pos_products"),
     ("inv_receipt_items",               "pos_products"),
@@ -1590,6 +1616,90 @@ if _unknown_routes:
     raise ValueError(
         "REFERENCING_ROUTES names task(s) that TABLE_CONFIGS does not declare: "
         + ", ".join(_unknown_routes)
+    )
+
+
+# ---------------------------------------------------------------------------
+# Every edge the RETENTION registry prunes on must be ordered here (t_98eca7f2)
+# ---------------------------------------------------------------------------
+# `grocery_retention` deletes by date over `apply_retention.RAW_FK_EDGES`, and the
+# raw layer has no constraints to stop it. So an edge the registry treats as an FK
+# but this file leaves unordered is not a cosmetic gap: the child lands citing a
+# parent that may not be in raw, and the prune then treats a source-valid row as an
+# orphan (deletes it) — or keeps a parent it should not because the guard sees a
+# child. Either way the run is green. That is the class t_6b215e70/§3b closed for
+# the receipts cap, and the reason `inv_receipts → transport_loads` is declared
+# above: 9 of 9 runs on test/107 had the loads read first.
+#
+# The test is TRANSITIVE, because Airflow dependencies are: a chain such as
+# `pos_return_items → pos_transaction_items → pos_transactions` already orders the
+# flattened `return_items.transaction_id` edge (one of the registry's 23) without
+# declaring that pair twice. The check therefore asks the same question the prune
+# asks — "can the child have read before its parent?" — of the graph, not of the
+# literal pair list.
+#
+# It runs at IMPORT, like the route check just above, so a missing edge fails the
+# DAG parse (and every gate that imports it) instead of the 05:00Z prune. Edges
+# whose two ends are the SAME route have no read order to declare and are skipped;
+# an end that is not an ingest route is skipped too, because this DAG is not the
+# reader for it (the registry is allowed to grow an edge for another loader) — the
+# suite reports that split so the skip cannot hide a route-end edge.
+def _registry_edge_routes(edge):
+    """RAW_FK_EDGES entry → (child route, parent route), the `<schema>_<table>` name.
+
+    `RAW_FK_EDGES` names raw RELATIONS; `TABLE_CONFIGS` and this file name ROUTES.
+    The raw relation's name is the route's: `raw_inv.receipts` → `inv_receipts`,
+    `raw_ordering.store_orders` → `ordering_store_orders`.
+    """
+    def route(relation):
+        schema, _, table = relation.partition(".")
+        return f"{schema[4:]}_{table}" if schema.startswith("raw_") else relation
+
+    return route(edge["child"]), route(edge["parent"])
+
+
+def _read_order_paths():
+    downstream = {}
+    for child_route, parent_route in REFERENCING_ROUTES:
+        downstream.setdefault(child_route, set()).add(parent_route)
+    return downstream
+
+
+def _reads_before(downstream, start, goal):
+    """True when `start` reaches `goal` through the declared read order."""
+    seen, stack = set(), [start]
+    while stack:
+        node = stack.pop()
+        if node == goal:
+            return True
+        if node in seen:
+            continue
+        seen.add(node)
+        stack.extend(downstream.get(node, ()))
+    return False
+
+
+_read_order = _read_order_paths()
+_registry_edges_ordered = 0
+_unordered_registry_edges = []
+for _edge in apply_retention.RAW_FK_EDGES:
+    _child_route, _parent_route = _registry_edge_routes(_edge)
+    if _child_route == _parent_route:
+        continue  # one route loads both ends: there is no read order to declare
+    if _child_route not in _routes or _parent_route not in _routes:
+        continue  # not this DAG's read to order (reported by test_load_order 2e)
+    if not _reads_before(_read_order, _child_route, _parent_route):
+        _unordered_registry_edges.append(
+            f'{_edge["child"]}.{_edge["fk_col"]} -> {_edge["parent"]} '
+            f"(route {_child_route} -> {_parent_route})"
+        )
+    else:
+        _registry_edges_ordered += 1
+if _unordered_registry_edges:
+    raise ValueError(
+        "REFERENCING_ROUTES leaves retention-registry edge(s) unordered, so the raw "
+        "prune could delete a source-valid child (declare the pair, child first): "
+        + "; ".join(_unordered_registry_edges)
     )
 
 

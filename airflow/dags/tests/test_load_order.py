@@ -19,11 +19,21 @@ What it proves, and why each part is load-bearing:
      because the read order makes it true. An edge asserted by a singular test
      rather than a `relationships` test is credited through SINGULAR_TEST_EDGES;
      1g holds that credit to the file that earns it.
+     ONE edge is credited from the RETENTION registry instead (1h): the raw layer
+     has no constraints, so `apply_retention.RAW_FK_EDGES` is the only statement
+     that `inv.receipts.load_id → transport.loads` exists, and `stg_inv_receipts`
+     drops `load_id` on purpose — nothing in staging.yml can assert it (t_98eca7f2).
+     The credit comes from that registry's own `EDGES_WITHOUT_DBT_TEST` reason and
+     is refused if dbt ever gains the test, so it cannot become a standing
+     exemption.
   2. Structure. Every declared pair is actually wired in the DAG: a path exists
      from the child route to the parent route, and none from the parent to the
      child, so the referenced route can never read first. Checked transitively,
      which is what a chain such as
      `pos_return_items → pos_transaction_items → pos_transactions` relies on.
+     2e/2f hold the same property for EVERY edge the retention registry prunes on,
+     declared pair or not: a registry edge with no path (or with a path the wrong
+     way round) is a source-valid child the prune would delete.
   3. The incident. `online_order_events` and `online_order_items` are read
      before `online_orders`. That pair is the reason this test exists: reading
      the events route after the orders route left 10 events at 20:04:13.717 with
@@ -86,6 +96,9 @@ SINGULAR_TESTS_DIR = os.environ.get(
         os.path.dirname(os.path.dirname(os.path.dirname(STAGING_YML))), "tests"
     ),
 )
+# The retention tool is pure at module level (psycopg2 is imported inside
+# connect()), so its registry can be read here without a database.
+RETENTION_TOOL_PATH = os.path.join(DAGS_DIR, "tools", "apply_retention.py")
 
 # Staging models whose name is not `stg_<route>`: the two HR masters predate the
 # `hr_` route prefix. `stg_hr_schedules` does shorten to its route.
@@ -224,6 +237,50 @@ def singular_credit():
     return credit, reasons
 
 
+def raw_route(relation):
+    """`raw_inv.receipts` -> `inv_receipts`; the raw relation's name IS the route's.
+
+    `RAW_FK_EDGES` names raw RELATIONS while this file and the DAG name ROUTES, and
+    the registry is the only place the receipts→loads edge is written down.
+    """
+    schema, _, table = relation.partition(".")
+    return f"{schema[4:]}_{table}" if schema.startswith("raw_") else relation
+
+
+def retention_edges(route_ids):
+    """The retention registry as (cross-route edges, no-dbt-test credit, skipped).
+
+    `apply_retention.RAW_FK_EDGES` is the raw layer's statement of which
+    child/parent pairs the nightly prune must respect — the raw layer has no
+    constraints, so that tuple IS the contract. It is a different list from the dbt
+    suite's: it can hold an edge staging cannot assert (`EDGES_WITHOUT_DBT_TEST`),
+    and it omits edges dbt asserts on columns the registry never deletes by. Both
+    facts are used below: 1c's allowance comes from the second, 2e/2f's coverage
+    from the first.
+
+    `skipped` names the edges this test cannot speak for — one route loading both
+    ends (no read order exists), or an end that is not an ingest route at all — so
+    a registry that grows such an edge shows up as a printed count rather than as a
+    silent hole in the coverage.
+    """
+    tool = load(RETENTION_TOOL_PATH, "apply_retention_load_order")
+    edges, skipped = set(), []
+    for edge in tool.RAW_FK_EDGES:
+        child, parent = raw_route(edge["child"]), raw_route(edge["parent"])
+        tag = f'{edge["child"]}.{edge["fk_col"]} -> {edge["parent"]}'
+        if child == parent:
+            skipped.append(f"{tag} (both ends on route {child})")
+        elif child not in route_ids or parent not in route_ids:
+            skipped.append(f"{tag} (no ingest route for one end)")
+        else:
+            edges.add((child, parent))
+    credit = {}
+    for child_rel, parent_rel in tool.EDGES_WITHOUT_DBT_TEST:
+        child, parent = raw_route(child_rel), raw_route(parent_rel)
+        credit[(child, parent)] = tool.EDGES_WITHOUT_DBT_TEST[(child_rel, parent_rel)]
+    return edges, credit, skipped
+
+
 def reachable(downstream, start, goal=None, seen=None, path=None):
     """BFS over task ids. Returns the path to `goal`, or all reachable ids."""
     seen = set() if seen is None else seen
@@ -267,12 +324,38 @@ def main():
           not credit_reasons, str(credit_reasons)[:400])
     suite_edges = suite_edges | credit
 
+    # The credit that is NOT a dbt edge at all (t_98eca7f2). The raw layer has no
+    # constraints, so `apply_retention.RAW_FK_EDGES` is the only statement that
+    # `inv.receipts.load_id → transport.loads` exists; `stg_inv_receipts` drops
+    # `load_id` on purpose, so no test in staging.yml can assert it. 1c would
+    # otherwise refuse a load-bearing read-order edge the PRUNE depends on — and
+    # that refusal is how this edge stayed undeclared while the registry already
+    # listed it. The allowance is derived from the registry's own
+    # `EDGES_WITHOUT_DBT_TEST`, so an edge can only be credited here by stating, in
+    # the file that owns the delete policy, why dbt cannot see it.
+    reg_edges, reg_credit, reg_skipped = retention_edges(route_ids)
+    empty_reasons = sorted(f"{c} -> {p}" for (c, p), reason in reg_credit.items()
+                           if not (reason or "").strip())
+    not_in_registry = sorted(set(reg_credit) - reg_edges)
+    stale_credit = sorted(set(reg_credit) & suite_edges)
+    check("1h every registry-only credit states why dbt cannot assert it, and none "
+          "has since gained a dbt test",
+          not empty_reasons and not not_in_registry and not stale_credit,
+          f"empty reasons={empty_reasons}; not a registry edge={not_in_registry}; "
+          f"dbt asserts it now={stale_credit}")
+    if reg_credit:
+        print("note: read order credited from the retention registry (dbt cannot "
+              f"assert it): {sorted(reg_credit)}")
+
     missing = sorted(suite_edges - declared_set)
     check("1b every dbt FK edge has a declared read order",
           not missing, str(missing)[:400])
-    extra = sorted(declared_set - suite_edges)
-    check("1c REFERENCING_ROUTES declares no edge the dbt suite does not assert",
-          not extra, str(extra)[:400])
+    extra = sorted(declared_set - suite_edges - set(reg_credit))
+    excepted = sorted(set(reg_credit) & declared_set)
+    check("1c REFERENCING_ROUTES declares no edge the dbt suite does not assert "
+          "(registry-justified edges excepted, see 1h)",
+          not extra,
+          f"{extra}"[:400] + (f"; excepted by the registry: {excepted}" if excepted else ""))
     check("1d no duplicate pairs declared", len(declared) == len(declared_set),
           f"{len(declared)} declared, {len(declared_set)} distinct")
     check("1e every declared route is a configured ingest route",
@@ -315,6 +398,29 @@ def main():
                for nxt in downstream.get(t, ()))
     )
     check("2d the read-order graph is acyclic", not cyclic, str(cyclic)[:300])
+
+    # ... and the same property for EVERY edge the retention registry prunes on,
+    # declared pair or not (t_98eca7f2). 2b/2c ask it of the declared pairs, which
+    # is why an undeclared edge could sit in the registry with the load order
+    # decided by task creation: `raw_inv.receipts → raw_transport.loads` was in
+    # `RAW_FK_EDGES` and in no pair here, and 9 of 9 runs on test/107 read the loads
+    # first. Transitively ordered counts — `pos_return_items` reaches
+    # `pos_transactions` through `pos_returns`, and that IS the read order.
+    unordered_edges, backwards_edges = [], []
+    for child, parent in sorted(reg_edges):
+        if reachable(downstream, child, goal=parent) is None:
+            unordered_edges.append(f"{child} -/-> {parent}")
+        if reachable(downstream, parent, goal=child) is not None:
+            backwards_edges.append(f"{parent} -> {child}")
+    check("2e every retention-registry edge is ordered child-before-parent",
+          not unordered_edges,
+          f"{len(reg_edges)} cross-route edge(s), {len(reg_skipped)} not this DAG's; "
+          f"unordered={unordered_edges}"[:500])
+    check("2f no retention-registry edge is ordered parent-before-child",
+          not backwards_edges, str(backwards_edges)[:400])
+    if reg_skipped:
+        print(f"note: registry edges with no read order to assert ({len(reg_skipped)}): "
+              f"{reg_skipped}")
 
     # ------------------------------------------------------------------
     # 3. the incident this card is about (t_7e427ee6)
