@@ -7,6 +7,30 @@
 -- Segment = 5x5x5 score combination collapsed to a label (Champions / Loyal / At Risk /
 --           Hibernating / New), with explicit cutoffs documented below.
 -- Source: int_loyalty_enriched, stg_pos_transactions, stg_pos_loyalty_members.
+--
+-- AS-OF REFERENCE / WHICH CLOCK RECENCY IS MEASURED ON (t_7b8b7610)
+-- Both the member's activity date and the `reference` instant are BUSINESS clock:
+-- int_loyalty_enriched.activity_date is the parent POS transaction's date (see
+-- that model's header), and snapshot_date is the newest business day the ledger
+-- can attest -- max(transaction_date), with max(activity_date) as a fallback for
+-- a ledger that carries no parented event at all.
+--
+-- This deliberately does NOT use max(activity_date) as the reference. When
+-- activity_date was created_at::date, a single-pass backfill collapsed every
+-- row onto the day the backfill ran, so max(activity_date) WAS today for every
+-- member and recency_days came out 0 for all 5,344 members with activity
+-- (measured dev/106 2026-11-16). Nor is the reference current_date: a mart built
+-- from a fixed data dir must re-derive to the same numbers tomorrow, and a
+-- wall-clock reference would silently re-age every row on every dbt run. The
+-- as-of is published per row as snapshot_date, so a consumer can see the
+-- window's end instead of assuming it is today -- on a dir whose ingest has
+-- stopped, snapshot_date lags current_date and that gap IS the staleness.
+--
+-- Measured on that dir after the change: 31 distinct activity dates
+-- (2026-10-17..2026-11-16), recency_days 0..30 across 5,344 active members and
+-- NULL for the 5,135 with no point event, active_days 0..14 (mean 2.91).
+-- recency_score still spans only {5, 1} there, and that is the data window, not
+-- a defect: a 31-day dir cannot produce a 31-90 day gap.
 
 {{ config(materialized='table') }}
 
@@ -41,7 +65,13 @@ txns as (
 ),
 
 reference as (
-    select max(activity_date) as snapshot_date from {{ ref('int_loyalty_enriched') }}
+    -- The as-of instant: the newest BUSINESS day the ledger can attest, read
+    -- once so every member is measured against the same date. max(activity_date)
+    -- is only the fallback for a ledger with no parented point event at all
+    -- (see the header); on every dir measured so far it is unused.
+    select
+        coalesce(max(transaction_date), max(activity_date)) as snapshot_date
+    from {{ ref('int_loyalty_enriched') }}
 ),
 
 scored as (
@@ -52,6 +82,8 @@ scored as (
         m.signup_date,
         a.last_activity_date,
         r.snapshot_date,
+        -- Both operands are BUSINESS dates (see the header). NULL here means the
+        -- member has no point event at all -- not "active today".
         (r.snapshot_date - a.last_activity_date) as recency_days,
         coalesce(a.active_days, 0)               as active_days,
         coalesce(t.frequency, 0)                 as frequency,

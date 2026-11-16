@@ -9,6 +9,31 @@
 --   points_liability  = sum of current points_balance across active members (outstanding obligation)
 --   tier_upgrades     = count of tier_changed events (reason='tier_upgrade') in the point log
 -- Source: int_loyalty_enriched, stg_pos_loyalty_members, stg_pos_transactions.
+--
+-- WHICH CLOCK THE ACTIVITY WINDOW IS MEASURED ON (t_7b8b7610)
+-- Both ends are BUSINESS clock. The member's last_activity_date is
+-- int_loyalty_enriched.activity_date (the parent POS transaction's date; see that
+-- model's header) and the as-of instant is max(transaction_date) -- the newest
+-- business day the ledger can attest, falling back to max(activity_date) only for
+-- a ledger with no parented point event at all. So is_active_90d means "had a
+-- point event in the 90 days ending on the ledger's last business day".
+--
+-- The window used to be anchored on max(activity_date) while activity_date was
+-- created_at::date: on a single-pass backfill that made the window start and end
+-- on the day the backfill ran, so is_active_90d was TRUE for every member with
+-- any point event at all and active_rate_pct (51.0 on dev/106 2026-11-16) was
+-- really "ever had a point event". The name says 90 days; the number did not
+-- measure 90 days. A wall-clock current_date anchor was rejected for the same
+-- reason mart_loyalty_rfm's was (a fixed data dir must re-derive identically on
+-- every run).
+--
+-- ONE PROPERTY OF THE DATA, NOT OF THIS DEFINITION: on a dir whose business
+-- span is shorter than 90 days -- the 30-day backfills these slots run -- every
+-- member with any event falls inside the window by construction, so
+-- active_rate_pct equals the ever-active rate there. That is a statement about a
+-- 31-day dir; the same query on a dir with 90+ days of history separates the two
+-- populations. Publish it alongside the rate rather than reading it as a fix that
+-- did not take.
 
 {{ config(materialized='table') }}
 
@@ -31,7 +56,13 @@ activity as (
 ),
 
 reference as (
-    select max(activity_date) as snapshot_date from {{ ref('int_loyalty_enriched') }}
+    -- Same as-of instant as mart_loyalty_rfm's: the newest BUSINESS day the
+    -- ledger can attest. Two marts each computing "now" from their own idea of the
+    -- clock is exactly how this card's defect became invisible, so the definition
+    -- is identical here, character for character.
+    select
+        coalesce(max(transaction_date), max(activity_date)) as snapshot_date
+    from {{ ref('int_loyalty_enriched') }}
 ),
 
 totals as (
@@ -50,6 +81,9 @@ member_metrics as (
         m.is_active_member_flag,
         a.last_activity_date,
         r.snapshot_date,
+        -- 90-day BUSINESS-clock window ending on the ledger's last business day.
+        -- NULL activity (no point event ever) is NULL here, not TRUE -- and
+        -- count(*) filter (where is_active_90d) excludes it.
         (a.last_activity_date >= r.snapshot_date - 90) as is_active_90d
     from members m
     left join activity a on a.member_id = m.member_id

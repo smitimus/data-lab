@@ -2569,15 +2569,26 @@ models:
 #  left join emitting all-null rows for members with no point event; the join is
 #  now inner — see the model header. Before the marts.yml duplicate-key fix this
 #  entry was dead, so no test had ever run against this model.)
+# t_7b8b7610: the grain is now ASSERTED (expect_compound_columns_to_be_unique)
+# rather than only documented, and activity_date moved from the write clock to
+# the business clock. Both events of one business day keep distinct pt_ids, so
+# the grain is unchanged — measured 35,071 rows / 35,071 distinct keys before and
+# after the change on dev/106, 2026-11-16.
 
 - name: int_loyalty_enriched
   description: >
     Loyalty enrichment at EVENT grain: each point-earn/redeem event joined to its
     POS transaction and its member.
 
-    activity_date comes from the point transaction's created_at, which is the only
-    reliable per-member activity signal available — a member's signup_date is a
-    single attribute, not a daily series.
+    activity_date is the event's BUSINESS day — its parent POS transaction's
+    transaction_date (t_7b8b7610). It used to be the point transaction's
+    created_at::date, which is the WRITE clock: a single-pass 30-day backfill
+    collapses every event onto the day the backfill ran, which measured as ONE
+    distinct activity_date over 35,071 rows on dev/106 (2026-11-16) against 31
+    business days in transaction_date, and silently flattened
+    mart_loyalty_rfm.recency_days to a constant 0. activity_clock publishes which
+    arm each row took; activity_ts remains the write instant and is NOT a
+    business timestamp.
 
     The point-transaction join is an INNER join on purpose (t_56298217): it was a
     left join and emitted one all-NULL row for every member with no point event
@@ -2599,13 +2610,42 @@ models:
     tests: [not_null]
   - name: activity_date
     description: >
-      Derived from the point transaction's created_at — the only reliable
-      per-member activity signal. A member's signup_date is a single attribute,
-      not a daily series.
+      The event's BUSINESS day: coalesce(transaction_date, created_at::date) —
+      the parent POS transaction's date where one exists, and the write clock only
+      where none does (reason='bonus'; 299 of 35,071 rows on dev/106 2026-11-16,
+      exactly the null-transaction population). Do NOT read it as the write day:
+      created_at::date gave one distinct value over the whole 30-day backfill.
+      activity_clock names the arm per row.
     tests: [not_null]
+  - name: activity_clock
+    description: >
+      'business' when the row's activity_date came from its parent POS
+      transaction, 'write_clock_fallback' when it came from created_at because the
+      event has no transaction (reason='bonus'). Measure anything clock-sensitive
+      against this: a fallback row's date is the day the row was written, not the
+      day the member did something. Asserted consistent with transaction_id in
+      tests/assert_loyalty_activity_uses_business_clock.sql.
+  - name: activity_ts
+    description: >
+      The point transaction's created_at — the WRITE instant, useful for ingest
+      lag and as the fallback clock for bonus rows. It is NOT when the member was
+      active: on a backfilled dir it spans minutes while activity_date spans the
+      whole 30-day window (measured 106 minutes vs 31 days on dev/106,
+      2026-11-16).
+  - name: transaction_date
+    description: >
+      The parent POS transaction's business date, NULL for an event with no
+      transaction (reason='bonus'). This is the clock activity_date prefers and
+      the clock both loyalty marts take their as-of snapshot from.
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list:
+          - member_id
+          - activity_date
+          - pt_id
 
 # ── mart_loyalty_rfm ──────────────────────────────────────────────────────
 # Grain: one row per member_id
@@ -2627,12 +2667,55 @@ models:
 
     Monetary is per-member POS spend, which is a different population from the
     points ledger the tier is derived from.
+
+    WHICH CLOCK RECENCY IS MEASURED ON (t_7b8b7610): both ends are the BUSINESS
+    clock. last_activity_date is int_loyalty_enriched.activity_date (the parent
+    POS transaction's date) and snapshot_date is the newest business day the
+    ledger can attest — max(transaction_date), not max(activity_date) and not
+    wall-clock current_date. It used to be max(activity_date) while activity_date
+    was created_at::date, so on a single-pass backfill the as-of was the day the
+    backfill ran and recency_days was a constant 0 for every member with activity
+    (5,344 of 10,479 on dev/106, 2026-11-16). After the change the same dir gives
+    31 distinct activity dates, recency_days 0..30 and active_days 0..14. The
+    as-of is data-relative on purpose: a mart built from a fixed data dir must
+    re-derive to the same numbers tomorrow. On a dir whose ingest has stopped,
+    snapshot_date lags current_date — that gap is the staleness, and it is
+    published rather than hidden.
   config:
     meta:
       grain: one row per member_id
   columns:
   - name: member_id
     tests: [unique, not_null]
+  - name: recency_days
+    description: >
+      Days between the member's last point event and snapshot_date, both on the
+      BUSINESS clock (see the model description). LOWER is better. NULL means the
+      member has no point event at all — it is NOT 0 and NOT "active today". A
+      constant value across members is the signature of the write-clock collapse
+      this column used to publish (t_7b8b7610); the contract is asserted in
+      tests/assert_loyalty_activity_uses_business_clock.sql.
+  - name: last_activity_date
+    description: >
+      The member's most recent point-event BUSINESS day (max of
+      int_loyalty_enriched.activity_date). NULL for a member with no point event.
+  - name: active_days
+    description: >
+      Distinct business days on which the member had a point event —
+      count(distinct activity_date), not a count of events. Coalesced to 0 for a
+      member with no event. On a backfilled dir this is bounded by the dir's
+      business window (0..14 measured on the 31-day dev/106 dir), so read it with
+      snapshot_date.
+  - name: snapshot_date
+    description: >
+      The model's single as-of instant: the ledger's newest BUSINESS day
+      (max transaction_date, falling back to max activity_date only for a ledger
+      with no parented event at all). Read it with recency_days — it says which
+      day "days since" is counted from. One value per table by construction, so
+      the audit records it as a constant and that is correct, not a degeneracy.
+      NULL only for a ledger with no point event at all (no business day to take
+      an as-of from), so it is documented rather than tested not_null: an empty
+      point ledger is a property of a fresh dir, not a defect in this model.
   - name: rfm_segment
     description: >
       Champions (R>=4,F>=4,M>=4), Loyal (R>=4,F>=3), At Risk (R>=3,F<=2),
@@ -2676,6 +2759,20 @@ models:
     by total points EARNED, programme-wide — it is not a per-member rate and does
     not mean 'share of members who redeemed'. `active_rate` is the share of
     members with activity in the last 90 days.
+
+    WHICH CLOCK THE ACTIVITY WINDOW IS MEASURED ON (t_7b8b7610): both ends are the
+    BUSINESS clock — each member's last point-event business day (from
+    int_loyalty_enriched.activity_date) against the ledger's newest business day
+    (max transaction_date; same as-of definition as mart_loyalty_rfm). The window
+    used to be anchored on max(activity_date) while that column was
+    created_at::date, which on a single-pass backfill made the window start and end
+    on the day the backfill ran: is_active_90d was TRUE for every member with any
+    point event and active_rate_pct (51.0 on dev/106, 2026-11-16) was really "ever
+    had a point event". It now measures the 90 days its name claims. NOTE: on a
+    dir whose business span is under 90 days — the 30-day backfills these slots
+    run — every active member still falls inside the window by construction, so
+    active_rate_pct equals the ever-active rate there. That is the data window,
+    not the definition; on a dir with 90+ days it separates the populations.
   config:
     meta:
       grain: one row per current_tier, plus one 'ALL' rollup row
@@ -2687,6 +2784,13 @@ models:
       <> 'ALL' before aggregating, or take the ALL row alone — this is the easiest
       way to misread this mart.
     tests: [not_null]
+  - name: active_rate_pct
+    description: >
+      Share of members with a point event in the 90 days ending on the ledger's
+      newest business day (see the model description for the clock). NULL on the
+      per-tier rows by construction — only the 'ALL' row carries it. On a dir
+      shorter than 90 business days it equals the ever-active rate by
+      construction, so publish it with that dir's span.
   - name: points_liability
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
@@ -3573,7 +3677,10 @@ models:
       Days between the household's last purchase and the model's own snapshot
       (max last_purchase_date across the model), so it is comparable with
       mart_loyalty_rfm's recency rather than each computed against a different
-      clock. NULL for a household with no attributed transaction.
+      clock. Both are BUSINESS-clock as-of dates (t_7b8b7610) — this model's from
+      its POS transactions, the loyalty RFM mart's from the point ledger's newest
+      parented transaction date. NULL for a household with no attributed
+      transaction.
   - name: dimension_present
     description: >
       FALSE when this slot's source predates verisim t_2ffb43a0 and the customer

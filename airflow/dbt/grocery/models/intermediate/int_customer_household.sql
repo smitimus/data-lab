@@ -148,7 +148,11 @@ household_activity as (
 -- measured against the same date. Same trick as mart_loyalty_rfm's `reference`
 -- CTE, and for the same reason: two models each computing "now" from their own
 -- fact stream disagree, and a recency figure is only comparable if both took the
--- same clock.
+-- same clock. Both clocks are BUSINESS clocks as of t_7b8b7610 (this model's is
+-- max last_purchase_date from the POS transactions it already joins;
+-- mart_loyalty_rfm's is the newest parented transaction_date in the point
+-- ledger), so the two recency figures stay comparable without either reading
+-- wall-clock now.
 snapshot as (
     select max(last_purchase_date) as snapshot_date
     from household_activity
@@ -179,10 +183,10 @@ select
     a.lifetime_spend,
     a.avg_transaction_value,
     (a.transaction_count is not null)                 as has_attributed_activity,
-    -- Days since the household last shopped, against the same snapshot the
-    -- loyalty RFM mart uses (max activity_date in the fact stream), so the two
-    -- models' recency figures are comparable rather than each computed against
-    -- its own idea of "now".
+    -- Days since the household last shopped, against the same KINDS of clock the
+    -- loyalty RFM mart uses (the newest BUSINESS day in the model's own fact
+    -- stream), so the two models' recency figures are comparable rather than each
+    -- computed against its own idea of "now". See t_7b8b7610.
     (s.snapshot_date - a.last_purchase_date)          as recency_days,
     -- FALSE on a slot whose source predates t_2ffb43a0. Carried onto every row
     -- because a mart that publishes these numbers without saying the dimension

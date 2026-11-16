@@ -119,6 +119,15 @@ three separate columns that sum back to the booked value (asserted by
 | `mart_loyalty_engagement` | Active rate, redemption rate, points liability, tier upgrades |
 | `mart_loyalty_cohort` | Tier distribution & member lifetime stats |
 
+Both activity-based marts measure on the **business clock**, not the ingest clock
+(t_7b8b7610): a member's activity date is the date of their POS transaction, and
+`mart_loyalty_rfm.snapshot_date` — the as-of that `recency_days` counts back from
+— is the newest business day the point ledger can attest, not wall-clock today.
+Read `snapshot_date` before reading a recency figure: on a slot whose data ended
+a week ago it lags `current_date`, and `mart_loyalty_engagement.active_rate_pct`
+(90-day window) on a dir shorter than 90 business days equals the ever-active
+rate by construction.
+
 ## Executive Overview (`store_performance_exec`)
 Pulls the headline KPI from each domain's primary mart:
 `mart_daily_revenue`, `mart_inventory_valuation`, `mart_shrinkage_analysis`,
