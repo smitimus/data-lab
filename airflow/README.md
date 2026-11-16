@@ -125,7 +125,7 @@ The only thing that ever runs them is `grocery_complete_pipeline`, which *is* sc
 | `grocery_retention` | `0 5 * * *` | the scheduler — delete-by-date retention on the raw layer **and** the verisim source DB (EDW first, then source). Two Airflow Variables: `grocery_retention_raw_days` (default 32) and `grocery_retention_source_days` (default 31, the generator's published minimum — the tool refuses below it). The EDW's MUST stay above the source's (32 vs 31): the ingest can re-read anything the source still holds, so a tighter EDW window re-creates children whose parents it deleted, and the tool refuses an EDW `--apply`/`--verify` below `min_source_retention_days + 1`. The source connection needs no DSN: it reuses the ingest's `VERISIM_DB_*`. Policy: `docs/RETENTION.md` (t_bfeb43d3, t_6bd8199e, t_6159aa95, t_dcc91646) |
 | `grocery_ops_volume` | `35 * * * *` | the scheduler, independently of the chain (t_5a0dbd70) |
 | `airflow_metadata_maintenance` | `45 3 * * *` | the scheduler — bounded retention for Airflow's own version tables: `dag_version` rows older than 14 days, keeping the newest version per `dag_id` and skipping any version a `task_instance` still references (that version is run history). `serialized_dag`/`dag_code` cascade from it and are never deleted directly. Dry run by default; the DAG passes `--apply`. **Airflow 3 blocks the metastore from task code** (`supervisor.py:block_orm_access` rewrites `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN` to `airflow-db-not-allowed:///`), so this task re-exports the DSN from `AIRFLOW_METADATA_DSN` — carried by `airflow/compose.yaml` from `global.env` under a name the scrub leaves alone — inside its own shell. Without that the run fails in ~1 s with `UNAVAILABLE: cannot reach the Airflow metadata DB` while a `docker exec … ` run of the same tool succeeds (t_77e29cbc). Root cause of the 1,122-row `serialized_dag`, the 3.3.0 de-dup behaviour, and the verification queries: `docs/metadata-db-retention.md` (t_7d7292c1) |
-| `exec_report_s3_export` | `0 6 * * *` | the scheduler — daily CSV export of the exec dashboard's 8 KPI charts to MinIO `s3://reports/exec-report/<date>/`. Reads the mart tables **directly from the EDW** (`record_source_freshness.connect`, read-only session) and uses Superset only for the chart→dataset→table map, so it makes zero `/api/v1/sqllab` calls — the SQL Lab path could not work at all (8 charts vs a 5/minute cap, t_79c54bc0). **Still paused on every slot**: it is not in `app-layer.sh` step 8's list, and arming it is t_3f6e5dd3. Evidence, the export rewrite and the first successful runs: "The one scheduled DAG provisioning still leaves paused" below (t_ab994210, t_79c54bc0) |
+| `exec_report_s3_export` | `0 6 * * *` | the scheduler — daily CSV export of the exec dashboard's 8 KPI charts to MinIO `s3://reports/exec-report/<date>/`. Reads the mart tables **directly from the EDW** (`record_source_freshness.connect`, read-only session) and uses Superset only for the chart→dataset→table map, so it makes zero `/api/v1/sqllab` calls — the SQL Lab path could not work at all (8 charts vs a 5/minute cap, t_79c54bc0). **Armed by provisioning** from infra `9cc8f55` on — `app-layer.sh` step 8 and `restore.md` step 5 name it, so no slot leaves it paused and nothing arms it by hand (t_3f6e5dd3); measured `is_paused=f` on dev/106, test/107 arms at its next `deploy.sh`. Evidence, the export rewrite and the first successful runs: "Provisioning arms `exec_report_s3_export`" below (t_ab994210, t_79c54bc0) |
 
 `grocery_ops_volume` is the volume recorder: hourly it appends the EDW's own size
 (`ops.edw_database_size_history`), one exact row count + byte size per relation
@@ -164,52 +164,61 @@ container finds nothing at all (t_da3a9c44, 2026-09-30).
   America/New_York** (measured on both slots, 2026-09-30). The `grocery_complete_pipeline`
   docstring claimed "ET" until this note.
 - It is **armed by provisioning, not by a human**: `infra/scripts/app-layer.sh` step 8
-  (and `infra/restore.md` » "Step 5: Enable Airflow DAGs") unpause **all seven** DAGs on
+  (and `infra/restore.md` » "Step 5: Enable Airflow DAGs") unpause the same list on
   every slot they provision — the chain (`grocery_complete_pipeline` plus the two
-  `schedule=None` children it triggers) and the four scheduled housekeeping DAGs
-  (`grocery_freshness`, `grocery_ops_volume`, `grocery_retention`,
-  `airflow_metadata_maintenance`). That unpause is
-  deliberate — "unpausing is what keeps an instance self-driving" — and it means the
-  cadence runs on **every** slot, not only dev. Until infra@`16b1b7f` (t_9d364c98) the
-  list carried only four, so a provisioned slot recorded no volume history and never
-  pruned the raw layer: a DAG missing from that list still parses, still lists, and
-  simply never runs, which is why the omission was invisible (t_ab994210). The other
-  missing name is `exec_report_s3_export` — the section below (its card, t_3f6e5dd3,
-  makes the count **eight**). `airflow_metadata_maintenance` is the seventh only off
-  `infra` branch `wt/t_fd3b0eec`, which is held until it can be green as a scheduled run
-  (t_77e29cbc: it was armed on dev/106 by hand and failed every scheduled run until its
-  task learned to reach the metastore past Airflow 3's scrub — green there now, three
-  `scheduled__` runs to `success`).
-- **Provisioning state is not running state.** Measured 2026-11-16 17:30Z, the armed set
-  is **not** uniform: dev/106 has five of eight unpaused (`grocery_complete_pipeline`,
-  `grocery_dbt`, `grocery_freshness`, `grocery_ingest_api`,
-  `airflow_metadata_maintenance`), test/107 four of eight (the same minus the metadata
-  job), and on both slots `grocery_ops_volume`, `grocery_retention` and
-  `exec_report_s3_export` are paused. `grocery_retention` was deliberately re-paused at
-  2026-11-15 19:44Z after its unpause fired a catch-up run that deleted 579,073 rows
-  (t_9d364c98), and `grocery_ops_volume` is paused on both slots too (measured, cause not
-  recorded on this page — check the card that paused it before arming it). So
-  read the `dag` table before concluding a slot is unarmed — and read *why* it is paused
-  before "fixing" it.
+  `schedule=None` children it triggers, `grocery_dbt` and `grocery_ingest_api`) and the
+  scheduled DAGs that are on no deploy's critical path (`grocery_freshness`,
+  `grocery_ops_volume`, `grocery_retention`, `exec_report_s3_export`,
+  `airflow_metadata_maintenance`). **Count that list, not this sentence — and read it as
+  a composition, never as a constant.** As of infra `0862297` step 8 names **eight**, and
+  the list grew one commit at a time: `16b1b7f` (t_9d364c98) took it from four to six by
+  adding `grocery_ops_volume` and `grocery_retention`, `9cc8f55` (t_3f6e5dd3, 2026-11-16)
+  added `exec_report_s3_export` as the seventh, and `0862297` (t_fd3b0eec) added
+  `airflow_metadata_maintenance` as the eighth — so a slot whose `infra` checkout predates
+  one of those commits arms exactly one fewer, and "7 or 8" is a question about merge order
+  that the step 8 list in front of you already answers. That unpause is deliberate —
+  "unpausing is what keeps an instance self-driving" — and it means the cadence runs on
+  **every** slot, not only dev. When the list carried only four, a provisioned slot recorded
+  no volume history and never pruned the raw layer: a DAG missing from that list still
+  parses, still lists, and simply never runs, which is why the omission was invisible
+  (t_ab994210).
+- **Provisioning state is not running state.** Measured 2026-11-16 20:42Z
+  (`select dag_id, is_paused from dag order by dag_id` on each slot): dev/106 has all
+  eight `is_paused=f`, and test/107 has six of eight — `exec_report_s3_export` and
+  `airflow_metadata_maintenance` are still `t` there because test has not run a
+  `deploy.sh` since `9cc8f55`; both arm at its next deploy, which is the canonical path
+  (a hand unpause fires the current interval's catch-up run, see the export section
+  below). `grocery_retention` was deliberately re-paused at 2026-11-15 19:44Z after its
+  unpause fired a catch-up run that deleted 579,073 rows (t_9d364c98) and reads `f` on
+  both slots again today. So read the `dag` table before concluding a slot is unarmed —
+  and read *why* it is paused before "fixing" it.
 
-### The one scheduled DAG provisioning still leaves paused: `exec_report_s3_export`
+### Provisioning arms `exec_report_s3_export` (it was the one scheduled DAG left paused)
 
 `exec_report_s3_export` (`0 6 * * *`, `catchup=False`) writes the exec dashboard's 8 KPI
-charts as CSVs plus a `manifest.json` to MinIO (`s3://reports/exec-report/<date>/`). It is
-**paused on both slots and had never delivered a run** — `dag_run` held **zero rows** on
-dev/106 and test/107 until 2026-11-15, and the only rows that exist today are the two that
-measurement created (both failed) plus, after the export was fixed, the same two intervals
-re-run to `success` (t_79c54bc0). So for its whole life this was not a failed report, it
-was no report: `app-layer.sh` step 8 does not name it, and
-`reporting/schedule_exec_report.py` only *checks* `is_paused` (it reports it, it does not
-fix it), so a provisioned slot never delivers the daily exec export either.
+charts as CSVs plus a `manifest.json` to MinIO (`s3://reports/exec-report/<date>/`). Until
+2026-11-15 that was not a failed report, it was no report: the DAG sat paused on both slots
+with **zero** `dag_run` rows, because `app-layer.sh` step 8 did not name it, and
+`reporting/schedule_exec_report.py` only *checks* `is_paused` (it reports the state, it does
+not change it). So a provisioned slot never delivered the daily exec export and looked
+exactly as healthy as one that did (t_ab994210).
 
-**Decision (t_ab994210): it should run on every slot.** Nothing about the export is
-slot-specific — `minio` is one of app-layer's 14 required containers, `minio-init` creates
+**It is armed by provisioning now (t_3f6e5dd3, infra `9cc8f55`).** Step 8 and `restore.md`
+step 5 name it with the rest of the list, so every slot from that commit on arms it during
+provisioning — no manual step, no per-slot difference. Measured on dev/106 after the change:
+`select dag_id, is_paused from dag where dag_id='exec_report_s3_export'` → `f`, the
+scheduler created and ran `scheduled__2026-11-16T06:00:00+00:00` to `success`, and
+`reporting/schedule_exec_report.py` inside `airflow-worker` prints **OK/OK/OK** +
+`PASS: executive S3 report pipeline is verified and delivering.` with `is_paused=False,
+latest_run=success` and 8 CSVs + `manifest.json` for 2026-11-16. test/107 was still `t` at
+that measurement with zero `dag_run` rows; it arms at its next `deploy.sh`, not by a hand
+unpause — a manual unpause fires the current interval's catch-up run (see the
+cannot-succeed section below, and `catchup=False` does not suppress it).
+
+**Decision (t_ab994210): it runs on every slot.** Nothing about the export is
+slot-specific — `minio` is one of app-layer's 17 required containers, `minio-init` creates
 the `reports` bucket idempotently, and `global.env` carries the `S3_*` keys the DAG
-defaults to, on both slots. The only missing piece is the unpause, which is infra-owned
-(**t_3f6e5dd3**): one name added to step 8's list. With `airflow_metadata_maintenance`
-now the seventh (t_fd3b0eec), `restore.md`'s "unpause the same seven" becomes **eight**.
+defaults to, on both slots.
 
 **It could not succeed as written; that is fixed (t_79c54bc0).** Measured on dev/106,
 2026-11-15 21:05Z: unpausing it created the missed `06:00Z` interval (as `catchup=False`
@@ -249,12 +258,10 @@ of failing the daily report with a bare `raise_for_status()`, and
 `dags/tests/test_exec_report_export.py` fails if a SQL Lab execute comes back as the
 per-chart path (21 cases).
 
-Provisioning still leaves it paused: arming it remains **t_3f6e5dd3**'s one-line change,
-and the slot was re-paused after the proof run so its provisioned state matches
-`restore.md`.
-
-Do not read "paused" as "not wanted": it is wanted on every slot, and paused only until
-that card lands.
+If you find it `t` on a slot, that slot has not run a `deploy.sh` since `9cc8f55` (or a
+human paused it deliberately — there is no longer any provisioning reason for it to be
+off): check the slot's `infra` checkout with `git log -1` before writing a docs fix, and do
+not arm it by hand to make a sentence true.
 
 ### The run history is easy to mistake for a hand-run
 

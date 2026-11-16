@@ -61,24 +61,27 @@ scheduled `0 6 * * *`. MinIO is provisioned in `minio/compose.yaml` (bucket
 (13 when this section was first written, 10 after the 2026-08 reseed, 11 on the
 rebuilt dev/106 of 2026-11-16), which is why a hardcoded id here would be a time bomb.
 
-### Status: paused on every slot; the export is fixed, the arming is not (t_ab994210, t_79c54bc0)
+### Status: armed by provisioning since infra `9cc8f55` (t_ab994210, t_79c54bc0, t_3f6e5dd3)
 
-Do not read this section as "the export runs daily". Measured 2026-11-15 21:04Z:
-`exec_report_s3_export` is `is_paused=t` on dev/106 **and** test/107, and
-`select count(*) from dag_run where dag_id='exec_report_s3_export'` was **0 on both
-slots** — no successful run, no failed run, no run. Nothing arms it:
-`infra/scripts/app-layer.sh` step 8's unpause list does not name it, and
-`reporting/schedule_exec_report.py` only *checks* `is_paused` (it reports the state, it
-does not change it). The last export in MinIO before the fix was `exec-report/2026-10-01/`
-on dev/106; test/107's `reports` bucket is empty.
+Measured 2026-11-16 20:42Z, the export now runs by itself: on dev/106
+`exec_report_s3_export` is `is_paused=f`, the scheduler created and ran
+`scheduled__2026-11-16T06:00:00+00:00` to `success`, and
+`reporting/schedule_exec_report.py` inside `airflow-worker` prints **OK/OK/OK**
+(`is_paused=False, latest_run=success`) with 8 CSVs + `manifest.json` in
+`s3://reports/exec-report/2026-11-16/`. test/107 still reads `t` with zero `dag_run` rows
+because it has not run a `deploy.sh` since `9cc8f55`: it arms at its next deploy, not by a
+hand unpause (a manual unpause fires the current interval's catch-up run).
 
-The `dag_run` rows this DAG has are evidence, not history: two failed attempts from that
-measurement (2026-11-15, both 429s), and after the export was rewritten the same two
-intervals re-run to `success` on 2026-11-16 (t_79c54bc0) — see below. The DAG was
-re-paused after each, because arming it on a slot is provisioning's job, not a manual one.
+That gap is worth keeping in view. Until 2026-11-15 the DAG was paused on both slots with
+**zero** `dag_run` rows — no successful run, no failed run, no run — because
+`infra/scripts/app-layer.sh` step 8's unpause list did not name it and this script only
+*checks* `is_paused` (it reports the state, it does not change it). A provisioned slot
+therefore delivered no daily export and looked exactly as healthy as one that did. The last
+export in MinIO before the fix was `exec-report/2026-10-01/` on dev/106; test/107's
+`reports` bucket is empty.
 
-**Decision: it should run on every slot**, not be a manual/opt-in job. Nothing about it
-is slot-specific — MinIO is one of app-layer's 14 required containers, `minio-init`
+**Decision: it runs on every slot**, not a manual/opt-in job. Nothing about it
+is slot-specific — MinIO is one of app-layer's 17 required containers, `minio-init`
 creates the `reports` bucket, and `global.env` carries the `S3_*` keys the DAG defaults
 to, on both slots. Two cards carry the fix:
 
@@ -95,13 +98,18 @@ to, on both slots. Two cards carry the fix:
   holds 8 CSVs + `manifest.json`, and the Superset access log for the window has no
   `sqllab/execute` line. `dags/tests/test_exec_report_export.py` (21 cases) fails if a
   per-chart SQL Lab execute is reintroduced.
-* **t_3f6e5dd3** (infra) — add the name to step 8 and `restore.md` step 5. No longer
-  gated on a broken export; it can land now. Count carefully: `airflow_metadata_maintenance`
-  is the seventh name (t_fd3b0eec, held until its scheduled run was green — t_77e29cbc),
-  so this one makes **eight**, not seven.
+* **t_3f6e5dd3** (infra) — **done** (`9cc8f55`): added the name to step 8 and `restore.md`
+  step 5, so every slot arms it during provisioning. The list those two carry is the
+  authority on the count, never a number in prose: as of infra `0862297` step 8 names
+  **eight** — `grocery_complete_pipeline`, `grocery_dbt`, `grocery_freshness`,
+  `grocery_ingest_api`, `grocery_ops_volume`, `grocery_retention`,
+  `exec_report_s3_export` (the seventh, `9cc8f55`, this card) and
+  `airflow_metadata_maintenance` (the eighth, `0862297`, t_fd3b0eec). A slot whose `infra`
+  checkout predates one of those commits arms exactly one fewer, so read the step 8 list in
+  the tree in front of you rather than "seven" or "eight" here.
 
-`airflow/README.md` » "The one scheduled DAG provisioning still leaves paused:
-`exec_report_s3_export`" carries the same decision next to the DAG table.
+`airflow/README.md` » "Provisioning arms `exec_report_s3_export`" carries the same decision
+and the measured state next to the DAG table.
 
 `reporting/schedule_exec_report.py` is now a **readiness/verification** script
 (no longer the Superset `/api/v1/report/` registerer). It confirms the
@@ -117,8 +125,9 @@ python3 reporting/schedule_exec_report.py --date 2026-07-20
 
 It resolves the dashboard by title from bucket `reports` and prints
 `PASS: executive S3 report pipeline is verified and delivering.` when all
-checks pass — so on today's slots it reports the paused DAG, which is the truth, not a
-bug in the script.
+checks pass — true on a slot that has run a `deploy.sh` since `9cc8f55` (dev/106, measured
+2026-11-16). On a slot still behind that commit it reports the paused DAG, which is that
+slot's truth, not a bug in the script: the fix there is a deploy, not an edit here.
 
 (Superset's built-in `/api/v1/report/` email/PDF blueprint is intentionally
 **not** used — Superset 4.1.2's `/chart/data` endpoint is broken server-side,
