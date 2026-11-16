@@ -126,6 +126,40 @@ raising it widens the ingest's floor with it, so the loader follows the policy r
 than the other way round. Measure first: raw at 90 days returns a burst's worth of
 space to the disk.
 
+## Where the two windows meet: the ingest's reconciliation (t_9c97de35)
+
+Two layers with different windows cannot be compared whole-table, and they were: the
+`verify_raw_vs_source` leaf of `grocery_ingest_api` compared raw against the source
+table for table and called the difference a finding. It is arithmetic. On a healthy
+test/107 (2026-11-16T01:00Z, Gitea `4b9d9bb`) that verdict fired on **10 of 41
+tables** — `raw_pos.transactions` 143 keys "not at source", `raw_inv.stockout_events`
+761, `raw_pos.transaction_items` 2,895 … — and every one of the 5,644 keys was dated
+**at or below the source's own 31-day cutoff**. The source half has already deleted
+that band; the raw half keeps 32 days; the source also holds a parent while an
+in-window child still names it (`pos.transactions` reaches back to 2026-10-02 for that
+reason). None of it was a straddle, and because that task is the DAG's only leaf, it
+reded the nightly run on a slot with nothing wrong with it.
+
+The comparison is now measured over **the span both layers are required to keep**, at
+the source's own cutoff (`now() - <source days>`):
+
+| shape | verdict |
+|---|---|
+| raw row **below** the source's cutoff, absent at the source | reported (`aged` column), never failed — this policy may have deleted it |
+| raw row **inside** it, absent at the source | **fatal** — the real straddle; "a full reload, not a rerun" |
+| raw row with **no usable date** | treated as inside it: never excused, because retention only explains dated rows |
+| a relation with **no business date** (13 dimensions, `UNDATED_RELATIONS`) | whole-table comparison — neither layer ages them |
+| in-window raw count **greater** than the in-window source count | **fatal** (the t_05b48b69 foreign-instance / blind-append case) |
+
+The cutoff is read from POLICY, never from the data — the
+`grocery_retention_source_days` Variable this DAG applies, and the
+`min_source_retention_days` the source publishes in `control.generator_contract` —
+and the **larger** of the two wins: a larger window means a smaller benign band, so
+if either source of truth says the source must still hold a row, its absence is not
+excused. `airflow/dags/tests/test_verify_raw_vs_source.py` sections 10–11 pin the rule
+(the measured case replayed numerically, the inside-window key still fatal, a NULL
+date not excused, and an end-to-end run on a dated relation against the live source).
+
 ## Verification (how to know it worked)
 
 `ops.retention_runs` is the audit trail — one row per relation per run, written from

@@ -113,6 +113,29 @@ log = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 import os
+import sys
+
+# `apply_retention.py` owns the retention POLICY — which relation ages on which
+# business-date column, for how long, and which relations have no business date at
+# all. The reconciliation at the bottom of this DAG has to know exactly that to
+# compare inside the window both layers keep (t_9c97de35), so it imports the
+# registry instead of carrying a second copy of those columns: a table added to the
+# retention policy and not to the invariant (or the reverse) is then a parse-time
+# error here rather than a quiet asymmetry between two hand-kept lists.
+#
+# The import is unconditional. The module is pure at import time (its driver import
+# is already behind a try/except of its own), and a missing `tools/` means the DAG
+# cannot know what a row's age is — which must be loud, not a silent fall back to
+# whole-table comparison.
+_TOOLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools")
+if not os.path.isdir(_TOOLS_DIR):
+    # A probe copy of this file lives outside the bundle (the suites support
+    # `GIA_DAG_PATH=/tmp/…` to exercise an un-deployed revision) — it must still
+    # find the real tool rather than fail to import.
+    _TOOLS_DIR = "/opt/airflow/dags/tools"
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+import apply_retention  # noqa: E402  (path set above)
 
 # ---------------------------------------------------------------------------
 # Source address — the Verisim instance that belongs to THIS stack
@@ -4648,22 +4671,279 @@ def _assert_api_is_this_source() -> None:
     )
 
 
-def _reconcile(rows: list, src: dict, keys: dict | None = None) -> tuple:
+# ---------------------------------------------------------------------------
+# The reconciliation WINDOW — raw keeps 32 days, the source keeps 31 (t_9c97de35)
+# ---------------------------------------------------------------------------
+# WHAT WAS WRONG. Both channels compared WHOLE TABLES, and the two layers do not
+# hold the same span of history by design: `grocery_retention` keeps 32 days of raw
+# and 31 days of the source (`docs/RETENTION.md`; the EDW's window is deliberately
+# the wider one so the ingest can always re-read what the source still holds). The
+# source half also HOLDS a parent while a child inside the window still names it, so
+# on test/107 `pos.transactions` legitimately reaches back to 2026-10-02 (45 days)
+# for rows whose returns are still in-window. Whole-table comparison therefore calls
+# a healthy slot a generation straddle: measured 2026-11-16T01:00Z on test/107
+# (Gitea `4b9d9bb`), 10 of 41 tables failed with
+#
+#     raw_pos.transactions  143 keys not at source (121085 match)
+#     raw_inv.stockout_events  761 keys not at source (200478 match)
+#     ... 8 more
+#
+# and EVERY offending key in all ten tables was dated on or before 2026-10-15, i.e.
+# at or below the source's own 31-day cutoff (`now()` was 2026-11-16 02:2xZ). Not one
+# was inside the window the source is required to keep. The verdict was arithmetic
+# on two different spans, not a finding — and because this task is the DAG's only
+# leaf, it reded every nightly run on a healthy slot and made a REAL straddle
+# indistinguishable from the noise.
+#
+# THE RULE NOW. Both channels compare inside the window both layers keep, and the
+# boundary is the SOURCE's own retention window — the span the source is required to
+# hold, so the only span whose rows must all be present on both sides:
+#
+#   * a raw row whose business date is PROVABLY older than the source's cutoff
+#     (`now() - <source days>`, the policy boundary, not the effective one) may be
+#     absent at the source: retention is allowed to have deleted it, and raw keeps a
+#     wider window on purpose. It is reported, never counted;
+#   * a raw row INSIDE that window that the source does not have is still fatal, and
+#     is the case the "different generation" sentence always claimed to describe
+#     (a foreign instance, a reload underneath the raw layer, an upsert that became
+#     an append);
+#   * a relation with NO business date (13 dimensions and masters — `pos.products`,
+#     `hr.employees`, `inv.stock_levels`, …) is never aged by either layer, so it
+#     keeps the whole-table comparison. `UNDATED_RELATIONS` declares them and the
+#     check below refuses to parse if that declaration and the retention registry
+#     do not together cover every configured route — a new dated table cannot
+#     silently fall back to whole-table and re-open this defect.
+#
+# "Provably older" is `date < cutoff`, computed on the source's policy boundary. A
+# row whose age cannot be established (no date, or a raw TEXT value that does not
+# parse) is NOT excused: `COALESCE(NOT (...), TRUE)` keeps it in the comparison,
+# because a NULL in a WHERE clause would quietly drop it from both sides.
+SOURCE_RETENTION_VARIABLE = "grocery_retention_source_days"
+
+# Every configured route that has NO business date at all. `pos.customers`,
+# `pos.loyalty_members`, `inv.stock_levels` and the small masters are dimensions: a
+# date cutoff over them would delete the entity and take every fact that joins to
+# it, so neither layer ages them and both must agree on the whole table.
+UNDATED_RELATIONS = frozenset({
+    "raw_hr.employees",
+    "raw_hr.locations",
+    "raw_inv.products",
+    "raw_inv.stock_levels",
+    "raw_inv.supplier_delivery_schedules",
+    "raw_inv.suppliers",
+    "raw_pos.combo_deals",
+    "raw_pos.coupons",
+    "raw_pos.customers",
+    "raw_pos.departments",
+    "raw_pos.loyalty_members",
+    "raw_pos.products",
+    "raw_transport.trucks",
+})
+
+
+def _source_window_days(variable_days=None, contract: dict | None = None) -> tuple[int, str]:
+    """How many days the SOURCE is required to keep, and where that number came from.
+
+    Two places know it and neither is authoritative on its own: the Airflow Variable
+    the retention DAG actually applies (`grocery_retention_source_days`, default 31)
+    and the bound the generator publishes in its own DB
+    (`control.generator_contract.min_source_retention_days`). The LARGEST wins, and
+    that direction is the safe one: the benign band is "older than the cutoff", so a
+    larger window makes the band SMALLER and the guard stricter. If either source of
+    truth says the source must still hold a row, its absence is not excused.
+
+    Unreadable/unset falls through to the documented default, so a fresh slot or an
+    older image cannot fail this check on a missing knob.
+    """
+    candidates = []
+    for raw, label in (
+        (variable_days, f"the Airflow Variable {SOURCE_RETENTION_VARIABLE}"),
+        ((contract or {}).get(apply_retention.CONTRACT_MIN_RETENTION),
+         f"the source's published {apply_retention.CONTRACT_SCHEMA}."
+         f"{apply_retention.CONTRACT_TABLE}.{apply_retention.CONTRACT_MIN_RETENTION}"),
+    ):
+        if raw is None:
+            continue
+        try:
+            days = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if days > 0:
+            candidates.append((days, label))
+    if not candidates:
+        return (apply_retention.DEFAULT_SOURCE_DAYS,
+                f"the documented default ({apply_retention.DEFAULT_SOURCE_DAYS} day(s)) — "
+                f"neither the Variable nor the source contract was readable")
+    days, label = max(candidates)
+    return days, f"{label} ({days} day(s))"
+
+
+def _source_contract() -> dict | None:
+    """The bound the generator publishes about itself, or None when unreadable.
+
+    Best effort on purpose: an older source image (or a container that has not
+    booted yet) publishes nothing, and this check must then fall back to the
+    documented default rather than red every run over a missing knob. The window it
+    returns is only ever used to make the benign band SMALLER (see
+    `_source_window_days`), so failing to read it costs nothing but strictness.
+    """
+    try:
+        conn = _source_conn()
+    except Exception as exc:                                   # noqa: BLE001 - diagnostic
+        log.warning("[verify] source contract unreadable (%s: %s) — falling back to the "
+                    "Airflow Variable / documented default", type(exc).__name__, exc)
+        return None
+    try:
+        contract = apply_retention.read_source_contract(conn)
+    except Exception as exc:                                   # noqa: BLE001 - diagnostic
+        log.warning("[verify] source contract read failed (%s: %s) — falling back to the "
+                    "Airflow Variable / documented default", type(exc).__name__, exc)
+        return None
+    finally:
+        conn.close()
+    return contract or None
+
+
+def _windowed_counts(cur, items: list, cutoff) -> dict:
+    """{label: in-window row count} for the relations the registry dates.
+
+    `items` is [(label, "schema"."table" or relation, predicate)] where the predicate
+    is already built for that side by `_in_window_sql`, so this runs on the source
+    exactly the rule the raw side runs: one COUNT per dated relation, over the table
+    the whole-table count already reads. An unreadable relation is left out of the
+    result; its entry then falls back to whole-table counting, and the count
+    channel's own `missing` arm reports the unreadable source relation.
+    """
+    out = {}
+    for label, relation, predicate in items:
+        try:
+            cur.execute(f"SELECT COUNT(*) FILTER (WHERE {predicate}) "
+                        f"FROM {relation} t", {"cutoff": cutoff})
+            out[label] = cur.fetchone()[0]
+        except psycopg2.Error as exc:
+            cur.connection.rollback()
+            reason = str(exc).strip().splitlines()[0]
+            log.warning("[verify] in-window count skipped for %s — %s", relation, reason)
+    return out
+
+
+def _older_than_cutoff(item: dict, alias: str = "t") -> str:
+    """SQL boolean: this row's business date is older than `%(cutoff)s`.
+
+    Built from the retention registry's own entry, so `apply_retention`'s two modes
+    carry over exactly: a dated relation compares its own column, a parent-mode one
+    (no date of its own — the points ledger, the bare line-item children) joins its
+    parent's. The columns are ALWAYS alias-qualified: a parent-mode predicate is
+    `t.key IN (SELECT p.key FROM parent p …)` and an unqualified `key` there would
+    resolve to the inner `p` — the predicate would then be true for every row.
+    """
+    typed = bool(item.get("typed_dates"))
+    if apply_retention.is_parent_mode(item):
+        return (f"{alias}.{item['parent_key']} IN ("
+                f"SELECT p.{item['parent_key']} FROM {item['parent']} p "
+                f"WHERE {apply_retention.date_expr('p.' + item['parent_date_col'], typed)} "
+                f"< %(cutoff)s)")
+    return (f"{apply_retention.date_expr(alias + '.' + item['date_col'], typed)} "
+            f"< %(cutoff)s")
+
+
+def _in_window_sql(item: dict, alias: str = "t") -> str:
+    """SQL predicate: NOT provably older than the cutoff — see `_older_than_cutoff`.
+
+    `COALESCE(..., TRUE)` is load-bearing. `NOT (NULL < cutoff)` is NULL, and a WHERE
+    clause drops NULL — so a row with no business date (or, on the raw side, a TEXT
+    value that does not parse as one) would silently leave the comparison on BOTH
+    sides. On the KEY channel such a row is never excused: its key must be at the
+    source, which is the only thing that can explain it.
+    """
+    return f"COALESCE(NOT ({_older_than_cutoff(item, alias)}), TRUE)"
+
+
+def _dated_in_window_sql(item: dict, alias: str = "t") -> str:
+    """SQL predicate for the COUNT channel: dated, and inside the cutoff.
+
+    Deliberately NARROWER than `_in_window_sql`, and the difference is the point: a
+    row whose age cannot be established cannot be counted into a comparison against
+    the source, because the source may legitimately hold its twin below the cutoff
+    while raw lost the date in the payload. Measured on test/107 2026-11-16: exactly
+    one `raw_inv.supplier_credit_memos` row has a NULL `submitted_dt` while the source
+    holds that KEY with a real date below the cutoff — counting it as "inside the
+    window" made a healthy slot read as one row of excess. What is excluded here is
+    NOT dropped: the key channel still requires every one of those rows' keys to be at
+    the source, so an undated FOREIGN row still fails the run.
+    """
+    typed = bool(item.get("typed_dates"))
+    if apply_retention.is_parent_mode(item):
+        return (f"{alias}.{item['parent_key']} IN ("
+                f"SELECT p.{item['parent_key']} FROM {item['parent']} p "
+                f"WHERE {apply_retention.date_expr('p.' + item['parent_date_col'], typed)} "
+                f">= %(cutoff)s)")
+    return (f"{apply_retention.date_expr(alias + '.' + item['date_col'], typed)} "
+            f">= %(cutoff)s")
+
+
+def _window_predicates() -> tuple[dict, dict, dict, dict]:
+    """The four maps: (raw key, source key, raw count, source count) predicates.
+
+    The key channel uses `_in_window_sql` (undated rows included, so a foreign row is
+    never excused); the count channel uses `_dated_in_window_sql` (only rows whose age
+    is known). Both sides of each rule come from ONE registry entry, so the raw column
+    and the source column cannot drift apart; the source entries are the same registry
+    with `SOURCE_OVERRIDES` applied and real column types —
+    the tool's own `resolve_registry("source")`.
+    """
+    edw = apply_retention.RELATION_REGISTRY
+    src = apply_retention.resolve_registry("source")
+    return ({i["rel"]: _in_window_sql(i) for i in edw},
+            {i["rel"]: _in_window_sql(i) for i in src},
+            {i["rel"]: _dated_in_window_sql(i) for i in edw},
+            {i["rel"]: _dated_in_window_sql(i) for i in src})
+
+
+_RAW_WINDOW_SQL, _SRC_WINDOW_SQL, _RAW_WINDOW_COUNT_SQL, _SRC_WINDOW_COUNT_SQL = (
+    _window_predicates())
+
+# Parse-time coverage: every configured route is either aged by the retention policy
+# (and therefore compared inside the window) or declared undated above. Without this,
+# a route added to TABLE_CONFIGS and not to the registry would fall back to a
+# whole-table comparison and re-open exactly the defect this section closes.
+_CONFIGURED_RELATIONS = {f"{cfg[2]}.{cfg[3]}" for cfg in TABLE_CONFIGS}
+_undated_extra = sorted(UNDATED_RELATIONS - _CONFIGURED_RELATIONS)
+_undated_overlap = sorted(UNDATED_RELATIONS & set(_RAW_WINDOW_SQL))
+_uncovered = sorted(_CONFIGURED_RELATIONS - set(_RAW_WINDOW_SQL) - UNDATED_RELATIONS)
+if _undated_extra or _undated_overlap or _uncovered:
+    raise ValueError(
+        "verify_raw_vs_source cannot decide which rows both layers must keep — "
+        f"{_uncovered} declared in neither apply_retention.RELATION_REGISTRY nor "
+        f"UNDATED_RELATIONS; {_undated_extra} declared undated but not configured; "
+        f"{_undated_overlap} declared BOTH undated and aged. Every route is one or "
+        "the other (t_9c97de35)."
+    )
+
+
+def _reconcile(rows: list, src: dict, keys: dict | None = None,
+               windowed: dict | None = None) -> tuple:
     """Pure decision half of the invariant: classify reconciled rows.
 
     rows: [(task_id, raw_schema, raw_table, relation, raw_count_or_None)]
     src:  {source relation: source row count}
     keys: {source relation: (raw_only_keys, src_only_keys, raw_distinct,
-           src_distinct)} for the tables whose PRIMARY KEYS were compared — the
-           optional third channel that catches generation skew (see
-           `_skew_message`). A relation absent from it simply gets no key
-           verdict, which is what keeps this function testable without a source.
+           src_distinct[, raw_only_keys_below_the_window])} for the tables whose
+           PRIMARY KEYS were compared — the optional third channel that catches
+           generation skew (see `_skew_message`). A relation absent from it simply
+           gets no key verdict, which is what keeps this function testable without a
+           source. `raw_only_keys` counts only the keys INSIDE the window both
+           layers keep; the fifth element is the benign band, reported not failed.
+    windowed: {source relation: (raw_in_window, source_in_window)} — the counts both
+           channels are decided on (t_9c97de35). A relation absent from it is
+           compared whole-table, which is the correct rule for an undated dimension
+           and is also what the unit suite exercises without a database.
 
     Returns (excess, missing, skew) where excess is
     [(task_id, raw relation, source relation, raw_count, source_count)] for every
-    raw table holding MORE rows than its source, missing lists source
-    relations that could not be read (a broken mapping, not a data problem), and
-    skew lists tables whose counts agreed but whose KEYS did not.
+    raw table holding MORE rows than its source WITHIN THE WINDOW, missing lists
+    source relations that could not be read (a broken mapping, not a data problem),
+    and skew lists tables whose counts agreed but whose keys did not.
     Kept separate from the querying so the rule itself is unit-testable.
     """
     excess, missing, skew = [], [], []
@@ -4671,28 +4951,38 @@ def _reconcile(rows: list, src: dict, keys: dict | None = None) -> tuple:
         if src.get(relation) is None:
             missing.append(relation)
             continue
-        if raw_n is not None and raw_n > src[relation]:
+        # The span both layers keep, when the registry can date the relation.
+        raw_cmp, src_cmp = raw_n, src[relation]
+        if windowed and relation in windowed:
+            w_raw, w_src = windowed[relation][:2]
+            if w_raw is not None and w_src is not None:
+                raw_cmp, src_cmp = w_raw, w_src
+        if raw_cmp is not None and raw_cmp > src_cmp:
             excess.append(
-                (task_id, f"{raw_schema}.{raw_table}", relation, raw_n, src[relation])
+                (task_id, f"{raw_schema}.{raw_table}", relation, raw_cmp, src_cmp)
             )
         # A tolerated shortfall still gets its keys compared: the gate that admits
         # a table to the key check is |delta| <= tolerance, which a shortfall
         # inside tolerance satisfies. Only the excess case skips it.
         if keys and relation in keys:
-            raw_only, src_only, raw_distinct, src_distinct = keys[relation]
-            # ONLY raw_only can fail the run. src_only is the source having
-            # grown since this load read its window, which is the normal state of
-            # a live source and is exactly the shortfall the count check has
-            # always tolerated — failing on it would make the guard fail every
-            # run (measured on the test slot, 2026-10-04: all 12 key-differing
-            # tables had raw_only EMPTY and src_only holding the rows the source
-            # wrote during the run). raw_only is the one that cannot be argued
-            # away: a primary key this stack holds that the source has never had
-            # is a row from a different generation of the source.
+            entry = keys[relation]
+            raw_only, src_only, raw_distinct, src_distinct = entry[:4]
+            aged_only = entry[4] if len(entry) > 4 else 0
+            # ONLY raw_only can fail the run. src_only is the source having grown
+            # since this load read its window, which is the normal state of a live
+            # source and is exactly the shortfall the count check has always
+            # tolerated — failing on it would make the guard fail every run
+            # (measured on the test slot, 2026-10-04: all 12 key-differing tables
+            # had raw_only EMPTY and src_only holding the rows the source wrote
+            # during the run). raw_only is the one that cannot be argued away: a
+            # primary key this stack holds, dated INSIDE the window the source is
+            # required to keep, that the source does not have. Keys dated below that
+            # window are in `aged_only` — retention may have deleted them, so they
+            # are reported and never failed (t_9c97de35).
             if raw_only:
                 skew.append(
                     (task_id, f"{raw_schema}.{raw_table}", relation,
-                     raw_distinct, src_distinct, raw_only, src_only)
+                     raw_distinct, src_distinct, raw_only, src_only, aged_only)
                 )
     return excess, missing, skew
 
@@ -4732,26 +5022,38 @@ def _key_expr(cols: list) -> str:
     return " || '\u241f' || ".join(f'"{c}"::text' for c in cols)
 
 
-def _compare_keys(edw, src, rows: list, src_counts: dict) -> dict:
+def _compare_keys(edw, src, rows: list, src_counts: dict,
+                  cutoff=None, windowed: dict | None = None) -> dict:
     """Primary-key containment for every table whose counts already agree.
 
-    Returns {relation: (raw_only_keys, src_only_keys, raw_distinct,
-    src_distinct)} — and only for tables where the two sides actually DIFFER, so
-    an absent relation means either "keys matched" or "not key-checked"; the
-    caller reads absence as "no verdict", which is what keeps this an
-    enhancement to the count check rather than a second thing that fails alone.
+    Returns {relation: (raw_only_keys, src_only_keys, raw_distinct, src_distinct,
+    raw_only_keys_below_the_window)} — and only for tables where the two sides
+    actually DIFFER, so an absent relation means either "keys matched" or "not
+    key-checked"; the caller reads absence as "no verdict", which is what keeps this
+    an enhancement to the count check rather than a second thing that fails alone.
 
-    Why only raw_only can fail the run: `src_only` is the source having grown
-    since this load closed its window, which is the normal state of a live source
-    and the same tolerated shortfall the count check has always allowed. Measured
-    on the test slot 2026-10-04, all 12 tables whose key sets differed had
-    raw_only EMPTY and src_only holding 1-243 rows written during the run — so
-    treating src_only as a failure would fail every single run. `raw_only` is the
-    unambiguous direction: a primary key this stack holds that the source has
-    never had.
+    WHICH KEYS COUNT (t_9c97de35). `raw_only_keys` holds only the keys whose business
+    date is INSIDE the window the source is required to keep (`cutoff`). A raw key
+    dated below that cutoff is not evidence of anything: the source's own retention
+    deletes rows there and the raw layer keeps a wider window by policy (32 days
+    against the source's 31), so it goes to the fifth element and is reported, never
+    failed. On test/107 2026-11-16 every one of the 5,644 "keys not at source" across
+    the ten flagged tables was in that band, which is the entire reason this split
+    exists. A relation the registry cannot date (an undated dimension) has no band:
+    every key is in-window and the comparison is whole-table, as before.
+
+    Why only raw_only can fail the run: `src_only` is the source having grown since
+    this load closed its window, which is the normal state of a live source and the
+    same tolerated shortfall the count check has always allowed. Measured on the test
+    slot 2026-10-04, all 12 tables whose key sets differed had raw_only EMPTY and
+    src_only holding 1-243 rows written during the run — so treating src_only as a
+    failure would fail every single run. `raw_only` is the unambiguous direction: a
+    primary key this stack holds, inside that window, that the source does not have.
 
     A table that fails to be read on either side, or that the tolerance gate
-    excludes, is simply absent.
+    excludes, is simply absent. The gate reads the WINDOWED counts when it has them,
+    because that is the comparison the verdict is about — the aged band must not
+    widen a table's way into or out of the key check.
     """
     out = {}
     src_cur = src.cursor()
@@ -4760,18 +5062,30 @@ def _compare_keys(edw, src, rows: list, src_counts: dict) -> dict:
         source_n = src_counts.get(relation)
         if raw_n is None or source_n is None:
             continue
-        limit = max(int(source_n * KEY_SKEW_TOLERANCE_FRACTION), KEY_SKEW_TOLERANCE_FLOOR)
-        if abs(raw_n - source_n) > limit:
+        gate_raw, gate_src = raw_n, source_n
+        if windowed and relation in windowed:
+            w_raw, w_src = windowed[relation][:2]
+            if w_raw is not None and w_src is not None:
+                gate_raw, gate_src = w_raw, w_src
+        limit = max(int(gate_src * KEY_SKEW_TOLERANCE_FRACTION), KEY_SKEW_TOLERANCE_FLOOR)
+        if abs(gate_raw - gate_src) > limit:
             continue
         cfg = next((c for c in TABLE_CONFIGS if c[0] == task_id), None)
         if cfg is None:
             continue
         expr = _key_expr(_pk_cols(cfg[4]))
+        in_window = _RAW_WINDOW_SQL.get(f"{raw_schema}.{raw_table}")
+        raw_sql = f'SELECT {expr} AS k FROM "{raw_schema}"."{raw_table}" t'
+        params = None
+        if in_window:
+            raw_sql = (f'SELECT {expr} AS k, {in_window} AS in_window '
+                       f'FROM "{raw_schema}"."{raw_table}" t')
+            params = {"cutoff": cutoff}
         try:
             src_cur.execute(f"SELECT {expr} FROM {relation}")
             src_keys = {r[0] for r in src_cur.fetchall()}
-            edw_cur.execute(f'SELECT {expr} FROM "{raw_schema}"."{raw_table}"')
-            raw_keys = {r[0] for r in edw_cur.fetchall()}
+            edw_cur.execute(raw_sql, params)
+            raw_rows = edw_cur.fetchall()
         except psycopg2.Error as exc:
             # Either side failing leaves its transaction aborted; roll both back
             # so the counts already gathered stay usable and this table is
@@ -4781,36 +5095,62 @@ def _compare_keys(edw, src, rows: list, src_counts: dict) -> dict:
             reason = str(exc).strip().splitlines()[0]
             log.warning("[verify] key comparison skipped for %s — %s", relation, reason)
             continue
-        if raw_keys == src_keys:
+        raw_keys = {r[0] for r in raw_rows}
+        if in_window:
+            in_keys = {r[0] for r in raw_rows if r[1]}
+            below = raw_keys - in_keys
+        else:
+            in_keys, below = raw_keys, set()
+        raw_only = in_keys - src_keys
+        raw_only_below = below - src_keys
+        if not raw_only and not raw_only_below and in_keys == src_keys:
             continue
         out[relation] = (
-            raw_keys - src_keys, src_keys - raw_keys,
-            len(raw_keys), len(src_keys),
+            raw_only, src_keys - raw_keys, len(in_keys), len(src_keys),
+            raw_only_below,
         )
     src_cur.close()
     edw_cur.close()
     return out
 
 
-def _skew_message(skew: list, rows_checked: int) -> str:
+def _window_phrase(window: tuple | None) -> str:
+    """The clause that says WHICH span a verdict was measured over.
+
+    Absent for a caller (the unit suite) that has no cutoff — the sentence then reads
+    exactly as it did before, which is what keeps the pre-existing checks meaningful.
+    """
+    if not window:
+        return ""
+    days, origin = window
+    return (f" within the window both layers are required to keep (the source's own "
+            f"{days}-day retention cutoff, from {origin})")
+
+
+def _skew_message(skew: list, rows_checked: int, window: tuple | None = None) -> str:
     """The message for a table holding primary keys the source does not have."""
     detail = "; ".join(
         f"{raw_rel} holds {len(raw_only)} row(s) keyed {sorted(raw_only)[:KEY_SKEW_NAME_MAX]} "
-        f"that {rel} does not have (its {src_distinct} key(s) otherwise match)"
-        for _, raw_rel, rel, raw_distinct, src_distinct, raw_only, src_only in skew
+        f"that {rel} does not have (of its {raw_distinct} in-window key(s))"
+        + (f", while {len(aged_only)} further key(s) are below the cutoff and are "
+           f"expected there" if aged_only else "")
+        for (_t, raw_rel, rel, raw_distinct, _src_distinct, raw_only, _src_only,
+             *rest) in skew
+        for aged_only in [rest[0] if rest else set()]
     )
     return (
-        f"raw tables hold rows the source does not have, at a matching row COUNT "
-        f"({len(skew)} of {rows_checked} table(s)): {detail}. A primary key this "
-        f"stack holds that the source has never had cannot be explained by the "
-        f"source growing mid-run — it means the raw layer is a different generation "
-        f"of the source (a reseed or a reload underneath it), so every downstream "
-        f"model built on those tables straddles two sources. The fix is a full "
-        f"reload, not a rerun: see airflow/README.md (\"Forcing a full reload\")."
+        f"raw tables hold rows the source does not have{_window_phrase(window)}, "
+        f"at a matching row COUNT ({len(skew)} of {rows_checked} table(s)): {detail}. "
+        f"A primary key this stack holds INSIDE the span the source is required to "
+        f"keep, that the source does not have, cannot be explained by the source "
+        f"growing mid-run or by its retention — it means the raw layer is a different "
+        f"generation of the source (a reseed or a reload underneath it), so every "
+        f"downstream model built on those tables straddles two sources. The fix is a "
+        f"full reload, not a rerun: see airflow/README.md (\"Forcing a full reload\")."
     )
 
 
-def _excess_message(excess: list, rows_checked: int) -> str:
+def _excess_message(excess: list, rows_checked: int, window: tuple | None = None) -> str:
     detail = "; ".join(
         f"{raw_rel} has {raw_n} rows but {rel} holds only {src_n} ({raw_n / src_n:.1f}x)"
         if src_n else
@@ -4819,7 +5159,8 @@ def _excess_message(excess: list, rows_checked: int) -> str:
     )
     return (
         f"raw tables hold rows that are not in the source ({len(excess)} of "
-        f"{rows_checked} table(s)): {detail} — source API {VERISIM_API_URL}, source DB "
+        f"{rows_checked} table(s)){_window_phrase(window)}: {detail} — source API "
+        f"{VERISIM_API_URL}, source DB "
         f"{VERISIM_DB['host']}:{VERISIM_DB['port']}. The ingest is reading a "
         f"different instance than this stack owns, or appending instead of upserting."
     )
@@ -4839,7 +5180,7 @@ def _missing_message(missing: list, src_errors: dict, rows_checked: int) -> str:
 
 
 def _combined_message(excess: list, skew: list, missing: list, src_errors: dict,
-                      rows_checked: int) -> str:
+                      rows_checked: int, window: tuple | None = None) -> str:
     """ONE failure that reports every channel at once (t_fff49913).
 
     The task used to raise `missing` first and return, so while any registry
@@ -4858,9 +5199,9 @@ def _combined_message(excess: list, skew: list, missing: list, src_errors: dict,
     """
     parts = []
     if skew:
-        parts.append(_skew_message(skew, rows_checked))
+        parts.append(_skew_message(skew, rows_checked, window))
     if excess:
-        parts.append(_excess_message(excess, rows_checked))
+        parts.append(_excess_message(excess, rows_checked, window))
     if missing:
         parts.append(_missing_message(missing, src_errors, rows_checked))
         parts.append(
@@ -5067,17 +5408,18 @@ def _failed_run_message(failures: list, table_state: dict, rows_checked: int) ->
     )
 
 
-def verify_raw_vs_source(**context) -> None:
+def verify_raw_vs_source(source_days=None, **context) -> None:
     """Fail the ingest when a raw table disagrees with its source relation.
 
     THREE channels, all reported in one failure (t_fff49913):
 
-    1. EXCESS — the raw table holds MORE rows than its source. The rule is
-       one-sided on purpose. The source is live: it only ever grows while a run
-       is in flight, so the source count read *after* the load is always >= the
-       count that was available to fetch, and a faithful load can never exceed
-       it. Re-reading a page cannot inflate a raw table either — the upsert is
-       keyed on the primary key. An excess therefore means exactly one of:
+    1. EXCESS — the raw table holds MORE rows than its source, INSIDE THE WINDOW
+       both layers are required to keep (t_9c97de35). The rule is one-sided on
+       purpose. The source is live: it only ever grows while a run is in flight, so
+       the source count read *after* the load is always >= the count that was
+       available to fetch, and a faithful load can never exceed it. Re-reading a
+       page cannot inflate a raw table either — the upsert is keyed on the primary
+       key. An excess therefore means exactly one of:
 
          * the ingest read a different Verisim instance than the one this stack
            owns (t_05b48b69 — 1,136,360 foreign rows against a 98,112-row source),
@@ -5099,6 +5441,21 @@ def verify_raw_vs_source(**context) -> None:
     contract break hid every excess and every skew behind it (t_fff49913,
     run manual__tc_wm_20261004T111537Z: 6 unreadable inv.* relations reported,
     five excess tables at 9.8x-56xx never mentioned).
+
+    THE WINDOW (t_9c97de35). Both data channels compare inside the span both layers
+    are required to keep — `now() - <source retention days>`, the boundary the
+    source's own retention policy deletes at — because the raw layer deliberately
+    keeps one day MORE (32 against 31, docs/RETENTION.md) and the source half holds
+    a parent while an in-window child still names it. Whole-table comparison made
+    that arithmetic into a verdict: on test/107 2026-11-16T01:00Z it failed 10 of 41
+    tables ("a different generation of the source") where every offending key was
+    dated at or below the source's cutoff and none was inside it. A raw key dated
+    below the cutoff is reported and never failed; a raw key dated INSIDE it that
+    the source does not have still fails, which is the real straddle. Relations with
+    no business date (13 dimensions — `UNDATED_RELATIONS`) are compared whole-table,
+    because neither layer ages them. `source_days` is the Airflow Variable the
+    retention DAG applies, passed in by the operator; the source's own published
+    contract can only make the window wider (see `_source_window_days`).
 
     Shortfalls in COUNT are logged but not failed: a load interrupted by a live
     source is not an invariant violation, and two promo routes used to serve a
@@ -5139,10 +5496,21 @@ def verify_raw_vs_source(**context) -> None:
             AIRFLOW_LEAF_ONLY_RUN_STATE_DERIVATION,
         )
 
+    # The window both layers must keep, decided from POLICY (the Variable the
+    # retention DAG applies and the bound the source publishes about itself), never
+    # from what the two tables happen to hold — an observed min date would let a
+    # source that lost history define its own innocence.
+    window = _source_window_days(source_days, _source_contract())
+    window_days, window_origin = window
+
     edw = _edw_conn()
     rows = []
+    raw_windowed = {}
     try:
         with edw.cursor() as cur:
+            cur.execute(f"SELECT {apply_retention.cutoff_sql(window_days)}")
+            cutoff = cur.fetchone()[0]
+            raw_items = []
             for cfg in TABLE_CONFIGS:
                 task_id, raw_schema, raw_table = cfg[0], cfg[2], cfg[3]
                 relation = SOURCE_RELATIONS[task_id]
@@ -5155,6 +5523,11 @@ def verify_raw_vs_source(**context) -> None:
                     cur.execute(f'SELECT COUNT(*) FROM "{raw_schema}"."{raw_table}"')
                     raw_n = cur.fetchone()[0]
                 rows.append((task_id, raw_schema, raw_table, relation, raw_n))
+                predicate = _RAW_WINDOW_COUNT_SQL.get(f"{raw_schema}.{raw_table}")
+                if raw_n is not None and predicate:
+                    raw_items.append(
+                        (relation, f'"{raw_schema}"."{raw_table}"', predicate))
+            raw_windowed = _windowed_counts(cur, raw_items, cutoff)
 
         src, src_errors = _source_counts([r[3] for r in rows])
 
@@ -5166,27 +5539,51 @@ def verify_raw_vs_source(**context) -> None:
                  KEY_SKEW_TOLERANCE_FRACTION * 100, KEY_SKEW_TOLERANCE_FLOOR)
         src_conn = _source_conn()
         try:
-            key_diffs = _compare_keys(edw, src_conn, rows, src)
+            with src_conn.cursor() as cur:
+                src_windowed = _windowed_counts(
+                    cur,
+                    [(rel, rel, _SRC_WINDOW_COUNT_SQL[rel])
+                     for rel in src if rel in _SRC_WINDOW_COUNT_SQL],
+                    cutoff,
+                )
+            windowed = {}
+            for _task_id, _raw_schema, _raw_table, relation, _raw_n in rows:
+                if relation in raw_windowed and relation in src_windowed:
+                    windowed[relation] = (raw_windowed[relation], src_windowed[relation])
+            key_diffs = _compare_keys(edw, src_conn, rows, src,
+                                      cutoff=cutoff, windowed=windowed)
         finally:
             src_conn.close()
     finally:
         edw.close()
 
-    log.info("[verify] raw vs source row counts (excess is the failure condition)")
-    log.info("[verify]   %-32s %-34s %10s %10s %9s",
-             "task", "source relation", "raw", "source", "delta")
+    log.info("[verify] window: both layers compared inside the span the source is "
+             "required to keep — cutoff %s (%s). %d of %d relation(s) have no business "
+             "date and are compared whole-table.",
+             cutoff.isoformat(), window_origin,
+             sum(1 for r in rows if f"{r[1]}.{r[2]}" in UNDATED_RELATIONS), len(rows))
+    log.info("[verify] raw vs source row counts (excess INSIDE the window is the "
+             "failure condition; 'out' = rows the count channel does not compare — "
+             "dated below the cutoff, or with no readable date)")
+    log.info("[verify]   %-32s %-34s %10s %10s %8s %9s",
+             "task", "source relation", "raw", "source", "out", "delta")
     for task_id, _, _, relation, raw_n in rows:
         source_n = src.get(relation)
         if source_n is None or raw_n is None:
-            log.info("[verify]   %-32s %-34s %10s %10s %9s", task_id, relation,
+            log.info("[verify]   %-32s %-34s %10s %10s %8s %9s", task_id, relation,
                      "ABSENT" if raw_n is None else raw_n,
-                     "?" if source_n is None else source_n, "-")
+                     "?" if source_n is None else source_n, "-", "-")
             continue
+        w_raw = raw_windowed.get(relation)
+        w_src = raw_windowed.get(relation) is not None and relation in src_windowed
+        in_raw = raw_n if w_raw is None else w_raw
+        in_src = source_n if not w_src else src_windowed[relation]
         note = "  <- subset endpoint" if task_id in SOURCE_PARTIAL else ""
-        log.info("[verify]   %-32s %-34s %10d %10d %+9d%s",
-                 task_id, relation, raw_n, source_n, raw_n - source_n, note)
+        log.info("[verify]   %-32s %-34s %10d %10d %8s %+9d%s",
+                 task_id, relation, in_raw, in_src,
+                 "-" if w_raw is None else raw_n - w_raw, in_raw - in_src, note)
 
-    excess, missing, skew = _reconcile(rows, src, key_diffs)
+    excess, missing, skew = _reconcile(rows, src, key_diffs, windowed=windowed)
 
     # Split the `missing` channel: a relation that is unreadable because THIS
     # SLOT'S SOURCE PREDATES IT, and whose staging model is written to survive the
@@ -5218,10 +5615,14 @@ def verify_raw_vs_source(**context) -> None:
     degraded_sources = set(degraded_rels.values())
     missing = [rel for rel in missing if rel not in degraded_sources]
 
-    for _tid, raw_rel, rel, raw_d, src_d, raw_only, src_only in skew:
-        log.error("[verify] SKEW %s vs %s — counts agree (%d/%d) but %d raw primary "
-                  "key(s) are not in the source: %s",
-                  raw_rel, rel, raw_d, src_d, len(raw_only),
+    for entry in skew:
+        _tid, raw_rel, rel, raw_d, src_d, raw_only, _src_only = entry[:7]
+        aged_only = entry[7] if len(entry) > 7 else set()
+        log.error("[verify] SKEW %s vs %s — %d of its %d in-window key(s) are not at "
+                  "the source (%d key(s) at the source in the same window)%s: %s",
+                  raw_rel, rel, len(raw_only), raw_d, src_d,
+                  (f" [{len(aged_only)} further key(s) below the cutoff are expected "
+                   f"and are NOT counted]") if aged_only else "",
                   sorted(raw_only)[:KEY_SKEW_NAME_MAX])
 
     if run_failures or excess or missing or skew:
@@ -5237,7 +5638,8 @@ def verify_raw_vs_source(**context) -> None:
         if run_failures:
             parts.append(_failed_run_message(run_failures, table_state, len(rows)))
         if excess or missing or skew:
-            parts.append(_combined_message(excess, skew, missing, src_errors, len(rows)))
+            parts.append(_combined_message(excess, skew, missing, src_errors, len(rows),
+                                           window))
         else:
             parts.append(
                 f"The invariant's own checks (excess, key skew, contract break) passed "
@@ -5264,11 +5666,12 @@ def verify_raw_vs_source(**context) -> None:
             "; ".join(f"{raw} <- {rel}" for raw, rel in sorted(degraded_rels.items())),
         )
 
-    log.info("[verify] ok — every raw table holds no row the source lacks, at or "
-             "below its source row count (%d tables checked, primary keys compared "
-             "within %.0f%% / %d rows%s)",
-             len(rows), KEY_SKEW_TOLERANCE_FRACTION * 100,
-             KEY_SKEW_TOLERANCE_FLOOR,
+    log.info("[verify] ok — inside the window the source is required to keep "
+             "(%s), every raw table holds no row the source lacks, at or below its "
+             "source row count; %d table(s) checked, %d compared whole-table (no "
+             "business date), primary keys compared within %.0f%% / %d rows%s",
+             window_origin, len(rows), len(UNDATED_RELATIONS),
+             KEY_SKEW_TOLERANCE_FRACTION * 100, KEY_SKEW_TOLERANCE_FLOOR,
              f", {len(degraded_rels)} degraded (source predates them)"
              if degraded_rels else "")
 
@@ -5385,6 +5788,14 @@ with build_dag(
         task_id=_VERIFY_TASK_ID,
         python_callable=verify_raw_vs_source,
         trigger_rule="all_done",
+        # The window both channels compare inside (t_9c97de35). Rendered from the
+        # same Variable the retention DAG applies, with the same documented default,
+        # so the two DAGs cannot disagree about how long the source keeps a row; an
+        # unset Variable on a fresh slot falls back instead of reding the run.
+        op_kwargs={
+            "source_days": ("{{ var.value.get('" + SOURCE_RETENTION_VARIABLE + "', "
+                            + str(apply_retention.DEFAULT_SOURCE_DAYS) + ") }}"),
+        },
         execution_timeout=timedelta(minutes=15),
     )
     ingest_tasks >> verify

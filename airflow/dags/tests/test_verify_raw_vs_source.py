@@ -40,6 +40,17 @@ Tests:
      (no `get_task_instances`) plus `ti.get_task_states(run_ids=[...])`, the only
      read Airflow 3 permits from inside a task — and the fail-closed arm when
      neither path is available.
+ 10. t_9c97de35 THE WINDOW: both data channels compare inside the span both layers
+     are required to keep (the source's own retention cutoff), so the band raw keeps
+     and the source has aged out (32 days against 31) is reported instead of failed.
+     The measured test/107 case is replayed numerically, a key INSIDE the window is
+     still fatal with the "different generation / full reload" sentence, an
+     unestablished date is never excused, and the parse-time coverage (every route is
+     dated by the retention policy or declared undated) is pinned.
+ 11. t_9c97de35 END-TO-END on a DATED relation against the live source: a faithful
+     copy passes, a raw row dated below the cutoff passes, the SAME row dated inside
+     the window fails and names the key, a NULL date fails too, and removing the key
+     restores green.
 """
 from __future__ import annotations
 
@@ -69,12 +80,12 @@ def check(name, cond, detail=""):
     print(("PASS " if cond else "FAIL ") + name + (f" — {detail}" if detail else ""))
 
 
-def psql(sql, fetch=False):
+def psql(sql, fetch=False, params=None):
     conn = psycopg2.connect(**gia.EDW_CONN)
     conn.autocommit = True
     try:
         with conn.cursor() as cur:
-            cur.execute(sql)
+            cur.execute(sql, params)
             if fetch:
                 try:
                     return cur.fetchall()
@@ -89,6 +100,10 @@ def row(task_id, raw_table, relation, raw_n):
 
 
 def main():
+    # The module's ORIGINAL registries. Sections 5 and 9 monkeypatch TABLE_CONFIGS /
+    # SOURCE_RELATIONS to a single fixture table; section 10g asserts the window
+    # coverage of what the DAG actually ships, so it reads these.
+    REAL_CONFIGS = list(gia.TABLE_CONFIGS)
     # ------------------------------------------------------------------
     # 1. decision table
     # ------------------------------------------------------------------
@@ -184,7 +199,9 @@ def main():
     check("6a equal counts + disjoint keys = skew, not a pass",
           not ex and len(sk) == 1 and sk[0][0] == "pos_products", f"ex={ex} sk={sk}")
     check("6b skew carries both key sets and both sizes",
-          sk and sk[0][3:] == (495, 495, {"f-a", "f-b", "f-c"}, {"s-x", "s-y"}), str(sk))
+          sk and sk[0][3:7] == (495, 495, {"f-a", "f-b", "f-c"}, {"s-x", "s-y"})
+          and not sk[0][7],
+          str(sk))
 
     sk_msg = gia._skew_message(sk, rows_checked=41)
     check("6c skew message names the table, a foreign key, and says the counts agreed",
@@ -648,6 +665,254 @@ def main():
     check("9k a context with no way to list its task instances fails closed",
           nopath is not None and "cannot list this run's task instances" in nopath,
           nopath or "no raise")
+
+    # ------------------------------------------------------------------
+    # 10. t_9c97de35 THE WINDOW — raw keeps 32 days, the source keeps 31
+    #
+    # The defect this section pins: both channels compared WHOLE TABLES, so on a
+    # healthy slot the band raw keeps and the source has aged out read as "the raw
+    # layer is a different generation of the source". Measured 2026-11-16T01:00Z on
+    # test/107, 10 of 41 tables failed that way and EVERY offending key was dated at
+    # or below the source's own 31-day cutoff (the source's `now` was 02:2xZ).
+    # ------------------------------------------------------------------
+
+    # 10a: the window itself. Two places know how long the source keeps a row and
+    # the LARGER wins (a larger window ⇒ a smaller benign band ⇒ a stricter guard),
+    # with the documented default when neither is readable.
+    days, origin = gia._source_window_days(30, {"min_source_retention_days": 31})
+    check("10a the larger of the Variable and the source contract wins",
+          days == 31 and "31 day(s)" in origin, f"{days} from {origin}")
+    days2, origin2 = gia._source_window_days("34", {"min_source_retention_days": 31})
+    check("10a' a WIDER Variable tightens the guard (smaller benign band)",
+          days2 == 34 and "grocery_retention_source_days" in origin2, f"{days2} {origin2}")
+    days3, origin3 = gia._source_window_days(None, None)
+    check("10a'' nothing readable falls back to the documented default",
+          days3 == gia.apply_retention.DEFAULT_SOURCE_DAYS and "documented default" in origin3,
+          f"{days3} {origin3}")
+    days4, _ = gia._source_window_days("{{ var.value.get('x', 31) }}", None)
+    check("10a''' an unrendered template is ignored, not int()'d into a crash",
+          days4 == gia.apply_retention.DEFAULT_SOURCE_DAYS, str(days4))
+
+    # 10b: THE MEASURED CASE, numerically. raw_inv.stockout_events held 201,294 rows
+    # against 200,540 at the source and the WHOLE-TABLE check called that 754 rows of
+    # excess; the 761 offending keys were all dated 2026-10-15 15:00-20:00, below the
+    # source's cutoff. Inside the window the two agree, so there is no excess at all.
+    measured_rows = [row("inv_stockout_events", "stockout_events",
+                         "inv.stockout_events", 201294)]
+    measured_src = {"inv.stockout_events": 200540}
+    whole_ex, _, _ = gia._reconcile(measured_rows, measured_src)
+    win_ex, _, _ = gia._reconcile(measured_rows, measured_src,
+                                  windowed={"inv.stockout_events": (200533, 200540)})
+    check("10b whole-table comparison calls the healthy slot an excess",
+          len(whole_ex) == 1 and whole_ex[0][3:] == (201294, 200540), str(whole_ex))
+    check("10b' inside the window the same slot has no excess",
+          win_ex == [], str(win_ex))
+
+    # 10c: an excess that SURVIVES the window is still an excess, and the message
+    # reports the in-window numbers (the ones it decided on) with their span.
+    real_ex, _, _ = gia._reconcile(
+        [row("pos_transactions", "transactions", "pos.transactions", 1225500)],
+        {"pos.transactions": 105000},
+        windowed={"pos.transactions": (1040000, 105000)},
+    )
+    win_msg = gia._excess_message(real_ex, rows_checked=41, window=(31, "the test"))
+    check("10c a real excess survives the window and reports the in-window counts",
+          len(real_ex) == 1 and real_ex[0][3:] == (1040000, 105000), str(real_ex))
+    check("10c' the excess message names the span it measured",
+          "9.9x" in win_msg and "31-day retention cutoff" in win_msg, win_msg)
+
+    # 10d: keys BELOW the window are the benign band — reported, never a verdict.
+    # The measured shape: 284 raw-only keys on pos.loyalty_point_transactions, all
+    # dated 2026-10-15, none inside the window.
+    REL = "pos.loyalty_point_transactions"
+    below_only = {REL: (set(), set(), 46673, 46680, {"k-oct-15-a", "k-oct-15-b"})}
+    ex, _, sk = gia._reconcile(
+        [row("pos_loyalty_point_transactions", "loyalty_point_transactions", REL, 46957)],
+        {REL: 46680},
+        below_only,
+        windowed={REL: (46673, 46680)},
+    )
+    check("10d raw-only keys below the source's cutoff are NOT a skew verdict",
+          not ex and not sk, f"ex={ex} sk={sk}")
+
+    # 10e-10f: the same key INSIDE the window is fatal, and the sentence keeps the
+    # meaning it always claimed (a straddle ⇒ full reload), now scoped to the span.
+    inside = {REL: ({"deadbeef-0000-0000-0000-000000000001"}, set(), 46674, 46680,
+                    {"k-oct-15-a"})}
+    ex, _, sk = gia._reconcile(
+        [row("pos_loyalty_point_transactions", "loyalty_point_transactions", REL, 46957)],
+        {REL: 46680},
+        inside,
+        windowed={REL: (46674, 46680)},
+    )
+    fatal_msg = gia._skew_message(sk, 41, window=(31, "the test"))
+    check("10e a raw-only key INSIDE the window is still a skew verdict",
+          len(sk) == 1 and sk[0][5] == inside[REL][0], str(sk))
+    check("10f the fatal verdict keeps saying a full reload is the fix",
+          "different generation" in fatal_msg and "full reload" in fatal_msg, fatal_msg)
+    check("10f' it names the key an operator can paste, and the benign band beside it",
+          "deadbeef-0000-0000-0000-000000000001" in fatal_msg
+          and "1 further key(s) are below the cutoff" in fatal_msg, fatal_msg)
+    check("10f'' it says which span it measured",
+          "31-day retention cutoff" in fatal_msg, fatal_msg)
+
+    # 10g: the parse-time coverage. Every configured route is either aged by the
+    # retention policy or declared undated — a new dated table cannot silently fall
+    # back to whole-table comparison and re-open this defect. Read from the module's
+    # ORIGINAL registry: sections 5 and 9 monkeypatch TABLE_CONFIGS to a fixture.
+    configured = {f"{cfg[2]}.{cfg[3]}" for cfg in REAL_CONFIGS}
+    dated = set(gia._RAW_WINDOW_SQL)
+    check("10g every configured route is either dated by the policy or declared undated",
+          dated | gia.UNDATED_RELATIONS == configured
+          and not (dated & gia.UNDATED_RELATIONS),
+          f"dated={len(dated)} undated={len(gia.UNDATED_RELATIONS)} "
+          f"configured={len(configured)}")
+    check("10g' the 13 dimensions really are the undated ones",
+          len(gia.UNDATED_RELATIONS) == 13
+          and "raw_pos.products" in gia.UNDATED_RELATIONS
+          and "raw_pos.transactions" not in gia.UNDATED_RELATIONS,
+          str(sorted(gia.UNDATED_RELATIONS)))
+    check("10g'' every dated raw relation has a source-side predicate too",
+          len(gia._SRC_WINDOW_SQL) == len(dated)
+          and set(gia._SRC_WINDOW_SQL) == {gia.apply_retention.to_source_name(r)
+                                           for r in dated},
+          str(sorted(set(gia._SRC_WINDOW_SQL) ^
+                     {gia.apply_retention.to_source_name(r) for r in dated})))
+
+    # 10h: the predicates' shape. Alias-qualified (an unqualified parent_key inside
+    # the subquery resolves to the INNER table and makes the predicate true for
+    # every row); the KEY channel carries COALESCE(..., TRUE) so a NULL date is never
+    # excused, while the COUNT channel counts only rows whose age is known.
+    dated_pred = gia._RAW_WINDOW_SQL["raw_pos.transactions"]
+    dated_count = gia._RAW_WINDOW_COUNT_SQL["raw_pos.transactions"]
+    parent_pred = gia._RAW_WINDOW_SQL["raw_pos.loyalty_point_transactions"]
+    src_pred = gia._SRC_WINDOW_SQL["pos.transaction_items"]
+    check("10h the key-channel predicate is the guarded TEXT cast, alias-qualified",
+          "t.transaction_dt" in dated_pred and "(CASE WHEN" in dated_pred
+          and "COALESCE(NOT (" in dated_pred and "%(cutoff)s" in dated_pred, dated_pred)
+    check("10h' the COUNT predicate counts only dated rows inside the cutoff",
+          ">= %(cutoff)s" in dated_count and "COALESCE" not in dated_count
+          and "t.transaction_dt" in dated_count, dated_count)
+    check("10h'' a parent-mode predicate joins the parent, both sides qualified",
+          "t.transaction_id IN (SELECT p.transaction_id FROM raw_pos.transactions p"
+          in parent_pred, parent_pred)
+    check("10h''' the source side carries NO text guard (real column types)",
+          "(CASE WHEN" not in src_pred and "t.transaction_id IN" in src_pred, src_pred)
+
+    # ------------------------------------------------------------------
+    # 11. t_9c97de35 END-TO-END against the live source, on a DATED relation:
+    # a row raw holds and the source has aged out passes; the same row dated inside
+    # the window fails; a row whose date cannot be established is never excused.
+    # ------------------------------------------------------------------
+    DATED_SCHEMA = "raw_verify_window_test"
+    psql(f'DROP SCHEMA IF EXISTS "{DATED_SCHEMA}" CASCADE')
+    psql(f'CREATE SCHEMA "{DATED_SCHEMA}"')
+    psql(f'CREATE TABLE "{DATED_SCHEMA}"."receipts" ("receipt_id" TEXT, '
+         f'"received_dt" TEXT, PRIMARY KEY ("receipt_id"))')
+
+    src_conn = psycopg2.connect(**gia.VERISIM_DB)
+    with src_conn.cursor() as cur:
+        cur.execute("SELECT receipt_id::text, received_dt::text FROM inv.receipts")
+        receipt_rows = cur.fetchall()
+    src_conn.close()
+    import psycopg2.extras as _extras
+    conn = psycopg2.connect(**gia.EDW_CONN)
+    conn.autocommit = True
+    with conn.cursor() as cur:
+        _extras.execute_values(
+            cur,
+            f'INSERT INTO "{DATED_SCHEMA}"."receipts" (receipt_id, received_dt) VALUES %s',
+            receipt_rows,
+        )
+    conn.close()
+    check("11a the dated fixture is a faithful copy of the live source's relation",
+          psql(f'SELECT COUNT(*) FROM "{DATED_SCHEMA}"."receipts"', fetch=True)[0][0]
+          == len(receipt_rows), f"{len(receipt_rows)} source rows")
+
+    real_configs, real_relations = gia.TABLE_CONFIGS, gia.SOURCE_RELATIONS
+    gia.TABLE_CONFIGS = [
+        ("inv_receipts", "/grocery/inventory/receipts", DATED_SCHEMA, "receipts",
+         "receipt_id", "full", None, None, None)
+    ]
+    gia.SOURCE_RELATIONS = {"inv_receipts": "inv.receipts"}
+    # The fixture is a byte-for-byte copy of `inv.receipts`, whose business date the
+    # retention registry already declares (`received_dt`). Give the FIXTURE table the
+    # predicate the real `raw_inv.receipts` gets, so this section measures the
+    # production rule instead of silently falling back to whole-table (the very
+    # fallback `UNDATED_RELATIONS` exists to prevent).
+    fixture_rel = f"{DATED_SCHEMA}.receipts"
+    gia._RAW_WINDOW_SQL[fixture_rel] = gia._in_window_sql(
+        {"rel": fixture_rel, "date_col": "received_dt"})
+    gia._RAW_WINDOW_COUNT_SQL[fixture_rel] = gia._dated_in_window_sql(
+        {"rel": fixture_rel, "date_col": "received_dt"})
+
+    def _verify_live(**kw):
+        try:
+            gia.verify_raw_vs_source(**kw)
+            return None
+        except RuntimeError as e:
+            return str(e)
+
+    check("11b a faithful copy of a dated relation passes the invariant",
+          _verify_live() is None, "verdict raised")
+
+    # A key the source does not have, dated 40 days back: the source's own retention
+    # is allowed to have deleted it and raw keeps a wider window by policy, so this
+    # is the band that used to red the slot.
+    aged_key = "aaaaaaaa-0000-0000-0000-00000000a9ed"
+    psql(f'INSERT INTO "{DATED_SCHEMA}"."receipts" (receipt_id, received_dt) '
+         f"VALUES ('{aged_key}', (now() - interval '40 days')::date::text)")
+    aged_verdict = _verify_live()
+    check("11c a raw row below the source's cutoff does NOT fail the run "
+          "(the measured false verdict)", aged_verdict is None, aged_verdict or "no raise")
+
+    # The same key, dated INSIDE the window the source is required to keep: this is
+    # a real straddle and must stay fatal.
+    psql(f'UPDATE "{DATED_SCHEMA}"."receipts" SET received_dt = '
+         f"(now() - interval '1 day')::date::text WHERE receipt_id = '{aged_key}'")
+    inside_verdict = _verify_live()
+    check("11d the same key inside the window still fails the run",
+          inside_verdict is not None and "receipts" in (inside_verdict or ""),
+          inside_verdict or "no raise")
+    check("11d' the failure names the offending key",
+          inside_verdict is not None and aged_key in inside_verdict,
+          inside_verdict or "no raise")
+
+    # A date that cannot be established is never excused: NULL keeps the row on the
+    # source's side of the comparison rather than dropping it out of both.
+    psql(f'UPDATE "{DATED_SCHEMA}"."receipts" SET received_dt = NULL '
+         f"WHERE receipt_id = '{aged_key}'")
+    null_verdict = _verify_live()
+    check("11e a raw-only key whose date cannot be established is not excused",
+          null_verdict is not None and aged_key in (null_verdict or ""),
+          null_verdict or "no raise")
+
+    psql(f'DELETE FROM "{DATED_SCHEMA}"."receipts" WHERE receipt_id = \'{aged_key}\'')
+    restored = _verify_live()
+    check("11f removing the foreign key restores a green verdict",
+          restored is None, restored or "no raise")
+
+    # 11g: a REAL source key whose business date the FORWARD payload lost (NULL here,
+    # dated below the cutoff at the source) must not read as excess. Measured on
+    # test/107 2026-11-16: one `raw_inv.supplier_credit_memos` row has a NULL
+    # submitted_dt while the source holds its key dated below the cutoff. The COUNT
+    # channel cannot compare an age it does not know, so such a row is excluded from
+    # it — and the KEY channel keeps it (11e proves a FOREIGN undated row still fails).
+    blind_key = receipt_rows[0][0]
+    psql(f'UPDATE "{DATED_SCHEMA}"."receipts" SET received_dt = NULL '
+         f"WHERE receipt_id = '{blind_key}'")
+    blind_verdict = _verify_live()
+    check("11g an undated row whose KEY is at the source is not read as excess",
+          blind_verdict is None, blind_verdict or "no raise")
+    psql(f'UPDATE "{DATED_SCHEMA}"."receipts" SET received_dt = %s '
+         f"WHERE receipt_id = %s", params=(receipt_rows[0][1], blind_key))
+    check("11h restoring its date leaves the verdict green", _verify_live() is None,
+          "verdict raised")
+
+    gia.TABLE_CONFIGS, gia.SOURCE_RELATIONS = real_configs, real_relations
+    gia._RAW_WINDOW_SQL.pop(fixture_rel, None)
+    gia._RAW_WINDOW_COUNT_SQL.pop(fixture_rel, None)
+    psql(f'DROP SCHEMA IF EXISTS "{DATED_SCHEMA}" CASCADE')
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:

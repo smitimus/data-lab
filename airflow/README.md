@@ -272,7 +272,35 @@ cannot drift: it resolves inside the stack or the task fails loudly.
 
 `grocery_ingest_api` ends with a `verify_raw_vs_source` task (trigger rule
 `all_done`) that compares every raw table's row count against its source relation
-and **fails the run when the EDW holds more rows than the source**.
+and **fails the run when the EDW holds more rows than the source** — *inside the
+window both layers are required to keep* (see "What the comparison is measured over"
+below).
+
+- **What the comparison is measured over (t_9c97de35).** Raw keeps 32 days and the
+  source keeps 31 (`docs/RETENTION.md`), and the source half additionally holds a
+  parent while an in-window child still names it — so the two layers never hold the
+  same span, and a whole-table comparison reds a healthy slot. Measured
+  2026-11-16T01:00Z on test/107 (Gitea `4b9d9bb`), 10 of 41 tables failed with "the
+  raw layer is a different generation of the source" (143 keys on `pos.transactions`,
+  761 on `inv.stockout_events`, 2,895 on `pos.transaction_items`, …), and **every one
+  of those 5,644 keys was dated at or below the source's own 31-day cutoff** — not one
+  was inside it. Both channels therefore compare inside that cutoff now:
+  - a raw row whose business date is provably **below** it is reported in the count
+    table's `aged` column and never failed: retention may have deleted it there;
+  - a raw row **inside** it that the source does not have is still fatal — that is
+    the real straddle, and the failure keeps saying "a different generation … the fix
+    is a full reload";
+  - the 13 relations with **no business date** (`UNDATED_RELATIONS`: the dimensions
+    and masters) are never aged by either layer, so they keep the whole-table
+    comparison. A route in neither the retention registry nor that set fails the DAG
+    at parse time, so a new dated table cannot silently fall back;
+  - the cutoff comes from policy, never from what the tables happen to hold: the
+    `grocery_retention_source_days` Variable the retention DAG applies (default 31)
+    and the bound the source publishes in `control.generator_contract`, whichever is
+    **larger** (a larger window means a smaller benign band, i.e. a stricter guard).
+  - `dags/tests/test_verify_raw_vs_source.py` sections 10–11 pin it: the measured case
+    replayed numerically, a key inside the window still fatal, a NULL date never
+    excused, and an end-to-end run on a dated relation against the live source.
 
 - **It also fails when a sibling task failed** (t_17137bf4). Airflow derives a DAG
   run's terminal state from its **leaf** task instances only — measured on
