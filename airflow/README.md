@@ -173,11 +173,13 @@ container finds nothing at all (t_da3a9c44, 2026-09-30).
   cadence runs on **every** slot, not only dev. Until infra@`16b1b7f` (t_9d364c98) the
   list carried only four, so a provisioned slot recorded no volume history and never
   pruned the raw layer: a DAG missing from that list still parses, still lists, and
-  simply never runs, which is why the omission was invisible (t_ab994210). That is the
-  seventh DAG's story below. `airflow_metadata_maintenance` is the seventh only off
-  `infra` branch `wt/t_fd3b0eec`, which is held until it can be green (t_77e29cbc: the
-  DAG was armed on dev/106 by hand and failed every scheduled run until its task learned
-  to reach the metastore past Airflow 3's scrub).
+  simply never runs, which is why the omission was invisible (t_ab994210). The other
+  missing name is `exec_report_s3_export` — the section below (its card, t_3f6e5dd3,
+  makes the count **eight**). `airflow_metadata_maintenance` is the seventh only off
+  `infra` branch `wt/t_fd3b0eec`, which is held until it can be green as a scheduled run
+  (t_77e29cbc: it was armed on dev/106 by hand and failed every scheduled run until its
+  task learned to reach the metastore past Airflow 3's scrub — green there now, three
+  `scheduled__` runs to `success`).
 - **Provisioning state is not running state.** Measured 2026-11-16 17:30Z, the armed set
   is **not** uniform: dev/106 has five of eight unpaused (`grocery_complete_pipeline`,
   `grocery_dbt`, `grocery_freshness`, `grocery_ingest_api`,
