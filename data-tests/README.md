@@ -52,7 +52,10 @@ which must exit 3 rather than report a clean profile). Run it after any change h
 
 `--baseline` compares against a recorded run and exits 1 only on findings that are **new**
 (so a known, accepted degeneracy is recorded once instead of failing every run).
-`--record-baseline PATH` writes the current profile as the accepted state.
+`--record-baseline PATH` writes the current profile as the accepted state. A column listed
+under `must_not_regress` in `rules.json` is reported even when the baseline knows it — the
+list is for defects whose failure mode is invisible (a literal NULL that compiles) and
+must not be able to hide inside the pre-existing finding count.
 
 ## Rules
 

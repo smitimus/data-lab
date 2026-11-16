@@ -271,11 +271,39 @@ sources:
           - name: truck_id
             tests: [unique, not_null]
       - name: loads
+        description: >
+          One row per load. `distance_miles` is REQUIRED by stg_transport_loads
+          since data-lab#47 / verisim#13: the staging model casts it and every
+          transport cost in the project derives from it. A slot running a verisim
+          image that predates verisim#13 is meant to fail loudly at build time
+          (`column "distance_miles" does not exist`) rather than publish a
+          distance-free cost chain — that hard dependency is the DECISION
+          (t_dbc7656c), not an accident, and the vendor-table
+          `raw_relation_exists()` degradation pattern is deliberately NOT applied
+          here: on such an image the relation exists and only the column does not,
+          so a degrade stub would reproduce exactly the 100 %-NULL transport cost
+          this contract exists to prevent.
         columns:
           - name: load_id
             tests: [unique, not_null]
           - name: truck_id
             tests: [not_null]
+          - name: distance_miles
+            description: >
+              Haversine miles from origin warehouse to destination store, NUMERIC(8,2)
+              at the source and text in raw. Non-NULL on every row of both slots
+              (dev 296/296, test 7,121/7,121, 2026-11-16). Required by
+              stg_transport_loads — see the table description.
+          - name: route_cost
+            description: >
+              The source's own distance × 1.85. NOT consumed by dbt:
+              stg_transport_loads does not select it and route_cost is re-derived
+              from distance_miles × the dbt var transport_cost_per_mile so the rate
+              stays one configurable number. Measured exactly equal to
+              round(distance_miles * 1.85, 2) on every row of both slots
+              (0 mismatches, 2026-11-16), so it is provenance and a cross-check —
+              not an input. The dbt-side formula is pinned by
+              tests/assert_transport_route_cost_matches_distance.sql.
       - name: load_items
         columns:
           - name: item_id

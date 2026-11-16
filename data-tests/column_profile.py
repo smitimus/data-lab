@@ -53,6 +53,7 @@ DEFAULT_RULES = {
     "constant_min_rows": 100,
     "future_tolerance_ratio": 0.001,
     "allow": [],
+    "must_not_regress": [],
 }
 
 
@@ -214,6 +215,24 @@ def allowed(rules: dict, rel: str, col: str) -> bool:
     return False
 
 
+def must_not_regress(rules: dict, finding: dict) -> str | None:
+    """The `why` for a finding whose column is on the must-not-regress list.
+
+    The list is the inverse of `allow`: an `allow` entry says "this degeneracy is
+    by design, do not report it", a `must_not_regress` entry says "this degeneracy
+    is a defect, report it even if a recorded baseline has seen it". That second
+    half is the point — this suite's own baseline still carries 150-odd
+    pre-existing findings, and a regression that arrives after the baseline was
+    recorded would otherwise be filed as noise on the very first run.
+    """
+    key = f"{finding['table']}.{finding['column']}"
+    for entry in rules.get("must_not_regress", []):
+        pat = entry["column"] if isinstance(entry, dict) else entry
+        if fnmatch.fnmatch(key, pat):
+            return entry.get("why", "") if isinstance(entry, dict) else ""
+    return None
+
+
 def evaluate(profile_data: dict, rules: dict):
     findings = []
     types = {(r["rel"], c): t for r in profile_data["relations"]
@@ -301,6 +320,20 @@ def main() -> int:
     findings = evaluate(data, rules)
     findings.sort(key=lambda f: (f["rule"], f["table"], f["column"]))
 
+    # MUST-NOT-REGRESS: tag before anything is written or filtered, so the JSON,
+    # the recorded baseline and the report all name the same set. An entry with no
+    # why is refused for the same reason an allow entry with no why is: the list
+    # is a judgement about a specific defect, and a bare column name loses it.
+    for entry in rules.get("must_not_regress", []):
+        if not (isinstance(entry, dict) and entry.get("why")):
+            die(2, "rules.json must_not_regress entry without a why: "
+                   f"{entry.get('column') if isinstance(entry, dict) else entry}")
+    for f in findings:
+        why = must_not_regress(rules, f)
+        if why is not None:
+            f["must_not_regress"] = why
+    regressions = [f for f in findings if "must_not_regress" in f]
+
     if args.json_out:
         os.makedirs(os.path.dirname(os.path.abspath(args.json_out)), exist_ok=True)
         with open(args.json_out, "w") as fh:
@@ -327,6 +360,17 @@ def main() -> int:
             for rule, table, column in resolved[:20]:
                 print(f"  RESOLVED {rule:16} {table}.{column}")
         findings = new
+        # A must-not-regress finding is NEVER suppressed by a recorded baseline.
+        # The baseline exists for the ~160 findings that predate the current suite;
+        # these columns are the ones whose failure mode is invisible (a literal
+        # NULL that compiles), and being able to record them as known is exactly
+        # how the next occurrence would hide again (t_dbc7656c).
+        escaped = [f for f in regressions if f not in findings]
+        if escaped:
+            findings.extend(escaped)
+            if not args.quiet:
+                print(f"  {len(escaped)} must-not-regress finding(s) were in the baseline "
+                      "— re-reported, not suppressed")
 
     by_rule: dict[str, list] = {}
     for f in findings:
@@ -335,6 +379,11 @@ def main() -> int:
     if not args.quiet:
         print(f"\nprofiled {data['tables']} relations / {data['columns']} columns on {host}")
         print(f"findings: {len(findings)}")
+        if regressions:
+            print(f"\n## MUST-NOT-REGRESS  ({len(regressions)}) — not suppressible by --baseline")
+            for f in regressions:
+                print(f"   REGRESSION {f['rule']:16} {f['table']}.{f['column']}  ({f['detail']})")
+                print(f"      guarded: {f['must_not_regress']}")
         for rule in sorted(by_rule):
             items = by_rule[rule]
             print(f"\n## {rule}  ({len(items)})")

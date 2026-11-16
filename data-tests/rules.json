@@ -2,7 +2,10 @@
   "_comment": [
     "Allow-list for data-tests/column_profile.py. Every entry needs a why: a degeneracy",
     "is either fixed or explicitly accepted, never silently tolerated. Review this file",
-    "when an entry's reason stops being true (e.g. the generator starts emitting the field)."
+    "when an entry's reason stops being true (e.g. the generator starts emitting the field).",
+    "`must_not_regress` is the inverse: a column whose degeneracy must NEVER be recorded as",
+    "an accepted baseline. A finding matching it is reported even when --baseline knows it,",
+    "so the pre-existing finding count cannot hide the class of defect that produced it."
   ],
   "sample_above_rows": 2000000,
   "sample_percent": 10,
@@ -64,6 +67,40 @@
     {
       "column": "intermediate.int_price_elasticity_panel.dy_units",
       "why": "log-difference demand regressor: negative by construction, not a measure."
+    }
+  ],
+  "must_not_regress": [
+    {
+      "column": "staging.stg_transport_loads.distance_miles",
+      "why": "the 2026-11 transport regression (t_a4583658/t_dbc7656c): b18088e replaced the cast with a literal NULL, so this column published 100% NULL for weeks and every transport cost below it went NULL. A finding here is a NEW defect, never a baseline entry."
+    },
+    {
+      "column": "intermediate.int_transport_enriched.distance_miles",
+      "why": "carried straight from stg_transport_loads; all-NULL here means the staging cast broke again (t_dbc7656c)."
+    },
+    {
+      "column": "intermediate.int_transport_enriched.route_cost",
+      "why": "route_cost = round(distance_miles * transport_cost_per_mile, 2); all-NULL means distance went NULL or the formula lost its input (t_dbc7656c)."
+    },
+    {
+      "column": "mart.mart_fleet_cost.total_distance_miles",
+      "why": "sum(distance_miles) per truck/driver pairing — all-NULL means fleet cost silently reverted to labour-only (t_dbc7656c)."
+    },
+    {
+      "column": "mart.mart_fleet_cost.total_route_cost",
+      "why": "the distance-based fleet cost; all-NULL is the exact shape the 2026-11 regression published (t_dbc7656c)."
+    },
+    {
+      "column": "mart.mart_route_efficiency.total_distance_miles",
+      "why": "sum(distance_miles) per route; all-NULL means route efficiency lost its denominator (t_dbc7656c)."
+    },
+    {
+      "column": "mart.mart_route_efficiency.total_route_cost",
+      "why": "sum(route_cost) per route; all-NULL is the 2026-11 transport regression shape (t_dbc7656c)."
+    },
+    {
+      "column": "mart.mart_route_efficiency.avg_cost_per_mile",
+      "why": "sum(route_cost)/sum(distance_miles) — all-NULL means both inputs are empty; it measured 1.85 on all 3 routes after the fix (t_dbc7656c)."
     }
   ]
 }

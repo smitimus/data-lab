@@ -1135,10 +1135,15 @@ models:
       unit that actually moves goods, and every transport mart rolls up from here.
 
       Verisim computes `distance_miles` at dispatch (haversine origin→destination,
-      verisim#13) and the source serves it on every load; `route_cost` is still a
-      dbt figure — distance × the configured rate (transport_cost_per_mile) — never
-      a sourced cost. There is no fuel column: the only sourced inputs are distance
-      and the driver's labour.
+      verisim#13) and the source serves it on every load. raw_transport.loads also
+      carries a source `route_cost`, which measured 100 % non-NULL and exactly
+      round(distance_miles * 1.85, 2) on every row of both slots (296/296 on dev/106,
+      7,121/7,121 on test/107, 2026-11-16) — the route_cost above it is still
+      DERIVED from distance × the configured rate (transport_cost_per_mile) rather
+      than passed through, so the rate stays one configurable number and the two
+      cannot disagree without tests/assert_transport_route_cost_matches_distance.sql
+      firing. This model does not select the source's route_cost at all. There is no
+      fuel column: the only sourced inputs are distance and the driver's labour.
     config:
       meta:
         grain: one row per transport.loads.load_id
@@ -1179,6 +1184,23 @@ models:
           source; raw carries it as text and this model casts it. Non-NULL on every
           load served by a #13-or-later image; a source that predates the column
           cannot build this model at all, which is deliberate (t_a4583658).
+        tests:
+          # The guard that was missing (t_dbc7656c). b18088e replaced
+          # `distance_miles::numeric` with a literal `null::numeric`; a NULL
+          # expression is a valid column expression, so it compiled, the build
+          # stayed green, and this column published 100 % NULL for weeks while
+          # every transport cost downstream went NULL with it. `not_null` is the
+          # test that fails on that shape.
+          - not_null
+          # Measured on both slots, 2026-11-16: dev/106 297.87–1,040.92 mi (296
+          # rows); test/107 507.12–1,040.92 mi (7,121 rows). The band is
+          # deliberately wide — this asserts "still a distance in miles inside the
+          # network", not a routing check: no warehouse→store leg is under a mile
+          # or over 5,000, and a rate/unit mistake (metres, km, or a NULL) lands
+          # outside it.
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 1
+              max_value: 5000
 
   - name: stg_transport_load_items
     description: >

@@ -2372,6 +2372,22 @@ models:
     tests: [not_null]
   - name: destination_location_id
     tests: [not_null]
+  - name: distance_miles
+    description: >
+      Miles for the load, cast from the source at the staging layer and carried
+      through unchanged. Non-NULL on every row: the staging band test
+      (1–5,000 mi) makes a non-distance an error, so every layer above this one may
+      treat distance as present rather than defensively coalescing it (t_dbc7656c).
+    tests: [not_null]
+  - name: route_cost
+    description: >
+      round(distance_miles * transport_cost_per_mile, 2) — the distance-based cost.
+      NULL only when distance is NULL or <= 0, both of which the staging band test
+      makes an error, so this is non-NULL wherever the build passes.
+      tests/assert_transport_route_cost_matches_distance.sql pins the formula and
+      the rate; `not_null` here is what catches the whole column going NULL again
+      (the b18088e shape), which a both-sides-NULL comparison cannot see.
+    tests: [not_null]
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
@@ -2408,6 +2424,28 @@ models:
   - name: destination_location_id
     tests: [not_null]
   - name: total_loads
+    tests: [not_null]
+  - name: total_distance_miles
+    description: >
+      sum(distance_miles) over the route's loads. Non-NULL: every load carries a
+      distance (guarded at stg_transport_loads), so a NULL here means the distance
+      column stopped being populated again — the 2026-11 regression that made this
+      mart labour-only without failing anything (t_dbc7656c).
+    tests: [not_null]
+  - name: total_route_cost
+    description: >
+      sum(route_cost) over the route's loads — distance-based cost, not the labour
+      proxy (estimated_route_cost_labor is retained alongside for transparency).
+      Non-NULL whenever the source serves distance, i.e. fleet cost is no longer
+      labour-only (t_dbc7656c).
+    tests: [not_null]
+  - name: avg_cost_per_mile
+    description: >
+      sum(route_cost) / sum(distance_miles) for the route — the observed blend of
+      the configured rate, NULL only when the route has no distance at all. With
+      every load carrying distance this equals transport_cost_per_mile (1.85 on
+      all 3 routes on both slots, 2026-11-16); a NULL or a value that drifts from
+      the var means the two inputs stopped lining up.
     tests: [not_null]
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
@@ -2450,6 +2488,19 @@ models:
   - name: driver_id
     tests: [not_null]
   - name: total_loads
+    tests: [not_null]
+  - name: total_distance_miles
+    description: >
+      sum(distance_miles) over the (truck, driver) pairing's loads. Non-NULL
+      whenever the source serves distance — which it does on every load since
+      verisim#13, guarded at stg_transport_loads (t_dbc7656c).
+    tests: [not_null]
+  - name: total_route_cost
+    description: >
+      sum(route_cost): the distance-based cost for the pairing. Non-NULL whenever
+      the source serves distance, i.e. fleet cost is no longer labour-only — the
+      b18088e regression published this column 100 % NULL for weeks while the mart
+      still built, and nothing failed (t_dbc7656c).
     tests: [not_null]
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:

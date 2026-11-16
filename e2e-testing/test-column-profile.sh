@@ -191,9 +191,11 @@ echo '{"allow": [], "sample_above_rows": 50}' >"$D/rules-sample.json"
 
 # --- runners ----------------------------------------------------------------
 RC=0
-run_profile() {  # run_profile <script> <json> <rules-file>
-  python3 "$1" --host fixture-cluster --psql-cmd "$PSQL_CMD" \
-    --rules "$3" --json "$2" >"$D/run.log" 2>&1
+run_profile() {  # run_profile <script> <json> <rules-file> [extra args...]
+  local script=$1 json=$2 rules=$3
+  shift 3
+  python3 "$script" --host fixture-cluster --psql-cmd "$PSQL_CMD" \
+    --rules "$rules" --json "$json" "$@" >"$D/run.log" 2>&1
   RC=$?
 }
 findings_of() {  # findings_of <json> -> "rule|table|column" lines, sorted
@@ -276,6 +278,49 @@ else
   check "the *.valid_until entry suppresses exactly that finding" 1
   sed -n '1,20p' "$D/rules.diff" | sed 's/^/       /'
 fi
+
+# --- A3: must_not_regress is never swallowed by --baseline -------------------
+# The shipped baseline still carries ~160 findings, so "it is in the baseline" is
+# how the next transport-cost regression would be filed as noise. A column on the
+# must_not_regress list must survive that filter, and nothing else may.
+echo
+echo "--- A3: a must-not-regress column is re-reported from inside a baseline ---"
+cat >"$D/rules-mnr.json" <<'EOF'
+{"allow": [], "must_not_regress": [
+  {"column": "fx.probe_all_null.dead_text",
+   "why": "fixture: stands in for staging.stg_transport_loads.distance_miles, the column whose literal-NULL regression published 100% NULL transport cost for weeks"}
+]}
+EOF
+echo '{"allow": [], "must_not_regress": [{"column": "fx.probe_all_null.dead_text"}]}' \
+  >"$D/rules-mnr-nowhy.json"
+
+# (1) record a baseline WITH the entry in place, so the finding is "known"
+run_profile "$PROFILE" "$D/mnr-rec.json" "$D/rules-mnr.json" \
+  --record-baseline "$D/mnr-baseline.json"
+check_eq "recording a baseline that includes the finding still exits 1" "$RC" 1
+check "the baseline file carries the finding" \
+  "$(grep -q '"table": "fx.probe_all_null"' "$D/mnr-baseline.json" && echo 0 || echo 1)"
+check "the baseline file carries the guard's why" \
+  "$(grep -q '"must_not_regress"' "$D/mnr-baseline.json" && echo 0 || echo 1)"
+
+# (2) the same baseline under rules WITHOUT the entry suppresses everything
+run_profile "$PROFILE" "$D/mnr-nog.json" "$D/rules-none.json" --baseline "$D/mnr-baseline.json"
+check_eq "without the entry the baseline suppresses everything (exit 0)" "$RC" 0
+
+# (3) with the entry the finding survives the baseline
+run_profile "$PROFILE" "$D/mnr-recheck.json" "$D/rules-mnr.json" --baseline "$D/mnr-baseline.json"
+check_eq "with the entry the finding survives the baseline (exit 1)" "$RC" 1
+check "the report names it under MUST-NOT-REGRESS" \
+  "$(grep -q '## MUST-NOT-REGRESS' "$D/run.log" && echo 0 || echo 1)"
+check_eq "only the guarded finding is re-reported" "$(grep -c 'REGRESSION' "$D/run.log")" 1
+check "the JSON output marks it must_not_regress" \
+  "$(grep -q '"must_not_regress"' "$D/mnr-recheck.json" && echo 0 || echo 1)"
+
+# (4) an entry with no why is refused, like a reasonless allow entry
+run_profile "$PROFILE" "$D/mnr-nowhy.json" "$D/rules-mnr-nowhy.json"
+check_eq "a must_not_regress entry with no why is refused (exit 2)" "$RC" 2
+check "the refusal says which entry" \
+  "$(grep -q 'must_not_regress entry without a why' "$D/run.log" && echo 0 || echo 1)"
 
 # --- B: mutations — each rule must be load-bearing --------------------------
 echo
