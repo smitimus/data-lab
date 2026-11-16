@@ -912,17 +912,26 @@ def exec_or_absent(cur, sql: str, params=None) -> bool:
     So the statement has the last word, and a savepoint keeps the failure from
     aborting the run's transaction (which `apply` would otherwise lose, having
     already committed the relations before it).
+
+    The savepoint statements go through a SECOND cursor: `RELEASE SAVEPOINT` is a
+    statement, and running it on `cur` would discard the result set `cur` is about
+    to be asked for (`ProgrammingError: no results to fetch` — measured on test/107
+    with the first version of this helper).
     """
-    cur.execute("SAVEPOINT retention_step")
+    ctl = cur.connection.cursor()
     try:
-        cur.execute(sql, params)
-    except Exception as exc:                              # noqa: BLE001 - classified
-        if not is_absent_relation(exc):
-            raise
-        cur.execute("ROLLBACK TO SAVEPOINT retention_step")
-        return False
-    cur.execute("RELEASE SAVEPOINT retention_step")
-    return True
+        ctl.execute("SAVEPOINT retention_step")
+        try:
+            cur.execute(sql, params)
+        except Exception as exc:                          # noqa: BLE001 - classified
+            if not is_absent_relation(exc):
+                raise
+            ctl.execute("ROLLBACK TO SAVEPOINT retention_step")
+            return False
+        ctl.execute("RELEASE SAVEPOINT retention_step")
+        return True
+    finally:
+        ctl.close()
 
 
 def _orphan_predicate(edge: dict) -> str:
