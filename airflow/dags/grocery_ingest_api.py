@@ -1264,18 +1264,25 @@ SOURCE_RELATIONS = {
 #
 # WHAT MEMBERSHIP HAS AND HAS NOT EVER DONE, because it is easy to over-read this
 # set in both directions. It is empty, so there is nothing to say about the
-# present — but removing a name is not what made a shortfall loud for either
-# route. `pos_coupons` returns a BARE LIST, not a `{data, total}` envelope, so
-# `_probe_window` returns None for it, leaving `expected` None and skipping the
-# landed-vs-advertised reconciliation in `ingest_table` entirely; and with no
-# `total` in the response, `_assert_complete`'s advertised-row check is inert for
-# it too. The gate that is real is `verify_raw_vs_source`, which counts the
-# source relation directly over its own connection against the raw table — and
-# that fails on an *excess* only, logging a shortfall (see its docstring). So the
-# honest reading of an empty set: these two tables reconcile their EXCESS against
-# the source like every other table, and a shortfall on them stays a log line.
-# Making a shortfall fatal would mean the routes reporting a `total` (see
-# `_probe_window`'s contract), which is a source change, not an ingest one.
+# present — but removing a name is not what makes a shortfall loud for a route
+# whose payload is a bare list. `pos_coupons` returns a BARE LIST, not a
+# `{data, total}` envelope, so `_probe_window` returns None for it, leaving
+# `expected` None and skipping the landed-vs-advertised reconciliation in
+# `ingest_table` entirely; and with no `total` in the response,
+# `_assert_complete`'s advertised-row check is inert for it too.
+#
+# THAT GAP IS NOW CLOSED IN THE READ, not by a count (t_6b215e70). Six configured
+# routes report no `total` — `hr_locations`, `pos_departments`, `pos_coupons`,
+# `pos_combo_deals`, `transport_trucks`, `inv_receipts` — and five are small
+# masters that fit one page. `inv_receipts` does not: its route caps at
+# `limit<=1000`, declares no `offset` and reports no `total`, so a 32-day window
+# holding 6804 receipts landed as ONE full page of 1000 and the task went green.
+# `_fetch_all` now treats a full page from a count-less route as UNPROVEN and
+# splits the window until every leaf comes back short (or refuses, if the window
+# cannot shrink) — completeness is a property of the read, so no post-hoc count is
+# needed. A shortfall on these tables is therefore still not what
+# `verify_raw_vs_source` asserts (it counts EXCESS over its own connection), but a
+# truncated read can no longer reach it: the load fails first.
 SOURCE_PARTIAL: set[str] = set()
 
 _unmapped = sorted(c[0] for c in TABLE_CONFIGS if c[0] not in SOURCE_RELATIONS)
@@ -2449,6 +2456,48 @@ def _route_query_params(path: str) -> set | None:
     return names
 
 
+def _route_takes(path: str, param: str) -> bool | None:
+    """Does this route DECLARE a query parameter? None when the spec is unreadable.
+
+    This is the difference between a route that pages and one that only caps.
+    FastAPI ignores an unknown query parameter silently, so an `offset` sent to a
+    route that does not declare one changes nothing at all — measured on
+    `/grocery/inventory/receipts` (t_6b215e70): `offset=900` and `offset=1000`
+    return the same 1000 rows as `offset=0`, and the payload is a bare list with
+    no `total`. A loader that pages such a route re-reads its first page forever;
+    a loader that trusts one full page as the whole window loses every row past
+    the cap (6804 receipts landed as 1000).
+
+    `None` (unknown) is treated by the caller as "cannot page", because the
+    window that gets split instead is complete either way.
+    """
+    names = _route_query_params(path)
+    return None if names is None else param in names
+
+
+def _window_can_split(lo, hi, depth: int, depth_cap: int, date_only: bool) -> bool:
+    """Is there a strictly smaller sub-window left to ask this route for?
+
+    A `*_date` route cannot be asked for less than a day — both bounds format to
+    the same date, so a "split" of a one-day window is the same request again.
+    Every instant parameter can go down to the second. `depth_cap` bounds the
+    walk on a pathological clock.
+    """
+    if lo >= hi or depth >= depth_cap:
+        return False
+    if date_only:
+        return (hi - lo) > timedelta(days=1)
+    return (hi - lo).total_seconds() >= 1
+
+
+def _split_window(lo, hi, pieces: int) -> list:
+    """Cut [lo, hi] into `pieces` contiguous, inclusive sub-windows."""
+    span = (hi - lo) / pieces
+    edges = [lo + span * i for i in range(pieces + 1)]
+    edges[0], edges[-1] = lo, hi
+    return list(zip(edges, edges[1:]))
+
+
 def _discover_window(path: str) -> tuple[str, str] | None:
     """Window parameters this route accepts even though TABLE_CONFIGS names none.
 
@@ -2530,6 +2579,21 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
     window that cannot shrink further (0-width, or day granularity for a
     `*_date` parameter) falls back to the offset pager with a warning.
 
+    A route that reports NO `total` (a bare JSON list — `/grocery/pos/coupons`,
+    `/grocery/inventory/receipts`, …) cannot be verified after the fact at all, so
+    the proof has to come from the response itself: **a short page**. A window is
+    complete when the source returned fewer rows than the page size, because that
+    is the only response a capped route cannot truncate. A FULL page from such a
+    route proves nothing — a window holding exactly `limit` rows and a window cut
+    off at `limit` are byte-for-byte the same answer — so the window is split and
+    each half asked separately (t_6b215e70: the 32-day receipts window holds 6804
+    rows against a 1000-row cap, and the single full page landed as the whole
+    window). Where the route also declares `offset` the pager is cheaper and does
+    the same thing (it stops on a short page too). Where neither lever exists and
+    the window cannot shrink (a one-second or one-day window that still returns a
+    full page), the load REFUSES: a page it cannot prove complete is a failure,
+    never a success with a short row count.
+
     Status after t_4f3f46fd. The source's ORDER BY is now a total order (verisim
     t_d7892e10), so this is no longer the only way to load a windowed route
     completely — plain offset paging reaches `total` distinct rows on the first
@@ -2575,17 +2639,64 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
 
     stack = [(start_dt, end_dt, 0)]
     depth_cap = 60
+    # A route that reports no `total` once reports none for every window, so the
+    # per-node probe is skipped after the first answer instead of paying one
+    # request per split.
+    no_total = False
     while stack:
         lo, hi, depth = stack.pop()
         sub = {**params,
                start_key: start_raw if depth == 0 else _fmt_window(lo, date_only),
                end_key: end_raw if depth == 0 else _fmt_window(hi, date_only)}
-        total = _probe_window(path, sub)
+        total = None if no_total else _probe_window(path, sub)
         if total == 0:
             continue
 
-        if total is None or total <= single_limit:
-            # One request, offset=0: complete by construction.
+        if total is None:
+            # The route advertises no row count, so no post-hoc comparison exists:
+            # the ONLY proof that this window was read whole is a SHORT PAGE. A
+            # full page is not a fact about the window — a window holding exactly
+            # `limit` rows and a window holding 6,804 rows cut off at `limit` look
+            # identical in the payload (this is how t_6b215e70 lost 5,804 receipts
+            # and left ~297k receipt_items orphaned every night).
+            resp = _request_page(url, {**sub, "limit": single_limit, "offset": 0},
+                                 120, path)
+            resp.raise_for_status()
+            data = resp.json()
+            page = data if isinstance(data, list) else data.get("data", [])
+            no_total = True
+            if len(page) < single_limit:
+                if page:
+                    log.info(
+                        "%s: window %s..%s → %d rows (short page: complete)",
+                        path, sub[start_key], sub[end_key], len(page))
+                    yield page
+                continue
+            log.warning(
+                "%s: window %s..%s returned a FULL page of %d rows and the route "
+                "advertises no `total` — a window that exactly fits and a window "
+                "that was TRUNCATED are indistinguishable here, so this page "
+                "proves nothing on its own (t_6b215e70)",
+                path, sub[start_key], sub[end_key], single_limit)
+            if _route_takes(path, "offset"):
+                log.info("%s: route declares `offset` — paging to a short page "
+                         "rather than trusting the full one", path)
+                yield from _fetch_pages(path, sub, max_page_fetch=single_limit)
+                continue
+            if not _window_can_split(lo, hi, depth, depth_cap, date_only):
+                raise RuntimeError(
+                    f"{path}: window {sub[start_key]}..{sub[end_key]} returned a "
+                    f"full page of {single_limit} rows, the route advertises no "
+                    f"`total`, declares no `offset`, and the window cannot be "
+                    f"split further — refusing to report a page it cannot prove "
+                    f"complete (see t_6b215e70)")
+            for a, b in reversed(_split_window(lo, hi, 2)):
+                stack.append((a, b, depth + 1))
+            continue
+
+        if total <= single_limit:
+            # One request, offset=0: complete by construction — the source says the
+            # window holds fewer rows than a page carries.
             resp = _request_page(url, {**sub, "limit": single_limit, "offset": 0},
                                  120, path)
             resp.raise_for_status()
@@ -2597,7 +2708,7 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
                 yield page
             continue
 
-        if lo >= hi or depth >= depth_cap or (hi - lo).total_seconds() < 1:
+        if not _window_can_split(lo, hi, depth, depth_cap, date_only):
             log.warning(
                 "%s: window %s..%s holds %d rows (> %d) and cannot be split "
                 "further — falling back to offset paging (complete by "
@@ -2611,10 +2722,7 @@ def _fetch_all(path: str, params: dict, start_key: str, end_key: str,
 
         pieces = max(2, -(-total // single_limit))  # ceil
         pieces = min(pieces, 4096)
-        span = (hi - lo) / pieces
-        edges = [lo + span * i for i in range(pieces + 1)]
-        edges[0], edges[-1] = lo, hi
-        for a, b in reversed(list(zip(edges, edges[1:]))):
+        for a, b in reversed(_split_window(lo, hi, pieces)):
             stack.append((a, b, depth + 1))
 
 
@@ -4013,6 +4121,16 @@ def ingest_table(
         if expected is not None:
             log.info("[%s] source reports %d rows for the requested window",
                      task_id, expected)
+        elif window_keys:
+            # A count-less route cannot be reconciled after the fact, so the READ
+            # has to prove itself: every window this load asks for must end on a
+            # short page, and a full page is split rather than trusted
+            # (t_6b215e70). Say so, so a green run states which proof it used.
+            log.info(
+                "[%s] %s advertises no `total` (bare list) — completeness is proven "
+                "by the read itself: each window must end on a page shorter than %d "
+                "rows, and a full page is split until it does",
+                task_id, api_path, limit)
         page_iter = (
             _fetch_all(api_path, fetch_params, *window_keys, single_limit=limit)
             if window_keys

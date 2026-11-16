@@ -386,6 +386,58 @@ the original repair target is gone. On both slots the prune reports **0 rows acr
 all 23 edges** today, which is the mode's live measurement; its ability to find and
 delete them is proven on a scratch schema (below).
 
+### 3b. The load, not the prune: a page the loader could not prove complete (t_6b215e70)
+
+A non-zero prune count is a load defect, and on test/107 one existed: 296,842
+`raw_inv.receipt_items` rows were deleted between `apply_raw_retention` and `verify`,
+the next `grocery_ingest_api` run put them back, and the cycle would have repeated
+every night. The prune was right; the **load** was wrong.
+
+`/grocery/inventory/receipts` declares `limit: int = Query(200, le=1000)` and **no
+`offset`**, and answers with a bare JSON list — no `total`, no envelope. Probed from
+the worker on test/107, 2026-11-15 20:35 ET:
+
+| request (window 2026-10-15 → 2026-11-16) | answer |
+|---|---|
+| `limit=200` | 200 rows |
+| `limit=1000` | 1000 rows |
+| `limit=1001` | 422 (the cap is server-side) |
+| `limit=1000&offset=900` / `offset=1000` | **the same 1000 rows**, byte for byte |
+
+The source holds 6,804 receipts in that window (~357/day). The loader's rule for a
+route that advertises no `total` was "one request is complete by construction", so
+that 1000-row page landed as the window: `raw_inv.receipts` held 1,000 rows
+(2026-11-12 → 2026-11-15) against 6,804 at the source (2026-10-15 → 2026-11-15), while
+`raw_inv.receipt_items` held the full 44 days — 297,008 rows naming a parent the EDW
+did not have, and every mart joining items to receipts lost the parent for three weeks
+of the window. The task reported `success` throughout: with no `total` in the payload,
+`_assert_complete` and `ingest_table`'s landed-vs-advertised check are both inert, and
+`verify_raw_vs_source` fails on an **excess** only.
+
+Six of the 41 configured routes report no `total`, and five are small masters that fit
+one page (`hr_locations`, `pos_departments`, `pos_coupons`, `pos_combo_deals`,
+`transport_trucks`). The rule `_fetch_all` now applies is the only one that holds for
+all of them: **a window is complete when its page is SHORT**. A full page proves
+nothing — a window holding exactly `limit` rows and a window truncated at `limit` are
+the same payload — so a full page from a count-less route is split until every leaf
+comes back short, or (when the route declares `offset`) handed to the pager, which
+stops on a short page too. A window that cannot shrink further — one second, or one
+day for a `*_date` parameter — **fails the load** instead of reporting a page it cannot
+prove complete.
+
+The same command and window that produced 1000 rows before now produces:
+
+```
+/grocery/inventory/receipts: window 2026-11-12T02:20..2026-11-16T01:40 → 723 rows (short page: complete)
+[inv_receipts] page 11: inserted 723 rows (total so far: 6804)
+[inv_receipts] done — 6804 total rows written to raw_inv.receipts
+```
+
+`raw_inv.receipts` = 6,804 = `inv.receipts`, and the
+`raw_inv.receipt_items → raw_inv.receipts` edge holds **0 orphans**. The durable source
+fix (a `total`/`offset` route like its siblings) is a verisim ticket; the loader is
+complete-by-construction without it.
+
 ### 4. A relation that is not loaded yet is skipped, not a crash
 
 Provisioning and the e2e both `drop schema raw_* cascade` and load again, and a slot on a
