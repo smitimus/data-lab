@@ -44,6 +44,9 @@ Cases:
  11  the real project's counts agree between the manifest and the model files
      (the two truth paths must not diverge for this project)
  12  the CLI reports the same numbers the DAG publishes
+ 13  a manifest that was merely REWRITTEN (new metadata.generated_at, same
+     models) publishes the same description and doc table — the published
+     documentation is a function of the project, not of the clock (t_7d7292c1)
 """
 from __future__ import annotations
 
@@ -537,6 +540,82 @@ def main():
               f"rc={r.returncode}")
         check("12e the CLI says WHY rather than printing nothing",
               "INVENTORY UNAVAILABLE" in r.stdout, r.stdout.strip()[:120])
+
+    # --------------------------------------------------------------- 13 ----
+    # t_7d7292c1. The defect this case pins: `metadata.generated_at` was in the
+    # DAG description, so every dbt command (each one rewrites manifest.json)
+    # changed the serialized DAG. Airflow 3.3.0 only skips a write when
+    # `dag_hash` is unchanged, so a 30-second parse cadence turned one identical
+    # DAG into 19 `serialized_dag` rows / 19 hashes in 12 hours on dev/106, and
+    # `airflow dags list` printed all of them. The published text must depend on
+    # the PROJECT — the two inventories below come from the same project, with
+    # only the manifest's timestamp moved.
+    with tempfile.TemporaryDirectory() as tmp:
+        # The REAL shape of the defect: the same slot, one dbt command later.
+        # The manifest file is rewritten with a new generated_at; no model file
+        # changes. (Two separate project directories would also differ by PATH,
+        # which is not the variable under test.)
+        proj = make_project(
+            os.path.join(tmp, "proj"), layers, snapshots=("snap_a",),
+            manifest=make_manifest(layers, snapshots=("snap_a",),
+                                   generated_at="2026-11-15T19:39:56.000000Z"))
+        inv_a = inv_mod.load(proj)
+        mp = os.path.join(proj, "target", "manifest.json")
+        with open(mp, "w") as fh:
+            json.dump(make_manifest(layers, snapshots=("snap_a",),
+                                    generated_at="2026-11-16T08:33:50.000000Z"), fh)
+        os.utime(mp, (2000000, 2000000))
+        inv_b = inv_mod.load(proj)
+        check("13a both inventories are manifest-backed",
+              inv_a.fresh and inv_b.fresh,
+              f"{inv_a.source}/{inv_b.source}")
+        check("13b a rewritten manifest publishes the SAME description",
+              inv_a.dag_description() == inv_b.dag_description(),
+              inv_a.dag_description()[-90:])
+        check("13c ... and the same doc table",
+              inv_a.markdown() == inv_b.markdown())
+        check("13d the provenance names the inventory, not the clock",
+              "generated" not in inv_a.provenance()
+              and inv_a.inventory_digest in inv_a.provenance(),
+              inv_a.provenance())
+        check("13e the timestamp is still reported to a human",
+              inv_a.generated_at == "2026-11-15T19:39:56.000000Z"
+              and inv_b.generated_at == "2026-11-16T08:33:50.000000Z",
+              f"{inv_a.generated_at} / {inv_b.generated_at}")
+        # ...and the digest is not a constant: a changed model set must change
+        # the published text, or 13b would pass for the wrong reason.
+        more = dict(layers, marts=layers["marts"] + ["mart_added"])
+        c = make_project(os.path.join(tmp, "c"), more, snapshots=("snap_a",),
+                         manifest=make_manifest(more, snapshots=("snap_a",)))
+        inv_c = inv_mod.load(c)
+        check("13f a new model DOES change the digit and the description",
+              inv_c.inventory_digest != inv_a.inventory_digest
+              and inv_c.dag_description() != inv_a.dag_description(),
+              f"{inv_a.inventory_digest} -> {inv_c.inventory_digest}")
+        inv_ordered = inv_mod.Inventory(
+            layers={"staging": ["stg_a", "stg_b"], "intermediate": ["int_a"],
+                    "marts": ["mart_a", "mart_b"]},
+            snapshots=["snap_a"], project=proj, source="manifest",
+            materialization={"staging": "view", "intermediate": "table",
+                             "marts": "table"})
+        inv_reordered = inv_mod.Inventory(
+            layers={"marts": ["mart_b", "mart_a"],
+                    "staging": ["stg_b", "stg_a"],
+                    "intermediate": ["int_a"]},
+            snapshots=["snap_a"], project=proj, source="manifest",
+            materialization={"marts": "table", "intermediate": "table",
+                             "staging": "view"})
+        check("13g the digest is order-independent (sorted membership)",
+              inv_ordered.inventory_digest == inv_reordered.inventory_digest,
+              f"{inv_ordered.inventory_digest} / {inv_reordered.inventory_digest}")
+        r = subprocess.run(
+            [sys.executable, MODULE_PATH, "--project", proj, "--json"],
+            capture_output=True, text=True)
+        payload = json.loads(r.stdout) if r.returncode == 0 else {}
+        check("13h the CLI exposes the digest and the timestamp side by side",
+              payload.get("inventory_digest") == inv_a.inventory_digest
+              and payload.get("generated_at") == inv_b.generated_at,
+              f"{payload.get('inventory_digest')} / {payload.get('generated_at')}")
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:

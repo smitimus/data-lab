@@ -60,6 +60,24 @@ prose:
   different failure from an absent one, and silently counting the files would
   hide it. Raises, and the DAG says the inventory is unavailable.
 
+WHAT IS DELIBERATELY NOT PUBLISHED: `metadata.generated_at`
+-----------------------------------------------------------
+Every dbt command rewrites `target/manifest.json`, and each rewrite gets a new
+`generated_at`. Publishing that timestamp in the DAG description would make the
+serialized DAG a function of the CLOCK rather than of the project — and Airflow
+3.3.0 writes a new `dag_version` + `serialized_dag` row whenever the serialized
+content changes (see `SerializedDagModel.write_dag`; it skips the write only when
+`dag_hash` is unchanged). Measured on dev/106 before this rule existed: 19
+`serialized_dag` rows / 19 distinct hashes for `grocery_dbt` in 12 hours, every
+one of them differing from its neighbour only in `generated_at`, and `airflow
+dags list` growing a row per dbt invocation (t_7d7292c1).
+
+So the published provenance identifies the ARTIFACT by a digest of the inventory
+it yielded (stable while the model set is unchanged), not by when it was written.
+`generated_at` stays on the object and in `--json` output, where a human asking
+"when was the manifest built?" can read it without putting the answer into the
+serialized DAG.
+
 `load()` never raises for missing/stale — a DAG whose documentation cannot be
 derived must still LOAD, or a cosmetic concern takes the whole pipeline down.
 It raises only when there is no defensible inventory at all. Every degradation
@@ -78,6 +96,7 @@ would publish:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -261,6 +280,25 @@ class Inventory:
         """True only when the numbers came from the manifest itself."""
         return self.source == "manifest"
 
+    @property
+    def inventory_digest(self) -> str:
+        """A stable name for this model set: sha256 over its sorted membership.
+
+        The published provenance must not move when a manifest is merely
+        re-written — `metadata.generated_at` is new after every dbt command, and
+        a DAG description that carries it makes the serialized DAG (and its
+        `dag_version` row) change on a ~30-second parse cadence (t_7d7292c1).
+        Naming the artifact by what it CONTAINS keeps the documentation stable
+        while still identifying it: adding, removing or renaming a model changes
+        the digest, and that is exactly the change that should change the DAG.
+        """
+        parts = [f"{layer}:{name}"
+                 for layer in LAYERS for name in sorted(self.layers.get(layer, ()))]
+        parts += [f"snapshot:{name}" for name in sorted(self.snapshots)]
+        parts += [f"{layer}<-{self.materialization[layer]}"
+                  for layer in LAYERS if layer in self.materialization]
+        return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:12]
+
     # -- wording ------------------------------------------------------------
     def _label(self, layer: str) -> str:
         """How this layer is named in prose ('marts' the dir, 'mart' the noun)."""
@@ -285,9 +323,10 @@ class Inventory:
 
     def provenance(self) -> str:
         if self.source == "manifest":
-            base = f"dbt manifest ({self.manifest}"
-            return f"{base}, generated {self.generated_at})" if self.generated_at \
-                else f"{base})"
+            # The digest, NOT generated_at: see the module docstring and
+            # inventory_digest. A manifest that was merely rewritten must
+            # serialize to the same DAG.
+            return f"dbt manifest ({self.manifest}, inventory {self.inventory_digest})"
         return "dbt project files — the manifest is missing or stale (see notes)"
 
     def notes(self) -> list[str]:
@@ -607,6 +646,7 @@ def main(argv: list[str] | None = None) -> int:
             "source": inv.source,
             "manifest": inv.manifest,
             "generated_at": inv.generated_at,
+            "inventory_digest": inv.inventory_digest,
             "counts": inv.counts,
             "layers": inv.layers,
             "snapshots": inv.snapshots,
