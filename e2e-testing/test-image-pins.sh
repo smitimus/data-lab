@@ -14,6 +14,14 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="${1:-$(cd "$HERE/.." && pwd)}"
 
+# The verisim fallback digest as the TREE currently declares it. Cases 9d/9e/9f
+# plant a re-point by replacing this value; hardcoding it here meant every re-pin
+# turned those plants into no-ops that still "passed" (the 1.3.5 release-gate
+# lesson: a mutation that proves nothing must not be able to report success).
+# Derived, and every plant is checked with plant() below, so drift fails loudly.
+VDIGEST="$(grep -oE 'VERISIM_IMAGE_DIGEST:-sha256:[0-9a-f]{64}' \
+  "$SRC/verisim-grocery/compose.yaml" | sed 's/.*:-//')"
+
 PASS=0; FAIL=0
 GREEN=$'\033[32m'; RED=$'\033[31m'; OFF=$'\033[0m'
 [ -t 1 ] || { GREEN=""; RED=""; OFF=""; }
@@ -28,6 +36,24 @@ fresh() { # -> path to a clean copy
 
 # run <dir> [args...] -> exit code, with output captured
 run() { local d="$1"; shift; bash "$d/e2e-testing/verify-image-pins.sh" --repo "$d" "$@" >/tmp/pinout.$$ 2>&1; echo $?; }
+
+# plant <file> <sed-expression> — apply an edit to a fixture and FAIL LOUDLY if it
+# changed nothing. Every case below asserts that a broken tree makes the checker
+# red; if the "break" silently misses, the checker is being asked a question the
+# case did not ask, and the case proves the opposite of what it claims. This is the
+# bug that let verisim cut 1.3.5: a plant that matched nothing and a gate asserted
+# to fail on it.
+plant() { # plant <file> <sed-expression>
+  local f="$1" expr="$2" before after
+  before="$(cksum < "$f")"
+  sed -i "$expr" "$f"
+  after="$(cksum < "$f")"
+  if [ "$before" = "$after" ]; then
+    FAIL=$((FAIL+1))
+    printf '  %sBAD%s  plant changed nothing in %s — the fixture has drifted from the tree (VDIGEST=%s)\n' \
+      "$RED" "$OFF" "${f#"$d"/}" "${VDIGEST:-<underived>}"
+  fi
+}
 
 expect() { # expect <name> <want: pass|fail> <got-exit>
   local name="$1" want="$2" got="$3" ok=1
@@ -160,8 +186,8 @@ rm -rf "$d"
 # different one: nothing about it is invalid, only not the digest we reviewed.
 REPIN=sha256:c8d0439793b0d9a1f6a1e0e0d6a1c5c8e0a8c0f4b0a2d3e4f5a6b7c8d9e0f1a2
 d="$(fresh)"
-sed -i "s|VERISIM_IMAGE_DIGEST:-sha256:b19b86c1f85592d06d90d46a37da6a1a6f2693580e10e44d3b20f2f7acca4123|VERISIM_IMAGE_DIGEST:-$REPIN|" \
-  "$d/verisim-grocery/compose.yaml"
+plant "$d/verisim-grocery/compose.yaml" \
+  "s|VERISIM_IMAGE_DIGEST:-$VDIGEST|VERISIM_IMAGE_DIGEST:-$REPIN|"
 expect "verisim digest re-pointed INSIDE the interpolation FAILS" fail "$(run "$d")"
 grep -q "does NOT match the reviewed record" /tmp/pinout.$$ \
   && echo "         (the interpolated ref was compared — the gate sees this pin again)" \
@@ -173,8 +199,7 @@ rm -rf "$d"
 # record edited on its own. Before 261116 this was the ONLY shape that could fail,
 # and it could not fail for an interpolated pin at all.
 d="$(fresh)"
-sed -i "s|verisim-grocery@sha256:b19b86c1f85592d06d90d46a37da6a1a6f2693580e10e44d3b20f2f7acca4123|verisim-grocery@$REPIN|" \
-  "$d/docs/image-pins.lock"
+plant "$d/docs/image-pins.lock" "s|verisim-grocery@$VDIGEST|verisim-grocery@$REPIN|"
 expect "lock digest re-pointed to another valid digest FAILS" fail "$(run "$d")"
 grep -q "does NOT match the reviewed record" /tmp/pinout.$$ \
   && echo "         (named the reviewed-record mismatch)" \
@@ -188,8 +213,8 @@ rm -rf "$d"
 # through to the version-tag warning and the digest went unchecked — the exact shape
 # of the 261025 defect, one `:-` away.
 d="$(fresh)"
-sed -i 's|^    image: [$][{]VERISIM_IMAGE_PREFIX.*|    image: ${VERISIM_IMAGE_PREFIX}/verisim-grocery@sha256:b19b86c1f85592d06d90d46a37da6a1a6f2693580e10e44d3b20f2f7acca4123|' \
-  "$d/verisim-grocery/compose.yaml"
+plant "$d/verisim-grocery/compose.yaml" \
+  "s|^    image: [$][{]VERISIM_IMAGE_PREFIX.*|    image: \${VERISIM_IMAGE_PREFIX}/verisim-grocery@$VDIGEST|"
 expect "interpolation with no default FAILS as not-checkable" fail "$(run "$d")"
 grep -q "not checkable" /tmp/pinout.$$ \
   && echo "         (said the pin cannot be compared, not that it is a version tag)" \
@@ -313,7 +338,7 @@ grep -q "registry.invalid" "$d/calls.log" \
 : > "$d/calls.log"
 code="$(VERISIM_IMAGE_DIGEST=sha256:aeb119a8ad1082e112396b9fad60e83419318dfe6bd84ecccf99f6339a169cfc \
         STUB_LOG="$d/calls.log" run "$d" --online)"
-if [ "$code" = 0 ] && grep -q "docker.io/smiti/verisim-grocery sha256:b19b86c1f855" "$d/calls.log" \
+if [ "$code" = 0 ] && grep -q "docker.io/smiti/verisim-grocery $VDIGEST" "$d/calls.log" \
    && ! grep -q "aeb119a8ad10" "$d/calls.log"; then
   PASS=$((PASS+1)); printf '  %sok%s   an exported digest does not move what check E probes\n' "$GREEN" "$OFF"
 else

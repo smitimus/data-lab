@@ -36,6 +36,25 @@
 #          mismatch is a 422 with no `data` key, not a short page (t_7e0a5412).
 #          This is the FALLBACK only. The slot pin is still `verisim-grocery/.env`
 #          (VERISIM_IMAGE_DIGEST), and dev 106 runs a later build than this one.
+# 261116 - THE RELEASE CHANNEL REOPENED, SO THE STOPGAP GOES. c63ba74a was never
+#          the newest code — it was the newest digest that EXISTED when the vendor
+#          layer merged (verisim CI had published nothing since 2026-10-04T15:25Z).
+#          On 2026-11-16T19:52Z `smiti/verisim-grocery` published again: tags
+#          `1.3.6` / `latest` / `6c38d36979df…`, one index sha256:45bdc612…, source
+#          commit 6c38d36 = verisim main's tip (everything through 8d43296, vendor
+#          layer and the API/scenario fix included). The default below names that.
+#          `1.3.5` was cut and NEVER PUBLISHED — its run went red in the
+#          release-gate self-test, so it is a skipped version with no image; the
+#          release is 1.3.6.
+#          Measured 2026-11-16 on dev 106, the way the Oct 4 pin was measured:
+#          pulled that exact digest into a throwaway container and read the app —
+#          all six vendor routes answer 200, /openapi.json publishes `limit` max
+#          2000 (suppliers) / 5000 (five siblings), and all 41 routes that
+#          grocery_ingest_api.TABLE_CONFIGS declares answer 200. Docker Hub serves
+#          this digest; the estate registry does NOT hold it yet (Gitea-side
+#          publishes still cannot work — Hub-only is the contract, t_f6ce3eed), so
+#          a slot that points VERISIM_IMAGE_PREFIX at the estate registry and
+#          loses its `.env` pin has nothing to fall back to.
 
 services:
 
@@ -162,15 +181,17 @@ services:
     # actually run; do not infer it from this file.
     #
     # The default below is the last digest THIS REPO published and verified
-    # (verisim c63ba74a, 2026-10-04 — the release that carries the vendor layer;
-    # see the 261116 note at the top of this file). It is what a clone with no
-    # `.env` pin runs, so a fresh slot still comes up on real, pullable bytes
-    # instead of failing at `compose config`. It is also what a slot silently
-    # falls back to if its `.env` is lost — which is why `start.sh` now runs
-    # `schema-gate.sh` after this stack comes up, and why the healthcheck below is
-    # not `pg_isready`. Note the fallback cannot serve six data-lab ingest tasks if
-    # it predates the vendor merge, which is exactly what 261116 fixed.
-    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:b19b86c1f85592d06d90d46a37da6a1a6f2693580e10e44d3b20f2f7acca4123}
+    # (verisim 6c38d36 / release 1.3.6, 2026-11-16 — the first publish since
+    # 2026-10-04; see the two 261116 notes at the top of this file). It is what a
+    # clone with no `.env` pin runs, so a fresh slot still comes up on real,
+    # pullable bytes instead of failing at `compose config`. It is also what a
+    # slot silently falls back to if its `.env` is lost — which is why `start.sh`
+    # now runs `schema-gate.sh` after this stack comes up, and why the healthcheck
+    # below is not `pg_isready`. The fallback cannot serve the six vendor ingest
+    # tasks unless it carries the vendor merge; 1.3.6 does, and it serves every
+    # one of the 41 TABLE_CONFIGS routes, so this is the first fallback where
+    # that trap is not the thing to check first.
+    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:45bdc6124502d809d8631a125743c81ce9099508db2c40b7410efc4b69b433b7}
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
     # on a host that already holds the pinned image. A host that does NOT hold them
