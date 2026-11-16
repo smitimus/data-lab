@@ -18,6 +18,22 @@ services:
       # crash-looped on PermissionError writing /usr/app/dbt/logs/dbt.log.
       # 260831 - fix dbt-docs restart loop
       DBT_LOG_PATH: /tmp/dbt-logs
+      # 261116 - same bug, one directory over, and it only shows up when this
+      # container is RECREATED (t_f4202b79). `dbt docs generate` writes
+      # target/compiled and target/run inside the shared project mount. Those
+      # files are created by whichever process ran last: when airflow-worker
+      # (uid 50000) ran a dbt build after this container had generated its docs,
+      # every existing file under target/compiled became 50000-owned and
+      # group-read-only, so the next `dbt docs generate` died with
+      #   [Errno 13] Permission denied:
+      #   /usr/app/dbt/target/compiled/grocery/models/staging/stg_inv_*.sql
+      # and the container entered a restart loop. It is invisible until a restart
+      # because the running process already has its artifacts in memory — which is
+      # exactly what happened on test/107 during the CSP deploy.
+      # Fix: give dbt-docs its own target path in container-local tmp, the same
+      # way the log path was fixed. Nothing else reads dbt-docs' artifacts; the
+      # worker's target/ is its own.
+      DBT_TARGET_PATH: /tmp/dbt-target
     user: "${AIRFLOW_UID:-1000}:0"
     volumes:
       - ${STACKS}/airflow/dbt/grocery:/usr/app/dbt
