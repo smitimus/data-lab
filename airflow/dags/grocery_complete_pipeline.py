@@ -6,6 +6,9 @@ Runs the full grocery pipeline end-to-end:
      verisim_readiness.py: the source must serve every relation this pipeline
      ingests, so the gate cannot pass while the ingest would fail)
   1. grocery_ingest_api  — load all 32 source tables into raw_* schemas
+  1b. wait_for_loads_at_rest → prune_orphans — reconcile raw's referential edges
+                           before anything reads it (see PRUNE_ORPHANS below;
+                           t_60bb7df9)
   2. grocery_dbt         — transform raw → staging → marts
   3. grocery_freshness   — check source freshness (via grocery_dbt DAG)
 
@@ -39,6 +42,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+from airflow.operators.bash import BashOperator
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.providers.standard.sensors.python import PythonSensor
 
@@ -99,6 +103,77 @@ BACKFILL_CONF_TEMPLATE = (
     "{% else %}{}{% endif %}"
 )
 
+# ---------------------------------------------------------------------------
+# The raw layer's referential repair, run BETWEEN the load and the transform
+# (t_60bb7df9). Same tool and same mode as `grocery_retention`'s nightly prune;
+# this is the placement that makes the repair land before the only consumer that
+# can see the defect.
+#
+# WHY A REPAIR IS NEEDED AT ALL. 21 of the 41 raw relations are `full` (truncate
+# and reload from the API) and 20 are `incremental` (fetched forward, never
+# truncated). The two modes disagree about rows that have left the ingest's
+# window. Measured on test/107 2026-11-16: the 06:00Z ingest full-reloaded
+# `raw_fulfillment.items` from a source whose own retention (window_days=31,
+# cutoff 2026-10-16) had dropped the 2026-10-15 band an hour earlier, while
+# `raw_inv.short_ship_events` — incremental — kept the copies it had landed the
+# run before. Result: 82 short-ship rows naming an item that exists nowhere
+# (0 of 82 ids present at the source, all 82 batch-stamped 2026-11-16T02:14:26Z)
+# plus 3 `raw_inv.receipts` naming a dropped load. Every one of them is stale;
+# the `relationships` test failing on them is correct.
+#
+# WHY NOT ALIGN THE TWO RETENTION WINDOWS INSTEAD. Because the +1 day is
+# load-bearing, not slack: the two halves run minutes apart, and with equal
+# windows the source half (which runs second) would delete rows the EDW still
+# serves — and an incremental child deleted that way is never re-landed, so the
+# hole is permanent (t_dcc91646). It also would not fix this class: 4 of the 82
+# rows are dated 2026-10-12..14, older than every window, and are still in raw
+# only because a credit memo holds them while the ingest's fetch floor can never
+# return their parents again. The edge is real in the source schema and holds for
+# every row the source still serves; the stale rows have to be removed, not the
+# edge.
+#
+# WHY IT IS SAFE HERE. It runs only when the ingest DAG run SUCCEEDED: a route
+# that failed or degraded fails that run (`verify_raw_vs_source`'s run-state
+# channel), the `ingest` trigger task then fails, and this task is SKIPPED — so a
+# short or partial load can never be mistaken for a parent that is gone. The
+# tool's own `--max-rows` refusal stays the second backstop: over 5M orphans it
+# REFUSES and this task fails, rather than deleting on top of a load defect.
+PRUNE_ORPHANS = (
+    "python /opt/airflow/dags/tools/apply_retention.py "
+    "--profiles-dir /opt/airflow/dbt --prune-orphans --apply "
+    "--json /opt/airflow/data/pipeline-orphans.json --run-id '{{ run_id }}'"
+)
+
+
+def no_ingest_in_flight() -> bool:
+    """True when no `grocery_ingest_api` run is running or queued.
+
+    The same interlock `grocery_retention` uses before it deletes anything
+    (`loads_at_rest`), narrowed to the one DAG that writes the relations this
+    repair deletes from. It is NOT paranoia: two ingest runs interleave exactly
+    at the moment this task runs. Our own ingest finishes, and a run that was
+    queued behind it (`max_active_runs=1`) starts within seconds — while this
+    prune is deciding that a child's parent is "gone", the other run may be
+    between its TRUNCATE and its INSERT. That window is the one state in which a
+    full table is empty, so a prune over it would delete children whose parents
+    are about to be re-inserted, and an incremental child deleted that way is
+    never re-landed.
+
+    The umbrella's own run is deliberately not in the list: it is running right
+    now, and a gate on `grocery_complete_pipeline` would wait on itself until its
+    timeout. `max_active_runs=1` already prevents a second umbrella run.
+    """
+    import os
+    import sys
+
+    tools = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    from apply_retention import loads_in_flight_now
+
+    return not loads_in_flight_now(("grocery_ingest_api",))
+
+
 with build_dag(
     dag_id="grocery_complete_pipeline",
     description="Full grocery pipeline: API ingest → dbt transform",
@@ -151,6 +226,49 @@ with build_dag(
         execution_timeout=timedelta(hours=2),
     )
 
+    # The repair between the two. `trigger_rule` is the default (`all_success`)
+    # ON PURPOSE: if the ingest failed, its raw layer is partial, and a prune over
+    # it would delete children whose parents simply were not loaded. A skipped
+    # prune is the safe state; the nightly `grocery_retention` prune is the
+    # backstop for a slot whose pipeline stays red.
+    #
+    # The sensor in front is the second half of that same safety argument: it
+    # waits out any OTHER ingest run before a delete touches raw (see
+    # `no_ingest_in_flight`). `mode="reschedule"` so waiting costs no worker slot.
+    wait_for_loads_at_rest = PythonSensor(
+        task_id="wait_for_loads_at_rest",
+        python_callable=no_ingest_in_flight,
+        mode="reschedule",
+        poke_interval=30,
+        timeout=timedelta(minutes=30),
+        doc_md=(
+            "Holds the repair until no `grocery_ingest_api` run is running or "
+            "queued — the same interlock `grocery_retention` applies before it "
+            "deletes. A queued ingest starts within seconds of the one this "
+            "pipeline triggered, and a table between TRUNCATE and INSERT has no "
+            "parents at all."
+        ),
+    )
+
+    prune_orphans = BashOperator(
+        task_id="prune_orphans",
+        bash_command=PRUNE_ORPHANS,
+        execution_timeout=timedelta(minutes=15),
+        doc_md=(
+            "Deletes raw child rows whose parent the just-finished load no longer "
+            "holds — the one class the full/incremental mix in "
+            "`grocery_ingest_api` creates on purpose (see `PRUNE_ORPHANS`). Runs "
+            "the retention tool's own `--prune-orphans --apply`: one edge list "
+            "(`apply_retention.RAW_FK_EDGES`, derived from the dbt staging "
+            "`relationships` tests), one audit table (`ops.retention_runs`, "
+            "`window_days = 0`). It sits before `transform` because staging is a "
+            "view over raw: a `relationships` test can only be true on a raw layer "
+            "whose parents are present. Non-zero deletes are normal here; the "
+            "nightly prune's non-zero warning is what still means \"a parent "
+            "vanished with no load to explain it\"."
+        ),
+    )
+
     transform = TriggerDagRunOperator(
         task_id="transform",
         trigger_dag_id="grocery_dbt",
@@ -159,4 +277,4 @@ with build_dag(
         execution_timeout=timedelta(hours=1),
     )
 
-    wait_for_verisim >> ingest >> transform
+    wait_for_verisim >> ingest >> wait_for_loads_at_rest >> prune_orphans >> transform

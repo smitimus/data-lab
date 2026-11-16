@@ -100,7 +100,7 @@ and a deep link to the run in the UI. Never the webhook URL — only its host.
 
 ## Usage Notes
 - **First run:** Airflow runs DB migrations on startup (1–2 min). Wait for the webserver to show "healthy" before triggering DAGs.
-- **Trigger manually:** Airflow UI → DAGs → `grocery_complete_pipeline` → ▶ Trigger — the only DAG you should ever trigger by hand (it fires the ingest and the transform; see "The 6-hourly cadence" below)
+- **Trigger manually:** Airflow UI → DAGs → `grocery_complete_pipeline` → ▶ Trigger — the only DAG you should ever trigger by hand (it fires the ingest, reconciles raw's orphaned children, then the transform; see "The 6-hourly cadence" below)
 - **dbt commands** must run inside the Airflow worker container:
   ```bash
   docker exec airflow-worker bash -c \
@@ -146,6 +146,17 @@ container finds nothing at all (t_da3a9c44, 2026-09-30).
 - `ingest` and `transform` are `TriggerDagRunOperator`s with `wait_for_completion=True`,
   so the child DagRuns are created **in-process by the worker**, never over the REST API.
   There is no apiserver `POST …/dagRuns` line for the ingest to find either.
+- Between them sits one non-trigger pair, `wait_for_loads_at_rest` →
+  `prune_orphans` (t_60bb7df9): the sensor holds the repair while any other
+  `grocery_ingest_api` run is in flight, and the repair runs
+  `apply_retention.py --prune-orphans --apply` — the retention tool's own repair, same
+  edge list and audit table as the nightly prune — because the ingest's mix of `full`
+  and `incremental` raw relations leaves stale child rows behind every time the source
+  drops a day (82 `raw_inv.short_ship_events` on test/107, 2026-11-16). It is between
+  load and transform so staging, which is a view over raw, never sees them; and it is
+  skipped unless the ingest run succeeded, so a partial load cannot be mistaken for a
+  parent that is gone. Policy and the measured numbers: `docs/RETENTION.md` » "What
+  the ingest's two load modes leave behind".
 - **The cron is evaluated in UTC, not ET.** `AIRFLOW__CORE__DEFAULT_TIMEZONE` is unset,
   so `TZ=America/New_York` in `global.env` only moves the container clock. The four runs
   land at **00:00 / 06:00 / 12:00 / 18:00 UTC = 20:00 / 02:00 / 08:00 / 14:00 in

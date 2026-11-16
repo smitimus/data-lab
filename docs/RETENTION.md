@@ -172,6 +172,74 @@ Verisim ticket carrying the offending keys, not a change to this window. Measure
 2026-11-16 on test/107 across the 10 previously-flagged tables: 5,644 raw-only keys,
 **0** of them inside the cutoff.
 
+## What the ingest's two load modes leave behind (t_60bb7df9)
+
+The parity gate above excuses a raw row that is older than the source's cutoff. This
+section is about the *other* end of the same band: raw rows the source no longer
+serves, kept by a relation that is never truncated, whose parent was in a relation
+that is.
+
+21 of the 41 raw relations are `full` (truncate, reload from the API) and 20 are
+`incremental` (fetched forward, never truncated). The two modes do not age together.
+Measured on test/107, 2026-11-16:
+
+```
+source retention (05:00Z, window_days=31, cutoff 2026-10-16 00:00:23-04)
+  inv.short_ship_events     planned 138  deleted 129
+  fulfillment.items         planned 989  deleted 902
+edw retention (same run, window_days=32, cutoff 2026-10-15 00:00:04-04)
+  raw_inv.short_ship_events planned  52  deleted  41
+  raw_fulfillment.items     planned 287  deleted 201
+next ingest (06:00Z) — full reloads bounded by its own fetch floor
+  raw_fulfillment.items  reloaded; the 2026-10-15 parents are gone from both DBs
+  raw_inv.short_ship_events  incremental: its copies stay
+  => 82 rows named a fulfillment item that existed nowhere
+     (0 of 82 ids present at the source, all batch-stamped 2026-11-16T02:14:26Z)
+     + 3 raw_inv.receipts named a dropped raw_transport.loads row
+```
+
+The `relationships` test failing on those 82 is **correct**, and it is not an argument
+for an exception on the edge: the edge is real in the source schema and holds for
+every row the source still serves. The rows have to go.
+
+**Why the nightly prune cannot do it alone.** `grocery_retention` runs at 05:00Z and
+its `prune_orphans` task sits between `apply_raw` and `verify` — that is *before* the
+06:00Z ingest that creates this class. A prune can only repair what already exists, so
+the nightly run is one cycle too early for the only consumer that cares, which is dbt:
+staging is a view over raw, so a `relationships` test can only be true on a raw layer
+whose parents are present.
+
+**The repair is placed between the load and the transform**
+(`grocery_complete_pipeline`: `ingest → wait_for_loads_at_rest → prune_orphans →
+transform`). It is the same tool, the same mode and the same edge list the nightly
+job uses (`apply_retention.py --prune-orphans --apply`, edges from `RAW_FK_EDGES`,
+audit in `ops.retention_runs` with `window_days = 0`), so there is no second policy
+to drift. It is safe there for a structural reason, not a hopeful one: it runs only
+after the ingest DAG run reported SUCCESS — a failed or degraded route fails that
+run (`verify_raw_vs_source`'s run-state channel), which fails this task's upstream
+and skips the repair — and a sensor waits out any OTHER `grocery_ingest_api` run
+first, because a run queued behind this pipeline's own ingest starts within seconds
+and a full table between TRUNCATE and INSERT has no parents at all. A short load can
+therefore never be mistaken for a parent that is gone. A non-zero count is normal at
+this step; a non-zero count at the NIGHTLY prune is what still means "a parent
+vanished with no load to explain it".
+
+**Why not simply align the two windows.** Considered and rejected, for two measured
+reasons:
+
+* The `+1` day is load-bearing, not slack. The two halves run minutes apart; with
+  equal windows the source half (which runs second) deletes rows the EDW still keeps,
+  and an incremental child deleted that way is never re-landed — the permanent hole
+  the ordering exists to prevent (t_dcc91646).
+* It would not fix this class anyway. 4 of the 82 rows are dated 2026-10-12..14 —
+  older than every window — and are still in raw only because a credit memo still
+  references them while the ingest's fetch floor can never return their parents
+  again. The window has nothing to do with them; only a delete resolves them.
+
+If `prune_orphans` in the pipeline ever refuses (`--max-rows`, 5M by default) or
+fails, the transform does not run: a load defect is not something dbt should paper
+over with a rebuild.
+
 ## Verification (how to know it worked)
 
 `ops.retention_runs` is the audit trail — one row per relation per run, written from
