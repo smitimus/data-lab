@@ -77,9 +77,11 @@ services:
   # HomePage exposes no CSP knob: there is no middleware.ts/middleware.js in the
   # published image and no *_CSP* env var, so the header cannot be set from
   # inside. This sidecar is the one layer that can add it without forking the
-  # image. It is a pure header injector (see csp-proxy.py) -- it forwards the
-  # request unchanged and rewrites response headers only, so the worst outcome of
-  # a wrong policy is a browser refusing a resource, never a corrupted response.
+  # image. It is a header injector (see csp-proxy.py) -- it forwards the request
+  # unchanged and rewrites response headers only (plus a byte tunnel for
+  # WebSocket upgrades, which cannot survive a header-rewriting hop), so the
+  # worst outcome of a wrong policy is a browser refusing a resource, never a
+  # corrupted response.
   #
   # It is the only LAN path to HomePage on purpose: the container above is bound
   # to loopback. Do not re-add a `80:3000` mapping to homepage to "fix" an

@@ -118,6 +118,10 @@ form-action 'self'; img-src 'self' data: blob:; font-src 'self' data:; connect-s
 script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'
 ```
 
+Both policies also carry `worker-src 'self' blob:`. That directive is not
+decoration — see "What a browser actually said" below: without it the Airflow UI
+cannot start its Web Worker.
+
 `'unsafe-inline'` in `script-src` is **required** on all four surfaces and is a real weakening:
 HomePage ships 1 inline `<script>`, CloudBeaver 1, dbt-docs 4, Airflow bootstraps React inline.
 There is no nonce pipeline to replace them with, and no external origin to allow — every asset on
@@ -189,6 +193,44 @@ which asserts both directions):
 | HomePage | 200, 49562 B | 200, 49562 B | **yes** | webpack JS 200, 8035 B |
 | CloudBeaver | 200, 6725 B | 200, 6725 B | **yes** | style CSS 200, 832891 B |
 | dbt-docs | 200, 1818461 B | 200, 1818461 B | **yes** | manifest.json 200, 2992347 B |
+
+### What a browser actually said (and the two bugs it found)
+
+Headers prove the policy is served. They do not prove the app still works, so
+each surface was loaded in headless Chrome on both slots, with the console, CSP
+violations and blocked requests captured over CDP — and, for every "error", the
+same page loaded against the *unproxied* instance for comparison.
+
+| surface | console after CSP | verdict |
+|---|---|---|
+| Superset | clean | — |
+| Airflow | clean (only the pre-existing `401` probe and a `TypeError … 'tz'` that the unproxied instance shows too) | **fixed twice, see below** |
+| HomePage | one `404` for `/favicon.ico` (no icon is shipped) | pre-existing, cosmetic |
+| CloudBeaver | one benign `Manifest: one of 'url' or 'id' is required` warning | **fixed, see below** |
+| dbt-docs | 3 × `404` — the identical three the unproxied instance returns (dbt renders `{{ getIcon(...) }}` unexpanded) | pre-existing |
+
+Two real breakages came out of this, and **neither was visible from a header or
+a config review**:
+
+1. **Airflow's Web Worker.** `Creating a worker from 'blob:http://host:8080/<uuid>'
+   violates … script-src 'self' 'unsafe-inline'`. With no `worker-src`, it falls
+   back to `script-src`, which does not list `blob:`, so the worker is refused and
+   whatever feature uses it dies silently. Fixed by adding
+   `worker-src 'self' blob:` to both policies (Superset's Talisman policy already
+   had it).
+2. **CloudBeaver's WebSocket.** The HTTP path strips `Upgrade` (hop-by-hop), so
+   Jetty saw a plain `GET /api/ws` and answered `404`:
+   direct `8978` → `101 Switching Protocols`; through the proxy → handshake
+   failed. The page still rendered, so it looked fine. Fixed by tunnelling the
+   upgrade in `csp-proxy.py`; the same browser probe now reports `101` through the
+   proxy on both slots.
+
+One block is **intentional and left in place**: dbt-docs injects dbt's Snowplow
+analytics script from `//d1fc8wv8zag5ca.cloudfront.net/2.9.0/sp.js`, and
+`script-src 'self'` refuses it. That is the policy doing its job — a third-party
+script was executing in the docs origin, and now it cannot. The docs UI does not
+depend on it (telemetry only), and `e2e-testing/test-csp-proxy.py` prints it as
+`BLOCKED BY POLICY (third-party, intended)` so nobody chases it as a bug.
 
 ### The Host-header trap (this will bite whoever deploys it)
 

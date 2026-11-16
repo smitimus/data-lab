@@ -8,10 +8,13 @@ they expose. Superset is deliberately NOT fronted by this -- it already serves a
 strict upstream Flask-Talisman policy, and stacking a second one here would be
 the "do both layers" mistake.
 
-This is a pure header-injector: it proxies the request upstream unchanged and
-rewrites only response headers. It cannot alter a body or a status code, so the
-worst outcome of a too-strict policy is a browser refusing a resource -- which
-is why it can run in report-only mode first without risk.
+This is a header injector, plus a byte-for-byte tunnel for WebSocket upgrades.
+The HTTP path proxies the request upstream unchanged and rewrites only response
+headers, so it cannot alter a body or a status code -- the worst outcome of a
+too-strict policy is a browser refusing a resource, which is why it can run in
+report-only mode first without risk. The WebSocket path exists because stripping
+`Upgrade` silently downgrades a socket to a plain GET (CloudBeaver's /api/ws
+answered 404 through the proxy and 101 directly); see _tunnel_websocket.
 
 Deliberately minimal stdlib implementation: this stack already has a policy of
 not adding bespoke infrastructure when a maintained one does the job, so if a
