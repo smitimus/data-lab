@@ -18,6 +18,24 @@
 #          bootstrapped (t_66647bbd). The healthcheck stops being `pg_isready` for
 #          the same reason: it read `healthy` through that crash-loop. See the
 #          notes on `image:` and `healthcheck:` below.
+# 261116 - THE FALLBACK PIN WAS ONE RELEASE SHORT OF THE VENDOR LAYER.
+#          verisim's vendor block (t_57b1a1ab) was never on main until t_bed5eab3
+#          merged it (b047608 + b5c822e), so the six inventory vendor routes —
+#          /{industry}/inventory/{suppliers, supplier-delivery-schedules,
+#          short-ship-events, supplier-credit-memos, dsd-deliveries,
+#          dsd-delivery-items} — 404 on EVERY image built before that merge,
+#          including 416ea83, the digest this file defaulted to. data-lab ingests
+#          all six (grocery_ingest_api.TABLE_CONFIGS and grocery's route table are
+#          40 and 40 only from that merge on), so a clone with no `.env` pin came
+#          up on bytes that could not serve six of its own ingest tasks.
+#          The default below is now the vendor build (c63ba74a). Measured
+#          2026-11-16 by running that exact digest in a throwaway container on dev
+#          106 and reading the routes off the live app: all six answer 200, and
+#          /openapi.json publishes `limit` maximum 2000 for suppliers against 5000
+#          for its five siblings — the caps the ingest has to respect, since a
+#          mismatch is a 422 with no `data` key, not a short page (t_7e0a5412).
+#          This is the FALLBACK only. The slot pin is still `verisim-grocery/.env`
+#          (VERISIM_IMAGE_DIGEST), and dev 106 runs a later build than this one.
 
 services:
 
@@ -144,12 +162,15 @@ services:
     # actually run; do not infer it from this file.
     #
     # The default below is the last digest THIS REPO published and verified
-    # (verisim 416ea83, 2026-10-04). It is what a clone with no `.env` pin runs,
-    # so a fresh slot still comes up on real, pullable bytes instead of failing
-    # at `compose config`. It is also what a slot silently falls back to if its
-    # `.env` is lost — which is why `start.sh` now runs `schema-gate.sh` after
-    # this stack comes up, and why the healthcheck below is not `pg_isready`.
-    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:b1589f848a04f224449bc7af0d93cb97a990edd5e6cb0f877e8d754b569b86a8}
+    # (verisim c63ba74a, 2026-10-04 — the release that carries the vendor layer;
+    # see the 261116 note at the top of this file). It is what a clone with no
+    # `.env` pin runs, so a fresh slot still comes up on real, pullable bytes
+    # instead of failing at `compose config`. It is also what a slot silently
+    # falls back to if its `.env` is lost — which is why `start.sh` now runs
+    # `schema-gate.sh` after this stack comes up, and why the healthcheck below is
+    # not `pg_isready`. Note the fallback cannot serve six data-lab ingest tasks if
+    # it predates the vendor merge, which is exactly what 261116 fixed.
+    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:b19b86c1f85592d06d90d46a37da6a1a6f2693580e10e44d3b20f2f7acca4123}
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
     # on a host that already holds the pinned image. A host that does NOT hold them
