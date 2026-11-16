@@ -124,7 +124,7 @@ The only thing that ever runs them is `grocery_complete_pipeline`, which *is* sc
 | `grocery_freshness` | `0 */6 * * *` | the scheduler, independently of the chain — armed by provisioning like the rest (`is_paused=f` on dev/106 and test/107, measured 2026-11-15) |
 | `grocery_retention` | `0 5 * * *` | the scheduler — delete-by-date retention on the raw layer **and** the verisim source DB (EDW first, then source). Two Airflow Variables: `grocery_retention_raw_days` (default 32) and `grocery_retention_source_days` (default 31, the generator's published minimum — the tool refuses below it). The EDW's MUST stay above the source's (32 vs 31): the ingest can re-read anything the source still holds, so a tighter EDW window re-creates children whose parents it deleted, and the tool refuses an EDW `--apply`/`--verify` below `min_source_retention_days + 1`. The source connection needs no DSN: it reuses the ingest's `VERISIM_DB_*`. Policy: `docs/RETENTION.md` (t_bfeb43d3, t_6bd8199e, t_6159aa95, t_dcc91646) |
 | `grocery_ops_volume` | `35 * * * *` | the scheduler, independently of the chain (t_5a0dbd70) |
-| `airflow_metadata_maintenance` | `45 3 * * *` | the scheduler — bounded retention for Airflow's own version tables: `dag_version` rows older than 14 days, keeping the newest version per `dag_id` and skipping any version a `task_instance` still references (that version is run history). `serialized_dag`/`dag_code` cascade from it and are never deleted directly. Dry run by default; the DAG passes `--apply`. Root cause of the 1,122-row `serialized_dag`, the 3.3.0 de-dup behaviour, and the verification queries: `docs/metadata-db-retention.md` (t_7d7292c1) |
+| `airflow_metadata_maintenance` | `45 3 * * *` | the scheduler — bounded retention for Airflow's own version tables: `dag_version` rows older than 14 days, keeping the newest version per `dag_id` and skipping any version a `task_instance` still references (that version is run history). `serialized_dag`/`dag_code` cascade from it and are never deleted directly. Dry run by default; the DAG passes `--apply`. **Airflow 3 blocks the metastore from task code** (`supervisor.py:block_orm_access` rewrites `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN` to `airflow-db-not-allowed:///`), so this task re-exports the DSN from `AIRFLOW_METADATA_DSN` — carried by `airflow/compose.yaml` from `global.env` under a name the scrub leaves alone — inside its own shell. Without that the run fails in ~1 s with `UNAVAILABLE: cannot reach the Airflow metadata DB` while a `docker exec … ` run of the same tool succeeds (t_77e29cbc). Root cause of the 1,122-row `serialized_dag`, the 3.3.0 de-dup behaviour, and the verification queries: `docs/metadata-db-retention.md` (t_7d7292c1) |
 | `exec_report_s3_export` | `0 6 * * *` | the scheduler — daily CSV export of the exec dashboard's 8 KPI charts to MinIO `s3://reports/exec-report/<date>/`. Reads the mart tables **directly from the EDW** (`record_source_freshness.connect`, read-only session) and uses Superset only for the chart→dataset→table map, so it makes zero `/api/v1/sqllab` calls — the SQL Lab path could not work at all (8 charts vs a 5/minute cap, t_79c54bc0). **Still paused on every slot**: it is not in `app-layer.sh` step 8's list, and arming it is t_3f6e5dd3. Evidence, the export rewrite and the first successful runs: "The one scheduled DAG provisioning still leaves paused" below (t_ab994210, t_79c54bc0) |
 
 `grocery_ops_volume` is the volume recorder: hourly it appends the EDW's own size
@@ -164,21 +164,31 @@ container finds nothing at all (t_da3a9c44, 2026-09-30).
   America/New_York** (measured on both slots, 2026-09-30). The `grocery_complete_pipeline`
   docstring claimed "ET" until this note.
 - It is **armed by provisioning, not by a human**: `infra/scripts/app-layer.sh` step 8
-  (and `infra/restore.md` » "Step 5: Enable Airflow DAGs") unpause **all six** DAGs on
+  (and `infra/restore.md` » "Step 5: Enable Airflow DAGs") unpause **all seven** DAGs on
   every slot they provision — the chain (`grocery_complete_pipeline` plus the two
-  `schedule=None` children it triggers) and the three scheduled housekeeping DAGs
-  (`grocery_freshness`, `grocery_ops_volume`, `grocery_retention`). That unpause is
+  `schedule=None` children it triggers) and the four scheduled housekeeping DAGs
+  (`grocery_freshness`, `grocery_ops_volume`, `grocery_retention`,
+  `airflow_metadata_maintenance`). That unpause is
   deliberate — "unpausing is what keeps an instance self-driving" — and it means the
   cadence runs on **every** slot, not only dev. Until infra@`16b1b7f` (t_9d364c98) the
   list carried only four, so a provisioned slot recorded no volume history and never
   pruned the raw layer: a DAG missing from that list still parses, still lists, and
   simply never runs, which is why the omission was invisible (t_ab994210). That is the
-  seventh DAG's story below.
-- **Provisioning state is not running state.** Measured 2026-11-15 21:04Z: dev/106 has
-  all six at `is_paused=f`; test/107 has five, because `grocery_retention` was
-  deliberately re-paused at 19:44Z after its unpause fired a catch-up run that deleted
-  579,073 rows (t_9d364c98). So read the `dag` table before concluding a slot is unarmed
-  — and read *why* it is paused before "fixing" it.
+  seventh DAG's story below. `airflow_metadata_maintenance` is the seventh only off
+  `infra` branch `wt/t_fd3b0eec`, which is held until it can be green (t_77e29cbc: the
+  DAG was armed on dev/106 by hand and failed every scheduled run until its task learned
+  to reach the metastore past Airflow 3's scrub).
+- **Provisioning state is not running state.** Measured 2026-11-16 17:30Z, the armed set
+  is **not** uniform: dev/106 has five of eight unpaused (`grocery_complete_pipeline`,
+  `grocery_dbt`, `grocery_freshness`, `grocery_ingest_api`,
+  `airflow_metadata_maintenance`), test/107 four of eight (the same minus the metadata
+  job), and on both slots `grocery_ops_volume`, `grocery_retention` and
+  `exec_report_s3_export` are paused. `grocery_retention` was deliberately re-paused at
+  2026-11-15 19:44Z after its unpause fired a catch-up run that deleted 579,073 rows
+  (t_9d364c98), and `grocery_ops_volume` is paused on both slots too (measured, cause not
+  recorded on this page — check the card that paused it before arming it). So
+  read the `dag` table before concluding a slot is unarmed — and read *why* it is paused
+  before "fixing" it.
 
 ### The one scheduled DAG provisioning still leaves paused: `exec_report_s3_export`
 
@@ -196,8 +206,8 @@ fix it), so a provisioned slot never delivers the daily exec export either.
 slot-specific — `minio` is one of app-layer's 14 required containers, `minio-init` creates
 the `reports` bucket idempotently, and `global.env` carries the `S3_*` keys the DAG
 defaults to, on both slots. The only missing piece is the unpause, which is infra-owned
-(**t_3f6e5dd3**): one name added to step 8's list, and `restore.md`'s "unpause the same
-six" becomes seven.
+(**t_3f6e5dd3**): one name added to step 8's list. With `airflow_metadata_maintenance`
+now the seventh (t_fd3b0eec), `restore.md`'s "unpause the same seven" becomes **eight**.
 
 **It could not succeed as written; that is fixed (t_79c54bc0).** Measured on dev/106,
 2026-11-15 21:05Z: unpausing it created the missed `06:00Z` interval (as `catchup=False`

@@ -95,8 +95,10 @@ to, on both slots. Two cards carry the fix:
   holds 8 CSVs + `manifest.json`, and the Superset access log for the window has no
   `sqllab/execute` line. `dags/tests/test_exec_report_export.py` (21 cases) fails if a
   per-chart SQL Lab execute is reintroduced.
-* **t_3f6e5dd3** (infra) — add the name to step 8 and `restore.md` step 5 ("the same
-  six" becomes seven). No longer gated on a broken export; it can land now.
+* **t_3f6e5dd3** (infra) — add the name to step 8 and `restore.md` step 5. No longer
+  gated on a broken export; it can land now. Count carefully: `airflow_metadata_maintenance`
+  is the seventh name (t_fd3b0eec, held until its scheduled run was green — t_77e29cbc),
+  so this one makes **eight**, not seven.
 
 `airflow/README.md` » "The one scheduled DAG provisioning still leaves paused:
 `exec_report_s3_export`" carries the same decision next to the DAG table.

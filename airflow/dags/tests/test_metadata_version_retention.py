@@ -30,6 +30,13 @@ What this proves, and why each part is load-bearing:
     (case 3).
   * **Dry run is the default.** The only mutating path is `--apply` (cases 8a/8b),
     and an out-of-range window is refused rather than clamped (case 8c).
+  * **Airflow 3 scrubs the metadata DSN in every task** (`block_orm_access`), so
+    a `BashOperator` running the tool cannot see the metastore. The task must
+    re-export it from `AIRFLOW_METADATA_DSN` (compose-carried, value from
+    `global.env`) in its own shell — never as an `env={…}` operator field, which
+    would serialize the credential into `serialized_dag` (cases 1f-1k, 9e), and
+    an unset name must fail by name rather than as a SQLAlchemy parse error
+    (cases 1h, 8e, 8f).
 
 Run INSIDE the airflow-worker container (needs airflow to import the DAG; the
 last case needs the metadata DB and is skipped when it is unreachable):
@@ -52,6 +59,21 @@ from datetime import datetime, timedelta, timezone
 DAGS_DIR = os.environ.get("DAGS_DIR", "/opt/airflow/dags")
 TOOL = os.path.join(DAGS_DIR, "tools", "prune_metadata_versions.py")
 DAG_PATH = os.path.join(DAGS_DIR, "airflow_metadata_maintenance.py")
+# dags/ -> airflow/compose.yaml (the deployment half of the DSN plumbing). In
+# the worker the DAGs are mounted at /opt/airflow/dags, which has no compose
+# file next to it, so the slot's deployed tree is a candidate too.
+COMPOSE_CANDIDATES = [
+    os.environ.get("COMPOSE_PATH", ""),
+    os.path.join(os.path.dirname(DAGS_DIR.rstrip("/")), "compose.yaml"),
+    "/opt/data-lab/airflow/compose.yaml",
+]
+
+
+def compose_path():
+    for path in COMPOSE_CANDIDATES:
+        if path and os.path.exists(path):
+            return path
+    return None
 
 # Airflow's DagBag puts a DAG file's own directory on sys.path before loading it,
 # and the DAGs import `pipeline_dag` by bare module name. Prepended so a
@@ -118,6 +140,49 @@ def main():
     check("1e the task is time-bounded",
           task is not None and task.execution_timeout is not None,
           str(getattr(task, "execution_timeout", None)))
+    # Airflow 3 rewrites AIRFLOW__DATABASE__SQL_ALCHEMY_CONN in every task
+    # subprocess, so the task has to put it back from the second name before the
+    # tool starts — and it must do that in its shell, not in an operator field
+    # (an operator field is serialized into `serialized_dag`: the secret would be
+    # stored in the table this job prunes).
+    check("1f the task restores the DSN Airflow reads from AIRFLOW_METADATA_DSN",
+          re.search(r'export\s+AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="\$AIRFLOW_METADATA_DSN"',
+                    cmd) is not None,
+          cmd.strip()[:200])
+    check("1g the command carries no connection string (no secret in serialized_dag)",
+          "://" not in cmd and "postgresql" not in cmd.lower(),
+          cmd.strip()[:200])
+    check("1h an unset AIRFLOW_METADATA_DSN is refused by name, not by a parse error",
+          "$AIRFLOW_METADATA_DSN" in cmd and "REFUSING" in cmd
+          and "exit 2" in cmd, cmd.strip()[:200])
+    env = getattr(task, "env", None) or {}
+    check("1i the DSN is not passed as an operator env field",
+          not any("DSN" in k.upper() or "SQL_ALCHEMY" in k.upper() for k in env),
+          str(sorted(env)))
+
+    # The other half of the plumbing lives in the compose file: the same value
+    # under a name the supervisor's scrub does not touch, sourced from
+    # global.env (never a literal).
+    cpath = compose_path()
+    if cpath is None:
+        print("SKIP 1j/1k no compose.yaml next to this tree")
+    else:
+        compose_src = open(cpath).read()
+        anchored = re.search(r"AIRFLOW__DATABASE__SQL_ALCHEMY_CONN:\s*&(\w+)", compose_src)
+        alias = (re.search(r"AIRFLOW_METADATA_DSN:\s*\*(\w+)", compose_src)
+                 if anchored else None)
+        check("1j compose defines AIRFLOW_METADATA_DSN from the same anchor",
+              anchored is not None and alias is not None
+              and alias.group(1) == anchored.group(1),
+              f"{anchored.group(1) if anchored else None} -> "
+              f"{alias.group(1) if alias else None}")
+        anchor_line = next(
+            (ln for ln in compose_src.splitlines()
+             if "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN:" in ln), "")
+        check("1k its value comes from global.env, not a literal",
+              "${POSTGRES_USER}" in anchor_line
+              and "${POSTGRES_PASSWORD}" in anchor_line,
+              anchor_line.strip()[:160])
 
     # ---------------------------------------------------------------- 2 ----
     # Bounded schedule: once a day, no catchup, never two at once. A catchup
@@ -260,6 +325,18 @@ def main():
     check("8d the default window is a fortnight or more",
           inv.DEFAULT_RETENTION_DAYS >= 7,
           f"DEFAULT_RETENTION_DAYS={inv.DEFAULT_RETENTION_DAYS}")
+    # Airflow 3's scrub is the reason this DAG exists twice over: "cannot reach
+    # the metadata DB" is exactly what made two scheduled runs look like a tool
+    # bug. The message has to name the mechanism, not just the symptom.
+    blocked = dict(os.environ,
+                   AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="airflow-db-not-allowed:///")
+    r = subprocess.run([sys.executable, TOOL], capture_output=True, text=True,
+                       env=blocked)
+    check("8e the task-side blocked DSN exits 2", r.returncode == 2,
+          f"rc={r.returncode}")
+    check("8f the message blames the supervisor and names the way through",
+          "task supervisor" in r.stdout and "AIRFLOW_METADATA_DSN" in r.stdout,
+          (r.stdout or "").strip().splitlines()[-1][:140])
 
     # ---------------------------------------------------------------- 9 ----
     # End to end against the real metadata DB: the query compiles and the dry
@@ -284,6 +361,12 @@ def main():
         after = len(inv.fetch_rows(engine))
         check("9d a dry run really deleted nothing", after == before,
               f"{before} -> {after}")
+        # The deployment half: the container the task runs in must carry the
+        # un-scrubbed name, or the DAG's own REFUSING line is all it will ever
+        # print. Length only — this suite must not print a credential.
+        dsn = os.environ.get("AIRFLOW_METADATA_DSN", "")
+        check("9e the worker carries the DSN under the un-scrubbed name",
+              dsn.startswith("postgresql+psycopg2://"), f"len={len(dsn)}")
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:

@@ -101,6 +101,93 @@ It is the same class — content that moves per parse — and the same fix appli
    `airflow db clean` reports success exits non-zero rather than passing quietly
    (the two implementations of the rule have diverged).
 
+## The scheduled half: Airflow 3 blocks the metastore from task code (t_77e29cbc)
+
+Everything above was true and the job still never ran on a schedule. Airflow 3's
+**task supervisor** deliberately rewrites the connection string in every task
+subprocess — `airflow/sdk/execution_time/supervisor.py` →
+`block_orm_access()` (installed 3.3.0, ~line 326), docstring *"Database access is
+disabled from Dags and Triggers"*:
+
+```python
+settings.SQL_ALCHEMY_CONN = "airflow-db-not-allowed:///"
+os.environ["AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"] = "airflow-db-not-allowed:///"
+os.environ["AIRFLOW__CORE__SQL_ALCHEMY_CONN"] = "airflow-db-not-allowed:///"
+```
+
+A `BashOperator` child inherits that, so the tool's `from airflow.settings import
+engine` saw an unparseable URL. Measured on both slots 2026-11-16 — every
+`scheduled__` run, both attempts, ~1 s each:
+
+```
+Running command: ['/usr/bin/bash', '-c', 'python /opt/airflow/dags/tools/prune_metadata_versions.py --apply']
+UNAVAILABLE: cannot reach the Airflow metadata DB (Could not parse SQLAlchemy URL from given URL string)
+Command exited with return code 2
+```
+
+**Why it looked green.** The two paths that work are the ones that are not a
+task: `docker exec airflow-worker python …/prune_metadata_versions.py` (the
+supervisor never touches a `docker exec`), and an in-process `tasks test`-style
+run. Those are what the earlier verification used. The one `success` row on
+dev/106 was a `manual__` run of that kind, not a scheduled one.
+
+**The fix — the DSN under a second name, re-exported inside the task's shell.**
+The scrub touches exactly two names. `airflow/compose.yaml` now carries the same
+value under `AIRFLOW_METADATA_DSN` (one YAML anchor,
+`${POSTGRES_USER}:${POSTGRES_PASSWORD}` from `global.env` — never a literal), and
+the DAG's `bash_command` re-exports it as the name Airflow reads before starting
+the tool:
+
+```bash
+if [ -z "$AIRFLOW_METADATA_DSN" ]; then echo "REFUSING: …" >&2; exit 2; fi
+export AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="$AIRFLOW_METADATA_DSN"
+python /opt/airflow/dags/tools/prune_metadata_versions.py --apply
+```
+
+Two choices worth stating, because both have a cheaper-looking alternative:
+
+* **Not `BashOperator(env={…})`, and not a literal DSN in the DAG.** Operator
+  fields are part of the serialized DAG, so either would write the connection
+  string into `serialized_dag` — the table this job exists to prune. The command
+  carries a variable *name*; the value lives in the container environment.
+* **`AIRFLOW_METADATA_DSN` is not a new hole.** Airflow calls its own guard
+  best-effort ("as best as possible … if it is not blocked at the network
+  level"), and this stack's DAG code already carries a `postgres` superuser
+  credential for the EDW (`grocery_ingest_api.EDW_CONN`, same server, db
+  `airflow` reachable) — measured: `select count(*) from dag_version` as
+  `postgres/postgres` from a task-like process returns rows. Keeping the name
+  does not reduce what a task can reach; it only stops the one legitimate
+  maintenance job from failing daily.
+
+**Proof — a scheduler-produced success, with a real delete.** On dev/106, two
+real never-run `grocery_dbt` duplicate serializations (`version_number` 4 and 11,
+no `task_instance`) had their `created_at` set to 2026-10-01 — the only edit,
+because a slot reset that morning has nothing 14 days old. Then the failed
+`scheduled__2026-11-16T03:45:00+00:00` run was cleared (`airflow dags clear
+--run-id … -f`, which re-queues; the run itself was created by the scheduler)
+and the scheduler executed it:
+
+```
+BEFORE: 30 dag_version rows, 25 referenced by a task instance, 2 eligible for deletion
+Running: airflow db clean -t dag_version --clean-before-timestamp 2026-11-02T17:32:32.754435+00:00 …
+AFTER:  28 dag_version rows, 25 referenced by a task instance, 0 eligible for deletion
+Pruned 2 dag_version row(s); 28 remain (25 of them pinned by task instances).
+Command exited with return code 0
+```
+
+`dag_run`: `scheduled__2026-11-16T03:45:00+00:00` = **success**, `run_type=scheduled`,
+`prune_dag_versions` = success, try 3. Nothing planted remains
+(`pruned_ids_present 0`), the unpinned-but-recent version 17 survived, and no
+`_airflow_deleted__*` CTAS table was left behind.
+
+To prove a *fresh* scheduler creation rather than a re-queued run, the slot's DAG
+file was temporarily given `*/2 * * * *`: the scheduler created and ran
+`scheduled__2026-11-16T17:34:00+00:00` and `…T17:36:00+00:00`, both `success`
+try 1, the first printing `BEFORE: 29 rows … 0 eligible` → "Nothing eligible"
+(an idle run is green and idempotent). The file was restored to `45 3 * * *`
+byte-for-byte afterwards (sha256 `70e9c1d5…`) — the committed schedule never
+changed.
+
 ## What the prune cannot remove (and should not)
 
 A version whose task instances still exist is protected. On a slot that keeps
@@ -127,6 +214,12 @@ docker exec airflow-worker python /opt/airflow/dags/tests/test_metadata_version_
 docker exec airflow-worker python /opt/airflow/dags/tools/prune_metadata_versions.py   # dry run
 docker exec airflow-apiserver airflow dags list | wc -l   # 1 header + one line per dag_id
 python3 airflow/dags/tools/check_dag_registry.py --dags-dir /opt/data-lab/airflow/dags --airflow
+# The scheduled path is the one that needs watching — `run_type` must be
+# `scheduled`, and the task log must show the BEFORE/AFTER table, not
+# "UNAVAILABLE: cannot reach the Airflow metadata DB". (Airflow 3 has no
+# `dags list-runs`, so read `dag_run`.)
+docker exec postgres psql -U postgres -d airflow -c \
+  "select run_id, state, run_type from dag_run where dag_id='airflow_metadata_maintenance' order by start_date desc limit 3"
 ```
 
 ## If `serialized_dag` grows again

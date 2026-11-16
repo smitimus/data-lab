@@ -55,12 +55,22 @@ RUN
     docker exec airflow-worker python /opt/airflow/dags/tools/prune_metadata_versions.py
     docker exec airflow-worker python /opt/airflow/dags/tools/prune_metadata_versions.py --apply
 
-Dry run is the DEFAULT — `--apply` is the only way to delete. The scheduled
-`airflow_metadata_maintenance` DAG runs it with `--apply` once a day.
+Dry run is the DEFAULT — `--apply` is the only way to delete.
+
+Scheduled runs go through `airflow_metadata_maintenance`, and that is the path
+with the trap: Airflow 3 rewrites `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN` to
+`airflow-db-not-allowed:///` in every task subprocess
+(`airflow/sdk/execution_time/supervisor.py:block_orm_access`), so a bare
+`BashOperator` running this file fails with "cannot reach the Airflow metadata
+DB" while the `docker exec` above succeeds — the exact split that made the DAG
+look like a tool bug (t_77e29cbc). The DAG re-exports the DSN from
+`AIRFLOW_METADATA_DSN` (carried by `airflow/compose.yaml`) before starting this
+tool; the message below names that when it detects the blocked scheme.
 """
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -224,6 +234,16 @@ def main(argv: list[str] | None = None) -> int:
         from airflow.settings import engine
     except Exception as exc:  # noqa: BLE001 - a tool, not the pipeline
         print(f"UNAVAILABLE: cannot reach the Airflow metadata DB ({exc})")
+        if "airflow-db-not-allowed" in os.environ.get(
+                "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", ""):
+            print("  That is Airflow 3's task supervisor, not a missing "
+                  "connection string: it rewrites "
+                  "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN to "
+                  "`airflow-db-not-allowed:///` in every task subprocess, so the "
+                  "metastore is unreachable from DAG code by design. Run this "
+                  "here with `docker exec airflow-worker python …`, or let "
+                  "`airflow_metadata_maintenance` run it — that DAG re-exports "
+                  "the DSN from AIRFLOW_METADATA_DSN first.")
         return 2
 
     rows = fetch_rows(engine)

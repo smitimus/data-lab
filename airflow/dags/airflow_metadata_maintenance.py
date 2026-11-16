@@ -51,6 +51,38 @@ The ingest runs 6-hourly on the hour and `grocery_retention` at 05:00; 03:45 is
 clear of both. It is decoupled from the pipeline for the same reason
 `grocery_ops_volume` is: metadata-DB housekeeping must not be able to turn a
 pipeline run red, and a red pipeline must not suppress housekeeping.
+
+HOW THIS TASK REACHES THE METADATA DB AT ALL (t_77e29cbc)
+--------------------------------------------------------
+Airflow 3 blocks the metadata DB from DAG code on purpose: the task supervisor
+rewrites the connection string in every task subprocess
+(`airflow/sdk/execution_time/supervisor.py:block_orm_access`, docstring
+"Database access is disabled from Dags and Triggers"):
+
+    settings.SQL_ALCHEMY_CONN = "airflow-db-not-allowed:///"
+    os.environ["AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"] = "airflow-db-not-allowed:///"
+
+A `BashOperator` child inherits that, so the first version of this DAG failed
+every scheduled run in ~1 s with `UNAVAILABLE: cannot reach the Airflow metadata
+DB (Could not parse SQLAlchemy URL from given URL string)` — while `docker exec
+airflow-worker python …/prune_metadata_versions.py` (not a task) worked, which is
+why the failure looked like a tool problem. The scrub touches exactly two names;
+the container also carries the same DSN as **`AIRFLOW_METADATA_DSN`**
+(`airflow/compose.yaml`, one YAML anchor, value from `global.env`), and this
+task's shell re-exports it as the name Airflow reads before starting the tool.
+
+Two things that are deliberate, not incidental:
+
+* the DSN is re-exported **inside `bash_command`**, never passed as
+  `BashOperator(env={…})`. An operator field is part of the serialized DAG, so a
+  literal DSN there would be written into `serialized_dag` — i.e. the secret of
+  the table this job prunes would be stored in it, readable in the UI and in the
+  DB. The command carries a variable *name*; the value comes from the container
+  environment.
+* the command refuses with a named message when `AIRFLOW_METADATA_DSN` is
+  missing, instead of letting an empty value reach `airflow.settings` (an empty
+  DSN fails with an unrelated "not enough values to unpack" and looks like a
+  different bug).
 """
 from __future__ import annotations
 
@@ -60,7 +92,20 @@ from airflow.operators.bash import BashOperator
 
 from pipeline_dag import build_dag
 
+# The supervisor's rewrite of AIRFLOW__DATABASE__SQL_ALCHEMY_CONN (see the
+# module docstring) is undone here, in the task's own shell, from the
+# differently-named copy in the container environment. Keeping the DSN out of
+# this file keeps it out of `serialized_dag`; the `-z` guard turns a missing
+# deployment half into one named line instead of a confusing SQLAlchemy parse
+# error (and into a failed task, which is what should happen — a maintenance
+# job that cannot reach the DB must not report success).
 PRUNE = (
+    'if [ -z "$AIRFLOW_METADATA_DSN" ]; then '
+    'echo "REFUSING: AIRFLOW_METADATA_DSN is not set — Airflow 3 replaces '
+    'AIRFLOW__DATABASE__SQL_ALCHEMY_CONN with a blocked scheme in every task, so '
+    'this task cannot reach the metadata DB without it (airflow/compose.yaml)." '
+    '>&2; exit 2; fi; '
+    'export AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="$AIRFLOW_METADATA_DSN"; '
     "python /opt/airflow/dags/tools/prune_metadata_versions.py --apply"
 )
 

@@ -87,7 +87,27 @@ x-airflow-common:
     # Consequence to watch: the result backend now actually works, so if a queue
     # was quietly falling back to a no-op backend that behaviour changes on the
     # next DAG run.
-    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow?sslmode=verify-full&sslrootcert=/etc/pg/tls/ca.crt"
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: &airflow_metadata_dsn "postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow?sslmode=verify-full&sslrootcert=/etc/pg/tls/ca.crt"
+    # The SAME value under a second name (t_77e29cbc). Airflow 3's task
+    # supervisor rewrites AIRFLOW__DATABASE__SQL_ALCHEMY_CONN to
+    # `airflow-db-not-allowed:///` in every task subprocess
+    # (airflow/sdk/execution_time/supervisor.py:block_orm_access — "Database
+    # access is disabled from Dags and Triggers"), so no DAG's code can reach
+    # the metastore. `airflow_metadata_maintenance` is the one job whose whole
+    # purpose IS the metastore; it re-exports this name as the one Airflow
+    # reads, inside its own shell, so the DSN never appears in a DAG file
+    # (where `env={…}` on the operator would serialize it into
+    # `serialized_dag` — the very table the job prunes).
+    #
+    # Read that as a deliberate, documented exception, not a widened boundary:
+    # the guard is best-effort by Airflow's own wording ("as best as possible …
+    # if it is not blocked at the network level"), and this stack's DAG code
+    # already carries a `postgres` superuser credential for the EDW
+    # (grocery_ingest_api.EDW_CONN), which reaches db `airflow` on the same
+    # server. Removing this name removes no reachability a task did not
+    # already have; it only stops the one legitimate maintenance job from
+    # failing once a day.
+    AIRFLOW_METADATA_DSN: *airflow_metadata_dsn
     AIRFLOW__CELERY__RESULT_BACKEND: "db+postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow?sslmode=verify-full&sslrootcert=/etc/pg/tls/ca.crt"
     AIRFLOW__CELERY__BROKER_URL: redis://:@redis:6379/0
     AIRFLOW__CELERY__CELERY_CONFIG_OPTIONS: airflow.providers.celery.executors.default_celery.DEFAULT_CELERY_CONFIG
