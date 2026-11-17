@@ -507,6 +507,22 @@ models:
       reproducible history is the ledger, stg_pos_loyalty_point_transactions, which
       this project deliberately snapshots as snap_pos_loyalty_members (tracking tier
       only) rather than tracking a number the ledger already reproduces exactly.
+
+      THE COLUMN IS DERIVED FROM THE LEDGER (verisim t_4df9f782, data-lab
+      t_063a3625), not a state column that can drift: the source recomputes it from
+      the member's own rows at the end of every backfill pass and after every
+      batch, so
+
+          points_balance = SUM(points_earned - points_redeemed)   over the member's ledger rows
+
+      by construction. Two consequences a mart must not surprise itself with:
+      (a) a mart that recomputes that SUM and a mart that reads this column agree
+      exactly — disagreements mean the raw layer is stale, not that the two are
+      different measures; (b) a member with NO ledger row reads 0, and a member
+      whose redemption amounts were cut back by a forced replay of an earlier
+      window reads the NEW total (a replay can rewrite rows outside the window it
+      was asked for, so re-ingest the whole member ledger after a repair/replay —
+      a windowed re-pull keeps the old tail).
     config:
       meta:
         grain: one row per pos.loyalty_members.member_id (a loyalty CARD)

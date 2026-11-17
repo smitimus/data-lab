@@ -117,6 +117,25 @@ sources:
           - name: member_id
             tests: [unique, not_null]
       - name: loyalty_point_transactions
+        description: >
+          One row per loyalty point EVENT, and a CHAIN: a row's `balance_after` is
+          the running sum of that member's rows up to and including it, in the
+          ledger's ONE canonical order `(transaction_dt, pt_id)`. This table
+          carries no timestamp of its own — a row's instant is its PARENT
+          transaction's `transaction_dt` — and an opening-balance row
+          (`reason = 'bonus'`, transaction_id NULL) is pre-history, ahead of
+          everything (source side: TIMESTAMPTZ '-infinity', not NULLS LAST).
+          Since verisim t_4df9f782 `pt_id` is handed out in WRITE ORDER inside a
+          batch (random 96 high bits, counting low 32), so that tie order is the
+          order the rows were written and a ticket's redemption sorts before its
+          earn. Never tie-break same-instant rows on a stored value —
+          dbt's assert_loyalty_points_balance used to order by balance_after and
+          read 16 breaks on dev/106 where the canonical order read 778.
+          A forced replay of an earlier window may reduce a SURVIVING row's
+          `points_redeemed` (pt_id, transaction_id, transaction_dt and created_at
+          never move) so the chain cannot go negative; a repair/replay therefore
+          rewrites rows OUTSIDE the requested window, which is why a post-repair
+          re-ingest must pull the whole member ledger, not just the window.
         columns:
           - name: pt_id
             tests: [unique, not_null]

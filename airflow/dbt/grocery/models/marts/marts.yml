@@ -499,6 +499,14 @@ models:
       on every earning event (~7.65 ledger rows per member over 12 days). The
       reproducible history is the ledger; snap_pos_loyalty_members tracks TIER
       only for exactly that reason.
+
+      DERIVED from the ledger (verisim t_4df9f782 / data-lab t_063a3625): the
+      source recomputes pos.loyalty_members.points_balance as
+      SUM(points_earned - points_redeemed) over the member's ledger rows after
+      every batch and at the end of every backfill pass. So this column and a
+      recomputation from stg_pos_loyalty_point_transactions agree BY
+      CONSTRUCTION — a disagreement is stale raw, not a second definition — and a
+      member with no ledger row reads 0.
     tests:
     - not_null
   - name: total_spend
@@ -2668,6 +2676,13 @@ models:
     Monetary is per-member POS spend, which is a different population from the
     points ledger the tier is derived from.
 
+    points_balance is the member's CURRENT ledger balance and is DERIVED from
+    that ledger (verisim t_4df9f782 / data-lab t_063a3625): the source recomputes
+    it as SUM(points_earned - points_redeemed) after every batch, so it agrees
+    with lifetime_points_earned - lifetime_points_redeemed on this same row by
+    construction (both cover the member's whole ledger). A gap between the two is
+    a stale raw layer, not two definitions of the balance.
+
     WHICH CLOCK RECENCY IS MEASURED ON (t_7b8b7610): both ends are the BUSINESS
     clock. last_activity_date is int_loyalty_enriched.activity_date (the parent
     POS transaction's date) and snapshot_date is the newest business day the
@@ -2792,6 +2807,13 @@ models:
       shorter than 90 business days it equals the ever-active rate by
       construction, so publish it with that dir's span.
   - name: points_liability
+    description: >
+      Outstanding points obligation: sum of points_balance over active members on
+      the 'ALL' row, the tier total on a tier row. points_balance is DERIVED from
+      the ledger (verisim t_4df9f782 / data-lab t_063a3625) — the source
+      recomputes it as SUM(points_earned - points_redeemed) per member after every
+      batch — so this figure and one recomputed from the ledger agree by
+      construction, and the two are not independent estimates to be reconciled.
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1

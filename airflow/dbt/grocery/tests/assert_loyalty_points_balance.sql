@@ -1,47 +1,53 @@
--- Soft tier (t_03a3b9fd), and it has to stay soft (re-measured t_ccbf19f0,
--- dev/106, 2026-11-16, after verisim a23133b started writing
--- `reason='redemption'` ledger rows). Do NOT try to make this exact with a
--- better tiebreaker — the ordering below cannot be exact, and the reason is not
--- the one the old header gave.
+-- Soft tier (t_03a3b9fd, re-measured t_063a3625 on 2026-11-16 against a source
+-- carrying verisim t_4df9f782). Kept at warn ON PURPOSE, with a stated trigger
+-- for promotion: a source whose ledger chain has been reconciled reads 0 here
+-- (dev/106: 778 -> 0 after the documented one-shot repair,
+-- verisim/grocery/scripts/fix_loyalty_balance_after_source.sql), while a slot
+-- still running a pre-t_4df9f782 writer is genuinely broken (test/107 on the
+-- same day: 8,295 of 48,949 chain pairs, 16.9 %). Promoting to error today would
+-- fail test/107's dbt gate over its SOURCE data, not over this model — promote
+-- once every slot carries the chain writer or has been repaired, and do it in
+-- the commit that records each slot's post-repair count.
 --
--- MEASURED on dev/106's CURRENT dir — a fresh 30-day backfill regenerated
--- 2026-11-16 13:10 EST, 35,071 ledger rows over 31 business days including 704
--- redemption rows: 33 breaks / 29,428 chain pairs (0.11 %), 16 of them (48 %) on
--- a same-instant pair. Class split: purchase→purchase 17, purchase→redemption
--- 11, redemption→purchase 3, purchase→tier_upgrade 1, redemption→redemption 1 —
--- so redemptions are implicated in 15 of the 33 (45 %) now that the source
--- writes them, and the pre-existing purchase→purchase class is 17 (52 %).
--- The two clocks still separate the cause: balance_after - prev_balance =
--- points_earned - points_redeemed holds on 29,395/29,428 pairs under
--- transaction_dt order (99.9 %) but on only 28,193/29,727 (94.8 %) under
--- created_at order — the column tracks the business clock, so this is NOT
--- insertion-order drift.
+-- THE ORDER IS (transaction_dt, pt_id) — the ledger's ONE canonical order
+-- (verisim t_4df9f782). A ledger row carries no timestamp of its own: its
+-- instant is its parent transaction's transaction_dt, and pt_id breaks ties
+-- only INSIDE one instant. That tie is now meaningful: the generator hands
+-- pt_ids out in write order within a batch (random 96 high bits, counting low
+-- 32), so a ticket's redemption row sorts before its earn row.
 --
--- The residue is the generator's write-time balance: balance_after is
--- committed_sum + pending + points_earned evaluated when the row is WRITTEN, so
--- a row re-written by a backfill/re-fill measures a committed sum that does not
--- contain the rows a later pass inserts for an earlier business day. Per-dir
--- numbers move a lot with how the dir was generated: the PRE-reseed dir on this
--- same slot measured 546 breaks / 34,351 pairs (1.59 %), all
--- purchase→purchase, of which 41 (7.5 %) were same-instant. Quote the dir
--- alongside any ratio, and never compare ratios across dirs.
+-- The header this replaces (t_ccbf19f0) tie-broke same-instant rows on
+-- points_balance_after — i.e. it sorted by the very value it was checking, so
+-- ordering by the stored balance reproduced the writer's own accumulation and
+-- HID the defect. Measured on dev/106, same rows, before and after the source
+-- repair:
 --
--- Redemptions add the class above: once points can be spent, a member with two
--- tickets in one tick can sort out of order even though the source writes a
--- ticket's redemption row before its earn row (measured: all 704 redemption rows
--- have a same-instant earn row). An exact chain needs a monotonic sequence on
--- pos.loyalty_point_transactions, i.e. a source schema change — file a verisim
--- card for that rather than tightening this heuristic. The upstream 107/10,119
--- vs 7,313/800,488 comparison is two DIFFERENT dirs and does not isolate the
--- added class; the split above does.
+--     dir state                  balance tiebreak   canonical (dt, pt_id)
+--     unrepaired source          16                 778
+--     repaired source            558                0
+--
+-- The repaired column is the one that matters: on clean data the old tiebreak
+-- MANUFACTURES 558 failures, which is why the old header's "the ordering cannot
+-- be exact, do not tighten it" advice is retracted. The source gained the
+-- monotonic write order it asked for, and it derives the chain in that same
+-- order.
+--
+-- The opening-balance row (reason = 'bonus', transaction_id IS NULL) is
+-- pre-history: it has no transaction_dt, so the join drops it and the check
+-- starts at each member's first priced transaction. A per-member CONSTANT
+-- shift of the whole chain is invisible to a pairwise test by construction;
+-- the absolute form (balance_after = running SUM from zero) is asserted on the
+-- source side by HARD-42 in the generator's cross-schema integrity suite.
+--
+-- The residual class, if a repaired dir ever shows breaks: a row whose parent
+-- transaction is not in stg_pos_transactions cannot be placed, so its
+-- neighbours are compared across a gap. Measured 0 such rows on dev/106
+-- (299 ledger rows have no parent, all of them opening bonus rows).
 {{ config(severity='warn') }}
 
 -- For each member's loyalty point transactions in chronological order,
 -- balance_after must equal previous balance_after + points_earned - points_redeemed.
 -- Returns rows on failure (dbt fails if any rows returned).
---
--- NOTE: pt_id is gen_random_uuid() — NOT insertion order. We join the parent
--- transaction to get transaction_dt for reliable ordering.
 
 with ordered as (
     select
@@ -53,9 +59,8 @@ with ordered as (
         lpt.points_balance_after,
         lag(lpt.points_balance_after) over (
             partition by lpt.member_id
-            -- tiebreaker: when two transactions share the same transaction_dt (same
-            -- backfill tick), the one with the lower balance_after was processed first
-            order by t.transaction_dt, lpt.points_balance_after
+            -- the ledger's canonical order: instant, then the writer's pt_id
+            order by t.transaction_dt, lpt.pt_id
         ) as prev_balance
     from {{ ref('stg_pos_loyalty_point_transactions') }} lpt
     join {{ ref('stg_pos_transactions') }} t on t.transaction_id = lpt.transaction_id
