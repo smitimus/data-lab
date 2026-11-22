@@ -586,11 +586,13 @@ case "$CMD" in
   status)  shift; cmd_status "$@" ;;
   keys)    shift; cmd_keys "$@" ;;
   -h|--help|help|"")
-    awk 'NR > 1 && /^# ====/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"
+    awk 'NR == 1 { next }
+         /^# =+$/ { n++; if (n == 2) exit; next }
+         { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"
     [ -n "$CMD" ] || exit 2
     ;;
   *)
     err "unknown command '$CMD'"
-    err "usage: bash $SELF_REL <capture|guard|finish|drain|verify|status|keys>"
+    err "usage: bash $SELF_REL <capture|record|guard|finish|drain|verify|status|keys>"
     exit 2 ;;
 esac
