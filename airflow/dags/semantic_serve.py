@@ -522,8 +522,9 @@ def superseded_comment(comment: str | None, servings, refs) -> str:
     return (f"{head} — {SUPERSEDED_MARK}"
             + (f" by {replacement}" if replacement else "")
             + f" (t_bf9db359): no spec names this table any more, but "
-              f"{', '.join(refs)} still read(s) it. Retire or re-point that chart "
-              f"(t_fec9c741); the next prune drops this table.")
+              f"{', '.join(refs)} still read(s) it. Retire that chart "
+              f"(RETIRED_CHARTS in superset/setup.py); the next prune drops "
+              f"this table.")
 
 
 def list_relations(cursor, schema: str) -> list[tuple[str, str]]:
@@ -649,7 +650,7 @@ def prune_orphans(cursor, servings, *, schema: str = SCHEMA, force: bool = False
         if refs:
             # A chart still reads it. Dropping the table would break that chart
             # (and a dashboard may show it), so MARK instead of drop — the
-            # dataset/chart half is card t_fec9c741.
+            # chart/dataset half is RETIRED_CHARTS in superset/setup.py.
             kept.append({"table": f"{schema}.{name}",
                          "reason": f"still read by {', '.join(refs)}"})
             log(f"  · kept {schema}.{name}: {detail}, but {', '.join(refs)} still "

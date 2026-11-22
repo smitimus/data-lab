@@ -363,7 +363,9 @@ a compile failure leaves the orphan set untouched and a failed drop rolls the wh
 It is not silent: every candidate prints its verdict and row count, and `--json` carries
 `pruned`/`kept`. `grocery_semantic_serve` passes `--prune` and never `--force`. The dataset
 half of the same cleanup (a stale dataset is deleted; one a chart still reads is marked) lives
-in `superset/setup.py` — `superset/README.md` has it.
+in `superset/setup.py` — `superset/README.md` has it, along with the escape hatch from a kept
+table: the chart that blocks it goes in `RETIRED_CHARTS` there, the seed deletes it, and the next
+prune drops the table.
 
 **Spec rules that bite** (each is guarded by `tests/test_semantic_serve_spec.py`):
 

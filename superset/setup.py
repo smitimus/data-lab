@@ -272,17 +272,37 @@ def build_position(layout):
     return pos
 
 
+_APP = None
+
+
+def _superset_app():
+    """The Superset Flask app for this script's ORM calls, created ONCE.
+
+    WHY CACHED (measured on test/107, Superset 4.1.2, t_fec9c741): a SECOND
+    `create_app()` in the same process raises `AttributeError: 'NoneType' object
+    has no attribute '__module__'` out of flask_limiter's view registration. It is
+    not cosmetic: the second caller is `link_charts_to_dashboard()`, so once the
+    retirement step creates an app first, the dashboard LINK step dies inside its
+    own try/except, prints a WARNING, and the seed still exits 0 — the links
+    silently stop being re-asserted. One app, shared by both callers.
+    """
+    global _APP
+    if _APP is None:
+        import os
+        os.environ.setdefault("SUPERSET_CONFIG_PATH",
+                              "/app/superset_home/superset_config.py")
+        from superset import create_app as _create_app
+        _APP = _create_app()
+    return _APP
+
+
 def link_charts_to_dashboard(dash_id, chart_ids):
     """
     The REST API does not expose the dashboard→slices M2M relationship.
     Use the Superset Python models directly to populate dashboard_slices.
     """
     try:
-        import os
-        os.environ.setdefault("SUPERSET_CONFIG_PATH", "/app/superset_home/superset_config.py")
-        from superset import create_app as _create_app
-        _app = _create_app()
-        with _app.app_context():
+        with _superset_app().app_context():
             from superset.models.dashboard import Dashboard
             from superset.models.slice import Slice
             from superset.extensions import db
@@ -605,9 +625,9 @@ def get_or_create_grocery_datasets(token, db_id):
 #   * it is only deleted when NO chart still reads it, because deleting a dataset
 #     out from under a chart is how a dashboard tile dies silently;
 #   * a candidate that a chart still reads is KEPT and its description is stamped
-#     `SUPERSEDED …`, naming the chart — the chart half is card t_fec9c741, and
-#     re-pointing/deleting that chart is what makes the next seed delete the
-#     dataset;
+#     `SUPERSEDED …`, naming the chart — the chart half is `RETIRED_CHARTS` in
+#     this file: retire the chart and this prune deletes the dataset on the next
+#     run (and `semantic_serve.py` its table, one run after that);
 #   * a name that does not match `metric_*` is never touched: the semantic schema
 #     is this deployment's, but a non-metric relation in it is somebody's.
 #
@@ -617,8 +637,9 @@ METRIC_TABLE_RE = re.compile(r"^metric_[a-z0-9_]{1,56}$")
 SUPERSEDED_DATASET_NOTE = (
     "SUPERSEDED — no spec in airflow/dags/semantic_serve.py SERVINGS names this "
     "table any more, so nothing refreshes it (card t_bf9db359). Kept only because "
-    "a chart still reads it; retire or re-point that chart (card t_fec9c741) and "
-    "the next superset-setup deletes this dataset."
+    "a chart still reads it; add that chart's name to RETIRED_CHARTS in "
+    "superset/setup.py and the next superset-setup removes it, which deletes "
+    "this dataset too."
 )
 
 
@@ -678,8 +699,8 @@ def prune_stale_semantic_datasets(token, db_id, dry_run=False):
                         f"{d['id']} '{d.get('dashboard_title')}'" for d in dashes)
                 where.append(label)
             print(f"  ⚠ keeping semantic.{name} (dataset {ds_id}) — still read by "
-                  f"{'; '.join(where)}. Marked SUPERSEDED; deleting the dataset "
-                  f"under a chart is card t_fec9c741's half.")
+                  f"{'; '.join(where)}. Marked SUPERSEDED; retire that chart "
+                  f"(RETIRED_CHARTS in this file) and the next seed deletes it.")
             if not dry_run:
                 r = requests.put(f"{BASE}/api/v1/dataset/{ds_id}", headers=h(token),
                                  json={"description": SUPERSEDED_DATASET_NOTE})
@@ -708,7 +729,7 @@ def prune_stale_semantic_datasets(token, db_id, dry_run=False):
 # ── Grocery charts ────────────────────────────────────────────────────────────
 
 def existing_charts_by_name(token):
-    """`{slice_name: chart_id}` for EVERY chart, walking every page.
+    """`{slice_name: chart_row}` for EVERY chart, walking every page.
 
     Superset clamps `page_size` to 100 whatever the request says (FAB's
     `FAB_API_MAX_PAGE_SIZE`), and this instance carries more than 100 charts. The
@@ -721,22 +742,210 @@ def existing_charts_by_name(token):
     `all_pages()` does the walking (it is shared with the dataset lookup, which
     had the same clamp). Keep the LOWEST id per name: the row a first seed run
     created is the one later runs should extend, not the newest duplicate.
+
+    The whole ROW is returned, not just the id, because the reuse path has to
+    compare the spec against what the chart currently is: the list row carries
+    `viz_type`, `params` and `datasource_id` (verified on test/107, Superset
+    4.1.2, t_fec9c741). The DETAIL endpoint does NOT — its `datasource_id` is null
+    and the id only survives inside `params["datasource"]` — so the shape
+    comparison reads the list row and only the zombie check reads the detail.
     """
     found: dict = {}
     for chart in all_pages(token, "/api/v1/chart/"):
-        found.setdefault(chart["slice_name"], chart["id"])
+        found.setdefault(chart["slice_name"], chart)
     return found
 
 
-def get_or_create_grocery_charts(token, datasets):
-    existing = existing_charts_by_name(token)
+def _params_datasource_id(params):
+    """`params["datasource"]` (`"<ds_id>__table"`) -> the dataset id, or None."""
+    ds = params.get("datasource")
+    if isinstance(ds, str) and "__" in ds:
+        head = ds.split("__", 1)[0]
+        if head.isdigit():
+            return int(head)
+    return None
 
+
+def chart_shape_changes(viz_type, new_params, ds_id, row):
+    """How an existing chart row DIFFERS from the spec, as readable keys.
+
+    `row` is a chart list row (see `existing_charts_by_name`). Returns `[]` when
+    the chart already matches the spec, so re-running an unchanged seed PUTs
+    nothing — this is the idempotency half.
+
+    The params comparison covers the UNION of keys, not just the spec's: a key
+    the spec stopped setting is a shape change too. Dropping it silently would
+    leave the chart reading a column the spec no longer names, which is the
+    `column not found` class of tile failure.
+
+    `params["datasource"]` is skipped by name: it is `"<ds_id>__table"`, i.e. the
+    same fact as `datasource_id`, and that is compared (and reported) above.
+    """
+    changed = []
+    if viz_type != row.get("viz_type"):
+        changed.append(f"viz_type {row.get('viz_type')!r} -> {viz_type!r}")
+    cur_ds = row.get("datasource_id")
+    if cur_ds is None:
+        try:
+            cur_ds = _params_datasource_id(json.loads(row.get("params") or "{}"))
+        except (TypeError, ValueError):
+            cur_ds = None
+    if cur_ds != ds_id:
+        changed.append(f"datasource_id {cur_ds} -> {ds_id}")
+    try:
+        cur_params = json.loads(row.get("params") or "{}")
+    except (TypeError, ValueError):
+        return changed + ["params (unparseable)"]
+    for key in sorted(set(new_params) | set(cur_params)):
+        if key == "datasource":
+            continue
+        if new_params.get(key) != cur_params.get(key):
+            changed.append(f"params.{key}")
+    return changed
+
+
+def chart_has_query_context(token, chart_id):
+    """Is the chart's `query_context` still there? `None` = could not tell.
+
+    Three answers on purpose. The list endpoint does not carry `query_context`,
+    so this is one detail GET; a failed read must NOT be read as "repair it",
+    because a blind PUT on a chart whose shape matches is what t_fec9c741
+    removed. A chart whose `query_context` is present is left alone.
+    """
+    r = requests.get(f"{BASE}/api/v1/chart/{chart_id}", headers=h(token), timeout=30)
+    if r.status_code != 200:
+        return None
+    return bool((r.json().get("result") or {}).get("query_context"))
+
+
+# Charts this seed USED to create under a name it no longer uses.
+#
+# WHY A LIST IN THIS FILE, and not a one-off `DELETE /api/v1/chart/<id>`: a chart
+# a re-spec renamed is an ORPHAN. `link_charts_to_dashboard()` REPLACES the link
+# set, so the old chart ends up on no dashboard — but it still exists in the chart
+# list and is still a READER of its dataset, and both prunes refuse to delete
+# anything a chart still reads (`prune_stale_semantic_datasets` here, and
+# `semantic_serve.py`'s table prune one layer down). That single orphan row is
+# what keeps a superseded dataset, and through it a superseded table, alive for
+# ever. Retiring it therefore has to be a version-controlled step of the seed:
+# add the name here with the reason, and every seed from now on removes it.
+RETIRED_CHARTS = {
+    "Semantic YTD Revenue by Location": (
+        "replaced by 'Semantic YTD Revenue (latest)' — a big_number over "
+        "semantic.metric_ytd_revenue_day — when the cumulative moved to day grain "
+        "(t_629a4c7a); the month-grain table it read is superseded (t_bf9db359)"
+    ),
+}
+
+
+def _position_without_chart(position_json, chart_id):
+    """`position_json` with every node that places `chart_id` dropped.
+
+    Returns the new JSON string, or None when the layout does not place it.
+    """
+    try:
+        position = json.loads(position_json or "{}")
+    except (TypeError, ValueError):
+        return None
+    dead = [key for key, node in position.items()
+            if isinstance(node, dict) and node.get("type") == "CHART"
+            and (key == f"CHART-{chart_id}"
+                 or (node.get("meta") or {}).get("chartId") == chart_id)]
+    if not dead:
+        return None
+    for key in dead:
+        position.pop(key, None)
+    for node in position.values():
+        if isinstance(node, dict) and isinstance(node.get("children"), list):
+            node["children"] = [child for child in node["children"]
+                                if child not in dead]
+    return json.dumps(position)
+
+
+def retire_stale_charts(token, keep_names=()):
+    """Delete the charts in RETIRED_CHARTS, plus their links and layout nodes.
+
+    Runs BEFORE `prune_stale_semantic_datasets()` on purpose: the retired chart is
+    the last reader of its dataset, so the prune can only delete that dataset (and,
+    one layer down, `semantic_serve.py` its table) once the chart is gone — in the
+    SAME seed run, instead of "two restarts from now".
+
+    The links and the row go in ONE transaction. `dashboard_slices` has ON DELETE
+    CASCADE on `slice_id` (verified on test/107, Superset 4.1.2), so the links
+    would follow the row anyway; the LAYOUT node would not — a dashboard that
+    still places the chart keeps a CHART node naming an id that no longer exists,
+    which renders as "there is no chart definition associated with this
+    component". Both are done together so a half-retired chart (unlinked but
+    deleted, or the reverse) cannot survive a crash between them.
+
+    A name that is still in this file's chart specs is never retired, whatever
+    RETIRED_CHARTS says — that would delete a chart the same run just promised.
+    Returns `[{"id", "name", "dashboards"}]`.
+    """
+    keep = set(keep_names)
+    todo = {name: why for name, why in RETIRED_CHARTS.items() if name not in keep}
+    for name in sorted(set(RETIRED_CHARTS) & keep):
+        print(f"  WARNING: '{name}' is in RETIRED_CHARTS and still in the chart "
+              f"specs — not retiring it")
+    if not todo:
+        return []
+    existing = existing_charts_by_name(token)
+    live = {name: (existing[name]["id"], why) for name, why in todo.items()
+            if name in existing}
+    if not live:
+        print("  No retired charts left to remove.")
+        return []
+
+    removed = []
+    try:
+        with _superset_app().app_context():
+            from superset.models.dashboard import Dashboard
+            from superset.models.slice import Slice
+            from superset.extensions import db
+            for name, (cid, why) in live.items():
+                chart = db.session.get(Slice, cid)
+                if chart is None:
+                    print(f"  · retired chart '{name}' (id={cid}) is already gone")
+                    continue
+                dashboards = []
+                for dashboard in db.session.query(Dashboard).all():
+                    touched = False
+                    if any(s.id == cid for s in dashboard.slices):
+                        dashboard.slices = [s for s in dashboard.slices
+                                            if s.id != cid]
+                        touched = True
+                    cleaned = _position_without_chart(dashboard.position_json, cid)
+                    if cleaned is not None:
+                        dashboard.position_json = cleaned
+                        touched = True
+                    if touched:
+                        dashboards.append(dashboard.id)
+                db.session.delete(chart)
+                db.session.flush()
+                removed.append({"id": cid, "name": name, "dashboards": dashboards})
+                where = (f"; removed from dashboard(s) {dashboards}" if dashboards
+                         else "; it was on no dashboard")
+                print(f"  − retired chart '{name}' (id={cid}){where}: {why}")
+            db.session.commit()
+    except Exception as exc:                              # noqa: BLE001 - reported
+        print(f"  WARNING: could not retire {sorted(live)}: {exc}")
+        return []
+    return removed
+
+
+def build_chart_specs(datasets):
+    """The Grocery dashboard's chart specs: `[(name, viz_type, ds_id, params)]`.
+
+    Module-level, not local to `get_or_create_grocery_charts()`, so that `main()`
+    can ask which names this seed still creates: retiring a chart whose name is
+    still here would delete a tile the same run just re-asserted.
+    """
     daily_id   = datasets.get("mart_daily_revenue")
     dept_id    = datasets.get("mart_department_performance")
     product_id = datasets.get("mart_product_performance")
     loc_id     = datasets.get("mart_location_performance")
 
-    chart_specs = [
+    return [
         (
             "Grocery Total Revenue",
             "big_number_total",
@@ -870,38 +1079,71 @@ def get_or_create_grocery_charts(token, datasets):
         ),
     ]
 
+
+def get_or_create_grocery_charts(token, datasets):
+    """Create every chart in `build_chart_specs()` that is absent — and UPDATE
+    every one that is present but no longer matches its spec.
+
+    The update is the point of this function (t_fec9c741). Before it, "the name
+    exists" was the whole test, so a spec could only ever change a chart by
+    RENAMING it — and the rename left the old chart behind as an orphan whose
+    dataset could never be pruned. What a chart IS, as far as this seed is
+    concerned, is three fields: `viz_type`, `params` and `datasource_id`. All
+    three are compared against the spec, and when any differs they are PUT
+    together with a `query_context` rebuilt from the SAME params, in ONE request,
+    so the rendered shape and the saved query cannot disagree.
+
+    Shape identical → nothing is PUT (idempotency: a re-run of an unchanged seed
+    must not rewrite 13 charts), except for a zombie: a chart with no
+    `query_context` at all (created before `_superset_query_context` existed, or
+    by the dashboards zip import) is still healed, because it renders "Chart has
+    no query context saved" whatever its params say.
+    """
+    existing = existing_charts_by_name(token)
     charts = {}
-    for name, viz_type, ds_id, chart_params in chart_specs:
+    for name, viz_type, ds_id, chart_params in build_chart_specs(datasets):
         if ds_id is None:
             print(f"  Skipping chart '{name}' — dataset not available")
             continue
         if name in existing:
-            # An existing chart is reused, but only CREATION sets query_context. Charts seeded
-            # before _superset_query_context existed (or created via the dashboards zip import)
-            # are therefore permanent zombies: they render "Chart has no query context saved"
-            # and every reseed skips past them. Repair on the reuse path so a reseed heals them.
-            #
-            # KNOWN LIMIT (t_629a4c7a): this path NEVER updates `viz_type`, `params` or
-            # `datasource_id`. Changing a chart's shape in this file therefore has no effect on
-            # a slot that already has a chart under the same name — the reseed would PUT a
-            # query_context built from the NEW spec against the OLD datasource, which is worse
-            # than doing nothing. When a spec's shape changes, give the chart a NEW name (that
-            # is why "Semantic YTD Revenue by Location" became "Semantic YTD Revenue (latest)"
-            # when its table moved to day grain); the old chart is then unlinked by
-            # link_charts_to_dashboard() and left as an orphan row.
-            cid = existing[name]
+            row = existing[name]
+            cid = row["id"]
             from _superset_query_context import build_query_context
-            qc = build_query_context(ds_id, json.loads(chart_params), token, BASE)
-            if qc:
-                rr = requests.put(
-                    f"{BASE}/api/v1/chart/{cid}",
-                    headers=h(token),
-                    json={"query_context": qc},
-                )
-                state = "repaired" if rr.status_code in (200, 201) else f"repair FAILED: {rr.text}"
+            new_params = json.loads(chart_params)
+            changed = chart_shape_changes(viz_type, new_params, ds_id, row)
+            if changed:
+                rr = requests.put(f"{BASE}/api/v1/chart/{cid}", headers=h(token), json={
+                    "viz_type": viz_type,
+                    "datasource_id": ds_id,
+                    "datasource_type": "table",
+                    "params": chart_params,
+                    "query_context": build_query_context(ds_id, new_params, token, BASE),
+                })
+                if rr.status_code in (200, 201):
+                    print(f"  ~ updated chart '{name}' (id={cid}): "
+                          f"{', '.join(changed)}")
+                else:
+                    print(f"  ✗ could not update chart '{name}' (id={cid}) — "
+                          f"it still has the old shape: {rr.status_code} "
+                          f"{rr.text[:200]}")
             else:
-                state = "no query_context could be built"
-            print(f"  Chart '{name}' already exists (id={cid}) — query_context {state}")
+                has_qc = chart_has_query_context(token, cid)
+                if has_qc is False:
+                    rr = requests.put(f"{BASE}/api/v1/chart/{cid}",
+                                      headers=h(token),
+                                      json={"query_context": build_query_context(
+                                          ds_id, new_params, token, BASE)})
+                    state = ("query_context repaired"
+                             if rr.status_code in (200, 201)
+                             else f"repair FAILED: {rr.text[:200]}")
+                    print(f"  Chart '{name}' already exists (id={cid}) — {state}")
+                elif has_qc is None:
+                    print(f"  Chart '{name}' already exists (id={cid}) — shape "
+                          f"matches; could not read its query_context to check "
+                          f"for a zombie")
+                else:
+                    print(f"  Chart '{name}' already exists (id={cid}) — "
+                          f"shape matches, nothing to update")
             charts[name] = cid
         else:
             from _superset_query_context import build_query_context
@@ -1084,6 +1326,15 @@ def main():
 
     print("Setting up datasets...")
     gr_datasets = get_or_create_grocery_datasets(token, gr_db_id)
+
+    # Retire this seed's renamed charts BEFORE the dataset prune: the retired
+    # chart is the last reader of its dataset, and the prune (and, one layer
+    # down, semantic_serve.py's table prune) refuses to delete a relation a chart
+    # still reads. Retiring first is what lets one seed run finish the whole
+    # cleanup instead of leaving the dataset to the NEXT run.
+    print("Retiring charts this seed no longer creates...")
+    retire_stale_charts(token,
+                        keep_names=[spec[0] for spec in build_chart_specs(gr_datasets)])
 
     # The DATASET half of the semantic prune (t_bf9db359): a table a re-spec
     # renamed leaves a dataset behind that answers with the superseded series.

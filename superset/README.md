@@ -75,9 +75,9 @@ of the tile type: **`mtd_revenue` resets at a month boundary** and must never be
 The by-city variant stays materialised and registered (`metric_ytd_revenue_location_day`) for
 anyone who needs the JOINED grain, but it is deliberately not on the dashboard — every
 non-aggregating tile shape over it is a truncated series. Changing a served table's grain
-renames the table, so its dataset and tile are created under a new name on the next seed; the
-old dataset row is then pruned (or, if a chart still reads it, marked `SUPERSEDED`) — see
-"Left-over `semantic` datasets are pruned too" below.
+renames the table, so a tile over it is re-pointed at the new dataset — the seed **updates the
+existing chart in place** (see "Chart specs are re-asserted" below), and the old dataset row is
+pruned once no chart reads it (see "Left-over `semantic` datasets are pruned too").
 
 
 **Left-over `semantic` datasets are pruned too (t_bf9db359).** `SEMANTIC_TABLES` lists what the
@@ -89,13 +89,44 @@ superseded series and no marker. The seed is the DATASET half of the cleanup:
 * a stale dataset **no chart reads** is deleted (`− deleted stale dataset semantic.…`);
 * a stale dataset a chart **still reads** is kept and its description stamped `SUPERSEDED — …
   (card t_bf9db359)` naming the chart, because deleting the dataset under a chart is how a tile
-  dies with no error (the chart half is card t_fec9c741 — re-pointing or deleting that chart is
-  what lets the next seed delete the dataset);
+  dies with no error (retire that chart through `RETIRED_CHARTS`, below, which is what lets the
+  next seed delete the dataset);
 * a `semantic` relation whose name does not match `metric_*` is never touched.
 
 This runs on every seed, so a stale dataset cannot outlive one. The table half — and why the
 prune refuses a table a chart still reads — is in `airflow/README.md` § "Served MetricFlow
 metrics".
+
+**Chart specs are re-asserted, not merely created (t_fec9c741).** A chart's NAME used to be its
+whole identity to this seed: an existing name meant "leave it alone", so `viz_type`, `params` and
+`datasource_id` stayed frozen at whatever the first seed wrote, and changing a tile's shape in
+`setup.py` had no effect on any instance that already had that name. A shape change could only be
+shipped by RENAMING the tile — and every rename left the old chart behind as an orphan: on no
+dashboard (`link_charts_to_dashboard()` replaces the link set), but still in the chart list and
+still a reader of its dataset, so both prunes refused to delete that dataset and its table.
+
+Every seed now compares each chart in `build_chart_specs()` against what it currently is:
+
+| chart exists? | what the seed does |
+|---|---|
+| no | creates it — `viz_type`, `params`, `datasource_id`, `query_context` |
+| yes, shape matches | nothing (`shape matches, nothing to update`) — a re-run of an unchanged seed rewrites no chart |
+| yes, shape differs | ONE `PUT` carrying `viz_type`, `datasource_id`, `datasource_type`, `params` and a `query_context` rebuilt from the SAME params, so the saved shape and the saved query cannot disagree (that divergence is the failure the old reuse path would have produced) |
+| yes, no `query_context` | rebuilds `query_context` — the zombie repair, unchanged |
+
+"Shape" is `viz_type` + `datasource_id` + the **union** of `params` keys, so a key the spec stops
+setting is re-asserted too rather than left behind pointing at a column nothing writes. The
+comparison reads the chart **list** row, which carries `viz_type`, `params` and `datasource_id`;
+the chart DETAIL endpoint answers `datasource_id: null` (Superset 4.1.2, measured on test/107) and
+keeps the id only inside `params["datasource"]`.
+
+A chart this seed no longer creates goes in **`RETIRED_CHARTS`** in `setup.py` — the name plus the
+reason. Every seed then deletes the chart, its `dashboard_slices` links and its layout nodes in a
+single transaction, so a retired tile cannot survive a seed and cannot render as "there is no
+chart definition associated with this component". That is a code path, not a hand-run
+`DELETE /api/v1/chart/<id>`: retirement runs **before** the dataset prune, which is what makes one
+seed run finish the whole cleanup — chart (this run) → dataset (this run) → table
+(`grocery_semantic_serve`'s next run, which no longer sees a chart reading it).
 
 **Ordering, and what a fresh seed does.** The seed runs at stack start, before any pipeline
 run, so `semantic.*` does not exist yet: registration is then SKIPPED with an explicit

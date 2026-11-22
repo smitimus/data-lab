@@ -88,6 +88,14 @@ WHAT THIS ASSERTS (no warehouse, no Airflow, no `mf` binary)
       spec registers is stale, and the seed is the only code that knows both the
       registry and the charts. Both READMEs must document the prune.
 
+  [L] THE SEED RE-ASSERTS A CHART'S SHAPE, AND RETIRES WHAT IT RENAMED. A chart
+      used to be identified by its NAME alone, so `viz_type`/`params`/
+      `datasource_id` froze at the first seed and a shape change required a
+      RENAME — which left the old chart as an orphan that kept its dataset (and
+      table) un-prunable (t_fec9c741). The seed must carry the shape comparison
+      and the retirement list, PUT the three shape fields WITH the rebuilt
+      `query_context` in one call, and retire BEFORE it prunes.
+
 USAGE
 
     python airflow/dags/tests/test_semantic_serve_spec.py
@@ -878,6 +886,134 @@ def check_dag_wiring(servings, pipeline_path: str, serve_dag_path: str) -> None:
           f"{sorted(edges)}")
 
 
+def check_seed_chart_update(path: str) -> None:
+    print(f"\n[L] the seed re-asserts a chart's shape and retires what it renamed ({path})")
+    if not os.path.isfile(path):
+        check("the Superset seed exists", False, f"no file at {path}")
+        return
+    with open(path) as handle:
+        source = handle.read()
+    try:
+        tree = ast.parse(source, filename=path)
+    except SyntaxError as exc:
+        check("setup.py parses", False, str(exc))
+        return
+    functions = {node.name for node in ast.walk(tree)
+                 if isinstance(node, ast.FunctionDef)}
+    for name, why in (
+        ("chart_shape_changes",
+         "the comparison that decides a chart already matches its spec"),
+        ("chart_has_query_context",
+         "the zombie check (a chart with no query_context must still be healed)"),
+        ("retire_stale_charts",
+         "renaming a tile must not leave an orphan row that blocks both prunes"),
+        ("_position_without_chart",
+         "a retired chart must leave no CHART node behind in a layout"),
+        ("build_chart_specs",
+         "main() has to know which names are still live before retiring any"),
+    ):
+        check(f"setup.py defines {name}", name in functions, why)
+
+    # The shape PUT must carry EVERY field the shape lives in, plus the rebuilt
+    # query_context, in ONE request. A PUT that moves `params` and leaves
+    # `datasource_id` behind is the divergence the old path would have produced:
+    # a chart whose params and query_context answer different questions.
+    want = {"viz_type", "datasource_id", "datasource_type", "params", "query_context"}
+    payloads = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "put"):
+            continue
+        for keyword in node.keywords:
+            if keyword.arg == "json" and isinstance(keyword.value, ast.Dict):
+                payloads.append({key.value for key in keyword.value.keys
+                                 if isinstance(key, ast.Constant)})
+    check("a chart PUT carries the whole shape at once",
+          any(want <= payload for payload in payloads),
+          "no requests.put(..., json={viz_type, datasource_id, datasource_type, "
+          "params, query_context}) — splitting the shape across requests is what "
+          "lets params and query_context disagree (t_fec9c741)")
+
+    # RETIRED_CHARTS must name only charts the specs no longer create.
+    retired, specs = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "RETIRED_CHARTS"
+                for t in node.targets) and isinstance(node.value, ast.Dict):
+            retired = {key.value for key in node.value.keys
+                       if isinstance(key, ast.Constant)}
+        if isinstance(node, ast.FunctionDef) and node.name == "build_chart_specs":
+            for inner in ast.walk(node):
+                if not isinstance(inner, ast.Return) or inner.value is None:
+                    continue
+                for entry in getattr(inner.value, "elts", []):
+                    if (isinstance(entry, ast.Tuple) and entry.elts
+                            and isinstance(entry.elts[0], ast.Constant)
+                            and isinstance(entry.elts[0].value, str)):
+                        specs.add(entry.elts[0].value)
+    check("RETIRED_CHARTS is found", bool(retired),
+          "no `RETIRED_CHARTS = {...}` dict — the check would be vacuous")
+    check("the chart specs are found", bool(specs),
+          "no string-labelled tuples in build_chart_specs()")
+    both = sorted(retired & specs)
+    check("no retired chart is still in the chart specs", not both,
+          f"{both} is in RETIRED_CHARTS and in build_chart_specs(): the same seed "
+          f"would delete a tile it just re-asserted")
+
+    # `create_app()` is NOT re-entrant in this image: the second call in a process
+    # dies in flask_limiter's view registration, which turns the dashboard LINK
+    # step (the second caller) into a WARNING while the seed still exits 0.
+    # Measured on test/107, Superset 4.1.2 (t_fec9c741) — so it is called from
+    # exactly one place, the cached `_superset_app()`.
+    callers = [node for node in ast.walk(tree)
+               if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+               and node.func.id == "_create_app"]
+    check("create_app() is called from exactly one place", len(callers) == 1,
+          f"{len(callers)} calls — a second create_app() in one process makes the "
+          f"dashboard link step fail silently (t_fec9c741)")
+    cached = any(isinstance(node, ast.FunctionDef) and node.name == "_superset_app"
+                 for node in ast.walk(tree))
+    check("setup.py shares ONE cached Superset app", cached,
+          "no `_superset_app()` — the retirement and the link step must share it")
+
+    # Retire BEFORE prune: the retired chart is the last reader of its dataset, so
+    # the dataset prune can only delete that dataset in this same run.
+    def first_line(name: str):
+        lines = [node.lineno for node in ast.walk(tree)
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                 and node.func.id == name]
+        return min(lines) if lines else None
+
+    retire_at = first_line("retire_stale_charts")
+    prune_at = first_line("prune_stale_semantic_datasets")
+    check("setup.py CALLS retire_stale_charts", retire_at is not None,
+          "a defined-but-uncalled retirement deletes nothing")
+    check("setup.py CALLS prune_stale_semantic_datasets", prune_at is not None,
+          "the dataset half of the prune is not wired")
+    check("the seed retires before it prunes",
+          retire_at is not None and prune_at is not None and retire_at < prune_at,
+          f"retire at line {retire_at}, prune at line {prune_at} — pruning first "
+          f"leaves the retired chart's dataset for the NEXT seed run")
+
+    if REPO:
+        with open(os.path.join(REPO, "superset", "README.md")) as handle:
+            readme = handle.read()
+        for needle, why in (
+            ("RETIRED_CHARTS", "the retirement path has to be documented"),
+            ("updates the\nexisting chart in place",
+             "a re-spec's update path must be documented, not the rename workaround"),
+        ):
+            check(f"superset/README.md documents {needle!r}", needle in readme, why)
+        check("superset/README.md no longer documents the rename workaround",
+              "give the chart a NEW name" not in readme
+              and "its dataset and tile are created under a new name" not in readme,
+              "the README still tells the reader to rename a tile to change its "
+              "shape — that is the workaround t_fec9c741 removed")
+    else:
+        print(f"  SKIP  superset/README.md: no repository root above {DAGS_DIR} "
+              f"(deployed mount) — CI runs this from the checkout")
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("--module", default=DEFAULT_MODULE,
@@ -902,6 +1038,7 @@ def main(argv=None) -> int:
     check_prune_safety(module)
     check_prune_dag(args.serve_dag)
     check_seed_prune(args.superset)
+    check_seed_chart_update(args.superset)
     check_dag_wiring(servings, args.pipeline, args.serve_dag)
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
