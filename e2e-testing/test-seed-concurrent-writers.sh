@@ -356,6 +356,27 @@ check("...and is NOT unlinked from the dashboard that places it",
       [d["id"] for d in next(c for c in st["charts"] if c["id"] == 153)["dashboards"]] == [4])
 
 print()
+print("== the import ran LAST: the layout places the HIGHER id, and it must survive ==")
+# Whichever writer ran last owns position_json. When that is the import, the
+# seed's older rows are linked to nothing while the import's row is what the
+# dashboard renders — measured live on test/107 after reproducing the overlap.
+st = load({
+    "next_id": 900,
+    "dashboards": [{"id": 1, "dashboard_title": "Grocery Operations",
+                    "position_json": layout(163)}],
+    "charts": [chart(9, NAME, 7, []),        # the seed's row: linked to nothing
+               chart(163, NAME, 7, [1])],    # the import's row: placed and linked
+})
+summary = reconcile("tok", BASE)
+st = state()
+check("the PLACED (higher-id) row is the one that survives", ids(st) == [163], repr(ids(st)))
+check("the unplaced older row is deleted", 9 in [d["id"] for d in summary["deleted"]],
+      repr(summary["deleted"]))
+check("the dashboard's layout is never rewritten",
+      not [w for w in st.get("writes", []) if w[0] == "PUT-dashboard"],
+      repr(st.get("writes")))
+
+print()
 print("== the same NAME on a DIFFERENT dataset is not a duplicate ==")
 st = load({
     "next_id": 900,
@@ -553,6 +574,27 @@ RED="$(SEEDLIB="$WORK/no-placement" python3 "$WORK/driver_reconcile.py" "$BASE" 
 rc_is red-control "$RRC" 1
 contains red-control "$RED" "FAIL  a placed duplicate is reported as kept"
 absent red-control "$RED" "driver: all cases passed"
+
+echo
+echo "== red control: keeping the LOWEST id instead of the PLACED row must be caught =="
+# The second half of the survivor rule. Without it, a reconcile run after an
+# import that took the layout would keep the rows nothing renders and delete the
+# one the dashboard shows — the mirrored defect.
+mkdir -p "$WORK/lowest-wins"
+python3 - "$RECONCILE" "$WORK/lowest-wins/_superset_reconcile.py" <<'PY'
+import sys
+src, dst = sys.argv[1], sys.argv[2]
+body = open(src).read()
+needle = '        keeper = placed_rows[0] if placed_rows else rows[0]'
+if needle not in body:
+    sys.exit("the keeper rule moved — update this red control")
+open(dst, "w").write(body.replace(
+    needle, '        keeper = rows[0]  # red control: lowest id wins, placement ignored'))
+PY
+RED2="$(SEEDLIB="$WORK/lowest-wins" python3 "$WORK/driver_reconcile.py" "$BASE" "$SUPERSET_DIR" 2>&1)"; RRC2=$?
+rc_is red-control-lowest "$RRC2" 1
+contains red-control-lowest "$RED2" "FAIL  the PLACED (higher-id) row is the one that survives"
+absent red-control-lowest "$RED2" "driver: all cases passed"
 
 # ── 3. wiring: the real seeds take the lock and run the reconcile ───────────
 echo

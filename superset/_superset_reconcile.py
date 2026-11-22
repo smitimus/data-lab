@@ -38,10 +38,19 @@ THE TWO INVARIANTS
 WHAT IT DOES, AND WHAT IT REFUSES
 =================================
    1. unlink every link the layout does not name;
-   2. delete a duplicate row (not the group's lowest id) ONLY when no dashboard
-      places it. A placed row is a rendered tile: deleting it would break a
-      dashboard, so it is kept and reported, whatever it is called — that is the
-      difference between cleaning up after a race and deleting somebody's chart.
+   2. delete a duplicate row ONLY when no dashboard places it. The row that
+      survives is the one a dashboard RENDERS (lowest id among the placed rows);
+      if the group has no placed row at all, the lowest id survives, because that
+      is the row the seeds' lookups adopt. A placed duplicate that is NOT the
+      survivor is kept and reported: two rendered generations are somebody else's
+      dashboard, and this cleanup does not rewrite another dashboard's layout.
+
+Which row survives matters, and not only for tidiness. Whichever writer ran LAST
+owns `position_json`: if that was the import, the layout names ITS chart ids, the
+seed's older rows are linked to nothing, and the seed's next lookup (lowest id)
+would re-assert a row no tile shows — the exact defect the card measured, mirrored.
+Preferring the placed row converges to one row per pair with the dashboard
+untouched, and the seed's next run re-asserts the row the dashboard renders.
 
 Both halves are ordinary REST calls (`PUT /api/v1/chart/<id>` with `dashboards`,
 `DELETE /api/v1/chart/<id>`), so they work from any container that can reach the
@@ -181,9 +190,19 @@ def reconcile(token, base_url, dry_run=False):
         if len(rows) < 2:
             continue
         rows.sort(key=lambda r: r["id"])
-        keeper = rows[0]
-        stray = [r for r in rows[1:] if r["id"] not in placed_anywhere]
-        for row in rows[1:]:
+        # WHICH row survives: the one a dashboard RENDERS first, then the lowest
+        # id. Placement first is the whole point — an import that ran last owns
+        # the layout, so the row it places (a higher id, its own uuid) is the one
+        # the dashboard shows, while the seed's older rows are the ones nobody
+        # sees. Keeping "lowest id" there would delete the rendered tile's row
+        # and leave the dashboard naming a chart that no longer exists; keeping
+        # the placed row converges on the row the seed's next lookup adopts
+        # (after the cleanup it is the only one left, so min(ids) finds it).
+        placed_rows = [r for r in rows if r["id"] in placed_anywhere]
+        keeper = placed_rows[0] if placed_rows else rows[0]
+        for row in rows:
+            if row is keeper:
+                continue
             if row["id"] in placed_anywhere:
                 dashes = [did for did, ids in placed_by_dash.items()
                           if row["id"] in ids]
@@ -196,8 +215,8 @@ def reconcile(token, base_url, dry_run=False):
                 continue
             if dry_run:
                 print(f"  − would delete duplicate '{name}' (id={row['id']}, "
-                      f"dataset {ds_id}): no dashboard places it; the seed's row "
-                      f"is id={keeper['id']}")
+                      f"dataset {ds_id}): no dashboard places it; the surviving "
+                      f"row is id={keeper['id']}")
             else:
                 r = requests.delete(urljoin(base_url, f"/api/v1/chart/{row['id']}"),
                                     headers=headers(token), timeout=30)
@@ -206,8 +225,8 @@ def reconcile(token, base_url, dry_run=False):
                           f"(id={row['id']}): {r.status_code} {r.text[:160]}")
                     continue
                 print(f"  − deleted duplicate '{name}' (id={row['id']}, dataset "
-                      f"{ds_id}): no dashboard placed it; id={keeper['id']} is "
-                      f"the row this seed re-asserts")
+                      f"{ds_id}): no dashboard places it; id={keeper['id']} is "
+                      f"the row that stays")
             summary["deleted"].append({"id": row["id"], "name": name,
                                        "dataset": ds_id})
 
