@@ -11,6 +11,43 @@
 ## What It Does
 BI and dashboarding platform. Pre-loaded with dashboards built on the verisim grocery data marts. Connected to the `edw` PostgreSQL database.
 
+## Served MetricFlow metrics — who reads `semantic.*`
+
+Alongside the `mart` datasets, this instance binds **`semantic`** tables: materialised
+MetricFlow metrics, one table per metric × grain (`semantic.metric_fill_rate_month`,
+`semantic.metric_ytd_revenue_location_month`, …). They are not dbt models and must never be
+edited by hand — `dbt run` does not build them and a hand change is overwritten on the next
+pipeline cycle.
+
+| Who | What it does |
+|---|---|
+| `airflow/dags/semantic_serve.py` | THE writer. A declarative `SERVINGS` tuple (24 specs) is compiled with `mf query --explain` and installed with a transactional `CREATE … __build` → `DROP` → `RENAME`, so a failure leaves the previous table intact. |
+| `airflow/dags/grocery_semantic_serve.py` | The DAG (schedule `None`) that runs the writer, triggered by `grocery_complete_pipeline`'s `serve` task **after** `transform`. |
+| `superset/setup.py` | Registers each table as a dataset (`SEMANTIC_TABLES`, schema `semantic`), sets `main_dttm_col` to the spec's `metric_time__*` column, and places four tiles on **Grocery Overview**: gross margin % and fill rate (ratios), YTD revenue by city (cumulative across the JOINED `location` grain) and week-over-week revenue growth (derived). |
+| `airflow/dags/tests/test_semantic_serve_spec.py` | The guard: specs vs the semantic YAMLs, vs `SEMANTIC_TABLES`, vs the DAG wiring. Blocking in CI. |
+
+Why these tables exist at all: a ratio (`fill_rate = picked / requested`), a cumulative
+(`ytd_revenue`) and an offset metric (`revenue_wow_growth`) cannot be expressed by a plain
+Superset dataset without re-writing the metric's SQL by hand. Serving the compiled SQL keeps
+one definition of each metric (the dbt semantics) instead of two.
+
+**Ordering, and what a fresh seed does.** The seed runs at stack start, before any pipeline
+run, so `semantic.*` does not exist yet: registration is then SKIPPED with an explicit
+`⏳ Skipping semantic/… — not materialised yet` line per table, and the four tiles are
+omitted from the layout. After the pipeline has run the serve DAG, re-run the seed and they
+are created:
+
+```bash
+docker compose -f /opt/data-lab/superset/compose.yaml up -d --force-recreate superset-setup
+```
+
+A chart bound to a table that did not exist would be created by nothing and render as a
+missing tile with no error — which is the failure the Loyalty tiles taught on 2026-08-31.
+
+The `mart` column-metadata gate (`verify_dataset_metadata.sh`) is scoped to `MART_SCHEMA=mart`
+and deliberately does not police `semantic`: those tables have no dbt contract to disagree
+with, and their column list is refreshed by the same seed path when a spec's shape changes.
+
 ## Key Config Files
 - `_conf/superset/superset_config.py` — Superset configuration (seeded from `stacks/superset/superset_config.py` by `init.sh`)
 - `stacks/superset/dashboards/` — Exported dashboard JSON files for import
@@ -147,6 +184,13 @@ BI and dashboarding platform. Pre-loaded with dashboards built on the verisim gr
   clamps to `FAB_API_MAX_PAGE_SIZE`, 100 by default and not overridden here), so a
   single "complete-looking" page never sees a chart past the 100th. Asserted offline
   by `bash e2e-testing/test-seed-chart-identity.sh`.
+  **`setup.py` carried the same clamp and paid for it (t_8ce57e40).** Its chart
+  existence map was one `page_size: 300` call, so once the instance passed 100 charts
+  every overview chart looked absent and a reseed CREATED it again — measured on
+  CT107 2026-11-22: the eight Grocery Overview tiles were duplicated as ids 122–129
+  and the four `Semantic *` tiles as 130–133, with the layout moving to the copies and
+  the originals orphaned. It now uses `existing_charts_by_name()`, which walks pages
+  and keeps the lowest id per name.
   **Reuse also RE-ASSERTS the definition.** The payload is built before the existence
   check and the reuse path `PUT`s it over the chart's oldest row (minus `dashboards`,
   which would unlink it), so a chart seeded before `_superset_query_context` existed

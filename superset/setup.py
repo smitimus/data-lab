@@ -179,6 +179,44 @@ def params_pie(ds_id, groupby, metric, fmt=".1f"):
     })
 
 
+def params_metric_table(ds_id, groupby, value_col, row_limit=60):
+    """A `table` tile over a served `semantic.*` metric table (t_8ce57e40).
+
+    The served table is ALREADY one row per group-by (`semantic_serve.py` runs
+    `mf query --group-by …` and materialises the result), so this chart groups by
+    every non-value column and aggregates the value with `MAX`. Each group holds
+    exactly one row, which makes MAX that row's value rather than an opinion
+    about it — and unlike SUM it cannot silently multiply if a group-by column is
+    ever dropped from the spec.
+
+    The metric label is the bare column name on purpose: Superset derives the SQL
+    result alias from `label`, and a `MAX(col)` style label breaks pandas
+    postprocessing for several viz types (see data-lab-startup » metric-label
+    format). `table` is also a NON_TIME_VIZ — no `granularity_sqla` in `params`,
+    or the legacy endpoint applies its broken rolling window.
+    """
+    metric = {
+        "expressionType": "SIMPLE",
+        "column": {"column_name": value_col, "type": "NUMERIC"},
+        "aggregate": "MAX",
+        "label": value_col,
+    }
+    return json.dumps({
+        "viz_type": "table",
+        "datasource": f"{ds_id}__table",
+        "time_range": "No filter",
+        "datasource_type": "table",
+        "adhoc_filters": [],
+        "groupby": list(groupby),
+        "metrics": [metric],
+        "query_mode": "aggregate",
+        "row_limit": row_limit,
+        "order_desc": True,
+        "show_cell_bars": True,
+        "include_search": False,
+    })
+
+
 def simple_metric(column, aggregate="SUM"):
     return {
         "expressionType": "SIMPLE",
@@ -258,12 +296,76 @@ def link_charts_to_dashboard(dash_id, chart_ids):
 
 # ── Grocery database ──────────────────────────────────────────────────────────
 
+def _grocery_connection_ok(token, db_id):
+    """Does the stored Grocery connection actually authenticate right now?"""
+    try:
+        r = requests.get(f"{BASE}/api/v1/database/{db_id}/connection",
+                         headers=h(token), timeout=60)
+    except Exception as exc:                              # network blip
+        print(f"  WARNING: connection test raised {exc}")
+        return False
+    return r.status_code == 200
+
+
+def heal_grocery_connection(token, db_id):
+    """Re-assert the EDW URI when the stored one no longer authenticates.
+
+    WHY THIS EXISTS (measured on CT107, t_8ce57e40). `generate-secrets.sh` rotated
+    `POSTGRES_PASSWORD` on 2026-11-16 14:05 EST; the containers restarted on the
+    new password, but the Superset `dbs` row kept the pre-rotation one — and this
+    function's caller used to RETURN EARLY whenever the database row existed, so
+    nothing ever re-asserted the URI. The symptom is not "connection refused": it
+    is `POST /api/v1/dataset/` answering 422 `Table […] could not be found` for
+    EVERY table, including marts that plainly exist, because the table-exists check
+    has to open a connection first. Two full seed runs died on that before anyone
+    looked at `/api/v1/database/<id>/schemas/`, which reports the real cause:
+    `500 There was an error connecting to the database`.
+
+    A connection test costs one request and only fires a PUT when it fails, so a
+    healthy instance is never rewritten and a rotated one heals on the next seed.
+    """
+    if _grocery_connection_ok(token, db_id):
+        return True
+    print(f"  ⚠ Grocery connection failed its test — re-asserting sqlalchemy_uri "
+          f"from this container's env")
+    r = requests.put(f"{BASE}/api/v1/database/{db_id}", headers=h(token),
+                     json={"sqlalchemy_uri": GROCERY_URI})
+    if r.status_code != 200:
+        detail = r.text[:300]
+        print(f"  ✗ Could not re-assert the URI: {r.status_code} {detail}")
+        if "decryption key" in detail.lower():
+            # The row's encrypted password was written with a PREVIOUS
+            # SUPERSET_SECRET_KEY, so the ORM cannot even load it and no API call
+            # can repair it. Say so, with the operation, instead of leaving the
+            # next operator to read 422s about tables that exist. The durable
+            # fix is provisioning-side (infra card t_8f9b3f70): re-encrypt the
+            # row with the live key inside the app context, or rebuild the
+            # Superset metadata DB.
+            print("    The stored password cannot be DECRYPTED with the current "
+                  "SUPERSET_SECRET_KEY — a key rotation left the metadata DB "
+                  "behind. Re-encrypt `dbs` with the live key (recipe on infra "
+                  "card t_8f9b3f70) or rebuild the Superset metadata DB; this "
+                  "seed cannot fix it over the API.")
+        return False
+    healed = _grocery_connection_ok(token, db_id)
+    print("  ✓ Grocery connection healed" if healed
+          else "  ✗ URI rewritten but the connection still fails")
+    return healed
+
+
 def get_or_create_grocery_database(token):
     r = requests.get(f"{BASE}/api/v1/database/", headers=h(token))
     r.raise_for_status()
     for db in r.json().get("result", []):
         if db["database_name"] == "Grocery":
             print(f"  Database 'Grocery' already exists (id={db['id']})")
+            # ...but "exists" is not "works": heal a rotated password / stale URI
+            # before anything tries to read a table through it. If even that fails,
+            # stop here — continuing means one 422 per table, all reporting a
+            # missing table, when the real cause is the connection.
+            if not heal_grocery_connection(token, db["id"]):
+                sys.exit(f"  ABORT: the Grocery connection is not usable, so no "
+                         f"dataset can be registered (see the message above).")
             return db["id"]
 
     r = requests.post(f"{BASE}/api/v1/database/", headers=h(token), json={
@@ -292,6 +394,67 @@ GROCERY_MART_TABLES = [
     ("mart_supply_chain_summary",  "mart", "order_date"),
 ]
 
+# ── Served MetricFlow metrics (t_8ce57e40) ────────────────────────────────────
+# `semantic` is NOT a dbt schema. Its tables are materialised from MetricFlow's
+# own compiled SQL by the `grocery_semantic_serve` DAG
+# (`airflow/dags/semantic_serve.py`), one row per group-by, and they are what
+# makes a ratio/cumulative/derived metric readable in Superset without
+# hand-writing the ratio again.
+#
+# Two facts follow, and both are load-bearing here:
+#
+#   * On a FRESH seed these tables do not exist yet — the seed runs at stack
+#     start, before the first pipeline run materialises them. Their registration
+#     is therefore SKIPPED with a loud line instead of being treated as an error,
+#     and re-running `superset-setup` after the pipeline creates the datasets and
+#     the tiles. That is the same ordering rule the Loyalty tiles taught on
+#     2026-08-31: a chart bound before its dataset exists is silently skipped.
+#   * This list must EQUAL `semantic_serve.SERVINGS` in both directions.
+#     `airflow/dags/tests/test_semantic_serve_spec.py` asserts that: a served
+#     table missing from here has no dataset and no tile (with no error raised),
+#     and a table listed here that no spec materialises 422s on every reseed.
+#
+# (table, schema, main_dttm_col). The date column is the spec's `metric_time__*`
+# group-by — a real timestamp, which is what lets the tile be time-filtered. A
+# spec served without a time axis is a snapshot and registers with None.
+SEMANTIC_TABLES = [
+    # sales / revenue
+    ("metric_gross_margin_pct_month", "semantic", "metric_time__month"),
+    ("metric_gross_margin_pct_location_month", "semantic", "metric_time__month"),
+    ("metric_discount_rate_pct_month", "semantic", "metric_time__month"),
+    ("metric_avg_transaction_value_month", "semantic", "metric_time__month"),
+    ("metric_avg_transaction_value_location_month", "semantic", "metric_time__month"),
+    ("metric_ytd_revenue_month", "semantic", "metric_time__month"),
+    ("metric_ytd_revenue_location_month", "semantic", "metric_time__month"),
+    ("metric_mtd_revenue_month", "semantic", "metric_time__month"),
+    ("metric_revenue_wow_growth_week", "semantic", "metric_time__week"),
+    ("metric_revenue_dod_growth_day", "semantic", "metric_time__day"),
+    # fulfillment
+    ("metric_fill_rate_month", "semantic", "metric_time__month"),
+    ("metric_fulfillment_completion_rate_month", "semantic", "metric_time__month"),
+    ("metric_ytd_fulfillment_volume_month", "semantic", "metric_time__month"),
+    # inventory / shrink
+    ("metric_ytd_shrink_value_month", "semantic", "metric_time__month"),
+    # labor / attendance
+    ("metric_attendance_rate_month", "semantic", "metric_time__month"),
+    ("metric_no_show_rate_month", "semantic", "metric_time__month"),
+    ("metric_schedule_attainment_rate_month", "semantic", "metric_time__month"),
+    ("metric_labor_cost_variance_month", "semantic", "metric_time__month"),
+    ("metric_ytd_labor_cost_month", "semantic", "metric_time__month"),
+    # loyalty
+    ("metric_avg_lifetime_value_month", "semantic", "metric_time__month"),
+    ("metric_avg_points_per_member_month", "semantic", "metric_time__month"),
+    ("metric_avg_loyalty_transaction_value_month", "semantic", "metric_time__month"),
+    # transport
+    ("metric_on_time_delivery_pct_month", "semantic", "metric_time__month"),
+    ("metric_transport_completion_rate_month", "semantic", "metric_time__month"),
+]
+
+# What the seed registers for Grocery: the curated marts it has always bound, plus
+# the served semantic tables.
+GROCERY_TABLES = GROCERY_MART_TABLES + SEMANTIC_TABLES
+
+
 
 def get_or_create_grocery_datasets(token, db_id):
     r = requests.get(
@@ -306,7 +469,7 @@ def get_or_create_grocery_datasets(token, db_id):
     }
 
     datasets = {}
-    for table_name, schema, dttm_col in GROCERY_MART_TABLES:
+    for table_name, schema, dttm_col in GROCERY_TABLES:
         key = (schema, table_name, db_id)
         if key in existing:
             print(f"  Dataset grocery/{schema}.{table_name} already exists (id={existing[key]})")
@@ -322,6 +485,16 @@ def get_or_create_grocery_datasets(token, db_id):
                 ds_id = r.json()["id"]
                 datasets[table_name] = ds_id
                 print(f"  Created dataset grocery/{schema}.{table_name} (id={ds_id})")
+            elif schema == "semantic" and "does not exist" in r.text.lower():
+                # Not an error, an ORDER: `semantic.*` is materialised by the
+                # `grocery_semantic_serve` DAG, which runs after the marts exist.
+                # A stack-start seed therefore always meets these tables missing.
+                # Saying so by name is the whole point — the alternative (a bare
+                # "could not create") is how a silently-missing tile looks.
+                print(f"  ⏳ Skipping semantic/{table_name} — not materialised yet. "
+                      f"Run `grocery_semantic_serve` (or the pipeline) and re-run "
+                      f"superset-setup; the dataset, the chart and the tile are "
+                      f"created then.")
             else:
                 print(f"  WARNING: could not create grocery/{schema}.{table_name}: {r.text}")
 
@@ -340,7 +513,7 @@ def get_or_create_grocery_datasets(token, db_id):
     # Set the date columns last, and for existing datasets too — a reseed re-asserts
     # main_dttm_col, so an instance that lost it is healed rather than left to render
     # "Datetime column not provided".
-    for table_name, schema, dttm_col in GROCERY_MART_TABLES:
+    for table_name, schema, dttm_col in GROCERY_TABLES:
         ds_id = datasets.get(table_name)
         if not dttm_col or not ds_id:
             continue
@@ -357,14 +530,41 @@ def get_or_create_grocery_datasets(token, db_id):
 
 # ── Grocery charts ────────────────────────────────────────────────────────────
 
+def existing_charts_by_name(token):
+    """`{slice_name: chart_id}` for EVERY chart, walking every page.
+
+    Superset clamps `page_size` to 100 whatever the request says (FAB's
+    `FAB_API_MAX_PAGE_SIZE`), and this instance carries more than 100 charts. The
+    single `page_size: 300` call this replaced therefore returned the first 100
+    rows and nothing else, so any chart created after that point looked absent and
+    was created AGAIN — measured 2026-11-22 (t_8ce57e40): the four Semantic tiles
+    were duplicated as ids 130-133 while 102-105 still existed, and the layout
+    moved to the copies, orphaning the originals.
+
+    Walk until a page comes back short, and keep the LOWEST id per name: the row a
+    first seed run created is the one later runs should extend, not the newest
+    duplicate.
+    """
+    found: dict = {}
+    page = 0
+    while True:
+        r = requests.get(
+            f"{BASE}/api/v1/chart/",
+            headers=h(token),
+            params={"q": json.dumps({"page": page, "page_size": 100})},
+            timeout=60,
+        )
+        r.raise_for_status()
+        rows = r.json().get("result", [])
+        for chart in rows:
+            found.setdefault(chart["slice_name"], chart["id"])
+        if len(rows) < 100 or page >= 20:
+            return found
+        page += 1
+
+
 def get_or_create_grocery_charts(token, datasets):
-    r = requests.get(
-        f"{BASE}/api/v1/chart/",
-        headers=h(token),
-        params={"q": json.dumps({"page_size": 300})},
-    )
-    r.raise_for_status()
-    existing = {c["slice_name"]: c["id"] for c in r.json().get("result", [])}
+    existing = existing_charts_by_name(token)
 
     daily_id   = datasets.get("mart_daily_revenue")
     dept_id    = datasets.get("mart_department_performance")
@@ -452,6 +652,43 @@ def get_or_create_grocery_charts(token, datasets):
                 "$,.0f",
             ),
         ),
+        # ── Served MetricFlow metrics (t_8ce57e40) ───────────────────────────
+        # Four tiles, one per shape the semantic layer exists for: a ratio a plain
+        # dataset cannot express (gross margin, fill rate), a cumulative read
+        # across a JOINED grain (YTD revenue by city — `location__city` is
+        # addressed through the grain sm_location_performance owns), and a derived
+        # offset metric (week-over-week revenue growth). The tables may not exist
+        # on a stack-start seed; the chart is then skipped with one line, and a
+        # re-run of this seed after the pipeline creates it.
+        (
+            "Semantic Gross Margin % (monthly)",
+            "table",
+            datasets.get("metric_gross_margin_pct_month"),
+            params_metric_table(datasets.get("metric_gross_margin_pct_month"),
+                                ["metric_time__month"], "gross_margin_pct"),
+        ),
+        (
+            "Semantic Fill Rate % (monthly)",
+            "table",
+            datasets.get("metric_fill_rate_month"),
+            params_metric_table(datasets.get("metric_fill_rate_month"),
+                                ["metric_time__month"], "fill_rate"),
+        ),
+        (
+            "Semantic YTD Revenue by Location",
+            "table",
+            datasets.get("metric_ytd_revenue_location_month"),
+            params_metric_table(datasets.get("metric_ytd_revenue_location_month"),
+                                ["metric_time__month", "location__city"],
+                                "ytd_revenue"),
+        ),
+        (
+            "Semantic Revenue WoW Growth (weekly)",
+            "table",
+            datasets.get("metric_revenue_wow_growth_week"),
+            params_metric_table(datasets.get("metric_revenue_wow_growth_week"),
+                                ["metric_time__week"], "revenue_wow_growth"),
+        ),
     ]
 
     charts = {}
@@ -529,6 +766,14 @@ GROCERY_OVERVIEW_LAYOUT = [
     ("Grocery Top Product Categories",        6, 80),
     ("Grocery Coupon vs Deal Savings",        6, 80),
     ("Grocery Avg Daily Revenue by Location", 12, 60),
+    # Served MetricFlow metrics (t_8ce57e40). One row of four: two ratios, a
+    # cumulative across the JOINED location grain, and a derived week-over-week
+    # metric. Omitted automatically (with a WARNING) when their dataset is not
+    # materialised yet — see SEMANTIC_TABLES.
+    ("Semantic Gross Margin % (monthly)",      3, 60),
+    ("Semantic Fill Rate % (monthly)",         3, 60),
+    ("Semantic YTD Revenue by Location",       3, 60),
+    ("Semantic Revenue WoW Growth (weekly)",   3, 60),
 ]
 
 
