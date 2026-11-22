@@ -107,11 +107,12 @@ bash test-secret-defaults.sh    # offline tests for global.env's shipped secret 
                                 # .env.example carries a concrete value; and in a temp
                                 # copy of the tree generate-secrets.sh replaces the
                                 # sentinel, leaves nothing sentinel-shaped in any .env,
-                                # does NOT touch the key-shaped defaults, and warns about
-                                # every rotation that destroys stored state — including
-                                # SUPERSET_SECRET_KEY, which it does replace and which
-                                # Superset also uses to decrypt its stored connection
-                                # passwords (t_19e41e00). A red control reproduces the
+                                # does NOT touch the key-shaped defaults, and hands
+                                # the SUPERSET_SECRET_KEY rotation to
+                                # scripts/superset-secret-key.sh (it records the old
+                                # key, refuses an unrecoverable rotation and
+                                # re-encrypts — t_002d0cd4; its own suite is above).
+                                # A red control reproduces the
                                 # b18088e shape (a concrete value survives the generator)
                                 # so the check is not vacuous (t_35b04ad9).
                                 # Part 4b and part 7 assert the MODES: every service
@@ -123,6 +124,24 @@ bash test-secret-defaults.sh    # offline tests for global.env's shipped secret 
                                 # Slot-aware: run in place on a live slot it asserts the
                                 # COMMITTED global.env and says so — see "The
                                 # shipped-defaults guard on a slot" below.
+
+bash test-superset-secret-rotation.sh # offline tests for the SUPERSET_SECRET_KEY rotation
+                                # guard (t_002d0cd4): a tree reset restores the
+                                # GENERATE_ME_SECRET sentinel, the next
+                                # generate-secrets.sh / install.sh writes a fresh
+                                # key, and the metadata DB survives the reset
+                                # holding ciphertext under the OLD key — which
+                                # silently broke every stored connection on
+                                # dev/106 (t_afa0c93e). scripts/superset-secret-key.sh
+                                # must record the outgoing keys before anything is
+                                # overwritten, REFUSE a rotation whose ciphertext
+                                # cannot be re-encrypted, and re-encrypt + verify
+                                # when it can. Runs in a temp copy of the tree with
+                                # `docker` stubbed and backed by a real keyed cipher,
+                                # so "still decrypts under the new key" is measured,
+                                # not asserted from a log line; also covers the
+                                # Superset-down deferral that start.sh drains and the
+                                # red control (ciphertext, no key -> exit 3, no writes).
 
 bash test-secret-defaults-slot-aware.sh # offline tests for that slot-awareness (t_5807e8f9):
                                 # builds a slot-shaped tree (git index at the committed

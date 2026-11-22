@@ -33,8 +33,12 @@
 #           nothing sentinel-shaped in any service .env, and warns about every
 #           rotation that destroys stored state — the two key-shaped defaults it
 #           leaves alone (stored Airflow connections / Dockhand credentials),
-#           and SUPERSET_SECRET_KEY, which it does replace but which Superset
-#           also uses to decrypt its stored connection passwords (t_19e41e00);
+#           and SUPERSET_SECRET_KEY, which it replaces and then hands to
+#           scripts/superset-secret-key.sh: that tool records the outgoing key,
+#           refuses an unrecoverable rotation, and re-encrypts (t_002d0cd4).
+#           The fixture carries the tool, so this measures the shipped path and
+#           not the warning branch it replaced. Its own suite is
+#           test-superset-secret-rotation.sh;
 #   part 5: a red control — a concrete value in global.env is NOT replaced, so
 #           part 4 is not vacuous. That is the b18088e shape, reproduced.
 #   part 7: the files those two paths write hold live credentials, so they must be
@@ -301,8 +305,20 @@ echo
 
 # --- part 4: the generator recognises and replaces the sentinel -------------
 echo "part 4 — generate-secrets.sh replaces the sentinel (offline copy of the tree)"
-mkdir -p "$WORK/airflow" "$WORK/dockhand" "$WORK/cloudbeaver"
+mkdir -p "$WORK/airflow" "$WORK/dockhand" "$WORK/cloudbeaver" "$WORK/scripts"
 cp "$GLOBAL" "$GEN" "$ROOT/global-env-sync.py" "$WORK/"
+# The SUPERSET_SECRET_KEY rotation is enforced by scripts/superset-secret-key.sh
+# (t_002d0cd4). Carrying the tool means part 4 exercises the shipped handoff —
+# capture, guard, finish — instead of the warning text it replaced, and with no
+# docker on the fixture the run takes the "cannot tell" / "deferred" branches,
+# which is exactly what a clone with no stack gets.
+cp "$ROOT/scripts/superset-secret-key.sh" "$WORK/scripts/"
+# CONF/STACKS in the committed global.env are concrete (/opt/data-lab). The tool
+# writes its key ring under $CONF, so the fixture is pointed at itself: a test
+# run must never write into a live slot's _conf — which is exactly what an
+# in-place run on a slot would do otherwise.
+sed -i "s|^CONF=.*|CONF=$WORK/_conf|" "$WORK/global.env"
+sed -i "s|^STACKS=.*|STACKS=$WORK|" "$WORK/global.env"
 # cloudbeaver joins the fixture because global-env-sync.py only writes a .env for
 # a stack whose .env.example it can find, and the CB_ADMIN_* assertions in part 4
 # read cloudbeaver/.env — that file is where compose actually picks the values up.
@@ -320,7 +336,7 @@ for k in $KEYS_STRING; do
 done
 check "the log warns about every rotation that destroys stored state" \
   "$(grep -q 'still holds the shipped default' "$WORK/generate.log" \
-     && grep -q 're-encrypt-secrets' "$WORK/generate.log" \
+     && grep -q 'superset-secret-key.sh' "$WORK/generate.log" \
      && echo 0 || echo 1)"
 check "no sentinel left in global.env" \
   "$(grep -q "^AIRFLOW_SECRET_KEY=$SENTINEL$" "$WORK/global.env" && echo 1 || echo 0)"

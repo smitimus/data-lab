@@ -271,6 +271,19 @@ start_or_fail airflow build
 #    accepting HTTP requests.
 start_or_fail superset
 
+# 7b. Finish a SUPERSET_SECRET_KEY re-encryption that a rotation had to defer.
+#     generate-secrets.sh / install.sh rotate the key and re-encrypt the stored
+#     connection secrets immediately when Superset is up. When it is down (a
+#     rebuild started with --no-start, a rotation run against a stopped stack)
+#     they leave a marker instead of skipping, and this is where it is drained:
+#     Superset is now running on the NEW key, so its own migrator can move the
+#     OLD ciphertext across and this script verifies every stored connection
+#     decrypts afterwards. Without this the rotation would leave every stored
+#     connection unreadable while /health stayed green (t_002d0cd4).
+if [ -x "$STACKS/scripts/superset-secret-key.sh" ]; then
+    bash "$STACKS/scripts/superset-secret-key.sh" drain || fail_stack "superset at-rest key" 1
+fi
+
 # 8. CloudBeaver — web-based database GUI.
 #    Pre-configured with connections to the EDW and Verisim source DB.
 #    No hard startup dependencies on other stacks.

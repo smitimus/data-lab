@@ -44,8 +44,14 @@
 #   - SUPERSET_SECRET_KEY is a sentinel and so IS generated, but it destroys
 #     something too: Superset encrypts its stored connection passwords with it,
 #     so on an instance that has already provisioned connections the generated
-#     value leaves that ciphertext unreadable. The generation branch warns with
-#     the re-encrypt command (data-lab t_19e41e00) — the third at-rest key.
+#     value leaves that ciphertext unreadable — silently (login and /health stay
+#     green; GET /api/v1/database/ 500s). Until t_002d0cd4 this branch only
+#     WARNED, and that warning was the whole of the fix: a tree reset restores
+#     the sentinel, the key is regenerated, and the metadata DB survives. It is
+#     now enforced through scripts/superset-secret-key.sh — capture the outgoing
+#     keys first, REFUSE the rotation when the ciphertext cannot be re-encrypted,
+#     and re-encrypt + verify it when it can. Never by disabling encryption and
+#     never by clearing dbs.password (that loses the credential).
 #   - CB_ADMIN_PASSWORD is a sentinel and IS generated, but it has a different
 #     failure mode from every secret above: CloudBeaver applies CB_ADMIN_NAME /
 #     CB_ADMIN_PASSWORD only on FIRST workspace initialization, when they seed
@@ -306,22 +312,51 @@ else
 fi
 
 # SUPERSET_SECRET_KEY (reuses shared secret)
+#
+# This is the one generation branch that can destroy state, and until t_002d0cd4
+# it only warned. It is now handed to scripts/superset-secret-key.sh:
+#   * capture — record every key that might be the one the metadata DB's
+#     ciphertext was written under, BEFORE anything is overwritten. Always, not
+#     only when rotating: this is what makes the NEXT reset recoverable.
+#   * guard — refuse the rotation outright when stored connection secrets exist
+#     and no such key is recorded (exit 3, nothing written). Silence is what
+#     cost days on dev/106: the stack looked healthy while every DB call 500'd.
+#   * finish — after the sync, re-encrypt to the new key (Superset's own
+#     `re-encrypt-secrets`) and verify by decrypting every stored connection, or
+#     leave a marker that start.sh drains if Superset is down.
+SUPERSET_ROTATING=false
 if is_missing "$SUPERSET_EXISTING"; then
+    SUPERSET_ROTATING=true
+fi
+
+KEY_TOOL="${SCRIPT_DIR}/scripts/superset-secret-key.sh"
+if [ -x "$KEY_TOOL" ]; then
+    log "Recording the SUPERSET_SECRET_KEY candidates (at-rest key ring)..."
+    bash "$KEY_TOOL" capture || warn "candidate capture failed — the rotation below may be unrecoverable"
+    if [ "$SUPERSET_ROTATING" = true ]; then
+        if ! bash "$KEY_TOOL" guard; then
+            err "REFUSING to rotate SUPERSET_SECRET_KEY — see the report above."
+            err "  Nothing was written. global.env is unchanged."
+            exit 3
+        fi
+    fi
+else
+    warn "scripts/superset-secret-key.sh is missing — a SUPERSET_SECRET_KEY rotation"
+    warn "  here cannot be re-encrypted, and Superset's stored connection passwords"
+    warn "  would become unreadable (see global.env, Secrets)."
+fi
+
+if [ "$SUPERSET_ROTATING" = true ]; then
     set_env_var "$GLOBAL_ENV" "SUPERSET_SECRET_KEY" "$SHARED_SECRET"
     success "Set SUPERSET_SECRET_KEY"
     GENERATED=$((GENERATED + 1))
-    # This one cannot be a silent rotation: Superset encrypts the connection
-    # passwords it stores with SECRET_KEY, so the value being replaced here is
-    # also the key that ciphertext was written under. A fresh clone has nothing
-    # stored and can ignore the warning; an instance that has already
-    # provisioned connections cannot, and the failure is quiet — login and
-    # /api/v1/dashboard stay 200 while /api/v1/database/ 500s (t_19e41e00).
-    warn "SUPERSET_SECRET_KEY also encrypts Superset's stored connection passwords."
-    warn "  On an instance that has already provisioned them, re-encrypt under the"
-    warn "  new key (keep the old value until this succeeds):"
-    warn "    docker exec superset superset re-encrypt-secrets"
-    warn "      --previous_secret_key \"<the old SUPERSET_SECRET_KEY>\""
-    warn "  A fresh clone has nothing stored yet and can ignore this. See global.env (Secrets)."
+    # Not a silent rotation any more: the capture above recorded the outgoing
+    # candidates, `finish` below re-encrypts the metadata DB to the new key, and
+    # `guard` refused outright if that could not be done. The one case that
+    # stays a deliberate step is a host where the old key is already gone —
+    # there the stored password has to be re-entered (global.env, Secrets).
+    warn "SUPERSET_SECRET_KEY rotated — re-encrypting Superset's stored connection"
+    warn "  secrets under the new key (scripts/superset-secret-key.sh finish)."
 else
     info "SUPERSET_SECRET_KEY already set — skip"
 fi
@@ -421,6 +456,26 @@ if [[ -f "$SYNC_SCRIPT" ]]; then
     fi
 else
     warn "global-env-sync.py not found at $SYNC_SCRIPT — secrets written to global.env but not propagated"
+fi
+
+# --- Finish a SUPERSET_SECRET_KEY rotation ----------------------------------
+# The new key is in global.env and (above) in every service .env, so the running
+# Superset no longer matches the ciphertext it just wrote. `finish` recreates
+# the container with the new key, re-encrypts every stored connection with
+# Superset's own migrator, and verifies the result by decrypting each one. If
+# the stack is down it writes a pending marker that start.sh drains, so the
+# deferral cannot be forgotten. A failure here is reported as an error, not a
+# warning: the instance is unusable for stored connections until it succeeds.
+if [ "${SUPERSET_ROTATING:-false}" = true ] && [ -x "${KEY_TOOL:-}" ]; then
+    log "Re-encrypting Superset's stored connection secrets under the new key..."
+    if bash "$KEY_TOOL" finish; then
+        success "Superset at-rest re-encryption complete"
+    else
+        err "the SUPERSET_SECRET_KEY rotation did NOT re-encrypt the metadata DB."
+        err "  Superset cannot read its stored connection passwords until this is"
+        err "  repaired: bash scripts/superset-secret-key.sh status   (then 'drain')"
+        exit 1
+    fi
 fi
 
 # --- Summary ----------------------------------------------------------------

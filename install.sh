@@ -1175,6 +1175,35 @@ main() {
   # how the published defaults of b18088e came to be live on every host
   # (t_35b04ad9).  patch_global_secret replaces a shipped default only, so a
   # re-run against a live instance keeps that host's values.
+  # --- SUPERSET_SECRET_KEY: record the outgoing keys BEFORE patching --------
+  # A tree reset restores this key's sentinel and the patch below writes a fresh
+  # one — while the Superset metadata DB, which lives in the postgres stack,
+  # survives the reset holding ciphertext under the OLD key. That is the outage
+  # on dev/106 (kanban t_afa0c93e / t_002d0cd4): every stored connection became
+  # unreadable and nothing said so. scripts/superset-secret-key.sh records what
+  # the old key might be (global.env, superset/.env, the running container,
+  # superset/.env.bak-*) and REFUSES the patch when it can prove ciphertext
+  # exists with no key to re-encrypt it. `finish`, after the sync below, does
+  # the re-encryption and verifies it. Nothing is written by `capture`.
+  SUPERSET_ROTATING=false
+  SUPERSET_KEY_BEFORE="$(awk 'index($0,"SUPERSET_SECRET_KEY=")==1 {
+      v=substr($0,21); sub(/[ \t]*#.*$/,"",v); gsub(/^[ \t]+|[ \t]+$/,"",v); print v; exit }' global.env)"
+  if is_shipped_default "$SUPERSET_KEY_BEFORE"; then
+    SUPERSET_ROTATING=true
+    log "SUPERSET_SECRET_KEY is still the tree's default — this install rotates it"
+  fi
+  KEY_TOOL="scripts/superset-secret-key.sh"
+  if [ -x "$KEY_TOOL" ]; then
+    bash "$KEY_TOOL" capture || warn "SUPERSET_SECRET_KEY candidate capture failed"
+    if [ "$SUPERSET_ROTATING" = true ]; then
+      bash "$KEY_TOOL" guard || err "refusing to rotate SUPERSET_SECRET_KEY — see the report above (nothing was written)"
+    fi
+  else
+    warn "scripts/superset-secret-key.sh is missing — a SUPERSET_SECRET_KEY rotation"
+    warn "  here cannot be re-encrypted; Superset's stored connection passwords would"
+    warn "  become unreadable (see global.env, Secrets)."
+  fi
+
   patch_global_secret AIRFLOW_SECRET_KEY  "$SHARED_SECRET"
   patch_global_secret AIRFLOW_JWT_SECRET  "$SHARED_SECRET"
   patch_global_secret SUPERSET_SECRET_KEY "$SHARED_SECRET"
@@ -1204,6 +1233,16 @@ main() {
   # STACKS, etc.) consistent without duplicating them in every template.
   log "Syncing global env vars..."
   python3 global-env-sync.py
+
+  # --- Finish a SUPERSET_SECRET_KEY rotation --------------------------------
+  # The sync above just pushed the new key into superset/.env, so the running
+  # container (if any) is now the odd one out and the stored ciphertext is under
+  # the key `capture` recorded. Re-encrypt it and verify — or, if the stack is
+  # not up, leave the marker start.sh drains. Reported as an error, not a
+  # warning: until it succeeds Superset cannot read its stored connections.
+  if [ "${SUPERSET_ROTATING:-false}" = true ] && [ -x "${KEY_TOOL:-}" ]; then
+    bash "$KEY_TOOL" finish || err "SUPERSET_SECRET_KEY was rotated but the metadata DB was not re-encrypted — run: bash scripts/superset-secret-key.sh status"
+  fi
 
   # --- Seed _conf/ and start stacks -----------------------------------------
   # init.sh creates all runtime directories under CONF_DIR and copies seed

@@ -337,15 +337,19 @@ def heal_grocery_connection(token, db_id):
             # The row's encrypted password was written with a PREVIOUS
             # SUPERSET_SECRET_KEY, so the ORM cannot even load it and no API call
             # can repair it. Say so, with the operation, instead of leaving the
-            # next operator to read 422s about tables that exist. The durable
-            # fix is provisioning-side (infra card t_8f9b3f70): re-encrypt the
-            # row with the live key inside the app context, or rebuild the
-            # Superset metadata DB.
+            # next operator to read 422s about tables that exist. The durable fix
+            # is at-rest re-encryption (data-lab t_002d0cd4), which now runs as
+            # part of every provisioning rotation — scripts/superset-secret-key.sh:
+            #   bash scripts/superset-secret-key.sh status   # candidates, hashed
+            #   bash scripts/superset-secret-key.sh drain    # re-encrypt + verify
+            # If no recorded key opens the row, the password has to be re-entered
+            # (global.env, Secrets) — this seed cannot do either over the API.
             print("    The stored password cannot be DECRYPTED with the current "
                   "SUPERSET_SECRET_KEY — a key rotation left the metadata DB "
-                  "behind. Re-encrypt `dbs` with the live key (recipe on infra "
-                  "card t_8f9b3f70) or rebuild the Superset metadata DB; this "
-                  "seed cannot fix it over the API.")
+                  "behind. Re-encrypt it with the live key "
+                  "(bash scripts/superset-secret-key.sh drain, on the host) or "
+                  "re-enter the connection password; this seed cannot fix it "
+                  "over the API.")
         return False
     healed = _grocery_connection_ok(token, db_id)
     print("  ✓ Grocery connection healed" if healed
