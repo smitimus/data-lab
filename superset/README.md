@@ -51,6 +51,12 @@ because every group is evaluated at *its own* first date. At `metric_time__day` 
 metric is a correct running total — 40,147,700 on 2026-11-20, 40,718,237 on 2026-11-21 — and
 non-decreasing across all 256 rows of the by-city variant.
 
+**Week grain was measured too, and is out for the same reason.** `ytd_revenue --group-by
+metric_time__week` returns 13 buckets whose values are the cumulative through each week's
+*first* date: `2026-10-12` reads 654,119 (through Oct 12) where the cumulative through Oct 18
+is 1,455,034. So the choice is not "day versus month" — it is day versus any grain coarser than
+the data, and only day is a running total.
+
 **What day grain brings with it.** MetricFlow fills the day spine to the **end of the
 accumulation window**, carrying the last value: `grain_to_date: year` → rows through
 2026-12-31, `month` → through the month end. On test/107 that is 40 future-dated rows on every
