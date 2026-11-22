@@ -121,7 +121,7 @@ The only thing that ever runs them is `grocery_complete_pipeline`, which *is* sc
 | `grocery_complete_pipeline` | `0 */6 * * *` | the scheduler (timetable) |
 | `grocery_ingest_api` | `None` | the parent's `ingest` task |
 | `grocery_dbt` | `None` | the parent's `transform` task |
-| `grocery_semantic_serve` | `None` | the parent's `serve` task, **after** `transform` — materialises the served MetricFlow metrics into `semantic.*` (see "Served MetricFlow metrics" below). **Must be UNPAUSED**: a paused DAG does not execute a triggered DagRun, so the parent's `serve` task would sit in `wait_for_completion` until its 20-minute `execution_timeout` and then fail the run — measured on CT107 2026-11-22 (a `queued` run 40 s after the trigger, `success` 90 s after `airflow dags unpause`). It is armed by `e2e-testing/full-cycle.sh` after a reseed; the provisioning list (`infra/scripts/app-layer.sh` step 8) does **not** carry it yet — card **t_0a732573** |
+| `grocery_semantic_serve` | `None` | the parent's `serve` task, **after** `transform` — materialises the served MetricFlow metrics into `semantic.*` (see "Served MetricFlow metrics" below). **Must be UNPAUSED**: a paused DAG does not execute a triggered DagRun, so the parent's `serve` task would sit in `wait_for_completion` until its 20-minute `execution_timeout` and then fail the run — measured on CT107 2026-11-22 (a `queued` run 40 s after the trigger, `success` 90 s after `airflow dags unpause`). It is armed by `e2e-testing/full-cycle.sh` after a reseed **and** by the provisioning path (`infra/scripts/app-layer.sh` step 8, nine DAGs; `infra/restore.md` step 5 names the same nine) — the paused-child failure above is *why* it belongs in that list, not a reason it stays out — infra `2c6072f`, card **t_0a732573** |
 | `grocery_freshness` | `0 */6 * * *` | the scheduler, independently of the chain — armed by provisioning like the rest (`is_paused=f` on dev/106 and test/107, measured 2026-11-15) |
 | `grocery_retention` | `0 5 * * *` | the scheduler — delete-by-date retention on the raw layer **and** the verisim source DB (EDW first, then source). Two Airflow Variables: `grocery_retention_raw_days` (default 32) and `grocery_retention_source_days` (default 31, the generator's published minimum — the tool refuses below it). The EDW's MUST stay above the source's (32 vs 31): the ingest can re-read anything the source still holds, so a tighter EDW window re-creates children whose parents it deleted, and the tool refuses an EDW `--apply`/`--verify` below `min_source_retention_days + 1`. The source connection needs no DSN: it reuses the ingest's `VERISIM_DB_*`. Policy: `docs/RETENTION.md` (t_bfeb43d3, t_6bd8199e, t_6159aa95, t_dcc91646) |
 | `grocery_ops_volume` | `35 * * * *` | the scheduler, independently of the chain (t_5a0dbd70) |
@@ -166,19 +166,21 @@ container finds nothing at all (t_da3a9c44, 2026-09-30).
   docstring claimed "ET" until this note.
 - It is **armed by provisioning, not by a human**: `infra/scripts/app-layer.sh` step 8
   (and `infra/restore.md` » "Step 5: Enable Airflow DAGs") unpause the same list on
-  every slot they provision — the chain (`grocery_complete_pipeline` plus the two
-  `schedule=None` children it triggers, `grocery_dbt` and `grocery_ingest_api`) and the
-  scheduled DAGs that are on no deploy's critical path (`grocery_freshness`,
-  `grocery_ops_volume`, `grocery_retention`, `exec_report_s3_export`,
-  `airflow_metadata_maintenance`). **Count that list, not this sentence — and read it as
-  a composition, never as a constant.** As of infra `0862297` step 8 names **eight**, and
-  the list grew one commit at a time: `16b1b7f` (t_9d364c98) took it from four to six by
-  adding `grocery_ops_volume` and `grocery_retention`, `9cc8f55` (t_3f6e5dd3, 2026-11-16)
-  added `exec_report_s3_export` as the seventh, and `0862297` (t_fd3b0eec) added
-  `airflow_metadata_maintenance` as the eighth — so a slot whose `infra` checkout predates
-  one of those commits arms exactly one fewer, and "7 or 8" is a question about merge order
-  that the step 8 list in front of you already answers. That unpause is deliberate —
-  "unpausing is what keeps an instance self-driving" — and it means the cadence runs on
+  every slot they provision — the chain (`grocery_complete_pipeline` plus the three
+  `schedule=None` children it triggers, `grocery_dbt`, `grocery_ingest_api` and
+  `grocery_semantic_serve`) and the scheduled DAGs that are on no deploy's critical
+  path (`grocery_freshness`, `grocery_ops_volume`, `grocery_retention`,
+  `exec_report_s3_export`, `airflow_metadata_maintenance`). **Count that list, not this
+  sentence — and read it as a composition, never as a constant.** As of infra `2c6072f`
+  step 8 names **nine**, and the list grew one commit at a time: `16b1b7f` (t_9d364c98)
+  took it from four to six by adding `grocery_ops_volume` and `grocery_retention`,
+  `9cc8f55` (t_3f6e5dd3, 2026-11-16) added `exec_report_s3_export` as the seventh,
+  `0862297` (t_fd3b0eec) added `airflow_metadata_maintenance` as the eighth, and
+  `2c6072f` (t_0a732573, 2026-11-22) added `grocery_semantic_serve` as the ninth — so a
+  slot whose `infra` checkout predates one of those commits arms exactly one fewer, and
+  "8 or 9" is a question about merge order that the step 8 list in front of you already
+  answers. That unpause is deliberate — "unpausing is what keeps an instance self-driving"
+  — and it means the cadence runs on
   **every** slot, not only dev. When the list carried only four, a provisioned slot recorded
   no volume history and never pruned the raw layer: a DAG missing from that list still
   parses, still lists, and simply never runs, which is why the omission was invisible
@@ -189,7 +191,10 @@ container finds nothing at all (t_da3a9c44, 2026-09-30).
   `airflow_metadata_maintenance` are still `t` there because test has not run a
   `deploy.sh` since `9cc8f55`; both arm at its next deploy, which is the canonical path
   (a hand unpause fires the current interval's catch-up run, see the export section
-  below). `grocery_retention` was deliberately re-paused at 2026-11-15 19:44Z after its
+  below). That count is the 2026-11-16 picture, before `2c6072f` added the ninth: a slot
+  whose `infra` checkout predates that commit still arms eight, so ask the `dag` table
+  about `grocery_semantic_serve` itself instead of counting rows.
+  `grocery_retention` was deliberately re-paused at 2026-11-15 19:44Z after its
   unpause fired a catch-up run that deleted 579,073 rows (t_9d364c98) and reads `f` on
   both slots again today. So read the `dag` table before concluding a slot is unarmed —
   and read *why* it is paused before "fixing" it.

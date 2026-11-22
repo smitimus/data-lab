@@ -100,13 +100,15 @@ to, on both slots. Two cards carry the fix:
   per-chart SQL Lab execute is reintroduced.
 * **t_3f6e5dd3** (infra) — **done** (`9cc8f55`): added the name to step 8 and `restore.md`
   step 5, so every slot arms it during provisioning. The list those two carry is the
-  authority on the count, never a number in prose: as of infra `0862297` step 8 names
-  **eight** — `grocery_complete_pipeline`, `grocery_dbt`, `grocery_freshness`,
+  authority on the count, never a number in prose: as of infra `2c6072f` step 8 names
+  **nine** — `grocery_complete_pipeline`, `grocery_dbt`, `grocery_freshness`,
   `grocery_ingest_api`, `grocery_ops_volume`, `grocery_retention`,
-  `exec_report_s3_export` (the seventh, `9cc8f55`, this card) and
-  `airflow_metadata_maintenance` (the eighth, `0862297`, t_fd3b0eec). A slot whose `infra`
+  `exec_report_s3_export` (the seventh, `9cc8f55`, this card),
+  `airflow_metadata_maintenance` (the eighth, `0862297`, t_fd3b0eec) and
+  `grocery_semantic_serve` (the ninth, `2c6072f`, t_0a732573 — the pipeline's `serve`
+  child, which a paused slot stalls in `wait_for_completion`). A slot whose `infra`
   checkout predates one of those commits arms exactly one fewer, so read the step 8 list in
-  the tree in front of you rather than "seven" or "eight" here.
+  the tree in front of you rather than "eight" or "nine" here.
 
 `airflow/README.md` » "Provisioning arms `exec_report_s3_export`" carries the same decision
 and the measured state next to the DAG table.
