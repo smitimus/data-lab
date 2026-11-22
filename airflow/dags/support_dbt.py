@@ -67,12 +67,23 @@ STAGING_SELECT = "staging"
 
 default_args = {}
 
+# No counts in the description, deliberately (t_3c8e36ba). It used to restate
+# the layer sizes and how many singular tests there were, and claimed those
+# numbers were "derived from the manifest" — while the manifest held nine and the
+# description said eight: hand-typed, never re-derived, and the "derived" claim is
+# what made it dangerous, because a reader trusts it. Deriving them at import is
+# not the fix either: target/manifest.json is gitignored, so a DAG that reads it
+# cannot import on a fresh deploy. The project's sizes live in exactly one place
+# that IS checked against the manifest, airflow/dbt/support/README.md, and the
+# checker is dags/tests/test_manifest_vs_docs.py (which also fails if this file
+# restates a count, as a digit or as a word).
 with build_dag(
     dag_id="support_dbt",
     description=(
         "dbt transform support raw → staging → intermediate → marts "
-        "(14 staging, 1 intermediate, 5 mart models, 8 singular tests; "
-        "dbt-resolved dependencies, counts derived from the manifest)"
+        "(dbt-resolved dependencies; layer and test sizes are not restated "
+        "here — see airflow/dbt/support/README.md, which the manifest guard "
+        "keeps honest)"
     ),
     default_args=default_args,
     start_date=datetime(2026, 1, 1),
@@ -123,17 +134,23 @@ with build_dag(
         execution_timeout=timedelta(minutes=20),
     )
 
-    # Runs the mart tests AND the eight singular tests, which span layers by design:
-    #   assert_support_mart_percentages_within_bounds   reads 5 marts
-    #   assert_support_resolution_rates_ordered         reads 1 mart (the rate pair)
-    #   assert_support_voice_abandonment_has_no_agent   reads 1 intermediate model
-    #   assert_support_survey_interaction_resolves     reads staging + intermediate
-    #   assert_support_answer_times_match_answered      reads staging
-    #   assert_support_survey_scores_in_band           reads staging
-    #   assert_support_ticket_intervals_not_negative    reads staging
+    # Runs the mart tests AND every singular test under tests/ — that whole
+    # directory, no count: the number moved from 8 to 9 when
+    # assert_support_abandon_rate_definition landed and this comment went stale
+    # (t_3c8e36ba). `dags/tests/test_manifest_vs_docs.py` now fails if a
+    # singular test exists that is not named below, so a new test updates this
+    # list instead of silently outgrowing it. They span layers by design, which
+    # is why they cannot ride dbt_test_staging: the cross-layer ones would race
+    # the marts they inspect.
+    #   assert_support_abandon_rate_definition             reads 1 mart (the scorecard)
+    #   assert_support_mart_percentages_within_bounds      reads 5 marts
+    #   assert_support_resolution_rates_ordered            reads 1 mart (the rate pair)
+    #   assert_support_voice_abandonment_has_no_agent      reads 1 intermediate model
+    #   assert_support_survey_interaction_resolves         reads staging + intermediate
+    #   assert_support_answer_times_match_answered         reads staging
+    #   assert_support_survey_scores_in_band               reads staging
+    #   assert_support_ticket_intervals_not_negative       reads staging
     #   assert_support_customer_comments_have_no_employee  reads staging
-    # They cannot ride dbt_test_staging, because the cross-layer ones would race the
-    # marts they inspect.
     t_test_marts = BashOperator(
         task_id="dbt_test_marts",
         bash_command=DBT.format(cmd="test --select marts+ path:tests"),
