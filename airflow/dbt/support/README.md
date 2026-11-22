@@ -217,10 +217,16 @@ queue fact measured over OFFERED calls in
 `mart_support_voice_service_level.abandonment_pct`. Abandoned chat sessions are
 different: 991 of 2,805 carry the agent the customer was talking to. So the
 scorecard's `abandon_rate_pct` is `abandoned / handled` — numerator a subset of its
-own denominator by construction — and not `abandoned / answered`, which could never
-see an abandonment at all. The two abandon measures answer different questions and
-are not interchangeable. `tests/assert_support_voice_abandonment_has_no_agent.sql`
-guards the voice half.
+own denominator by construction. It used to be `abandoned / answered`, which publishes
+the *same* number on today's data (`answered` and `handled` coincide on all 4,858
+scorecard rows measured on dev 2026-11-21, because `was_answered` is
+`response_seconds is not null` and every agent-attributed interaction carries a
+response timestamp) but is a different definition: an agent-attributed row with no
+response yet would push `answered` below the numerator. `handled` is chosen so the
+subset relation is structural rather than a coincidence of the data. Asserted row by
+row by `tests/assert_support_abandon_rate_definition.sql`; the voice half is guarded by
+`tests/assert_support_voice_abandonment_has_no_agent.sql`. The two abandon measures
+answer different questions and are not interchangeable.
 
 **sNPS aggregates on the CONTACT's day, not the survey's `sent_date`.** Measured
 lag over 27,355 surveys: 25,876 (94.6%) same day, 1,479 (5.4%) one day later.
@@ -310,3 +316,27 @@ older than `5284b2f` (t_2cecee9b), so its postgres still reports `ssl = off` and
 the verification harness relaxes it there only — never in committed config. A
 committed env-var escape hatch for `sslmode` would be a security regression the
 next deploy would inherit.
+### Round 3 — the abandon denominator's test and rationale (2026-11-22)
+
+Round 2's fix to `abandon_rate_pct` was the right *definition* with the wrong
+*justification*, and it shipped no guard. Both are corrected here; nothing about the
+model's numbers changed, so this round required no data rebuild.
+
+*The justification.* `abandoned / answered` was not a column that "could never see an
+abandonment" — it published identical values. On the 4,858 scorecard rows measured on
+dev 2026-11-21, `interactions_answered` equals `interactions_handled` on **every** row,
+because `was_answered` is `response_seconds is not null` and every agent-attributed
+interaction carries a response timestamp. Same 828 non-zero rows, same 1.021% overall,
+same 50.00 maximum, **0 rows different**. The change is definitional: `handled` is
+chosen so the numerator sits inside its own denominator *by construction*, which the
+old denominator only achieved by coincidence of the data — an agent-attributed row with
+no response yet would put `answered` below the numerator. The header,
+`staging.yml` (model and column descriptions) and this page now say exactly that.
+
+*The guard.* `tests/assert_support_abandon_rate_definition.sql` asserts
+`abandon_rate_pct = round(100 * interactions_abandoned / interactions_handled, 2)` row
+by row, tolerating 0.011 for the shared 2dp rounding. Stated plainly in the test's own
+header: because the two denominators coincide today, restoring `…/ answered` would still
+pass it. It is preventive — it fires the moment the relation breaks while the number
+stays a plausible percentage, which `assert_support_mart_percentages_within_bounds`
+cannot see (that test passes unchanged on the old denominator).

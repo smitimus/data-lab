@@ -935,10 +935,16 @@ models:
       abandon_rate_pct here is computed over HANDLED contacts —
       100 * interactions_abandoned / interactions_handled — which keeps the numerator
       a subset of its denominator by construction and makes it, in practice, a chat
-      signal. Dividing by interactions_answered (the earlier version) was wrong twice:
-      an abandoned contact is never answered, so the numerator could not appear.
-      tests/assert_support_voice_abandonment_has_no_agent guards the voice half of
-      that reasoning.
+      signal. The earlier version divided by interactions_answered; that published the
+      SAME values on this data, because was_answered is `response_seconds is not null`
+      and every agent-attributed interaction carries a response timestamp, so answered
+      and handled coincided on all 4,858 rows measured on dev 2026-11-21 (828 non-zero
+      rows, 1.021%, max 50.00, 0 rows different) — a coincidence of the data, not a
+      property of the model: an agent-attributed row with no response yet would put
+      the denominator below the numerator.
+      tests/assert_support_abandon_rate_definition pins
+      the formula row by row; tests/assert_support_voice_abandonment_has_no_agent guards
+      the voice half.
     config:
       meta:
         grain: one row per (interaction_date, agent_id)
@@ -957,13 +963,16 @@ models:
           measured on dev 2026-11-21). The numerator of abandon_rate_pct.
       - name: abandon_rate_pct
         description: >
-          100 * interactions_abandoned / interactions_handled. Denominator is the
+          100 * interactions_abandoned / interactions_handled, rounded to 2dp and pinned
+          row by row by tests/assert_support_abandon_rate_definition. Denominator is the
           agent's HANDLED population (the same population as the rest of the row), so
-          the numerator is a subset of it by construction; dividing by
-          interactions_answered was wrong because an abandoned contact is never
-          answered. In practice a CHAT abandonment signal — voice abandonment is a
-          queue fact and lives in mart_support_voice_service_level.abandonment_pct
-          over offered calls, which is a different measure, not a duplicate.
+          the numerator is a subset of it by construction. Dividing by
+          interactions_answered measures the same today (answered = handled on every row
+          measured on dev 2026-11-21, because every agent-attributed interaction carries
+          a response timestamp) but only by coincidence of the data, not by construction.
+          In practice a CHAT abandonment signal — voice abandonment is a queue fact and
+          lives in mart_support_voice_service_level.abandonment_pct over offered calls,
+          which is a different measure, not a duplicate.
       - name: handle_seconds_vs_typical
         description: avg minus median handle seconds for that day. A PEER comparison, not a target.
       - name: tickets_owned

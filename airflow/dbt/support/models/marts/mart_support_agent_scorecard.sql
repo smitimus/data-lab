@@ -52,12 +52,22 @@
 --
 -- The denominator is every interaction attributed to this agent (the same
 -- population as the rest of the row), so the numerator is a subset of it by
--- construction — unlike the version this replaces, which divided by
--- interactions_answered and could therefore never see an abandonment at all.
+-- construction. The version this replaces divided by interactions_answered, and that
+-- is NOT a repair of a column that read about zero: was_answered is
+-- `response_seconds is not null` (int_support_interactions) and every
+-- agent-attributed interaction in this source carries a response timestamp, so
+-- answered and handled coincided on all 4,858 scorecard rows measured on dev
+-- 2026-11-21 — the old column published identical values (828 non-zero rows, 1.021%
+-- overall, max 50.00, 0 of 4,858 rows different). HANDLED is chosen because the
+-- subset relation should hold by construction rather than by coincidence of the
+-- data: an agent-attributed row with no response yet (a ticket assigned and not
+-- answered) shrinks `answered` under the numerator, and a denominator that can fall
+-- below its own numerator is how an "abandon rate" ends up above 100%.
 -- Read it as "share of this agent's contacts that ended abandoned"; it is a CHAT
 -- signal in practice, because voice contributes no numerator. The queue-level
 -- `abandonment_pct` (over offered) remains the ACD number and the two are not
 -- interchangeable.
+-- `assert_support_abandon_rate_definition` pins the formula row by row.
 -- `assert_support_voice_abandonment_has_no_agent` guards the structural half: if
 -- voice ever starts attributing abandonment to an agent, this mart's meaning
 -- widens and the header must be revisited.
@@ -241,9 +251,13 @@ select
           / nullif(c.interactions_handled, 0), 2)             as handoff_ratio,
     round(100.0 * c.first_contact_resolutions
           / nullif(c.interactions_handled, 0), 2)             as first_contact_resolution_pct,
-    -- Abandoned over HANDLED, not over answered: the numerator must be a subset of
-    -- the denominator, and an abandoned interaction is by definition not answered.
-    -- Non-zero for chat only (voice abandonment has no agent). See the header.
+    -- Abandoned over HANDLED, not over answered: over HANDLED the numerator is a
+    -- subset of its denominator by construction. The two denominators coincide on
+    -- today's data (every agent-attributed interaction carries a response
+    -- timestamp), so this is a definitional choice, not a numeric repair — the
+    -- hazard answered carries is a row whose agent attribution exists but whose
+    -- response does not, where the denominator would fall below the numerator.
+    -- See the header. Non-zero for chat only (voice abandonment has no agent).
     round(100.0 * c.interactions_abandoned
           / nullif(c.interactions_handled, 0), 2)             as abandon_rate_pct,
     c.survey_responses,
