@@ -310,7 +310,18 @@ def source_counts(relations: list[str]) -> dict[str, int | None]:
             out[rel] = None
             continue
         status, payload, _ = _get(path, {"limit": 1, "offset": 0})
-        if status != 200 or not isinstance(payload, dict):
+        if status != 200:
+            out[rel] = None
+            continue
+        if isinstance(payload, list):
+            # The small reference routes (hr/locations, pos/departments,
+            # pos/combo-deals, transport/trucks) are NOT paginated: they answer a bare
+            # JSON array and ignore limit/offset. len() is the whole table for them —
+            # measured 2026-11-22 on test/107, where `?limit=1` still returned every
+            # row. The paginated ones carry `total`, which is the exact count.
+            out[rel] = len(payload)
+            continue
+        if not isinstance(payload, dict):
             out[rel] = None
             continue
         total = payload.get("total")

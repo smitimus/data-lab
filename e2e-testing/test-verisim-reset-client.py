@@ -157,6 +157,38 @@ check("an unreadable reference table fails", not ok)
 check("says it cannot prove survival", "cannot prove it survived" in why)
 
 print()
+
+# 13. source_counts must read BOTH envelope shapes the API uses. Measured 2026-11-22:
+# hr/locations, pos/departments, pos/combo-deals and transport/trucks answer a bare
+# JSON array (no `total`), so a dict-only reader reported them UNREADABLE and the
+# reference check failed a healthy reset for a reason that was in this module.
+_orig_get = vr._get
+
+
+def _fake_get(path, params=None):
+    if "locations" in path:
+        return 200, [{"location_id": i} for i in range(4)], None
+    if "departments" in path:
+        return 200, [{"department_id": i} for i in range(11)], None
+    if "employees" in path:
+        return 200, {"data": [{"employee_id": 1}], "total": 181}, None
+    if "coupons" in path:
+        return 200, {"data": []}, None          # paginated but no total -> unreadable
+    return 404, None, "not found"
+
+
+setattr(vr, "_get", _fake_get)
+counts = vr.source_counts(["hr.locations", "pos.departments", "hr.employees",
+                           "pos.coupons", "inv.not_a_route"])
+setattr(vr, "_get", _orig_get)
+print(f"\n13. source_counts over mixed envelopes -> {counts}")
+check("bare-array route counts len()", counts["hr.locations"] == 4)
+check("a bigger bare array counts len()", counts["pos.departments"] == 11)
+check("paginated route uses total", counts["hr.employees"] == 181)
+check("paginated without total is unreadable", counts["pos.coupons"] is None)
+check("a relation with no route is unreadable", counts["inv.not_a_route"] is None)
+
+print()
 if FAILS == 0:
     print(f"WIPE-CHECK TESTS: PASS ({CHECKS} assertions)")
     sys.exit(0)
