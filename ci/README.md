@@ -195,8 +195,15 @@ caller the authority.
 today, so a `run_marts` wiring would exit 2 on every run and be switched off
 within a day — worse than no guard, because the switch-off would look like a
 considered decision. The caller has to be whoever just deployed, which is the
-slot refresh/land tooling (infra) or the operator running the e2e gate. Wiring it
-into that path is **not done here** — see "Not in scope".
+slot refresh/land tooling (infra) or the operator running the e2e gate.
+
+**The caller now exists — for the tree-freshness guard, not this one.**
+`infra/scripts/deploy.sh` (infra main `0899151`) runs
+`ci/check_slot_tree_freshness.py` after it stages, with `--deployed $TREE_SHA
+--check-layer marts`, and prints PASS / FAIL / REFUSED. That guard sees
+`models/`, which is the incident this card was about. `check_slot_test_parity.py`
+itself is still invoked by hand: the refresh/land wiring that would call it
+(`t_310ff4b7`) is not merged.
 
 ### What it deliberately does NOT fail on
 
@@ -260,29 +267,48 @@ deployed knows the sha — `infra/scripts/deploy.sh` already resolved it as
 `$TREE_SHA`, and asserts what it produced there (infra
 `tests/slot-freshness/run.sh`).
 
-### The two-host split, and why the slot is asked a smaller question
+### Which host runs it, and why that is not a compromise
 
-The deploy host holds both objects; the slot holds neither main's objects nor a
-reachable main. So each host does the half it can:
+The caller that exists — `infra/scripts/deploy.sh` — runs the guard **on the
+guest**, over stdin, as:
 
-* **On the slot**, pass the commit the tree *itself* claims — the value in
-  `.git/packed-refs`, which a tar-deploy put there. No network needed.
-* **On the deploy host**, `--allow-unresolvable --manifest-from <repo holding
-  main>` reduces the question to the committed list of expected `.sql` and
-  compares it to what the slot reports.
+```
+python3 - --repo /opt/data-lab --deployed $TREE_SHA --check-layer marts
+```
 
-`--allow-unresolvable` is not a softer refusal: the layer assertion still runs
-and is still exit 1; only the ref/behind arithmetic is dropped, and the verdict
-prints `ref/behind : NOT CHECKED` so a caller can tell "verified at X" from "X
-could not be checked here".
+That works because the tar carried `.git`: the shipped commit's objects are on
+the guest even when the guest's ref was never moved, which is exactly the
+incident. `--deployed` resolves locally, `git rev-parse HEAD` resolves locally,
+and `HEAD..$TREE_SHA` is computable with no network. The slot gains zero bytes
+and needs no Gitea credential.
+
+The two-host mode is the **fallback** for a guest that genuinely cannot resolve
+the shipped sha (pruned object, partial tar): from the deploy host, pass
+`--allow-unresolvable --manifest-from <repo holding main>` and the layer list is
+read from the committed tree in that repo rather than from a name list typed
+into this file. `--allow-unresolvable` is not a softer refusal: the layer
+assertion still runs and is still exit 1; only the ref/behind arithmetic is
+dropped, and the verdict prints `ref/behind : NOT CHECKED` so a caller can tell
+"verified at X" from "X could not be checked here".
 
 ### What it caught on CT107, measured 2026-10-04
 
 ```
 shipped     : f6bffa807c70        <- the tree's own packed-refs
 tree HEAD   : 54a8520de959        <- a loose ref that survived the deploy
-behind      : 48 commit(s)
+behind      : 0 commit(s)
 ```
+
+The `behind: 0` is the point, not a defect: HEAD is **48 commits AHEAD** of that
+stale packed ref, so the count against *that* sha is zero. The ref check is what
+catches it (HEAD is not the commit that was shipped), and the count that matters
+is against real main `6389fb11`: `54a8520d..6389fb1` = **51 commits behind**. The
+count is `HEAD..shipped` — commits the shipped tree has and this tree lacks — so
+it reads 51 against real main and 0 against a packed ref HEAD has already
+overtaken. On this repo's own objects: `6389fb1..54a8520d` = 0 (ahead),
+`54a8520d..6389fb1` = 51 (behind). Counting the first pair was the round-1
+defect: it printed `behind: 0` for a slot 51 behind and made `--max-behind` a
+licence to drift arbitrarily far.
 
 git resolves a **loose** ref before `packed-refs`. A tree whose `main` is
 packed-only, tarred onto a slot that already holds a loose `main`, leaves the
@@ -293,13 +319,15 @@ the same fingerprint.
 
 ### Proof status
 
-`ci/tests/test_check_slot_tree_freshness.py` — 27 assertions, hermetic. Each
+`ci/tests/test_check_slot_tree_freshness.py` — 32 assertions, hermetic. Each
 negative case **isolates one finding** and asserts which finding fired, because
 the first version let the ref check co-fire and a mutation that deleted the
 missing-model check entirely still passed. `ci/tests/mutate_slot_tree_freshness.sh`
-breaks the guard seven ways and requires each to turn the suite red; a mutation
+breaks the guard eight ways and requires each to turn the suite red; a mutation
 whose target text no longer exists is a **failure**, not a skip, because
-renaming a line silently disarms its mutation (that happened once, to M2).
+renaming a line silently disarms its mutation (that happened once, to M2). M8 is
+the direction of the behind count: reintroduce `shipped..head` and case 4 (HEAD
+an ancestor of the shipped commit) goes red.
 
 ## Where it runs, and why not Gitea Actions
 
@@ -580,8 +608,10 @@ bash ci/dbt-build-ci.sh                       # from inside .broken — expect e
   **t_1b56500e**, infra-dev's.
 * **Wiring `check_slot_test_parity.py` into the slot deploy path.** The guard
   needs a caller that knows the sha main is at, and that is the refresh/land
-  tooling in `admin/infra` (`refresh-slot-tree.sh`, `land-branch-on-slot.sh`) —
-  not this repo, and not a DAG task. Until a caller exists it is a documented,
-  self-tested check that must be invoked by hand, which is strictly better than
-  the state it replaces (no check at all) but is **not yet a gate**. Filing that
-  as infra follow-up rather than wiring a DAG step that cannot supply a sha.
+  tooling in `admin/infra` — not this repo, and not a DAG task. That wiring
+  (`t_310ff4b7`) is **not merged**, so the parity guard is still a documented,
+  self-tested check invoked by hand. The **tree-freshness** half of the same
+  question is now a real gate: `infra/scripts/deploy.sh` runs
+  `ci/check_slot_tree_freshness.py` after staging (`--deployed $TREE_SHA
+  --check-layer marts`) and reports PASS / FAIL / REFUSED; `FRESHNESS_FATAL=1`
+  makes a non-zero result fail the deploy.
