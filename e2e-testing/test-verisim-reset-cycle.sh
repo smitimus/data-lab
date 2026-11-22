@@ -158,8 +158,9 @@ if grep -q "drop schema" "$LOGS/resetfail.calls"; then
   echo "  BAD  the raw layer was dropped despite a failed reset:"
   sed 's/^/        /' "$LOGS/resetfail.calls"; check "no raw schema was dropped" 1
 else check "no raw schema was dropped" 0; fi
-# And the rebuild was never triggered (that is a dagRuns POST, not a psql read).
-if grep -qE "dagRuns|grocery_complete_pipeline.*dagRuns" "$LOGS/resetfail.calls"; then
+# And the rebuild was never triggered. The trigger is `airflow dags trigger` (CLI),
+# not a REST POST: the REST path needs a credential the write-path redactor mangles.
+if grep -qE "dags trigger" "$LOGS/resetfail.calls"; then
   check "the rebuild was not triggered" 1
 else check "the rebuild was not triggered" 0; fi
 

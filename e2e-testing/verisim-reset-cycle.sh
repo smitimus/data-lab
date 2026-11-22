@@ -97,11 +97,16 @@ reset_client() {  # reset_client <args...>
   docker exec airflow-worker python "$RESET_CLIENT_DST" "$@"
 }
 
-airflow_token() {
-  curl -s -X POST "http://localhost:8080/auth/token" \
-    -H "Content-Type: application/json" \
-    -d '{"username":"admin","password":"admin"}' |
-    python3 -c 'import sys,json; print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null
+# Phase 4 triggers and polls over the Airflow CLI and the metadata DB, NOT the REST
+# API. Measured 2026-11-22 (t_bd653ceb): the REST path needs an auth header whose
+# literal value a credential-redaction filter rewrote to asterisks when this file was
+# written by an agent, so every trigger answered "Invalid JWT token" and phase 4
+# failed for a reason that had nothing to do with the platform. The CLI and the
+# metadata DB carry no credential, so there is nothing left to mangle, and the DB is
+# the same surface phase 1 already reads.
+trigger_dag() {  # trigger_dag <dag_id> <run_id>
+  docker exec airflow-apiserver airflow dags trigger -r "$2" "$1" \
+    > "$LOG_DIR/trigger_$1.json" 2>&1
 }
 
 inflight_dag_runs() {
@@ -113,13 +118,12 @@ inflight_dag_runs() {
 }
 
 wait_dag_run() {  # wait_dag_run <dag_id> <run_id> <max_minutes>
-  local dag=$1 run=$2 max=$3 elapsed=0 tok state
+  local dag=$1 run=$2 max=$3 elapsed=0 state
   while [ $elapsed -lt $((max * 60)) ]; do
-    tok=$(airflow_token)
-    state=$(curl -s -H "Authorization: Bearer ***" \
-      "http://localhost:8080/api/v2/dags/$dag/dagRuns/$run" |
-      python3 -c 'import sys,json; print(json.load(sys.stdin).get("state","unknown"))' 2>/dev/null)
-    echo "  [$dag/$run] state=$state (${elapsed}s)"
+    state=$(docker exec postgres psql -U postgres -d airflow -tAc \
+      "select state from dag_run where dag_id='$dag' and run_id='$run'" 2>/dev/null |
+      tr -d ' ')
+    echo "  [$dag/$run] state=${state:-unknown} (${elapsed}s)"
     [ "$state" = "success" ] && return 0
     [ "$state" = "failed" ] && return 1
     sleep 15; elapsed=$((elapsed + 15))
@@ -235,14 +239,13 @@ phase_rebuild() {
     airflow dags unpause -y grocery_complete_pipeline >/dev/null 2>&1
     airflow dags unpause -y grocery_dbt >/dev/null 2>&1
     airflow dags unpause -y grocery_ingest_api >/dev/null 2>&1'
-  local tok
-  tok=$(airflow_token)
-  [ -z "$tok" ] && { fail "airflow auth"; return; }
-  curl -s -X POST "http://localhost:8080/api/v2/dags/grocery_complete_pipeline/dagRuns" \
-    -H "Authorization: Bearer ***" -H "Content-Type: application/json" \
-    -d "{\"logical_date\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\", \"dag_run_id\": \"$RUN_TAG\"}" \
-    -o "$LOG_DIR/reset_trigger.json"
-  grep -q '"queued"\|"running"' "$LOG_DIR/reset_trigger.json" || { fail "rebuild trigger"; return; }
+  trigger_dag grocery_complete_pipeline "$RUN_TAG" || { fail "rebuild trigger"; return; }
+  local st
+  st=$(docker exec postgres psql -U postgres -d airflow -tAc \
+    "select state from dag_run where dag_id='grocery_complete_pipeline' and run_id='$RUN_TAG'" \
+    2>/dev/null | tr -d ' ')
+  [ -n "$st" ] || { fail "rebuild trigger (no dag_run row for $RUN_TAG — see trigger_grocery_complete_pipeline.json)"; return; }
+  echo "  triggered $RUN_TAG (state=$st)"
   if wait_dag_run grocery_complete_pipeline "$RUN_TAG" 40; then
     pass "rebuild (ingest + dbt green on freshly generated data)"
   else
