@@ -51,6 +51,14 @@
 -- Reported separately so a reader is told WHICH direction is wrong. Measured
 -- healthy state on CT107: 2,475 source grain keys, 2,475 mart rows, 0 and 0.
 --
+-- THE OFF-BASIS AD ITEM IS AN OFF-AD LINE, NOT A MISSING ONE (fixed 2026-11-22)
+-- The mart excludes ad items that fail `ad_item_reference_basis` (t_8686afda) by
+-- filtering its `ad_items` CTE, so the LEFT JOIN turns those lines into off-ad
+-- rows. This test used to drop the line instead, which reported every sale of an
+-- off-basis product as a mart-only grain key. Measured on test/107 after a reset:
+-- 80 keys, exactly the off-basis ad products of four weeks. The predicate is now
+-- a column here too — see the `labeled` CTE.
+--
 -- ZERO ROWS ON AN EMPTY SOURCE, INCLUDING WHEN THE PROGRAMME IS EMPTY: both
 -- directions are `not exists`, so a slot with no ads (0 source keys, 0 mart
 -- rows) passes. The band this replaces had `min_value: 1` and so could only
@@ -71,18 +79,37 @@
 --
 -- Returns rows on failure (dbt fails if any rows are returned).
 
-with source_grain as (
-    -- The grain recomputed from the mart's own inputs, following
-    -- mart_promotion_effectiveness.sql:137 (weekly_summary) step for step:
-    -- lines inside an ad window, LEFT JOIN the ad item on (ad_id, product_id).
-    select distinct
+with labeled as (
+    -- The mart's own inputs, joined step for step (mart_promotion_effectiveness.sql:
+    -- lines inside an ad window, LEFT JOIN the ad item on (ad_id, product_id)), with
+    -- the reference-basis predicate carried as a COLUMN rather than a filter.
+    select
         wa.start_date                 as ad_week_start,
         wa.end_date                   as ad_week_end,
         wa.ad_name,
         ti.product_id,
-        (ai.ad_item_id is not null)    as is_ad_item,
-        ai.discount_pct,
-        ai.promoted_price
+        (ai.ad_item_id is not null)    as has_ad_item,
+        ai.discount_pct               as ad_discount_pct,
+        ai.promoted_price             as ad_promoted_price,
+    -- The SAME reference-basis predicate the mart applies
+    -- (macros/ad_item_reference_basis.sql, t_8686afda), applied the SAME WAY.
+    --
+    -- An ad item whose advertised price is not `reference_price * (1 - discount_pct)`
+    -- is dropped from the mart's `ad_items` CTE, and the LEFT JOIN above it then
+    -- yields NULL — so the SALE LINE STAYS and reads as off-ad
+    -- (is_ad_item = false, NULL discount_pct / promoted_price). It does not vanish.
+    --
+    -- This test used to write that as `where ai.ad_item_id is null or basis(...)`,
+    -- which DROPS the line instead. On a week with off-basis ad items that made every
+    -- sale of those products look like a grain key "the mart holds that the source
+    -- does not produce" — a red that pointed at the mart for a bug in this file.
+    -- Measured on test/107 after the 2026-11-22 reset: 80 such keys, exactly
+    -- 13 (Oct 26) + 22 (Nov 02) + 23 (Nov 09) + 22 (Nov 16) off-basis ad products,
+    -- while all 425 other tests and every reconciliation assert passed.
+    --
+    -- So the flag is computed, not filtered: `has_ad_item and basis` is the mart's
+    -- `is_ad_item`, and the two price columns are carried only when it holds.
+    {{ ad_item_reference_basis('ai', 'p') }} as on_reference_basis
     from {{ ref('stg_pricing_weekly_ads') }} wa
     join {{ ref('stg_pos_transactions') }} t
       on t.transaction_date between wa.start_date and wa.end_date
@@ -93,13 +120,22 @@ with source_grain as (
           and ai.product_id = ti.product_id
     left join {{ ref('stg_pos_products') }} p
            on p.product_id = ti.product_id
-    -- The SAME reference-basis predicate the mart applies
-    -- (macros/ad_item_reference_basis.sql, t_8686afda): an ad item whose
-    -- advertised price is not `reference_price * (1 - discount_pct)` is dropped
-    -- from the mart, so the recomputed grain must drop it too or this test
-    -- reports the exclusion as a missing row. Non-ad lines (ai is NULL) stay.
-    where ai.ad_item_id is null
-       or {{ ad_item_reference_basis('ai', 'p') }}
+),
+
+source_grain as (
+    -- The grain, recomputed from `labeled` exactly as the mart's `weekly_summary`
+    -- does after its own pre-filtered ad_items join.
+    select distinct
+        ad_week_start,
+        ad_week_end,
+        ad_name,
+        product_id,
+        (has_ad_item and on_reference_basis) as is_ad_item,
+        case when has_ad_item and on_reference_basis
+             then ad_discount_pct end          as discount_pct,
+        case when has_ad_item and on_reference_basis
+             then ad_promoted_price end        as promoted_price
+    from labeled
 ),
 
 mart_grain as (
