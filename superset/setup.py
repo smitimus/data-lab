@@ -460,17 +460,78 @@ GROCERY_TABLES = GROCERY_MART_TABLES + SEMANTIC_TABLES
 
 
 
+# ── Listing every page ────────────────────────────────────────────────────────
+
+def all_pages(token, endpoint, page_size=100):
+    """Yield EVERY row of a FAB list endpoint (`/api/v1/dataset/`, `/chart/`, …).
+
+    FAB clamps `page_size` to `FAB_API_MAX_PAGE_SIZE` (100) whatever the request
+    says, and a clamped page is indistinguishable from the last page: it is full,
+    short, or exactly full. A single big-page call therefore sees only the first
+    100 rows and reports success. That is not a cosmetic bug — the callers below
+    decide "does this object already exist?", so a row past the clamp looks
+    absent and gets created a second time.
+
+    Measured twice on this instance (t_8ce57e40): charts (2026-11-22, 123 of
+    them then / 126 a run later — a reseed re-created every chart past the first
+    100 and moved the layout onto the copies) and datasets (70 then, so one page:
+    latent, and one more mart + semantic table would have crossed it). Walk
+    until a page comes back short; the `page >= 20` stop is a runaway guard, not
+    an expected exit.
+
+    `page_size` is a parameter so a probe can force the multi-page path on a
+    small instance — at the default this returns one page and proves nothing.
+    """
+    page = 0
+    while True:
+        r = requests.get(
+            f"{BASE}{endpoint}",
+            headers=h(token),
+            params={"q": json.dumps({"page": page, "page_size": page_size})},
+            timeout=60,
+        )
+        r.raise_for_status()
+        rows = r.json().get("result", [])
+        yield from rows
+        if len(rows) < page_size or page >= 20:
+            return
+        page += 1
+
+
+def existing_datasets_by_key(token):
+    """`{(schema, table_name, database_id): dataset_id}` for EVERY dataset.
+
+    Keep the LOWEST id per key, for the same reason `existing_charts_by_name()`
+    does: the row a first seed created is the one later seeds should extend.
+    """
+    found: dict = {}
+    for d in all_pages(token, "/api/v1/dataset/"):
+        found.setdefault((d["schema"], d["table_name"], d["database"]["id"]), d["id"])
+    return found
+
+
+def dataset_table_missing(r, schema, table_name):
+    """True when Superset refused a dataset because the TABLE is not there.
+
+    Superset answers 422 with `Table [<db>.<schema>.<table>] could not be found,
+    please double check your database connection, schema, and table name`
+    (`superset/commands/dataset/exceptions.py`, `DatasetNotFoundError`) — NOT
+    "does not exist", which is what this predicate used to look for. Measured on
+    test/107 2026-11-22 (t_8ce57e40) against a deliberately absent table.
+
+    Matching the table name as well as the phrase keeps a real connection or
+    permission failure, whose body would not name this table, on the WARNING
+    path where it belongs.
+    """
+    if r.status_code != 422:
+        return False
+    body = r.text.lower()
+    return ("could not be found" in body
+            and f"{schema}.{table_name}".lower() in body)
+
+
 def get_or_create_grocery_datasets(token, db_id):
-    r = requests.get(
-        f"{BASE}/api/v1/dataset/",
-        headers=h(token),
-        params={"q": json.dumps({"page_size": 200})},
-    )
-    r.raise_for_status()
-    existing = {
-        (d["schema"], d["table_name"], d["database"]["id"]): d["id"]
-        for d in r.json().get("result", [])
-    }
+    existing = existing_datasets_by_key(token)
 
     datasets = {}
     for table_name, schema, dttm_col in GROCERY_TABLES:
@@ -489,7 +550,7 @@ def get_or_create_grocery_datasets(token, db_id):
                 ds_id = r.json()["id"]
                 datasets[table_name] = ds_id
                 print(f"  Created dataset grocery/{schema}.{table_name} (id={ds_id})")
-            elif schema == "semantic" and "does not exist" in r.text.lower():
+            elif schema == "semantic" and dataset_table_missing(r, schema, table_name):
                 # Not an error, an ORDER: `semantic.*` is materialised by the
                 # `grocery_semantic_serve` DAG, which runs after the marts exist.
                 # A stack-start seed therefore always meets these tables missing.
@@ -545,26 +606,14 @@ def existing_charts_by_name(token):
     were duplicated as ids 130-133 while 102-105 still existed, and the layout
     moved to the copies, orphaning the originals.
 
-    Walk until a page comes back short, and keep the LOWEST id per name: the row a
-    first seed run created is the one later runs should extend, not the newest
-    duplicate.
+    `all_pages()` does the walking (it is shared with the dataset lookup, which
+    had the same clamp). Keep the LOWEST id per name: the row a first seed run
+    created is the one later runs should extend, not the newest duplicate.
     """
     found: dict = {}
-    page = 0
-    while True:
-        r = requests.get(
-            f"{BASE}/api/v1/chart/",
-            headers=h(token),
-            params={"q": json.dumps({"page": page, "page_size": 100})},
-            timeout=60,
-        )
-        r.raise_for_status()
-        rows = r.json().get("result", [])
-        for chart in rows:
-            found.setdefault(chart["slice_name"], chart["id"])
-        if len(rows) < 100 or page >= 20:
-            return found
-        page += 1
+    for chart in all_pages(token, "/api/v1/chart/"):
+        found.setdefault(chart["slice_name"], chart["id"])
+    return found
 
 
 def get_or_create_grocery_charts(token, datasets):
@@ -782,13 +831,9 @@ GROCERY_OVERVIEW_LAYOUT = [
 
 
 def _list_dashboards(token):
-    r = requests.get(
-        f"{BASE}/api/v1/dashboard/",
-        headers=h(token),
-        params={"q": json.dumps({"page_size": 100})},
-    )
-    r.raise_for_status()
-    return r.json().get("result", [])
+    # Paged: the same FAB clamp applies here, and this instance already carries
+    # six bundled dashboards plus the ops/quality ones (t_8ce57e40).
+    return list(all_pages(token, "/api/v1/dashboard/"))
 
 
 def _placed_chart_ids(dashboard):

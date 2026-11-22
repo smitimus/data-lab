@@ -31,6 +31,31 @@ Why these tables exist at all: a ratio (`fill_rate = picked / requested`), a cum
 Superset dataset without re-writing the metric's SQL by hand. Serving the compiled SQL keeps
 one definition of each metric (the dbt semantics) instead of two.
 
+**How to read the YTD tile — the month bucket is a START date, not an end date.** A cumulative
+metric in MetricFlow is evaluated at each `metric_time__<grain>` bucket's **first available
+date**, so the monthly series is a series of "as of the 1st" values, not monthly totals.
+Measured on test/107 2026-11-22 (t_8ce57e40):
+
+| bucket in `semantic.metric_ytd_revenue_month` | value | what it actually is |
+|---|---|---|
+| `2026-10-01` | 212.86 | revenue on 2026-10-01 alone — the first day with data |
+| `2026-11-01` | 4,391,255.72 | revenue through 2026-11-01 (Oct's 4,138,280.37 + Nov 1) |
+| `2026-12-01` | 40,718,237.23 | revenue through 2026-11-21, the latest data — **the true YTD** |
+
+**Read the latest bucket.** It is the only row that answers "year to date"; the earlier rows are
+each that month's first day. Joining a dimension makes this sharper, because every group is
+evaluated at *its own* first date: the same metric grouped by month × city sums to **1,877.46**
+at the October bucket across three cities, against 212.86 ungrouped — the two numbers are not
+comparable and neither is "October's YTD revenue". This is MetricFlow's own evaluation, not the
+serving layer: a read-only `mf query --metrics ytd_revenue --group-by metric_time__month` from a
+`/tmp` copy of the project reproduces 212.86 / 4.39M / 40.72M exactly, and at `metric_time__day`
+the same cumulative is correct and monotone (40,147,700 on 2026-11-20, 40,718,237 on 2026-11-21).
+Day grain is therefore the better axis for a cumulative *series*; month grain is kept for these
+specs because the tile is a snapshot and one row per period is what a `table` tile can show.
+Changing the cumulative specs to day grain is its own decision — card **t_629a4c7a**, not a silent
+re-spec here.
+
+
 **Ordering, and what a fresh seed does.** The seed runs at stack start, before any pipeline
 run, so `semantic.*` does not exist yet: registration is then SKIPPED with an explicit
 `⏳ Skipping semantic/… — not materialised yet` line per table, and the four tiles are

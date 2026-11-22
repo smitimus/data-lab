@@ -341,6 +341,7 @@ domain is a data condition, not a serve defect.
 | Rule | Why |
 |---|---|
 | a cumulative metric must group by `metric_time__<grain>` | MetricFlow refuses `ytd_revenue --group-by location__city` on its own |
+| a cumulative metric at `metric_time__<grain>` is evaluated at each bucket's **FIRST** date, not its end | `ytd_revenue` at month grain reads 212.86 / 4.39M / 40.72M for the Oct/Nov/Dec buckets while the true cumulative is 4.14M / 40.72M / 40.72M — only the latest bucket means "year to date". With a joined dimension each group uses its own first date (Oct sums to 1,877.46 across 3 cities vs 212.86 ungrouped). Day grain is monotone; re-speccing the cumulative metrics is card **t_629a4c7a** |
 | address a joined dimension through the **owning** entity (`location__city`) | t_305d5b36 renamed the owner's address space (`location_performance__city` → `location__city`) |
 | the table name is `metric_<metric>_<grain>` and lives in `semantic` | collisions and mart writes become impossible to express |
 | a joined grain must be unique on its owner side | a non-unique side inflates every measure silently (measured: 495×) |
@@ -369,6 +370,12 @@ docker exec -w /opt/airflow/dbt/grocery airflow-worker \
 Both of those must print the same rows — measured on CT107 2026-11-22 for gross margin, fill
 rate and YTD revenue by city, and the YTD total reconciled to the cent (40,718,237.23 both
 from `SUM(...) group by month` over the served table and from `mf query`).
+
+> **For a cumulative metric, reconcile the LATEST bucket.** The equality holds row for row, but
+> the month buckets are each evaluated at their *first* date (see the spec-rules row above), so
+> an earlier bucket is not a monthly figure and does not equal a month-over-month sum. Of the
+> three `ytd_revenue` buckets, only `2026-12-01` (40,718,237.23) is the year-to-date total; the
+> October and November buckets read 212.86 and 4,391,255.72 by MetricFlow's own rule.
 
 > **`mf` needs a current manifest.** A stale `target/manifest.json` silently serves the old
 > semantics, so `dbt parse` (with visible output) is the preflight when running this by hand
