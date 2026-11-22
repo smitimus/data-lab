@@ -67,7 +67,19 @@ STUB_THIRD_PARTY = {
 # entry the lint reports `NODAG dbt_inventory.py` and the whole gate is red on
 # an unmodified main — which is how it was found.
 LIBRARY_MODULES = {"pipeline_dag", "pipeline_alerts", "verisim_readiness",
-                    "export_exec_report", "dbt_inventory"}
+                    "export_exec_report", "dbt_inventory",
+                    # semantic_serve.py is the DAG's worker module: it declares no
+                    # DAG (grocery_semantic_serve.py does) and is imported by the
+                    # spec guard, not by the scheduler.
+                    "semantic_serve",
+                    # layer_verdict.py landed on main (adb4d81, t_8136a725) as the
+                    # failure-callback library and was never added here, so the
+                    # BLOCKING `python ci/lint_dags.py` step has been red on main
+                    # with `NODAG layer_verdict.py` ever since. Reproduced on
+                    # origin/main at 3c3faaf with no local changes to the file;
+                    # fixed in the same commit only because this set is the line
+                    # already being edited.
+                    "layer_verdict"}
 
 # Modules whose import cannot be stubbed, with the reason stated rather than
 # papered over. Each is still compile-checked and static-wired-checked.
