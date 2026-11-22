@@ -1,3 +1,10 @@
+{{ config(severity='error', tags=['post_marts']) }}
+-- post_marts: refs a mart, so it must run AFTER run_marts (dbt_test_staging
+-- excludes the tag; dbt_test_marts selects it). Untagged, the ones that also
+-- ref a staging model were pulled into the staging test task by indirect
+-- selection and compared fresh staging against the previous mart build;
+-- the rest were in no DAG selection at all. Found by t_bd653ceb.
+
 -- Critical tier (severity: error from dbt_project.yml).
 --
 -- The two models that both publish "net hours worked" for an employee-day must
