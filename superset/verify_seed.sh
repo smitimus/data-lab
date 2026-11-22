@@ -85,5 +85,48 @@ DOCS_RC=$?
 [ "$DOCS_RC" -eq 0 ] || MD_RC=$DOCS_RC
 echo
 
+# [4e] The SEEDING CONTRACT, asserted on the meta DB (t_59b72ef4).
+#
+# Two defects live here that no other gate can see, and both render as a
+# dashboard with more tiles than it has definitions:
+#
+#   * `dashboard_slices` != the chart ids `position_json` places. The importer
+#     only ADDS links and the frontend draws every linked chart, so one leftover
+#     link is one extra tile. Measured on test/107 2026-11-22: dashboard 1 had 20
+#     links for 10 placed chartIds and the DOM gate counted 20 tiles, while every
+#     API call and every chart-level gate stayed green (90 tiles on 2026-09-21).
+#
+#   * more than one `slices` row for a (slice_name, datasource_id) pair. Every
+#     seed identifies charts by name+dataset and re-asserts the LOWEST id, so the
+#     other rows are never touched again — they just sit there. 128 rows for 118
+#     distinct charts, and same-name lookups resolve to the stale ones.
+#
+# Both are repaired by the seed itself (`superset/_superset_reconcile.py`); this
+# is the gate that says so. A dashboard whose layout names no chart is exempt
+# from the link assertion: there is nothing to compare against.
+echo "=== [4e] one chart per (name, dataset); dashboard links == the layout ==="
+META_Q() { docker exec postgres psql -U postgres -d superset -tAc "$1" 2>/dev/null | tr -d '[:space:]'; }
+DUP_GROUPS="$(META_Q "select count(*) from (select 1 from slices group by slice_name, datasource_id having count(*) > 1) d")"
+UNPLACED="$(META_Q "
+with placed as (
+  select d.id as dashboard_id, (e.value -> 'meta' ->> 'chartId')::int as slice_id
+    from dashboards d, jsonb_each(d.position_json::jsonb) e
+   where e.value ->> 'type' = 'CHART'
+     and e.value -> 'meta' ->> 'chartId' ~ '^[0-9]+$'),
+judged as (select distinct dashboard_id from placed)
+select count(*) from dashboard_slices ds
+  join judged j on j.dashboard_id = ds.dashboard_id
+ where ds.slice_id not in (select slice_id from placed p
+                            where p.dashboard_id = ds.dashboard_id)")"
+DANGLING="$(META_Q "select count(*) from dashboard_slices where dashboard_id is null and slice_id is null")"
+echo "  duplicate (slice_name, datasource_id) groups: ${DUP_GROUPS:-?}"
+echo "  linked but not placed in the layout:          ${UNPLACED:-?}"
+echo "  dashboard_slices rows with neither side set:  ${DANGLING:-?}"
+[ "${DUP_GROUPS:-x}" = "0" ] || { echo "  ✗ more than one chart row for a name+dataset pair"; MD_RC=1; }
+[ "${UNPLACED:-x}" = "0" ] || { echo "  ✗ a linked chart is not placed — it renders as an extra tile"; MD_RC=1; }
+[ "${DANGLING:-x}" = "0" ] || { echo "  ✗ a dashboard_slices row has neither a dashboard nor a chart"; MD_RC=1; }
+[ "$MD_RC" = "0" ] && echo "seeding contract: OK"
+echo
+
 echo "=== charts per dashboard (expect: 1>=8, 2>=8, 3>=14, 4>=6, 5>=10, 6>=7, 7>=6, 8>=8, 9=8, 10>=8, 11>=9) ==="
 exit "$MD_RC"

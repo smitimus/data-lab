@@ -405,7 +405,7 @@ def _link_charts(token, base_url, dash_id, chart_ids):
             print(f"  ⚠ Failed to link chart {c['id']} to dashboard {dash_id}: {e}")
 
 
-def main():
+def _main():
     import argparse
 
     parser = argparse.ArgumentParser()
@@ -1565,6 +1565,20 @@ def main():
     print(f"  Loyalty & Retention: {len(loyalty_charts)} charts")
     print(f"  Online & Fulfillment: {len(online_charts)} charts")
     print(f"  Executive Overview:  {len(exec_charts)} charts")
+
+    # Converge the instance on the seeding contract (superset/_superset_reconcile.py,
+    # t_59b72ef4). This script builds 9 of the 12 dashboards, so it is also where
+    # a second writer's leftovers — extra links, duplicate chart rows — are most
+    # likely to show up.
+    print("\n--- Step 5: Reconcile chart links and duplicate chart rows ---")
+    from _superset_reconcile import reconcile
+    reconcile(token, args.superset_url)
+
+
+def main():
+    # One seed at a time (superset/_superset_seed_lock.py, t_59b72ef4).
+    from _superset_seed_lock import run_locked
+    run_locked(_main, "create_missing_dashboards.py")
 
 
 if __name__ == "__main__":

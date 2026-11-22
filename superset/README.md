@@ -145,6 +145,46 @@ The `mart` column-metadata gate (`verify_dataset_metadata.sh`) is scoped to `MAR
 and deliberately does not police `semantic`: those tables have no dbt contract to disagree
 with, and their column list is refreshed by the same seed path when a spec's shape changes.
 
+## One seed at a time, and the two invariants that proves
+
+Four scripts seed this instance — `setup.py`, `create_grocery_ops_dashboard.py`,
+`create_missing_dashboards.py`, `create_data_quality_dashboard.py` — and every one of them
+decides *"does this chart exist?"* and then creates it. That is a check-then-act over an HTTP
+API with no transaction behind it: **two seed runs that overlap both see "absent" and both
+create**. Nothing removes the loser's row afterwards either, because the Grocery Operations
+seed's link step only ever *adds* a link.
+
+Measured on test/107 (2026-11-22, t_59b72ef4): dashboard 1 `grocery-operations` carried 20
+`dashboard_slices` rows for the 10 `(slice_name, datasource_id)` pairs its layout places, and
+`e2e-testing/dom-scan.sh` counted 20 tiles. The extra ten rows were the deploy's bundled-ZIP
+import (`infra/scripts/app-layer.sh` step 8b — it ships its own chart *uuids*, so no seed
+adopts its rows) landing while `superset-setup` was still seeding.
+
+Two mechanisms fix that, and both live in the seed:
+
+- **`_superset_seed_lock.py`** — an exclusive `flock` on `${CONF}/superset/.superset-seed.lock`
+  (that directory is mounted as `/app/superset_home` by every Superset service, so the mutex
+  spans `superset-setup`, a hand re-run in the `superset` container, and the next
+  `docker compose up` of it). A second seed **waits** (up to `SUPERSET_SEED_LOCK_TIMEOUT`,
+  default 900 s) and then exits 1 rather than becoming a second writer; `flock` is released by
+  the kernel on any exit, so a killed seed cannot leave it stuck. It does not cover the ZIP
+  import — that writer is ordered by the deploy (kanban t_7c61b262).
+- **`_superset_reconcile.py`** — every seed now ends by enforcing the two invariants, so an
+  instance converges on the next run whatever left it dirty:
+  1. `dashboard_slices` == the chart ids the dashboard's `position_json` places (a linked but
+     unplaced chart is drawn as an extra tile);
+  2. one `slices` row per `(slice_name, datasource_id)` — the seed adopts the lowest id, so any
+     other row is a second writer's leftover. A duplicate that a dashboard **places** is kept
+     and reported: a rendered tile is not the cleanup's to delete.
+  Both are plain REST calls (`PUT /api/v1/chart/<id>` with `dashboards`, `DELETE
+  /api/v1/chart/<id>`), idempotent, and a no-op (two listings, no writes) on a clean instance.
+  `setup.py`'s ORM link step additionally prunes a `dashboard_slices` row with *neither* side
+  set — the importer leaves one behind and no API can see it.
+
+`verify_seed.sh` [4e] asserts both invariants against the meta DB, and
+`e2e-testing/test-seed-concurrent-writers.sh` proves the lock with two real concurrent seed
+processes (plus a red control that reproduces the duplicate without it).
+
 ## Key Config Files
 - `_conf/superset/superset_config.py` — Superset configuration (seeded from `stacks/superset/superset_config.py` by `init.sh`)
 - `stacks/superset/dashboards/` — Exported dashboard JSON files for import

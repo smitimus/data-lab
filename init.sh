@@ -242,6 +242,8 @@ superset/_superset_query_context.py|superset/_superset_query_context.py
 superset/_superset_chart_params.py|superset/_superset_chart_params.py
 superset/_superset_dataset_metadata.py|superset/_superset_dataset_metadata.py
 superset/_superset_lookup.py|superset/_superset_lookup.py
+superset/_superset_seed_lock.py|superset/_superset_seed_lock.py
+superset/_superset_reconcile.py|superset/_superset_reconcile.py
 superset/create_missing_dashboards.py|superset/create_missing_dashboards.py
 superset/create_grocery_ops_dashboard.py|superset/create_grocery_ops_dashboard.py
 superset/create_data_quality_dashboard.py|superset/create_data_quality_dashboard.py
@@ -294,7 +296,7 @@ seed_service_header() {
 # normal init — one implementation, so the repair path cannot do something the
 # real one does not.
 seed_conf() {
-    local src dest svc last=""
+    local src dest svc last="" seedlock
 
     # pip-extra: writable by the non-root superset container user (uid 1000) so
     # it can install psycopg2-binary here at init time; PYTHONPATH in
@@ -303,6 +305,18 @@ seed_conf() {
     mkdir -p "$CONF/superset/pip-extra"
     set_owner "$CONF/superset/pip-extra" "${SUPERSET_UID}:${SUPERSET_UID}"
     chmod 775 "$CONF/superset/pip-extra"
+
+    # The seed mutex (superset/_superset_seed_lock.py, t_59b72ef4). The seed
+    # scripts flock this file and they run as the container's uid 1000, while
+    # _conf/superset itself is root-owned 0755 — so the FILE has to be created
+    # here, owned by that uid, or the seed cannot open it and runs unlocked (it
+    # falls back to pip-extra/ and says so). Contents are irrelevant: flock only
+    # needs an open descriptor. Created once and left alone afterwards, so a
+    # seed's own lock never shows up as conf drift.
+    seedlock="$CONF/superset/.superset-seed.lock"
+    [ -f "$seedlock" ] || : > "$seedlock"
+    chown "${SUPERSET_UID}:${SUPERSET_UID}" "$seedlock" 2>/dev/null || true
+    chmod 664 "$seedlock"
     # minio: S3 object storage for the data-lab#35 report export.
     # minio/compose.yaml declares no `user:`, so the container runs as root
     # (uid 0) and is the only writer. Owned by that uid (C5).

@@ -805,7 +805,7 @@ def create_dashboard(token, base_url, chart_ids, title, slug):
         return None
 
 
-def main():
+def _main():
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--superset-url", default=SUPERSET_URL)
@@ -952,7 +952,21 @@ def main():
     for sec in SECTIONS:
         schema = sec.get("schema", MART_SCHEMA)
         print(f"  {sec['name']:<30} -> {schema}.{sec['key']} (dataset {resolved[sec['key']]})")
+
+    # Converge the instance on the seeding contract (superset/_superset_reconcile.py,
+    # t_59b72ef4): extra links left by a second writer render as extra tiles, and
+    # duplicate chart rows no longer render but keep read-back from the wrong row.
+    print("\n--- Step 6: Reconcile chart links and duplicate chart rows ---")
+    from _superset_reconcile import reconcile
+    reconcile(token, args.superset_url)
+
     print("\n=== Done ===")
+
+
+def main():
+    # One seed at a time (superset/_superset_seed_lock.py, t_59b72ef4).
+    from _superset_seed_lock import run_locked
+    run_locked(_main, "create_data_quality_dashboard.py")
 
 
 if __name__ == "__main__":

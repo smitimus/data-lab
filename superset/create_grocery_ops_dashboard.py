@@ -579,7 +579,7 @@ def create_dashboard(token, base_url, chart_ids):
         return None
 
 
-def main():
+def _main():
     parser = argparse.ArgumentParser(description="Create Grocery Operations dashboard")
     parser.add_argument("--superset-url", default=SUPERSET_URL)
     parser.add_argument("--username", default=USERNAME)
@@ -652,7 +652,23 @@ def main():
         for cid, cname in chart_results:
             print(f"   Chart: {args.superset_url}/explore/?datasource_type=table&datasource_id={cid}")
 
+    # Converge the instance on the seeding contract (superset/_superset_reconcile.py,
+    # t_59b72ef4): this seed's link step only ADDS, so a chart a second writer
+    # linked to this dashboard stays linked — and renders — unless something
+    # unlinks it. Also drops duplicate rows no dashboard places.
+    print("\nReconciling chart links and duplicate chart rows...")
+    from _superset_reconcile import reconcile
+    reconcile(token, args.superset_url)
+
     print("\nDone.")
+
+
+def main():
+    # One seed at a time (superset/_superset_seed_lock.py, t_59b72ef4): two
+    # overlapping seeds both see a chart as absent and both create it, and this
+    # seed's link step only ADDS links, so the duplicate renders for ever.
+    from _superset_seed_lock import run_locked
+    run_locked(_main, "create_grocery_ops_dashboard.py")
 
 
 if __name__ == "__main__":

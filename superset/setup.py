@@ -306,13 +306,28 @@ def link_charts_to_dashboard(dash_id, chart_ids):
             from superset.models.dashboard import Dashboard
             from superset.models.slice import Slice
             from superset.extensions import db
+            from sqlalchemy import text
             dashboard = db.session.get(Dashboard, dash_id)
             slices = db.session.query(Slice).filter(Slice.id.in_(chart_ids)).all()
             dashboard.slices = slices
+            # A `dashboard_slices` row with NEITHER side set is invisible to every
+            # API: both list endpoints read through the FK, so nothing can list,
+            # unlink or delete it, and it never renders. It is what Superset's
+            # importer leaves behind when it inserts a link and the insert does
+            # not resolve (measured on test/107 2026-11-22: id 161, dashboard_id
+            # NULL, slice_id NULL, t_59b72ef4). This is the only caller with a
+            # session, so it is the only place that can prune it.
+            pruned = db.session.execute(text(
+                "delete from dashboard_slices "
+                "where dashboard_id is null and slice_id is null")).rowcount
             db.session.commit()
             print(f"  Linked {len(slices)} charts to dashboard.")
+            if pruned:
+                print(f"  − pruned {pruned} dashboard_slices row(s) with neither "
+                      f"a dashboard nor a chart")
     except Exception as e:
         print(f"  WARNING: could not link charts via Python API: {e}")
+
 
 
 # ── Grocery database ──────────────────────────────────────────────────────────
@@ -1320,7 +1335,7 @@ def get_or_create_grocery_dashboard(token, charts):
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
-def main():
+def _main():
     wait_for_superset()
 
     print("Logging in...")
@@ -1364,7 +1379,23 @@ def main():
     else:
         print("WARNING: no grocery datasets created, skipping charts/dashboard.")
 
+    # Converge the instance on the seeding contract: `dashboard_slices` == the
+    # ids the layout places, and one `slices` row per (slice_name, datasource_id).
+    # This is the seed's cleanup after ANY second writer — a hand re-run of one of
+    # these scripts, or the deploy's bundle import — which creates its own chart
+    # rows and only ever adds links (t_59b72ef4).
+    print("\nReconciling chart links and duplicate chart rows...")
+    from _superset_reconcile import reconcile
+    reconcile(token, BASE)
+
     print("\nSetup complete.")
+
+
+def main():
+    # One seed at a time: two that overlap both see a chart as absent and both
+    # create it (superset/_superset_seed_lock.py, t_59b72ef4).
+    from _superset_seed_lock import run_locked
+    run_locked(_main, "setup.py")
 
 
 if __name__ == "__main__":
