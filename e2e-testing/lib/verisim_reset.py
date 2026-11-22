@@ -138,11 +138,18 @@ ROUTE_SOURCE = ("verisim branch t_e1a82c0c-api-gaps (commits 1b94417, 19ed1f8, "
 # Relations a reset destroys. Listed so the refusal and the success message can
 # name what was touched, and so the post-reset wipe check can prove the reset
 # actually cleared generated data rather than reference data.
+#
+# `inv.stock_levels` is deliberately NOT here. It is SEED-ONLY state on the source
+# side: `inventory.seed_inventory()` creates it once inside `seed_all()`, so a reset
+# that emptied it would leave the generator writing stockouts and zero sales
+# permanently (verisim measured 62,628 stockout events and no transactions). It sits
+# in REFERENCE_RELATIONS below, and `assert_wipe_took` fails the run if a reset
+# reports clearing it.
 GENERATED_RELATIONS = [
     "pos.transactions", "pos.transaction_items", "pos.returns", "pos.return_items",
     "pos.loyalty_point_transactions", "online.orders", "online.order_items",
     "online.order_events", "timeclock.events", "inv.receipts", "inv.receipt_items",
-    "inv.stock_levels", "inv.shrinkage_events", "inv.stockout_events",
+    "inv.shrinkage_events", "inv.stockout_events",
     "inv.sku_demand_daily", "transport.loads", "transport.load_items",
     "fulfillment.orders", "fulfillment.items", "ordering.store_orders",
     "ordering.store_order_items", "hr.schedules", "control.generation_stats",
@@ -151,11 +158,23 @@ GENERATED_RELATIONS = [
 # Reference data a reset KEEPS. Proving these survive is what distinguishes "reset"
 # from "wipe everything" — a reset that also destroyed products and locations would
 # make the rebuild meaningless as a test of the reference-data path.
+# Mirrors verisim's REFERENCE_TABLES["grocery"] (generator_reset.py) so the two
+# lists cannot drift: `pos.deals` used to be here and does not exist (it is
+# `pos.combo_deals`). `inv.suppliers` is not in verisim's list but is reference data
+# all the same (it is absent from GROCERY_GENERATED_TABLES), and the card that asked
+# for this cycle names it explicitly.
 REFERENCE_RELATIONS = [
     "hr.locations", "hr.employees", "pos.products", "pos.departments",
-    "pos.customers", "pos.coupons", "pos.deals", "transport.trucks",
-    "pricing.weekly_ads", "pricing.ad_items",
+    "pos.customers", "pos.coupons", "pos.combo_deals", "transport.trucks",
+    "pricing.weekly_ads", "pricing.ad_items", "inv.stock_levels", "inv.suppliers",
+    "pos.loyalty_members",
 ]
+
+# The ONE reference relation allowed to move across a reset, and the reason: replayed
+# sales sign new loyalty members up, so it only ever grows (measured 561 -> 830 by one
+# run and 845 -> 1385 by another; it never shrinks). Asserting it unchanged would fail
+# a healthy reset for correct behaviour.
+REPLENISHED_REFERENCE = {"pos.loyalty_members"}
 
 
 def log(msg: str) -> None:
@@ -269,6 +288,20 @@ def source_counts(relations: list[str]) -> dict[str, int | None]:
         "ordering.store_orders":   f"/{INDUSTRY}/ordering/orders",
         "ordering.store_order_items": f"/{INDUSTRY}/ordering/order-items",
         "hr.schedules":            f"/{INDUSTRY}/hr/schedules",
+        # reference data — read with the same mechanism so the pre/post comparison
+        # stays on one axis (see REFERENCE_RELATIONS / assert_reference_intact)
+        "hr.locations":            f"/{INDUSTRY}/hr/locations",
+        "hr.employees":            f"/{INDUSTRY}/hr/employees",
+        "pos.products":            f"/{INDUSTRY}/pos/products",
+        "pos.departments":         f"/{INDUSTRY}/pos/departments",
+        "pos.customers":           f"/{INDUSTRY}/pos/customers",
+        "pos.coupons":             f"/{INDUSTRY}/pos/coupons",
+        "pos.combo_deals":         f"/{INDUSTRY}/pos/combo-deals",
+        "pos.loyalty_members":     f"/{INDUSTRY}/pos/loyalty-members",
+        "transport.trucks":        f"/{INDUSTRY}/transport/trucks",
+        "pricing.weekly_ads":      f"/{INDUSTRY}/pricing/weekly-ads",
+        "pricing.ad_items":        f"/{INDUSTRY}/pricing/ad-items",
+        "inv.suppliers":           f"/{INDUSTRY}/inventory/suppliers",
     }
     out: dict[str, int | None] = {}
     for rel in relations:
@@ -285,8 +318,8 @@ def source_counts(relations: list[str]) -> dict[str, int | None]:
     return out
 
 
-def do_reset(backfill_days: int) -> tuple[bool, str]:
-    """POST the reset. → ``(ok, reason)``. Destructive: callers must gate first."""
+def do_reset(backfill_days: int) -> tuple[bool, str, dict | None]:
+    """POST the reset. → ``(ok, reason, response_payload)``. Destructive: gate first."""
     path = f"/{INDUSTRY}/generator/reset"
     params = {"confirm": RESET_CONFIRM_TOKEN, "backfill_days": backfill_days}
     log(f"  RESET: POST {path}?confirm={RESET_CONFIRM_TOKEN}&backfill_days={backfill_days}")
@@ -297,52 +330,110 @@ def do_reset(backfill_days: int) -> tuple[bool, str]:
         # drop the raw layer while a DELETE is still open on the source.
         return False, (f"reset request failed in transport ({error}). The wipe is "
                        f"synchronous: the server may still be deleting "
-                       f"(VERISIM_RESET_TIMEOUT_S, default {RESET_TIMEOUT_S:.0f}s)")
+                       f"(VERISIM_RESET_TIMEOUT_S, default {RESET_TIMEOUT_S:.0f}s)"), None
     if status == 404:
         return False, (f"{path} is HTTP 404 — the route vanished between the "
-                       f"capability probe and the reset (an image pull in between?)")
+                       f"capability probe and the reset (an image pull in between?)"), None
     if status in (401, 403):
-        return False, f"reset refused with HTTP {status}: {payload}"
+        return False, f"reset refused with HTTP {status}: {payload}", None
     if 400 <= status < 500:
         return False, (f"reset refused with HTTP {status}: {payload} — the confirm "
-                       f"token must be exactly {RESET_CONFIRM_TOKEN!r}")
+                       f"token must be exactly {RESET_CONFIRM_TOKEN!r}"), None
     if status >= 500:
-        return False, f"reset failed with HTTP {status}: {payload}"
-    return True, f"reset accepted (HTTP {status}): {json.dumps(payload)[:400]}"
+        return False, f"reset failed with HTTP {status}: {payload}", None
+    return True, f"reset accepted (HTTP {status}): {json.dumps(payload)[:400]}", (
+        payload if isinstance(payload, dict) else {})
 
 
-def assert_wipe_took(before: dict[str, int | None]) -> tuple[bool, str]:
+def assert_wipe_took(before: dict[str, int | None],
+                     cleared: dict[str, Any] | None) -> tuple[bool, str]:
     """Prove the reset CLEARED generated data rather than leaving it in place.
 
     A ``reset`` that returns 200 but deletes nothing is the failure this catches:
     the cycle would then re-ingest the OLD dataset and certify it as a rebuild of
-    freshly generated data. Every relation that held rows before must read 0 after.
+    freshly generated data.
 
-    Re-reads only the relations that held data, so the check costs one cheap
-    ``limit=1`` request per relation that matters and nothing for the ones that
-    were already empty.
+    The authority is the route's OWN accounting — ``tables_cleared`` in the response
+    body — not a re-read of ``count(*)`` after the fact. Re-reading cannot work here
+    and looked like a defect the first time it ran (t_bd653ceb, 2026-11-22): the
+    reset re-arms the generator in the same transaction, so by the time a second
+    request lands the source is legitimately re-populating, and "47 rows" is
+    indistinguishable from "47 rows it failed to delete".
+
+    ``cleared`` maps ``schema.table`` → rows deleted. Two assertions:
+      * every relation that held rows before the reset appears with a positive count
+        (if it is missing, the wipe skipped it — the failure this exists for);
+      * ``inv.stock_levels`` does NOT appear: it is seed-only state, and a reset that
+        cleared it would leave the generator writing stockouts and no sales.
     """
     held = {rel: n for rel, n in before.items() if isinstance(n, int) and n > 0}
     if not held:
         return False, ("no generated relation held data before the reset, so this "
                        "proves nothing about the wipe — refusing to certify a reset "
                        "cycle against an already-empty source")
+    if not cleared:
+        return False, ("the reset answered 200 without a `tables_cleared` map, so the "
+                       "server did not say what it deleted — cannot certify the wipe")
 
-    after = source_counts(list(held))
     problems: list[str] = []
     for rel, n in held.items():
-        now = after.get(rel)
-        if now is None:
-            problems.append(f"{rel} held {n} rows before the reset and is now "
-                            f"UNREADABLE — cannot prove it was cleared")
-        elif now != 0:
-            problems.append(f"{rel} held {n} rows before the reset and reads {now} "
-                            f"after it — the reset did not clear it")
+        now = cleared.get(rel)
+        if not isinstance(now, int):
+            problems.append(f"{rel} held {n} rows before the reset and is absent from "
+                            f"tables_cleared — the wipe did not cover it")
+        elif now <= 0:
+            problems.append(f"{rel} held {n} rows before the reset and the reset "
+                            f"reports {now} deleted")
+    if isinstance(cleared.get("inv.stock_levels"), int) and cleared["inv.stock_levels"] > 0:
+        problems.append("the reset cleared inv.stock_levels (%s rows) — it is seed-only "
+                        "state; emptying it leaves the generator writing stockouts and "
+                        "no sales" % cleared["inv.stock_levels"])
     if problems:
         return False, "; ".join(problems)
+    total = sum(v for v in cleared.values() if isinstance(v, int))
     return True, (f"the reset cleared every generated relation that held data "
-                  f"({len(held)} checked: "
-                  + ", ".join(f"{r}={n}" for r, n in sorted(held.items())) + ")")
+                  f"({len(held)} checked, {total:,} rows over {len(cleared)} tables; "
+                  f"inv.stock_levels untouched)")
+
+
+def assert_reference_intact(before: dict[str, int | None],
+                            after: dict[str, int | None]) -> tuple[bool, str]:
+    """Prove the reset KEPT reference data — the other half of "reset" vs "wipe all".
+
+    A reset that also emptied products or locations would leave the generator writing
+    FK-less garbage, and the rebuild would then be certifying a broken source. Every
+    reference relation must read the same count afterwards, with one documented
+    exception (REPLENISHED_REFERENCE): replayed sales sign loyalty members up, so that
+    one may only GROW. A shrink is still a failure — it means rows were deleted.
+    """
+    problems: list[str] = []
+    kept: list[str] = []
+    grew: list[str] = []
+    for rel in sorted(before):
+        n, now = before[rel], after.get(rel)
+        if n is None or now is None:
+            problems.append(f"{rel} is unreadable over the API (before={n}, after={now}) "
+                            f"— cannot prove it survived the reset")
+            continue
+        if rel in REPLENISHED_REFERENCE:
+            if now < n:
+                problems.append(f"{rel} SHRANK across the reset ({n} -> {now}); it is "
+                                f"only allowed to grow")
+            elif now > n:
+                grew.append(f"{rel} {n}->{now}")
+            else:
+                kept.append(f"{rel}={n}")
+            continue
+        if now != n:
+            problems.append(f"{rel} changed across the reset ({n} -> {now})")
+        else:
+            kept.append(f"{rel}={n}")
+    if problems:
+        return False, "; ".join(problems)
+    msg = f"{len(kept)} reference relation(s) survived unchanged: " + ", ".join(kept)
+    if grew:
+        msg += " (allowed to grow: " + ", ".join(grew) + ")"
+    return True, msg
 
 
 def wait_ready(timeout_min: int) -> tuple[bool, str]:
@@ -423,17 +514,31 @@ def main(argv: list[str] | None = None) -> int:
     readable = {r: n for r, n in before.items() if n is not None}
     log(f"  pre-reset generated rows on {len(readable)} readable route(s): "
         + ", ".join(f"{r}={n}" for r, n in sorted(readable.items())))
+    before_ref = source_counts(REFERENCE_RELATIONS)
+    log(f"  reference rows (must survive): "
+        + ", ".join(f"{r}={n}" for r, n in sorted(before_ref.items())))
 
-    ok, why = do_reset(args.backfill_days)
+    ok, why, payload = do_reset(args.backfill_days)
     log(f"  {why}")
     if not ok:
         return EXIT_NOT_READY
+    if payload:
+        log(f"  window: mode={payload.get('mode')} "
+            f"{payload.get('backfill_start')} .. {payload.get('backfill_end')} "
+            f"(backfill_days={payload.get('backfill_days')})")
 
-    # Give the DELETE transaction a moment to be visible to the next probe rather
-    # than racing it and reading pre-reset counts.
-    time.sleep(3)
-    ok, why = assert_wipe_took(before)
+    # The wipe is proved from the route's own `tables_cleared` accounting, not from a
+    # re-read: the reset re-arms the generator in the same transaction, so a count
+    # taken afterwards is measuring the new data too.
+    cleared = (payload or {}).get("tables_cleared")
+    ok, why = assert_wipe_took(before, cleared if isinstance(cleared, dict) else None)
     log(f"  wipe check: {'ok' if ok else 'FAILED'} — {why}")
+    if not ok:
+        return EXIT_NOT_READY
+
+    after_ref = source_counts(REFERENCE_RELATIONS)
+    ok, why = assert_reference_intact(before_ref, after_ref)
+    log(f"  reference check: {'ok' if ok else 'FAILED'} — {why}")
     if not ok:
         return EXIT_NOT_READY
 
