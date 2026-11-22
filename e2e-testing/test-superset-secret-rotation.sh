@@ -362,6 +362,8 @@ check "a re-encrypt pass was handed the OLD key" \
   "$(grep -q -- "--previous_secret_key $KA" "$FX/stub/calls.log" && echo 0 || echo 1)"
 check "the rotation was verified in-app rather than assumed" \
   "$(grep -q 'VERIFY rows=1 bad=0' "$FX/gen.log" && echo 0 || echo 1)"
+check "the whole rotation log carries no key value (old or new)" \
+  "$(grep -qF -e "$KA" -e "$NEW_KEY" "$FX/gen.log" && echo 1 || echo 0)"
 check "the old key is kept in the key ring for the NEXT rotation" \
   "$(grep -Fxq "$KA" "$(KEYRING_OF "$FX")" && echo 0 || echo 1)"
 check "no pending marker was left behind" \

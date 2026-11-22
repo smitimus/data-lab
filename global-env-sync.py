@@ -9,6 +9,7 @@ This script syncs variables from stacks/global.env to each service's .env file
 - Creates .env file if it doesn't exist
 """
 
+import hashlib
 import os
 import re
 import sys
@@ -16,6 +17,25 @@ import tempfile
 import shutil
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional
+
+
+SECRETISH = re.compile(r"(SECRET|PASSWORD|PASSWD|TOKEN|KEY|CREDENTIAL)", re.IGNORECASE)
+
+
+def shown(name: str, value: str) -> str:
+    """How a value is printed: verbatim for ordinary settings, redacted for secrets.
+
+    WHY (t_002d0cd4): this script runs inside every secret rotation and its output
+    lands in provisioning logs. It printed the old and the new value of every
+    variable it synced, so a SUPERSET_SECRET_KEY rotation wrote the live at-rest
+    key - and the one it replaced - into a plain-text log. A length and a digest
+    are enough to see that a value changed, and to correlate it with
+    scripts/keydiff.py, which is all that line was ever used for.
+    """
+    if not SECRETISH.search(name):
+        return value
+    digest = hashlib.sha256(value.encode()).hexdigest()[:12]
+    return f"len={len(value)} sha256={digest}"
 
 
 def parse_env_file(file_path: Path) -> Tuple[Dict[str, str], List[str]]:
@@ -227,16 +247,16 @@ def sync_service_env(service_dir: Path, global_vars: Dict[str, str], global_var_
                 comment_text = existing_comments[var_name]
                 # Check if comment indicates this is intentional
                 if is_intentional_override(comment_text):
-                    print(f"  Preserved override: {var_name} = {old_value} (comment indicates intentional)", flush=True)
+                    print(f"  Preserved override: {var_name} = {shown(var_name, old_value)} (comment indicates intentional)", flush=True)
                     preserve_override = True
                     var_value = old_value
                     comment = f" # {comment_text}"
                 else:
-                    print(f"  Updated: {var_name} = {old_value} -> {var_value}", flush=True)
+                    print(f"  Updated: {var_name} = {shown(var_name, old_value)} -> {shown(var_name, var_value)}", flush=True)
                     updated_count += 1
                     comment = f" # {comment_text}"
             elif old_value != var_value:
-                print(f"  Updated: {var_name} = {old_value} -> {var_value}", flush=True)
+                print(f"  Updated: {var_name} = {shown(var_name, old_value)} -> {shown(var_name, var_value)}", flush=True)
                 updated_count += 1
             else:
                 print(f"  Unchanged: {var_name}", flush=True)
@@ -245,7 +265,7 @@ def sync_service_env(service_dir: Path, global_vars: Dict[str, str], global_var_
             if not preserve_override and var_name in existing_comments and not comment:
                 comment = f" # {existing_comments[var_name]}"
         else:
-            print(f"  Added: {var_name} = {var_value}", flush=True)
+            print(f"  Added: {var_name} = {shown(var_name, var_value)}", flush=True)
             added_count += 1
         
         new_content.append(f"{var_name}={var_value}{comment}")

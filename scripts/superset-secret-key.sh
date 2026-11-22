@@ -368,7 +368,7 @@ cmd_reencrypt_all() {
     err "$hard re-encrypt pass(es) failed — see the output above"
     return 1
   fi
-  say "passes: $tried ($hit moved rows)"
+  say "passes: $tried attempted, $hit completed without error"
   return 0
 }
 
