@@ -799,10 +799,16 @@ models:
       ring time. avg_answer_minus_queue_wait_seconds is the reconciliation, so
       neither is presented as "the" wait time.
 
-      Third, 'follow_up_ticket' IS NOT A RESOLUTION. The source raises a ticket when
-      the caller calls back, so counting it as resolved claims the contact centre
-      solved it on the phone. It has its own column and is subtracted in
-      strict_resolution_pct.
+      Third, RESOLUTION IS A NAIVE/STRICT PAIR over one denominator. The disposition
+      set is a single enum (resolved, follow_up_ticket, transferred, voicemail,
+      abandoned_customer, abandoned_timeout), so a call is in exactly one bucket.
+      resolution_pct counts 'follow_up_ticket' as handled on the call —
+      (resolved + follow_up_ticket) / answered. strict_resolution_pct counts only
+      'resolved' — resolved / answered — because a raised follow-up ticket means the
+      customer had to contact the business again. The pair is ordered by
+      construction (strict <= resolution) and the gap IS the follow-up rate; the
+      naive rate is not "resolved" narrowed afterwards, which would exclude
+      follow_up_ticket twice and could go negative.
 
       `abandoned` and `disposition` are not redundant: the source abandons for
       abandoned_customer (gave up in queue) and abandoned_timeout (gave up ringing),
@@ -821,8 +827,16 @@ models:
         description: Over CONNECTED calls only. Read beside the offered-denominator column.
       - name: avg_speed_of_answer_offered_seconds
         description: Over EVERY offered call. What a caller experiences.
+      - name: resolution_pct
+        description: >
+          NAIVE: (calls_resolved + calls_follow_up_ticket) over calls_answered. Treats
+          a raised follow-up ticket as handled on this call. Always >=
+          strict_resolution_pct by construction; the difference is the follow-up rate.
       - name: strict_resolution_pct
-        description: Resolution excluding 'follow_up_ticket'. The honest one.
+        description: >
+          STRICT: calls_resolved over calls_answered, i.e. only the source's
+          'resolved' disposition. A 'follow_up_ticket' means the customer had to
+          contact the business again, so it is not a resolution. The honest one.
     data_tests:
       - dbt_utils.unique_combination_of_columns:
           combination_of_columns: ['offered_date', 'queue_id']
@@ -846,10 +860,12 @@ models:
       `avg_nps_score` is provided beside it and is a DIFFERENT quantity — averaging
       0-10 scores and calling it sNPS is the most common NPS arithmetic error.
 
-      COVERAGE: voice and chat only. The source sends zero surveys to tickets (0
-      against 10,872 closed tickets) despite its config declaring a ticket response
-      rate, so 'ticket' has no rows here at all, not a zero row. NPS for tickets is
-      unmeasurable from this source; filed for verisim.
+      COVERAGE: all three channels, with unequal history. Measured 2026-10-04 over a
+      14-day backfill, the source sent ZERO surveys to tickets (0 against 10,872
+      closed tickets), so the ticket channel had no rows. Re-measured against the
+      full live source on 2026-11-21: 27,465 ticket surveys, all from 2026-10-04
+      onward. The ticket series therefore exists with a later start than voice and
+      chat; a gap at the left of that line is missing history, not zero satisfaction.
     config:
       meta:
         grain: one row per (contact_date, channel)
@@ -908,6 +924,21 @@ models:
 
       `comments_written` versus `customer_replies_written`: an internal note is work
       but not correspondence, so mixing them overstates responsiveness.
+
+      PER-AGENT ABANDONMENT is published, with a population worth stating precisely.
+      An abandoned VOICE call has no agent (nobody answered it): measured over the
+      full source on dev 2026-11-21, 3,789 abandoned calls and 0 with an agent — so
+      voice abandonment belongs to the queue and lives in
+      mart_support_voice_service_level.abandonment_pct (over OFFERED calls). CHAT is
+      different: of 2,805 abandoned chat sessions, 991 DO carry an agent (the
+      customer left after connecting) and 1,814 do not (left while waiting). So
+      abandon_rate_pct here is computed over HANDLED contacts —
+      100 * interactions_abandoned / interactions_handled — which keeps the numerator
+      a subset of its denominator by construction and makes it, in practice, a chat
+      signal. Dividing by interactions_answered (the earlier version) was wrong twice:
+      an abandoned contact is never answered, so the numerator could not appear.
+      tests/assert_support_voice_abandonment_has_no_agent guards the voice half of
+      that reasoning.
     config:
       meta:
         grain: one row per (interaction_date, agent_id)
@@ -918,6 +949,21 @@ models:
         tests: [not_null]
       - name: handoff_ratio
         description: Share of an agent's contacts that passed on. See the header.
+      - name: interactions_abandoned
+        description: >
+          Abandoned interactions attributed to this agent. Non-zero for CHAT (the
+          customer left after connecting: 991 of 2,805 abandoned sessions carry an
+          agent) and always 0 for VOICE (an abandoned call has no agent — 0 of 3,789
+          measured on dev 2026-11-21). The numerator of abandon_rate_pct.
+      - name: abandon_rate_pct
+        description: >
+          100 * interactions_abandoned / interactions_handled. Denominator is the
+          agent's HANDLED population (the same population as the rest of the row), so
+          the numerator is a subset of it by construction; dividing by
+          interactions_answered was wrong because an abandoned contact is never
+          answered. In practice a CHAT abandonment signal — voice abandonment is a
+          queue fact and lives in mart_support_voice_service_level.abandonment_pct
+          over offered calls, which is a different measure, not a duplicate.
       - name: handle_seconds_vs_typical
         description: avg minus median handle seconds for that day. A PEER comparison, not a target.
       - name: tickets_owned

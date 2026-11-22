@@ -71,7 +71,7 @@ with build_dag(
     dag_id="support_dbt",
     description=(
         "dbt transform support raw → staging → intermediate → marts "
-        "(14 staging, 1 intermediate, 5 mart models, 6 singular tests; "
+        "(14 staging, 1 intermediate, 5 mart models, 8 singular tests; "
         "dbt-resolved dependencies, counts derived from the manifest)"
     ),
     default_args=default_args,
@@ -123,8 +123,10 @@ with build_dag(
         execution_timeout=timedelta(minutes=20),
     )
 
-    # Runs the mart tests AND the six singular tests, which span layers by design:
+    # Runs the mart tests AND the eight singular tests, which span layers by design:
     #   assert_support_mart_percentages_within_bounds   reads 5 marts
+    #   assert_support_resolution_rates_ordered         reads 1 mart (the rate pair)
+    #   assert_support_voice_abandonment_has_no_agent   reads 1 intermediate model
     #   assert_support_survey_interaction_resolves     reads staging + intermediate
     #   assert_support_answer_times_match_answered      reads staging
     #   assert_support_survey_scores_in_band           reads staging

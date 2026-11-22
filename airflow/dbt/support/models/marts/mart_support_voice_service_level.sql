@@ -22,13 +22,26 @@
 --    happened to pick; the reconciliation between them is
 --    `avg_answer_minus_queue_wait_seconds`.
 --
--- 3. Resolution is the source's disposition, and 'follow_up_ticket' is NOT a
---    resolution. The disposition set is resolved, follow_up_ticket, transferred,
---    voicemail, abandoned_customer, abandoned_timeout. Counting follow_up_ticket as
---    resolved would claim the contact centre solved it on the phone, when the
---    source is recording that a ticket was raised — i.e. that the customer had to
---    contact the business again. It is reported in its own column and subtracted
---    from the resolution rate.
+-- 3. Resolution is the source's disposition, and the disposition set is a single
+--    enum: resolved, follow_up_ticket, transferred, voicemail, abandoned_customer,
+--    abandoned_timeout. A call is in exactly ONE of them, which is why the two
+--    rates below are defined as a NAIVE/STRICT PAIR over the same denominator
+--    rather than one rate with a subtraction bolted on:
+--
+--      resolution_pct        = (calls_resolved + calls_follow_up_ticket) / answered
+--                              the generous reading: "handled on this call", which
+--                              counts a raised follow-up ticket as handled
+--      strict_resolution_pct = calls_resolved / answered
+--                              the honest one: a follow_up_ticket means the source
+--                              raised a ticket, i.e. the customer had to contact the
+--                              business again
+--
+--    Therefore, by construction and row by row:
+--      strict <= resolution, and resolution - strict = 100 * follow_up / answered.
+--    An earlier version subtracted follow_up_ticket from calls_resolved while
+--    resolution_pct already excluded it — double-counting the exclusion, able to go
+--    negative, and presenting an arithmetic artifact as the follow-up effect.
+--    `assert_support_resolution_rates_ordered` now pins the relation.
 --
 -- Note also that `abandoned = true` and `disposition` are not redundant: the
 -- source sets abandoned for abandoned_timeout (the caller rang off during the
@@ -150,11 +163,14 @@ select
     d.calls_abandoned_by_disposition,
     d.calls_with_follow_up_ticket,
     d.calls_with_second_contact,
-    round(100.0 * d.calls_resolved / nullif(d.calls_answered, 0), 2)
-                                                             as resolution_pct,
-    -- Same rate with follow_up_ticket treated as NOT resolved, because a raised
-    -- ticket is a customer contacting the business again.
-    round(100.0 * (d.calls_resolved - d.calls_follow_up_ticket)
+    -- Naive: a follow_up_ticket counts as handled on this call. Over the SAME
+    -- denominator as the strict rate, so the gap between the two columns is exactly
+    -- the follow-up rate — not an arithmetic artifact (see header note 3).
+    round(100.0 * (d.calls_resolved + d.calls_follow_up_ticket)
+          / nullif(d.calls_answered, 0), 2)                 as resolution_pct,
+    -- Strict: only the source's 'resolved' disposition. A raised ticket is a
+    -- customer contacting the business again, so it is not a resolution.
+    round(100.0 * d.calls_resolved
           / nullif(d.calls_answered, 0), 2)                 as strict_resolution_pct
 from daily d
 order by d.offered_date desc, d.calls_offered desc

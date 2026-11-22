@@ -15,11 +15,13 @@ WHAT THIS DASHBOARD DELIBERATELY DOES NOT SHOW
 ----------------------------------------------
 **A bare sNPS number.** `mart_support_snps_trend.snps` is computed over survey
 RESPONDENTS, and the source's `/support/surveys` route cannot return an unanswered
-survey at all (it hard-codes `is_complete = TRUE`). So the sNPS chart here is a
-paired one: sNPS as a line, `response_rate_pct` as the second axis, so the score is
-never readable without the rate that qualifies it. A standalone "our NPS is +42"
-big-number tile is the single most misleading thing this data can produce, and the
-mart was built to make that impossible — the dashboard must not undo it.
+survey at all (it hard-codes `is_complete = TRUE`). So the sNPS chart here plots
+TWO series — sNPS and `response_rate_pct` — on one shared axis, so the score is
+never readable without the rate that qualifies it. They share an axis on purpose:
+both are percentages, and giving them independent axes would let two
+percentage-scale lines cross at a point that means nothing. A standalone "our NPS
+is +42" big-number tile is the single most misleading thing this data can produce,
+and the mart was built to make that impossible — the dashboard must not undo it.
 
 **Agent occupancy.** This source has no login/available state, so an occupancy
 figure would not be true. The scorecard tiles are volume, handle time vs the
@@ -28,10 +30,12 @@ per-day median, handoff ratio and FCR — all of which are measurable here.
 **Ticket-category breakdowns.** `category_id` is not projected by any support
 route, so every chart is queue- or channel-grained, which is what the data has.
 
-**A ticket-channel NPS.** The source sends zero surveys to tickets (0 against
-10,872 closed tickets, measured 2026-10-04), so `mart_support_snps_trend` has no
-ticket rows. The chart does not filter for it, so the absence is visible as a
-missing series rather than as a suspicious zero.
+**A ticket-channel NPS, until recently.** Measured 2026-10-04, the source sent zero
+surveys to tickets (0 against 10,872 closed tickets), so the mart had no ticket rows
+and the chart simply showed two channels. Re-measured against the live source on
+2026-11-21 there are 27,465 ticket surveys, all from 2026-10-04 onward — so the
+channel is plotted now, with a later start date than voice and chat. Nothing here
+filters it out.
 
 Usage:
   python3 create_support_ops_dashboard.py [--superset-url URL] [--username USER] [--password PASS]
@@ -161,7 +165,9 @@ CHARTS = [
     # ── Row 1: the four numbers a contact-centre manager is asked for first ──
     # Deliberately NOT "NPS" on its own. See the module docstring: sNPS is
     # computed over respondents and the source cannot show an unanswered survey,
-    # so a bare score is the most misleading number this data can produce.
+    # so a bare score is the most misleading number this data can produce. The
+    # response rate is a SERIES on this chart, not a caption — a tile that plots
+    # only `snps` is exactly the bare score the mart exists to prevent.
     {
         "ds_key": "mart_support_snps_trend",
         "slice_name": "sNPS by Channel (with response rate)",
@@ -169,12 +175,19 @@ CHARTS = [
         "params": {
             "granularity_sqla": "contact_date",
             "time_grain_sqla": "P1D",
-            "metrics": [make_metric("snps", "AVG", "sNPS")],
+            "metrics": [
+                make_metric("snps", "AVG", "sNPS"),
+                make_metric("response_rate_pct", "AVG", "Response rate %"),
+            ],
             "groupby": ["channel"],
             "adhoc_filters": [
                 make_filter("nps_responses", "IS NOT NULL", None),
             ],
-            "y_axis_format": ",.0f",
+            # Both series are percentages on the same scale (sNPS -100..100,
+            # response rate 0..100), so one axis is the honest presentation: a
+            # second axis would let the two lines cross at a meaningless point.
+            "y_axis_format": ",.1f",
+            "y_axis_bounds": [-100, 100],
             "show_legend": True,
             "rich_tooltip": True,
         },

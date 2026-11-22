@@ -72,15 +72,16 @@
 --     is therefore FALSE and is computed from the data rather than hard-coded, so
 --     the column stops lying if the source ever starts sampling.
 --
---  3. TICKETS GET NO SURVEYS AT ALL — 0 surveys against 10,872 closed tickets,
---     despite support/config.yaml declaring a `response_rate_ticket: 0.22` and
---     schema.sql permitting channel='ticket'. That is a source defect: the ticket
---     survey path does not run. Consequence for this mart is that the `ticket`
---     channel has NO rows at all — not a zero row, no row — so sNPS and CSAT are
---     unmeasurable for tickets, and anyone reading "NPS by channel" sees two
---     channels and may reasonably assume the third is merely quiet. Filed for
---     verisim. A `channel_coverage` note is emitted below so the absence is
---     visible in the data rather than only in this comment.
+--  3. TICKET SURVEYS STARTED LATER — and whether the channel exists is a FACT
+--     ABOUT THE DATA, not a modelling choice. On the 2026-10-04 measurement
+--     (14-day backfill) there were ZERO ticket surveys against 10,872 closed
+--     tickets, despite support/config.yaml declaring `response_rate_ticket: 0.22`;
+--     the mart therefore had no `ticket` rows at all. Re-measured against the full
+--     live source on 2026-11-21: 27,465 ticket surveys, every one sent on or after
+--     2026-10-04 and none before. So the ticket channel IS covered now, with a
+--     history that starts three weeks later than voice and chat — the chart plots
+--     whatever the mart holds rather than suppressing a channel it once could not
+--     see, and a shorter ticket line is a coverage fact, not a zero.
 --
 -- NPS is computed the standard way: %promoters - %detractors, NOT an average of
 -- nps_score. Averaging 0-10 scores and calling it sNPS is the most common

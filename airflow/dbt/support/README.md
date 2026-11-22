@@ -36,16 +36,20 @@ a second place for them to diverge, in exchange for nothing.
 it honestly:
 
 - **A bare sNPS number.** `snps` is computed over survey RESPONDENTS and the source
-  cannot return an unanswered survey, so the sNPS chart is paired with
-  `response_rate_pct`. A standalone "our NPS is +42" tile is the single most
+  cannot return an unanswered survey, so the sNPS chart plots `snps` and
+  `response_rate_pct` as two series on one shared axis — the score can never be read
+  without the rate that qualifies it. (Shared axis, not two axes: both are
+  percentages, and independent axes would let the two lines cross at a point that
+  means nothing.) A standalone "our NPS is +42" tile is the single most
   misleading thing this data can produce, and the mart was built to make that
   impossible — the dashboard must not undo it.
 - **Agent occupancy.** No login/available state exists in this source, so an
   occupancy figure could not be true.
 - **Ticket-category breakdowns.** `category_id` is served by no route.
-- **A ticket-channel NPS.** The source sends zero surveys to tickets, so the series
-  is absent rather than zero — visible as a missing line rather than a flattering
-  one.
+- **A ticket-channel NPS, until 2026-10-04.** The source sent zero surveys to tickets
+  before that date, so the series used to be absent rather than zero. It is present
+  now (27,465 ticket surveys, all from 2026-10-04 on) and the chart plots it with a
+  shorter history than the other two channels.
 
 Verified on dev CT106: 5 datasets registered, 12/12 charts created, and
 `superset/verify_dashboard_charts.py` reports **all 12 PASS with non-zero rows**.
@@ -165,15 +169,17 @@ never failed (`SOURCE_PARTIAL`).
 
 Measured by diffing each route's projected keys against `information_schema`.
 
-### 5. The source sends ZERO surveys to tickets
+### 5. Ticket surveys: a source gap that has since closed, with shorter history
 
-0 surveys against 10,872 closed tickets, despite `support/config.yaml` declaring
-`response_rate_ticket: 0.22` and `schema.sql` permitting `channel='ticket'`. The
-ticket survey path does not run.
+Measured 2026-10-04 over a 14-day backfill: **0 ticket surveys against 10,872
+closed tickets**, despite `support/config.yaml` declaring `response_rate_ticket:
+0.22` and `schema.sql` permitting `channel='ticket'`. The ticket survey path was not
+running, so `mart_support_snps_trend` had no `ticket` rows at all.
 
-So `mart_support_snps_trend` has **no `ticket` rows at all** — not a zero row —
-and anyone reading "NPS by channel" sees two channels and may reasonably assume
-the third is merely quiet.
+Re-measured against the full live source on **2026-11-21**: 27,465 ticket surveys,
+every one sent on or after 2026-10-04 and none before. The ticket channel is
+therefore covered now, with ~7 weeks less history than voice and chat. The chart
+plots it; an early gap in that series is missing history, not zero satisfaction.
 
 Separately: surveys EXCEED closed contacts on voice and chat (20,764 vs 19,847),
 so a 100.00% response rate means "one survey per closed contact", **not** "everyone
@@ -196,9 +202,25 @@ enough to be picked up, and improves as abandonment rises. Both denominators are
 published: `avg_speed_of_answer_seconds` (connected) and
 `avg_speed_of_answer_offered_seconds` (every offered call).
 
-**`follow_up_ticket` is not a resolution.** The source raises a ticket when the
-caller calls back, so counting it as resolved claims the contact centre solved it
-on the phone. `strict_resolution_pct` subtracts it.
+**`follow_up_ticket` in the resolution pair.** `disposition` is one enum, so the
+two rates are a naive/strict pair over the same denominator:
+`resolution_pct = (resolved + follow_up_ticket) / answered` and
+`strict_resolution_pct = resolved / answered`. A raised follow-up ticket means the
+customer had to contact the business again, so the strict rate is the honest one —
+but it is never subtracted twice: strict ≤ resolution always, and the gap between
+them *is* the follow-up rate. Asserted row by row by
+`tests/assert_support_resolution_rates_ordered.sql`.
+
+**Per-agent abandonment is a CHAT signal, and the column says so.** An abandoned
+voice call has no agent (3,789 measured, 0 attributed), so voice abandonment is a
+queue fact measured over OFFERED calls in
+`mart_support_voice_service_level.abandonment_pct`. Abandoned chat sessions are
+different: 991 of 2,805 carry the agent the customer was talking to. So the
+scorecard's `abandon_rate_pct` is `abandoned / handled` — numerator a subset of its
+own denominator by construction — and not `abandoned / answered`, which could never
+see an abandonment at all. The two abandon measures answer different questions and
+are not interchangeable. `tests/assert_support_voice_abandonment_has_no_agent.sql`
+guards the voice half.
 
 **sNPS aggregates on the CONTACT's day, not the survey's `sent_date`.** Measured
 lag over 27,355 surveys: 25,876 (94.6%) same day, 1,479 (5.4%) one day later.
@@ -244,6 +266,43 @@ Verified end to end on dev CT106 against a live support source stood up from
 - 20 mart headline figures independently recomputed in Python from the raw TEXT
   layer and matched: FCR 9,840/11,033, calls_offered 21,237, abandonment 6.545%,
   per-row sNPS deviation 0.00, compliance obligations 146, agent-handled 37,011
+
+### Round 2 — the review fixes, re-measured on the FULL live source (2026-11-21)
+
+`dbt build` → **PASS=216 ERROR=0 SKIP=0** (20 models, 196 data tests, 8 singular).
+The marts hold ~6.5k rows over 79 contact days and every test passed on data, not on
+an empty build.
+
+*Resolution pair.* 478 (day, queue) rows: **0** ordering violations, **0** rows where
+`strict_resolution_pct` differs from `100*calls_resolved/calls_answered` by more than
+rounding, **0** rows where the naive−strict gap differs from the follow-up rate. Mean
+naive **81.56%** vs mean strict **75.02%** — a 6.54-point gap that *is* the
+`follow_up_ticket` share. The previous expression would have averaged **68.48%** on
+the same rows: a 6.5-point, in-range, entirely fictional penalty.
+
+*Per-agent abandonment.* 991 abandoned interactions over 97,021 handled (1.021%),
+spread over 828 of 4,859 scorecard rows, max 50%; **0** rows with the numerator above
+its denominator. Voice contributes no numerator: 3,789 abandoned calls, **0** with an
+agent — the invariant `assert_support_voice_abandonment_has_no_agent` now guards. The
+column's population is therefore chat, which is what the description says.
+
+*sNPS tile.* Asserted offline against the committed chart definition: both
+`params.metrics` and the generated `query_context` carry `snps` **and**
+`response_rate_pct`, with `y_axis_bounds = [-100, 100]`. Chart-data execution was NOT
+re-verified: the dev Superset instance returns 500 for every chart on every dashboard
+(it cannot decrypt its stored database password — the grocery dashboards fail the same
+way), which is an instance/key defect outside this project. Filed as t_afa0c93e.
+
+**How round 2's raw layer was produced (a verification shim, stated because it is not
+the deployed path).** The source has been running since 2026-09-04 and now holds 9.3M
+ticket comments and 9.2M actions — accumulated by realtime ticks, not by backfill. The
+pipeline's only strategy is `full`, so re-running the ingest against it would move
+~20M rows and take hours. Round 2 therefore read the 14 source relations through a
+`postgres_fdw` mapping and 1:1 views in the `raw_*` schemas (with the routes' derived
+`queue_code` / `course_code` columns added exactly as the API projects them), then ran
+the real dbt project over that. It exercises every mart and every test on full live
+data; it does not re-exercise `support_ingest_api`'s loader, which round 1 verified
+14/14 and which round 2 did not change.
 
 Note the EDW TLS: `support_ingest_api.EDW_CONN` and the dbt profile both carry
 `sslmode: verify-full`, matching grocery. The dev slot is deployed at `f6bffa80`,

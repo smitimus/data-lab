@@ -32,6 +32,35 @@
 -- a factual peer comparison and not a target the agent was measured against.
 -- Consequence, stated rather than papered over: "was this agent qualified for
 -- this queue?" is not answerable from this source.
+--
+-- THERE IS NO PER-AGENT ABANDON RATE FOR VOICE, and there cannot be one.
+-- An abandoned VOICE call is one nobody answered, so the source leaves `agent_id`
+-- NULL on it (stg_support_voice_calls: "NULL for an abandoned call"). Measured on
+-- dev 2026-11-21 over the full source: 3,789 abandoned calls, 0 with an agent.
+-- Voice abandonment is therefore a QUEUE fact and is measured over OFFERED calls
+-- in mart_support_voice_service_level (`abandonment_pct`), which is the only place
+-- it has an honest denominator.
+--
+-- CHAT IS DIFFERENT, and the column below exists because the data says so.
+-- Measured on the same run: of 2,805 abandoned chat sessions, 991 DO carry an
+-- agent — a customer who left after being connected is attributable to the agent
+-- they were talking to — while 1,814 (abandoned while waiting) carry none. So the
+-- measure is computable for part of the population, and it is defined over
+-- HANDLED contacts, not answered ones:
+--
+--   abandon_rate_pct = 100 * interactions_abandoned / interactions_handled
+--
+-- The denominator is every interaction attributed to this agent (the same
+-- population as the rest of the row), so the numerator is a subset of it by
+-- construction — unlike the version this replaces, which divided by
+-- interactions_answered and could therefore never see an abandonment at all.
+-- Read it as "share of this agent's contacts that ended abandoned"; it is a CHAT
+-- signal in practice, because voice contributes no numerator. The queue-level
+-- `abandonment_pct` (over offered) remains the ACD number and the two are not
+-- interchangeable.
+-- `assert_support_voice_abandonment_has_no_agent` guards the structural half: if
+-- voice ever starts attributing abandonment to an agent, this mart's meaning
+-- widens and the header must be revisited.
 
 with agents as (
     select
@@ -85,6 +114,9 @@ interactions as (
         i.interaction_date,
         count(*)                                                             as interactions_handled,
         count(*) filter (where i.was_answered)                                as interactions_answered,
+        -- Abandoned interactions attributed to this agent. Non-zero for chat
+        -- (customer left after connecting); always 0 for voice, which carries no
+        -- agent on an abandoned call. See the header.
         count(*) filter (where i.was_abandoned)                               as interactions_abandoned,
         count(*) filter (where i.is_resolved)                                 as interactions_resolved,
         count(*) filter (where i.is_first_contact_resolution)                 as first_contact_resolutions,
@@ -209,8 +241,11 @@ select
           / nullif(c.interactions_handled, 0), 2)             as handoff_ratio,
     round(100.0 * c.first_contact_resolutions
           / nullif(c.interactions_handled, 0), 2)             as first_contact_resolution_pct,
+    -- Abandoned over HANDLED, not over answered: the numerator must be a subset of
+    -- the denominator, and an abandoned interaction is by definition not answered.
+    -- Non-zero for chat only (voice abandonment has no agent). See the header.
     round(100.0 * c.interactions_abandoned
-          / nullif(c.interactions_answered, 0), 2)             as abandon_rate_pct,
+          / nullif(c.interactions_handled, 0), 2)             as abandon_rate_pct,
     c.survey_responses,
     c.promoters,
     c.detractors,

@@ -95,6 +95,14 @@ from {{ ref('mart_support_agent_scorecard') }}
 where first_contact_resolution_pct > 100 or first_contact_resolution_pct < 0
 
 union all
+-- Abandoned over HANDLED. A value above 100 means the numerator escaped its own
+-- denominator (the defect this column shipped with: abandoned/answered, where an
+-- abandoned contact can never be answered).
+select 'agent_scorecard.abandon_rate_pct', interaction_date, abandon_rate_pct
+from {{ ref('mart_support_agent_scorecard') }}
+where abandon_rate_pct > 100 or abandon_rate_pct < 0
+
+union all
 select 'agent_scorecard.agent_snps', interaction_date, agent_snps
 from {{ ref('mart_support_agent_scorecard') }}
 where agent_snps > 100 or agent_snps < -100
