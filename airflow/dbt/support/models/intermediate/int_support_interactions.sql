@@ -69,11 +69,11 @@ with tickets as (
         t.priority,
         t.status                                   as interaction_status,
         t.sentiment,
-        -- category_id is NOT available: /support/tickets does not project it (see
-        -- stg_support_tickets), and no other channel has a category either. The
-        -- uniform facts below are therefore queue- and channel-grained, which is
-        -- what the marts aggregate on.
-        null::uuid                                 as category_id,
+        -- Available since verisim t_d2f7dae5: /support/tickets now projects
+        -- category_id. No other channel has a category, so the union keeps a
+        -- typed NULL for voice and chat — that asymmetry is the source's, and it
+        -- is why a category cut is a TICKET cut.
+        t.category_id,
         t.scenario_tag,
         t.is_resolved,
         t.is_closed,

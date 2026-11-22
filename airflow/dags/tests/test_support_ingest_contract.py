@@ -4,22 +4,24 @@ test_support_ingest_contract.py — the support ingest's registry, asserted
 
 The DAG's docstrings make three load-bearing claims about its own configuration:
 
-  1. EVERY table is a `full` reload, because no /support route projects an insert
-     clock and the generator backdates business time while mutating rows in place.
-  2. `survey_surveys` is the ONLY declared subset, because /support/surveys
-     hard-codes `is_complete = TRUE`.
+  1. Exactly SIX tables load incrementally, on the clocks the source actually
+     serves: an insert clock (`created_at`, filtered by created_after/before) on
+     all six, plus a STATE clock (`updated_at`) on the three whose rows are
+     mutated in place. Every other table is `full` and names NO watermark.
+  2. No table is a declared subset. `survey_surveys` used to be the one, because
+     /support/surveys hard-coded `is_complete = TRUE`; the route now takes the
+     parameter and the loader reads BOTH halves, so raw mirrors the relation.
   3. HR goes to `raw_support.hr_*`, NOT a shared `raw_hr`.
 
-Each is a measurement taken on 2026-10-04 against a live support source. A
-measurement recorded only in a comment is a measurement that stops being true
-silently: if someone promotes a table to `incremental` because it "looks
-append-only", or points the loader back at a shared raw_hr, nothing in the
-pipeline would fail — it would just start stranding 47-100% of the interaction
-tables on the second run, which is the exact defect the claim exists to prevent.
-
-So the claims are checked here, against the module itself, and a mismatch names
-the table. This test needs no database and no API: it imports support_ingest_api
-with airflow stubbed, which is the same trick the DAG parse-check uses.
+Each claim was a measurement. A measurement recorded only in a comment is a
+measurement that stops being true silently: if someone promotes a table whose
+route serves no clock, the loader pools a watermark on a backdated business
+column and starts stranding 47-100% of that table on the second run — the exact
+defect the old "everything is full" rule existed to prevent, arriving from the
+other direction. So the claims are checked here, against the module itself, and a
+mismatch names the table. This test needs no database and no API: it imports
+support_ingest_api with airflow stubbed, which is the same trick the DAG
+parse-check uses.
 """
 from __future__ import annotations
 
@@ -165,47 +167,92 @@ def _load_module():
 si = _load_module()
 
 
-# ── 1. Every table is a full reload ──────────────────────────────────────────
+# ── 1. Exactly six deltas, on the clocks the routes serve ────────────────────
 
-def test_every_table_is_a_full_reload():
+INCREMENTAL = {
+    "support_tickets",
+    "voice_calls",
+    "chat_sessions",
+    "chat_messages",
+    "survey_surveys",
+    "training_assignments",
+}
+
+# The subset of those whose rows are mutated in place, so a delta needs the
+# state clock as well as the insert clock. Named here so a table cannot be
+# demoted to a single-clock delta by deleting one line from STATE_CLOCKS.
+MUTATED_IN_PLACE = {"support_tickets", "survey_surveys", "training_assignments"}
+
+
+def test_exactly_the_six_interaction_routes_are_incremental():
     """Claim 1, and the most important assertion in this file.
 
-    An incremental table here would watermark on a business-time column that the
-    source both BACKDATES and then UPDATEs in place, with no insert clock exposed
-    by any route. Measured stranded-row counts on dev 2026-10-04 (rows a
-    [max(column), now] window can never reach again):
-
-        chat.sessions.started_dt        100.0%
-        chat.messages.sent_dt           100.0%
-        survey.surveys.sent_dt          100.0%
-        training.assignments.assigned_dt  97.4%
-        voice.calls.offered_dt           47.1%
-        support.ticket_actions.created_dt  0.07%
-        support.tickets.created_dt         0.01%
-
-    Promoting a table without first adding the source-side route parameter is a
-    silent data-loss regression, so it fails here by name.
+    The six routes carry an insert clock (`created_at`, DEFAULT NOW(), written by
+    the same statement as the row) and `created_after`/`created_before` to filter
+    it (verisim 2fe5b37, t_d2f7dae5). Promoting anything else is a silent
+    data-loss regression: the remaining eight routes project no clock at all, so
+    the only column a watermark could use is business time, which the generator
+    BACKDATES — measured stranded-row shares 47.1% (voice.calls.offered_dt) to
+    100% (chat.messages.sent_dt) on the second run.
     """
-    incremental = sorted(c[0] for c in si.TABLE_CONFIGS if c[5] != "full")
-    assert not incremental, (
-        f"{incremental} is/are configured as an incremental load. No /support route "
-        f"projects an insert clock, so a watermark would be taken on a business-time "
-        f"column the source backdates and mutates in place — measured to strand "
-        f"47-100% of the interaction tables. Before promoting one, add the "
-        f"source-side route parameter and a row to INCREMENTAL_CANDIDATES."
+    incremental = {c[0] for c in si.TABLE_CONFIGS if c[5] != "full"}
+    assert incremental == INCREMENTAL, (
+        f"incremental tables are {sorted(incremental)}, expected "
+        f"{sorted(INCREMENTAL)}. A new one needs the source-side route parameter "
+        f"(a clock AND its two filters) before it is promotable — see "
+        f"INCREMENTAL_CANDIDATES for what the remaining routes still lack."
     )
 
 
+def test_every_incremental_table_names_the_insert_clock_its_route_serves():
+    for cfg in si.TABLE_CONFIGS:
+        if cfg[5] == "full":
+            # A `full` entry naming a watermark would read as "windowed" to the
+            # next person editing the registry; the module also refuses it at
+            # import, and this states it in the suite's own words.
+            assert not any(cfg[6:9]), (
+                f"{cfg[0]} is `full` but names watermark/params {cfg[6:9]}")
+            continue
+        assert cfg[5] == "incremental", f"{cfg[0]} has an unknown strategy {cfg[5]!r}"
+        assert (cfg[6], cfg[7], cfg[8]) == ("created_at", "created_after",
+                                           "created_before"), (
+            f"{cfg[0]} watermarks on {cfg[6]!r} via {cfg[7]!r}/{cfg[8]!r}. Every "
+            f"incremental support route exposes `created_at` filtered by "
+            f"created_after/created_before; a business clock would be backdated "
+            f"and strand rows."
+        )
+
+
+def test_the_mutated_tables_also_delta_on_their_state_clock():
+    """The half everyone forgets: an insert clock alone returns a row's CURRENT
+    state, so a resolve/answer/assignment transition never reaches the EDW. The
+    three tables whose rows are UPDATEd in place must carry a state clock too."""
+    state = {t for t in si.STATE_CLOCKS}
+    assert state == MUTATED_IN_PLACE, (
+        f"STATE_CLOCKS covers {sorted(state)}, expected {sorted(MUTATED_IN_PLACE)}. "
+        f"Dropping an entry silently reverts that table to an insert-clock-only "
+        f"delta, which loads every row in its pre-transition state forever.")
+    for task_id, (clock, start, end) in si.STATE_CLOCKS.items():
+        assert (clock, start, end) == ("updated_at", "updated_after", "updated_before"), (
+            f"STATE_CLOCKS[{task_id!r}] is {(clock, start, end)}; the source "
+            f"filters `updated_at >=` on updated_after/updated_before")
+
+
 def test_incremental_candidates_are_all_still_full():
-    """INCREMENTAL_CANDIDATES documents what each table would need to become
-    incremental. It is only meaningful while those tables are still `full`, and it
-    is the list a reviewer reads before changing one — so a table that has been
-    promoted must have been REMOVED from it, not left behind as stale advice."""
-    names = {c[0] for c in si.TABLE_CONFIGS}
+    """INCREMENTAL_CANDIDATES documents what each remaining table would need to
+    become incremental. It is only meaningful while those tables are still
+    `full`, and it is the list a reviewer reads before changing one — so a table
+    that has been promoted must have been REMOVED from it, not left behind as
+    stale advice."""
+    by_name = {c[0]: c for c in si.TABLE_CONFIGS}
     for task_id, (clock, needs) in si.INCREMENTAL_CANDIDATES.items():
-        assert task_id in names, (
+        assert task_id in by_name, (
             f"INCREMENTAL_CANDIDATES names {task_id!r}, which is not in "
             f"TABLE_CONFIGS — remove it or add the table"
+        )
+        assert by_name[task_id][5] == "full", (
+            f"INCREMENTAL_CANDIDATES still lists {task_id!r}, which is now "
+            f"{by_name[task_id][5]!r} — remove the stale entry"
         )
         assert clock and needs, (
             f"INCREMENTAL_CANDIDATES[{task_id!r}] must name both the clock it "
@@ -213,22 +260,28 @@ def test_incremental_candidates_are_all_still_full():
         )
 
 
-# ── 2. Exactly one declared subset ───────────────────────────────────────────
+# ── 2. No declared subset: the surveys relation is mirrored whole ────────────
 
-def test_source_partial_is_exactly_the_survey_table():
-    """Claim 2. /support/surveys hard-codes `is_complete = TRUE` and exposes no
-    parameter to lift it (measured 2026-10-04: `is_complete`, `complete`,
-    `include_incomplete` each tried; the total stayed pinned at 27,161 against a
-    source holding 27,356, and all 195 missing rows have nps_score IS NULL).
-
-    A shortfall against this set is REPORTED, never failed. Any other entry would
-    be an unreviewed claim that a shortfall is acceptable somewhere it may not be.
+def test_source_partial_is_empty_and_surveys_reads_both_halves():
+    """Claim 2. /support/surveys hard-coded `is_complete = TRUE` until verisim
+    t_d2f7dae5 (measured 2026-10-04: the parameter did not exist and the total
+    stayed pinned at 27,161 against a relation holding 27,356 — the missing rows
+    being exactly the unanswered surveys). The route now takes `is_complete`, so
+    the loader must read BOTH values: reading only the default would keep the
+    declared subset (and with it the response-rate bias) while looking fixed.
     """
-    assert si.SOURCE_PARTIAL == {"survey_surveys"}, (
-        f"SOURCE_PARTIAL is {sorted(si.SOURCE_PARTIAL)}; the only measured subset "
-        f"is {{'survey_surveys'}}. Every other route mirrors its relation, so a "
-        f"shortfall there is a real load failure and must fail the run."
+    assert si.SOURCE_PARTIAL == set(), (
+        f"SOURCE_PARTIAL is {sorted(si.SOURCE_PARTIAL)}; no route serves a "
+        f"declared subset any more. A shortfall on any table is a real failure "
+        f"(a full load lost a page, or a delta lost a row inside its window)."
     )
+    selectors = si.SELECTOR_PASSES.get("survey_surveys")
+    assert selectors, "survey_surveys must read both is_complete halves"
+    values = sorted(p.get("is_complete") for _, p in selectors)
+    assert values == ["false", "true"], (
+        f"survey_surveys selectors use is_complete={values}; both halves are "
+        f"required for raw_survey.surveys to mirror the relation")
+
 
 
 # ── 3. HR does not share grocery's raw_hr ────────────────────────────────────

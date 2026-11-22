@@ -21,15 +21,18 @@
 --     assigned_agent_id holds only the LAST assignee, so reassignment counts come
 --     from the audit trail — never from this table.
 --
--- `category_id` and `description` ARE NOT STAGED. `support.tickets` has both
--- columns (schema.sql:107, 110) but the /support/tickets route projects neither,
--- verified against the live route's key list on dev 2026-10-04 — so a ticket's
--- category is not obtainable through this API, and `queue_code` is the only
--- classification a ticket carries. That is a source gap, filed for verisim; it is
--- not filled in by guessing a category from the subject text. The consequence for
--- reporting is stated plainly: category-level ticket analysis is unavailable from
--- this source, and the marts are therefore built on queue and channel, which the
--- route does serve.
+-- `category_id` and `description` ARE STAGED as of verisim t_d2f7dae5. Until then
+-- `support.tickets` had both columns (schema.sql:107, 110) and /support/tickets
+-- projected neither, so a ticket's category was unobtainable through the API and
+-- the marts were built on queue and channel alone. The route now projects them,
+-- `category_id` is carried into int_support_interactions, and category-level
+-- ticket analysis is available from this source.
+--
+-- `created_at` / `updated_at` are the source's two clocks, exposed unchanged and
+-- not business time (`created_dt` is). A ticket is mutated in place — assigned,
+-- first-responded, resolved, auto-closed, reopened — and every one of those
+-- statements bumps `updated_at`, which is what the incremental ingest windows on
+-- and what a state-change audit is read from.
 
 with source as (
     select * from {{ source('raw_support', 'tickets') }}
@@ -44,6 +47,8 @@ renamed as (
         queue_code,
         assigned_agent_id::uuid                 as assigned_agent_id,
         subject,
+        category_id::uuid                       as category_id,
+        description,
         channel,
         priority,
         status,
@@ -87,6 +92,8 @@ renamed as (
                                                  - created_dt::timestamp)))
         end                                     as close_seconds,
         created_dt::date                        as created_date,
+        created_at::timestamptz                 as created_at,
+        updated_at::timestamptz                 as updated_at,
         _sdc_extracted_at::timestamp            as _extracted_at
     from source
 )

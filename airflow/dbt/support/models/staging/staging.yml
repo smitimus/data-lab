@@ -57,8 +57,13 @@ models:
       terminates an employee in place (`models/hr.py`), so termination_date is the
       only history this carries.
 
-      `skill_groups` and `aht_factor` are NOT here. Both exist on hr.employees but
-      neither is projected by the /support/hr/employees route. See the model header.
+      `skill_groups` and `aht_factor` ARE here since t_d2f7dae5 (the route now
+      projects both). `skill_groups` is a comma-separated set of queue codes —
+      `''` for an agent with no qualified queue, which is why `skill_groups_clean`
+      nulls the blanks and `has_skill_groups` exists. `aht_factor` is the agent's
+      handle-time multiplier (1.00 = the queue's own pace). Measured 2026-11-22:
+      225 of 258 employees carry skills and 149 of 258 a non-default factor
+      (0.81–1.35).
     config:
       meta:
         grain: one row per support hr.employees.employee_id
@@ -127,12 +132,13 @@ models:
     description: >
       Ticket categories, one row per (queue, category).
 
-      NOTE — reachable only as a reference list. /support/tickets does not project
-      `category_id`, so no ticket can be joined to its category through this API
-      (measured, dev 2026-10-04), which is why the marts are built on queue and
-      channel rather than category. This model is still worth staging: it carries
-      the severity vocabulary a queue's categories span, which is the only available
-      statement about what a queue handles.
+      NOTE — joinable since t_d2f7dae5. /support/tickets now projects `category_id`,
+      so a ticket reaches its category through stg_support_tickets.category_id →
+      this model's category_id, and int_support_interactions carries it as the
+      uniform fact. Before that merge the route served no category at all (measured
+      dev 2026-10-04) and the marts were queue- and channel-grained by necessity.
+      Only tickets carry a category: voice and chat interactions keep a typed NULL,
+      which is the source's shape and why a category cut is a TICKET cut.
 
       `severity` is a property of the CATEGORY (what kind of problem); a ticket's
       `priority` is how urgent this ticket is. They are not the same thing.
@@ -202,8 +208,11 @@ models:
       Every interval is floored at 0 with greatest(0, ...) and a singular test
       asserts none is negative, because a negative SLA is never a real measurement.
 
-      `category_id` and `description` are NOT here: both exist on support.tickets
-      but neither is projected by the route.
+      `category_id` and `description` ARE here since t_d2f7dae5: the route now
+      projects both, so a ticket's category is joinable (to stg_support_categories)
+      and its body text is available. `created_at` / `updated_at` are the ingest's
+      two clocks — `updated_at` bumps on every in-place mutation (assign, respond,
+      resolve, auto-close, reopen) — and are NOT the business stamps above.
     config:
       meta:
         grain: one row per support.tickets.ticket_id
@@ -511,29 +520,28 @@ models:
 
   - name: stg_support_surveys
     description: >
-      sNPS survey responses, one row per survey — and a DECLARED SUBSET of
-      survey.surveys, which is a source-side gap rather than an API default.
+      sNPS surveys, one row per survey — the WHOLE relation, not a subset.
 
-      /support/surveys hard-codes `is_complete = TRUE` with no parameter to lift it
-      (measured, dev 2026-10-04 — `is_complete`, `complete` and
-      `include_incomplete` each tried; the advertised total stayed pinned). The rows
-      that are missing are exactly the surveys sent and never answered: every one of
-      them has nps_score IS NULL.
-
-      The exclusion is invisible in the data (every row here looks answered), which is
-      the dangerous part. An sNPS over responses alone flatters a contact centre
-      whose detractors do not reply. mart_support_snps_trend therefore reports a
-      response rate beside every score. When the route grows the parameter this
-      becomes a full mirror and the rate becomes an exact denominator.
+      Until verisim t_d2f7dae5 /support/surveys hard-coded `is_complete = TRUE`
+      with no parameter to lift it, so this model was a declared subset: answered
+      surveys only (27,161 of 27,356 measured 2026-10-04, every missing row
+      unanswered). The route now takes `is_complete` and the ingest reads BOTH
+      halves, so the sent-and-never-answered rows are here too — with nps_score
+      NULL, responded_dt NULL, `has_nps` false and `nps_bucket` NULL. Anything
+      downstream that means "a respondent" must filter on `has_nps`.
 
       `interaction_id` has NO foreign key (schema.sql:233) and is a call_id, a
       session_id or a ticket_id depending on channel, so every join must be
       channel-typed. It is exposed untyped on purpose: the channel IS the type.
 
-      Note — the source sends surveys to voice and chat contacts but to ZERO tickets
-      (0 against 10,872 closed tickets) despite its config declaring a ticket
-      response rate, so 'ticket' is absent from this model entirely, not merely
-      empty.
+      `is_complete` is the source's own claim, kept beside `has_nps` so a future
+      disagreement between them is visible. `created_at` / `updated_at` are the
+      ingest's two clocks — a survey is answered IN PLACE, so `updated_at` is the
+      only column that says when the answer landed. Neither is business time.
+
+      Ticket surveys exist now: the source sent zero before t_d2f7dae5 because
+      `resolved_dt` was stamped with the replay's wall clock, and 'ticket' is
+      therefore no longer absent from this model.
     config:
       meta:
         grain: one row per survey.surveys.survey_id
@@ -542,9 +550,10 @@ models:
         tests: [unique, not_null]
       - name: channel
         description: >
-          voice|chat|ticket, and therefore the TYPE of interaction_id. Measured
-          coverage is voice and chat only — the source's ticket survey path does not
-          run.
+          voice|chat|ticket, and therefore the TYPE of interaction_id. All three are
+          populated since t_d2f7dae5: the ticket channel sent zero surveys before it
+          because `resolved_dt` was stamped with the replay's wall clock instead of
+          the simulated instant, so the selector never matched a ticket.
         tests:
           - not_null
           - accepted_values:
@@ -556,7 +565,27 @@ models:
         tests: [not_null]
       - name: nps_score
         description: >
-          0-10. NULL for an unanswered survey — which is why this model is a subset.
+          0-10. NULL for an unanswered survey — the sent-and-never-answered rows are
+          in this model now, so a NULL here is a NON-RESPONDENT, not a missing load.
+      - name: has_nps
+        description: >
+          The respondent flag. Filter on this wherever a row must have a score;
+          `nps_score is not null` says the same thing, and this column exists so the
+          intent is readable at the call site.
+      - name: is_complete
+        description: >
+          The SOURCE's claim that the survey was answered (it flips in place in the
+          same UPDATE that stamps the score). Agrees with has_nps on every row
+          measured 2026-11-22; kept separately so a future disagreement is visible.
+      - name: created_at
+        description: >
+          Insert clock — when the row was written. What the ingest windows on.
+          NOT business time: `sent_dt` is.
+      - name: updated_at
+        description: >
+          State clock — bumps when the survey is answered. The only column that says
+          when an answer landed, and the reason an insert-clock-only delta would load
+          every survey as unanswered forever.
       - name: nps_bucket
         description: >
           promoter (9-10), passive (7-8) or detractor (0-6). The standard sNPS
@@ -578,11 +607,13 @@ models:
       makes mart_support_training_compliance's obligation set derivable rather than a
       hand-maintained roster that stops covering new hires.
 
-      `is_active` is NOT here: the column exists on training.courses but the route
-      does not project it while hard-filtering on it — so a retired course is
-      invisible rather than flagged, and every course in this model is active by the
-      ROUTE's definition. That is why the compliance mart cannot compute "a retired
-      course stops being an obligation" from this data. Filed for verisim.
+      `is_active` IS here since t_d2f7dae5: the route now projects it and takes an
+      `is_active` selector, so a retired course is flagged instead of silently
+      filtered out. MEASURED 2026-11-22: no generator path ever writes
+      `is_active = FALSE`, so every row is TRUE today — the column is staged so the
+      flag is visible and so a future retirement path reaches the compliance mart
+      without another schema change. A "retired courses" chart would render empty,
+      and that is the source's population, not a pipeline bug.
     config:
       meta:
         grain: one row per training.courses.course_id
@@ -856,16 +887,25 @@ models:
       the SAME ROW, because sNPS over respondents alone is the statistic most likely
       to look best exactly when service is worst.
 
-      `snps` is %promoters minus %detractors, the standard definition.
-      `avg_nps_score` is provided beside it and is a DIFFERENT quantity — averaging
-      0-10 scores and calling it sNPS is the most common NPS arithmetic error.
+      THE DENOMINATOR CHANGED ON 2026-11-22 and this is the reason to re-read the
+      series: until verisim t_d2f7dae5 the source served answered surveys only, so
+      the rate was answered / contacts_closed and read ~100% (the generator also
+      re-drew the answer decision every tick). Now the ingest reads both halves of
+      `is_complete`, `surveys_sent` counts SURVEYS, and response_rate_pct is
+      answered / sent — the definition of a response rate. Expect it to sit near the
+      configured rates (0.22 ticket, 0.30 voice, 0.45 chat) instead of near 100%.
 
-      COVERAGE: all three channels, with unequal history. Measured 2026-10-04 over a
-      14-day backfill, the source sent ZERO surveys to tickets (0 against 10,872
-      closed tickets), so the ticket channel had no rows. Re-measured against the
-      full live source on 2026-11-21: 27,465 ticket surveys, all from 2026-10-04
-      onward. The ticket series therefore exists with a later start than voice and
-      chat; a gap at the left of that line is missing history, not zero satisfaction.
+      `snps` is %promoters minus %detractors, the standard definition, over
+      RESPONDENTS. `avg_nps_score` is provided beside it and is a DIFFERENT quantity
+      — averaging 0-10 scores and calling it sNPS is the most common NPS arithmetic
+      error.
+
+      COVERAGE: all three channels. The ticket channel had no rows at all before
+      t_d2f7dae5 (the survey selector asked for tickets resolved 1–2 days before the
+      simulated instant while `resolved_dt` was stamped with the replay's wall
+      clock, so it never matched), and now carries surveys whose history starts
+      later than voice/chat. A gap at the left of that line is missing history, not
+      zero satisfaction.
     config:
       meta:
         grain: one row per (contact_date, channel)
@@ -884,14 +924,17 @@ models:
         description: '100 x (promoters minus detractors) / nps_responses. NOT avg_nps_score.'
       - name: response_rate_pct
         description: >
-          surveys_responded over surveys_sent, always beside the score. A 100.00% value
-          means one survey per closed contact, NOT that everyone answered — the
-          unanswered surveys are absent from the source entirely.
+          surveys_responded over surveys_sent, always beside the score. Both counts
+          come from this mart's own rows, so the ratio is exact for the surveys the
+          EDW holds — and since 2026-11-22 it counts the unanswered half too, which
+          is what makes it a response rate rather than a ratio of two populations.
       - name: surveys_sent_is_estimated
         description: >
-          True where responses exceed closed contacts, i.e. where this denominator does
-          not cover every survey. False on a healthy day. Computed from the data so it
-          reports evidence rather than a constant.
+          True where more surveys were sent that day than contacts the EDW holds for
+          it — the survey population then includes interactions this warehouse does
+          not attribute to that day, and `surveys_sent` is a lower bound. False on a
+          complete history. Computed from the data so it reports evidence rather
+          than a constant.
     data_tests:
       - dbt_utils.unique_combination_of_columns:
           combination_of_columns: ['contact_date', 'channel']
@@ -914,8 +957,10 @@ models:
       everything.
 
       HANDLE TIME is compared to the per-day MEDIAN across agents, not to a per-agent
-      target: aht_factor, which would supply such a target, is not projected by the
-      source route (see stg_support_hr_employees).
+      target. `aht_factor` is staged now (see stg_support_hr_employees), so a
+      per-agent target is derivable — the mart keeps the median comparison because
+      it needs no assumption about how the queue's own target is set, and the
+      factor is available to any consumer that wants the ratio.
 
       OCCUPANCY IS ABSENT, deliberately. It needs login/available state, which this
       source does not have: an agent who took two calls and a chat is not

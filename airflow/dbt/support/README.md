@@ -45,11 +45,22 @@ it honestly:
   impossible — the dashboard must not undo it.
 - **Agent occupancy.** No login/available state exists in this source, so an
   occupancy figure could not be true.
-- **Ticket-category breakdowns.** `category_id` is served by no route.
+- **Ticket-category breakdowns, in charts.** `category_id` is served since
+  2026-11-22 and now staged (`stg_support_tickets.category_id` →
+  `int_support_interactions.category_id`), so the data is there; no tile uses it
+  yet, and voice/chat interactions carry a typed NULL because the source has no
+  category on those channels — so a category cut is a TICKET cut, not a
+  cross-channel one.
+- **A "retired courses" cut.** `is_active` is served and staged now, but no
+  generator path writes FALSE, so the retired side is empty on every data dir and
+  such a chart would render nothing.
 - **A ticket-channel NPS, until 2026-10-04.** The source sent zero surveys to tickets
   before that date, so the series used to be absent rather than zero. It is present
-  now (27,465 ticket surveys, all from 2026-10-04 on) and the chart plots it with a
-  shorter history than the other two channels.
+  now (27,465 ticket surveys on the long-running dev dir, all from 2026-10-04 on)
+  and the chart plots it with a shorter history than the other two channels.
+  On a BACKFILLED dir the same series starts at the backfill's first day: the zero
+  surveys there were a second defect (`resolved_dt` stamped with the replay's wall
+  clock), fixed in the same source change.
 
 Verified on dev CT106: 5 datasets registered, 12/12 charts created, and
 `superset/verify_dashboard_charts.py` reports **all 12 PASS with non-zero rows**.
@@ -62,23 +73,54 @@ verifier exists.
 | Source Schema | Table | dbt Staging Model | Notes |
 |--------------|-------|-------------------|-------|
 | hr | locations | stg_support_hr_locations | Contact-centre sites — served by `/support/hr/locations` |
-| hr | employees | stg_support_hr_employees | Agents/staff — served by `/support/hr/employees`; **`skill_groups`/`aht_factor` not served** |
+| hr | employees | stg_support_hr_employees | Agents/staff — served by `/support/hr/employees`; `skill_groups` (queue codes) + `aht_factor` staged since 2026-11-22 |
 | support | queues | stg_support_queues | Service queues; `sla_hours`, `avg_resolve_hours` |
-| support | categories | stg_support_categories | Category reference list — **no ticket can join to it** (`category_id` not served) |
-| support | customers | stg_support_customers | `email` arrives without an @domain (source defect, not repaired) |
-| support | tickets | stg_support_tickets | `created_dt`/`first_response_dt`/`resolved_dt`/`closed_dt`, `reopen_count`, `touch_count`; **`category_id`/`description` not served** |
-| support | ticket_comments | stg_support_ticket_comments | `is_internal` splits agent note from customer-visible reply |
-| support | ticket_actions | stg_support_ticket_actions | Audit trail — the ONLY source of reassignment/escalation/SLA-breach |
-| voice | calls | stg_support_voice_calls | `offered_dt`→`connect_dt` is the answer time; `abandoned` + `disposition` |
-| chat | sessions | stg_support_chat_sessions | `first_response_dt` is the source's claim, NULL when abandoned while waiting |
-| chat | messages | stg_support_chat_messages | `sender_type` customer\|agent\|**system** — exclude system to count conversation |
-| survey | surveys | stg_support_surveys | `interaction_id` is a **bare UUID with no FK** — join it channel-typed |
-| training | courses | stg_support_training_courses | **`is_active` not served**, though the route filters on it |
-| training | assignments | stg_support_training_assignments | `overdue` is a source SWEEP, not a state a row passes through |
+| support | categories | stg_support_categories | Category reference list — joinable from 2026-11-22 via `tickets.category_id` |
+| support | customers | stg_support_customers | `email` always carries an @domain since 2026-11-22; old rows repaired at source boot |
+| support | tickets | stg_support_tickets | `created_dt`/`first_response_dt`/`resolved_dt`/`closed_dt`, `reopen_count`, `touch_count`, `category_id`, `description`, both clocks |
+| support | ticket_comments | stg_support_ticket_comments | `is_internal` splits agent note from customer-visible reply; **full reload** (no insert clock projected) |
+| support | ticket_actions | stg_support_ticket_actions | Audit trail — the ONLY source of reassignment/escalation/SLA-breach; **full reload** |
+| voice | calls | stg_support_voice_calls | `offered_dt`→`connect_dt` is the answer time; `abandoned` + `disposition`; delta on `created_at` |
+| chat | sessions | stg_support_chat_sessions | `first_response_dt` is the source's claim, NULL when abandoned while waiting; delta on `created_at` |
+| chat | messages | stg_support_chat_messages | `sender_type` customer\|agent\|**system** — exclude system to count conversation; delta on `created_at` |
+| survey | surveys | stg_support_surveys | Whole relation (both `is_complete` halves); `interaction_id` is a **bare UUID with no FK** — channel-typed join |
+| training | courses | stg_support_training_courses | `is_active` staged since 2026-11-22 — TRUE on every row today (no generator path writes FALSE) |
+| training | assignments | stg_support_training_assignments | `overdue` is a source SWEEP, not a state a row passes through; both clocks staged |
 
 14 tables, one staging model each. Counts are checked against
 `support_ingest_api.TABLE_CONFIGS` by `test_support_ingest_contract.py`, so the
 table cannot drift from the loader the way a hand-maintained AGENTS.md table can.
+
+## Load strategy: six deltas, eight full reloads
+
+| route | strategy | clock(s) |
+|---|---|---|
+| `/support/tickets` | incremental | `created_at` + `updated_at` (mutated in place) |
+| `/support/voice/calls` | incremental | `created_at` (insert-once) |
+| `/support/chat/sessions` | incremental | `created_at` (insert-once) |
+| `/support/chat/messages` | incremental | `created_at` (insert-once) |
+| `/support/surveys` | incremental | `created_at` + `updated_at`, both `is_complete` halves |
+| `/support/training/assignments` | incremental | `created_at` + `updated_at` (mutated in place) |
+| the other eight (HR, queues, categories, customers, ticket comments/actions, courses) | full | none served |
+
+The source grew `created_at` on those six routes plus `updated_after`/`updated_before`
+on the three whose rows are mutated in place (verisim 2fe5b37, t_d2f7dae5), which
+is what makes a delta sound: an insert-only window returns a row's CURRENT state
+and would never deliver an answer, a resolution or an assignment transition.
+
+A delta is not trusted — every run proves it:
+* each pass must land the route's advertised `total` for its own window (`_Pager`
+  raises otherwise);
+* `verify_raw_vs_source` then compares SOURCE PRIMARY KEYS, not counts: every
+  source row whose clock is at or before the run's window end must be in raw
+  (`_assert_window_covered`). That is the check that catches a quietly stranded
+  delta, which is the one failure a full reload cannot have;
+* raw holding a row the source no longer holds still fails the run.
+
+Measured on a 30-day backfilled dir (CT106, 2026-11-22): the six deltas cost
+~2-284 rows each in ~0.1 s per table, against 20k-60k rows per full reload of the
+same tables; `verify_raw_vs_source` checked 36,384 survey keys, 20,774 call keys,
+59,188 message keys and every other table's window with 0 missing.
 
 ## There is no `/support/hr/*` route
 
@@ -114,14 +156,13 @@ separate from `grocery`, so nothing crosses a database boundary either way.
 Enforced by `test_support_hr_lands_in_raw_support_not_raw_hr`, which also fails if
 the loader is ever pointed at any grocery-owned raw schema.
 
-### 2. Every table is a FULL reload — forced, not chosen
+### 2. Six tables load incrementally — and the two clocks are not interchangeable
 
-No `/support` route projects an insert clock, while the generator both backdates
-business time and UPDATEs rows in place (`models/tickets.py:335` reassigns +
-re-resolves, `:362` auto-closes, `:397` reopens; `training.py:217/224/232`;
-`survey.py:121` fills in NPS after the row was written).
-
-Measured rows a `[max(business column), now]` window can never reach again:
+This section used to say the opposite ("every table is a FULL reload"), and the
+measurement behind that is worth keeping because it is the reason the delta looks
+the way it does. On 2026-10-04 no `/support` route projected an insert clock, and
+watermarking on business time stranded these shares of each table on the second
+run:
 
 | table.column | stranded | pct |
 |---|---|---|
@@ -130,61 +171,78 @@ Measured rows a `[max(business column), now]` window can never reach again:
 | `survey.surveys.sent_dt` | 27,356 | **100.0%** |
 | `training.assignments.assigned_dt` | 149 | **97.4%** |
 | `voice.calls.offered_dt` | 9,999 | **47.1%** |
-| `support.ticket_actions.created_dt` | 30 | 0.07% |
-| `support.tickets.created_dt` | 1 | 0.01% |
 
-An incremental load would strand between 47% and 100% of every interaction table
-on its second run, silently — the run reconciliation knows only the requested
-window's advertised total, and `verify_raw_vs_source` is one-sided. Enforced by
-`test_every_table_is_a_full_reload`.
+The generator backdates business time and mutates rows in place, so a business
+clock can never reach a late write. The source now projects an insert clock
+(`created_at`, `DEFAULT NOW()`, written by the same statement as the row) and, on
+the three routes whose rows are UPDATEd in place, a state clock (`updated_at`).
+`support_ingest_api` reads `created_after=MAX(created_at)` **and**, where it
+exists, `updated_after=MAX(updated_at)`.
 
-To make a table incremental, the SOURCE needs a `created_after` route parameter
-first (grocery's routes already have them). `support_ingest_api.INCREMENTAL_CANDIDATES`
-names the clock and the change for each of the seven candidates.
+An insert-clock-only delta on a mutable table is the subtle failure: it returns
+the row's CURRENT state, so it can never deliver a transition that happened to a
+row it already holds. Measured, on this slot, on a real survey: unanswered →
+`is_complete=false, nps NULL` in raw; answered in place in the source; the
+insert-clock-only delta left raw **still unanswered**; the state-clock pass then
+delivered `is_complete=true, nps=9`. That probe is re-runnable —
+`probe_state_clock.py` in the t_6652a5bc workspace.
 
-### 3. `survey.surveys` is a declared SUBSET
+Enforced by `test_exactly_the_six_interaction_routes_are_incremental`,
+`test_every_incremental_table_names_the_insert_clock_its_route_serves` and
+`test_the_mutated_tables_also_delta_on_their_state_clock`. The eight remaining
+tables stay `full` because no route serves a clock for them
+(`INCREMENTAL_CANDIDATES` names what each would need).
 
-`/support/surveys` hard-codes `is_complete = TRUE` with no parameter to lift it.
-Tried `is_complete`, `complete`, `include_incomplete` — each rejected or ignored,
-and the advertised total stayed pinned at 27,161 against a source holding 27,356.
+### 3. `survey.surveys` is a full mirror now — and the response rate it enables
 
-The ~195 missing rows are exactly the surveys sent and never answered: every one
-has `nps_score IS NULL`. The exclusion is invisible in the data (every staged row
-looks answered), which is the dangerous part — an sNPS over respondents alone is
+Until 2026-11-22 `/support/surveys` hard-coded `is_complete = TRUE` with no
+parameter to lift it, so raw held answered surveys only (27,161 of 27,356
+measured 2026-10-04). The exclusion was invisible — every staged row looked
+answered — which is the dangerous part, because an sNPS over respondents alone is
 the statistic most likely to look best exactly when service is worst.
 
-So `mart_support_snps_trend` ships `surveys_sent`, `surveys_responded` and
-`response_rate_pct` in the same row as `snps`, always. The shortfall is REPORTED,
-never failed (`SOURCE_PARTIAL`).
+The route now takes `is_complete` (default true, so old callers are unchanged) and
+the loader reads BOTH halves. Two consequences:
 
-### 4. Five columns exist in the tables and are projected by NO route
+* `stg_support_surveys` carries non-respondents (nps_score NULL, `has_nps` false).
+  Anything that means "a respondent" filters on `has_nps`.
+* `mart_support_snps_trend` takes its denominator from the survey rows
+  (`surveys_sent`), not from contacts closed, so `response_rate_pct` is
+  answered / sent. Measured after the change (30-day backfill): chat 45.01%
+  (configured 0.45), ticket 22.34% (0.22), voice 29.94% (0.30). Before, the same
+  denominator read ~100% because the generator re-drew the answer decision every
+  tick (~2,880 draws/day): 100,416 of 100,418 surveys complete on the
+  long-running dev dir.
 
-| column | consequence |
+### 4. The five columns that were unserved are served
+
+| column | state since 2026-11-22 |
 |---|---|
-| `hr.employees.skill_groups` | "was this agent qualified for this queue?" is unanswerable |
-| `hr.employees.aht_factor` | no per-agent handle-time target; the scorecard uses the per-day median instead |
-| `support.tickets.category_id` | category-level ticket analysis is unavailable; marts are built on queue and channel |
-| `support.tickets.description` | — |
-| `training.courses.is_active` | a retired course is invisible rather than flaggable; every staged course is active by the ROUTE's filter |
+| `hr.employees.skill_groups` | served and staged (`skill_group` codes, `''` when none) → "was this agent qualified for this queue?" is answerable |
+| `hr.employees.aht_factor` | served and staged (0.81-1.35 measured) → a per-agent handle-time target is derivable |
+| `support.tickets.category_id` | served, staged, and carried into `int_support_interactions` → category-level ticket analysis is available |
+| `support.tickets.description` | served and staged |
+| `training.courses.is_active` | served and staged — but TRUE on every row (no generator path writes FALSE), so a retired-course cut is empty, not broken |
 
-Measured by diffing each route's projected keys against `information_schema`.
+`hr`'s two are guarded by `_has_column` on the source side, so grocery/gas-station
+OMIT the keys rather than publishing NULLs; only the support project stages them.
 
-### 5. Ticket surveys: a source gap that has since closed, with shorter history
+### 5. Ticket surveys: the channel exists, and why it used to be empty on a backfill
 
 Measured 2026-10-04 over a 14-day backfill: **0 ticket surveys against 10,872
-closed tickets**, despite `support/config.yaml` declaring `response_rate_ticket:
-0.22` and `schema.sql` permitting `channel='ticket'`. The ticket survey path was not
-running, so `mart_support_snps_trend` had no `ticket` rows at all.
+closed tickets**, despite the source declaring `response_rate_ticket: 0.22`. Two
+independent source defects caused it, both fixed in t_d2f7dae5:
 
-Re-measured against the full live source on **2026-11-21**: 27,465 ticket surveys,
-every one sent on or after 2026-10-04 and none before. The ticket channel is
-therefore covered now, with ~7 weeks less history than voice and chat. The chart
-plots it; an early gap in that series is missing history, not zero satisfaction.
+* `models/tickets.py` stamped `resolved_dt = NOW()` — the wall clock of the replay
+  — instead of the simulated instant, and the survey selector asks for tickets
+  resolved 1-2 days before that instant. On a backfilled window it matched nothing.
+  Measured effect on the SLA mart: on the dev dir, tickets averaged **181.25 h** to
+  resolution with 9,710 of 28,324 over 7 days. After the fix, a 30-day backfill
+  gives **9.49 h** average, 68 h max, **0** over 7 days, and 9,801 ticket surveys.
+* the per-tick answer draw in section 3.
 
-Separately: surveys EXCEED closed contacts on voice and chat (20,764 vs 19,847),
-so a 100.00% response rate means "one survey per closed contact", **not** "everyone
-answered". `surveys_sent_is_estimated` reports where the denominator does not
-cover every survey.
+`surveys_sent_is_estimated` reports where a day's survey count exceeds the contacts
+the EDW holds for it — the one remaining way the denominator can be a lower bound.
 
 ## The mart layer's load-bearing definitions
 

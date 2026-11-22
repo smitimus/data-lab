@@ -13,59 +13,67 @@ Tables: 14 across 5 raw schemas.
 Schedule: None — trigger manually or via the support umbrella DAG.
 
 --------------------------------------------------------------------------
-Why every table is a FULL reload (and why that is the sound choice here)
+Strategy: FULL for master data, INCREMENTAL (delta) for the six interaction routes
 --------------------------------------------------------------------------
-`grocery_ingest_api` loads most tables incrementally on an insert clock
-(`created_at` / `changed_at`), and its registry comments are explicit that this is
-only sound when the source "stamps the column with the *insert* time and never
-moves a row backwards". That precondition does not hold for the support package,
-on both halves, and both halves were measured on a live generator backfill on
-2026-10-04 (dev CT106, after a 14-day backfill):
+`grocery_ingest_api` loads most tables incrementally on an insert clock. The
+support package could not, until verisim t_d2f7dae5: no `/support` route
+projected an insert clock, the generator backdates business time AND mutates rows
+in place, and a `[max(business column), now]` window was measured to strand
+between 47% and 100% of every interaction table on its SECOND run (the numbers
+are kept in `git log` for this file; the shape was t_51bbc12e on grocery's online
+orders — an insert-clock window silently returns a row's CURRENT state and loses
+every later transition).
 
-**1. No support route projects an insert clock.** All 12 data routes were probed
-for one (`created_at`, `updated_at`, `recorded_at`, `activated_at`): every one
-returns none of them. `/support/tickets/{id}` is the sole route that projects
-`created_at`/`updated_at`, and it serves exactly one ticket. So there is no
-column to watermark on that the API can filter by.
+The source now carries what a delta needs, and this loader uses it:
 
-**2. The source backdates business time AND mutates in place.** Rows are written
-for a simulated instant that can be hours behind the wall clock that inserts them
-(`models/tickets.py` stamps a whole backfill day at tick time), and the generator
-then UPDATEs the same rows afterwards: reassign + status + touch_count +
-first_response_dt/resolved_dt (`tickets.py:335`), auto-close of resolved tickets
-(`:362`), reopen (`:397`), assignment progress and the overdue sweep
-(`training.py:217/224/232`), and the delayed NPS fill-in (`survey.py:121`).
+  * an INSERT clock on six routes — `created_at` (`TIMESTAMPTZ NOT NULL DEFAULT
+    NOW()`, written by the same statement as the row), filtered by
+    `created_after` / `created_before` (inclusive bounds);
+  * a STATE clock on the three of them whose rows are mutated in place —
+    `survey.surveys.updated_at` (a survey is inserted unanswered and ANSWERED IN
+    PLACE) and `training.assignments.updated_at` (inserted `assigned`, then
+    driven up the status ladder, where `overdue` carries no business timestamp
+    at all). `support.tickets` already had `updated_at` and now projects it,
+    with `updated_after` / `updated_before` to filter it.
 
-Measured consequence — rows whose `created_at` is newer than the column max,
-i.e. rows that a `[max(business column), now]` window can never reach again:
+So a mutable table is read in TWO passes, `created_after=<MAX(created_at)>` and
+`updated_after=<MAX(updated_at)>`, each upserted by PK; an insert-once table
+needs only the first. The authoritative rule, stated once:
 
-    chat.sessions.started_dt        6790 /  6790 = 100.0%
-    chat.messages.sent_dt          61491 / 61491 = 100.0%
-    survey.surveys.sent_dt         27356 / 27356 = 100.0%
-    training.assignments.assigned_dt 149 /   153 =  97.4%
-    voice.calls.offered_dt           9999 / 21236 =  47.1%
-    support.ticket_actions.created_dt  30 / 40425 =   0.07%
-    support.tickets.created_dt          1 / 11031 =   0.01%
+    insert-once  -> created_after = MAX(created_at) of the last load is COMPLETE
+    mutated      -> the delta is created_at >= W OR updated_at >= W
 
-An incremental load on these watermarks would, on its SECOND run, strand between
-47% and 100% of every interaction table — and strand them silently, because the
-per-run reconciliation only knows the *requested window's* advertised `total`, and
-`verify_raw_vs_source` below is one-sided. The symptom would be marts reporting
-steadily shrinking volumes against a source that is growing. That is precisely the
-class of defect this stack has already paid for twice on the grocery side
-(t_5d2e2ab0, t_886f7d67 — both fixed by ADDING an insert-clock route parameter,
-which this package does not have).
+The rest of the registry — the 8 master tables (HR, queues, categories,
+customers, ticket comments/actions, courses) — stays `full`. Nothing on those
+routes projects a clock: `ticket_comments`/`ticket_actions` are append-only but
+their payload carries only business time (`created_dt`), which the generator
+backdates, so a watermark on it would strand exactly the rows a backfill writes
+late. They are also the largest relations by count and the cheapest to re-read
+(measured: 190k rows / 13 pages for the whole support surface at the routes' own
+5,000-row cap), so a full mirror costs less than the guard a delta would need.
+Promoting one is a data change to TABLE_CONFIGS plus the source-side route
+parameter, and `dags/tests/test_support_ingest_contract.py` fails by name if a
+table claims a clock its route does not serve.
 
-So: `full` everywhere, deliberately, and the comment above is the argument a
-reviewer needs in order to not "optimise" this into a silent data-loss regression.
-The bill is affordable at the measured sizes — 12 tables, ~190k rows total, largest
-single table 61,491 rows / 13 pages at the route's own 5,000-row cap.
+--------------------------------------------------------------------------
+The delta is not trusted: every load proves it landed its own window
+--------------------------------------------------------------------------
+A delta that loses rows is invisible to every check this stack had — the run
+reconciliation only knows the *requested window's* advertised `total` (a row
+never inside a window was never advertised), and `verify_raw_vs_source` fails on
+EXCESS only. So the loader carries three separate proofs:
 
-To make an incremental load safe later, the source needs `created_after` /
-`created_before` parameters on the six routes above (the grocery routes already
-have them). Filed as a verisim card; the entry point is
-`INCREMENTAL_CANDIDATES` at the bottom of this file, which names exactly which
-route would carry which clock.
+  1. per pass, the route's own advertised total must be met (`_Pager` raises);
+  2. after every run, `verify_raw_vs_source` re-checks that no source row whose
+     window clock is at or before this run's window end is missing from raw —
+     compared on the SOURCE PKs, not counts (`_assert_window_covered`);
+  3. `verify_raw_vs_source` still fails when raw holds a row the source no longer
+     holds (a stale row that survived, or a mis-pointed source).
+
+Overlap is deliberate: `created_after`/`updated_after` are INCLUSIVE in the
+source, so a row sitting exactly on the watermark is re-read and re-upserted
+every run. That is idempotent by PK and it is what heals a partial load left by
+an earlier run.
 
 --------------------------------------------------------------------------
 raw_hr is NOT shared with grocery — this is a deliberate deviation from the card
@@ -196,17 +204,26 @@ FETCH_RETRY_BACKOFF = 2.0
 # (task_id, api_path, raw_schema, raw_table, pk_col, strategy,
 #  watermark_col, api_start_param, api_end_param)
 #
-# `full` is the only strategy any entry carries, and the module docstring is the
-# argument for why. The three watermark slots are kept so the shape stays
-# identical to grocery_ingest_api's registry (and so adding one is a data change,
-# not a refactor) — but see INCREMENTAL_CANDIDATES for what each would need from
-# the source first.
+# `full` truncates and re-reads the whole table; `incremental` computes a window
+# from the raw table's own MAX(watermark_col) and upserts. For an incremental
+# entry the three watermark slots describe the INSERT clock (always
+# `created_at`/`created_after`/`created_before` on this source); a table that is
+# ALSO mutated in place names its state clock in STATE_CLOCKS below, and that is
+# what makes its delta the union `created_at >= W OR updated_at >= W`.
+#
+# A `full` entry carries `None` in all three slots — there is no watermark to
+# take, and a filled-in one would read as "this table is windowed" to the next
+# reader. `test_support_ingest_contract.py` asserts the two halves agree: every
+# incremental entry names a clock its route really serves, and every full entry
+# names none.
 #
 # Column sets are NOT pinned here; `_ensure_table` builds the raw table from the
 # first API page and `_detect_schema_drift` keeps it in step, which is how
 # grocery_ingest_api has always worked and is the reason a route that grows a
-# column cannot break the loader. What IS pinned is the PK, because the upsert and
-# the reconciliation are both keyed on it.
+# column cannot break the loader. That is also how `updated_at` reaches a raw
+# table that predates it: the first payload carrying it ALTERs the column in.
+# What IS pinned is the PK, because the upsert and the reconciliation are both
+# keyed on it.
 TABLE_CONFIGS = [
     # ── HR (support's own contact-centre master — see the raw_hr note above) ──
     ("hr_locations",   "/support/hr/locations",
@@ -230,10 +247,14 @@ TABLE_CONFIGS = [
      "raw_support", "customers", "customer_id",
      "full", None, None, None),
 
+    # Mutated in place: assigned, first-responded, resolved, auto-closed,
+    # reopened — each one a statement that bumps `updated_at`. Two passes.
     ("support_tickets", "/support/tickets",
      "raw_support", "tickets", "ticket_id",
-     "full", None, None, None),
+     "incremental", "created_at", "created_after", "created_before"),
 
+    # Append-only, and `created_dt` is business time the generator backdates —
+    # full, deliberately (see the docstring's last paragraph).
     ("support_ticket_comments", "/support/ticket-comments",
      "raw_support", "ticket_comments", "comment_id",
      "full", None, None, None),
@@ -243,33 +264,86 @@ TABLE_CONFIGS = [
      "full", None, None, None),
 
     # ── Voice ACD ───────────────────────────────────────────────────────────
+    # One INSERT per call, complete when it lands (models/voice.py).
     ("voice_calls",    "/support/voice/calls",
      "raw_voice", "calls", "call_id",
-     "full", None, None, None),
+     "incremental", "created_at", "created_after", "created_before"),
 
     # ── Chat ─────────────────────────────────────────────────────────────────
     ("chat_sessions",  "/support/chat/sessions",
      "raw_chat", "sessions", "session_id",
-     "full", None, None, None),
+     "incremental", "created_at", "created_after", "created_before"),
 
     ("chat_messages",  "/support/chat/messages",
      "raw_chat", "messages", "message_id",
-     "full", None, None, None),
+     "incremental", "created_at", "created_after", "created_before"),
 
     # ── Surveys ──────────────────────────────────────────────────────────────
+    # Inserted unanswered, ANSWERED IN PLACE (survey.py sets responded_dt /
+    # nps_score / is_complete in one UPDATE) — so both clocks, and both halves
+    # of the is_complete partition (SELECTOR_PASSES below) to mirror the whole
+    # relation rather than the respondent subset the route defaults to.
     ("survey_surveys", "/support/surveys",
      "raw_survey", "surveys", "survey_id",
-     "full", None, None, None),
+     "incremental", "created_at", "created_after", "created_before"),
 
     # ── Training ─────────────────────────────────────────────────────────────
     ("training_courses", "/support/training/courses",
      "raw_training", "courses", "course_id",
      "full", None, None, None),
 
+    # Inserted `assigned`, then driven up the ladder in place. `overdue` is a
+    # state with no business timestamp of its own, so `updated_at` is the only
+    # clock that can report it.
     ("training_assignments", "/support/training/assignments",
      "raw_training", "assignments", "assignment_id",
-     "full", None, None, None),
+     "incremental", "created_at", "created_after", "created_before"),
 ]
+
+# ---------------------------------------------------------------------------
+# The state clock, for the routes whose rows are mutated in place
+# ---------------------------------------------------------------------------
+# task_id -> (column, filter-start param, filter-end param). An entry here turns
+# a table's delta into a SECOND read pass on top of its insert-clock pass:
+#
+#     created_after=<MAX(created_at)>   an insert is caught even if the row is
+#                                       updated before the next run
+#     updated_after=<MAX(updated_at)>   a transition on a row the watermark has
+#                                       already passed is caught at all
+#
+# Neither pass alone is complete for a mutable table: the insert clock returns a
+# row's CURRENT state (so a resolve/answer/assignment transition never arrives),
+# and the state clock alone would miss a row inserted and updated between two
+# runs only if its updated_at were <= the previous MAX — impossible for a server
+# clock, but the insert pass costs one request and removes the argument.
+#
+# The watermark each pass takes is its OWN column's MAX from the raw table: the
+# two clocks are not interchangeable. Both are server clocks, so a run's window
+# end is `now` (or the read cut), never a business instant.
+STATE_CLOCKS = {
+    "support_tickets":       ("updated_at", "updated_after", "updated_before"),
+    "survey_surveys":        ("updated_at", "updated_after", "updated_before"),
+    "training_assignments":  ("updated_at", "updated_after", "updated_before"),
+}
+
+# ---------------------------------------------------------------------------
+# Routes that serve a PARTITION of their relation, read once per selector
+# ---------------------------------------------------------------------------
+# `/support/surveys` answers only RESPONDED surveys by default (`is_complete=true`,
+# the behaviour it had before t_d2f7dae5) and the sent-and-never-answered half on
+# `is_complete=false`. The two halves partition the table, so the loader reads
+# both and raw_survey.surveys mirrors the relation exactly — which is what makes
+# the response rate a measured denominator instead of a bound on missing rows.
+#
+# Each selector is fetched with the same window in the same pass; the PK upsert
+# makes a row that flips halves (unanswered -> answered) a single-row update
+# rather than a duplicate.
+#
+# The values are STRINGS because they go straight into a query string.
+SELECTOR_PASSES = {
+    "survey_surveys": (("responded", {"is_complete": "true"}),
+                       ("unanswered", {"is_complete": "false"})),
+}
 
 # ---------------------------------------------------------------------------
 # Source relation per task — the reconciliation's other side
@@ -291,26 +365,23 @@ SOURCE_RELATIONS = {
     "training_assignments":   "training.assignments",
 }
 
-# Routes that intentionally serve a SUBSET of their source relation. A shortfall
-# against these is expected and is reported, never failed; an EXCESS is always a
-# failure (it means the raw layer holds rows the source does not — a stale row
-# that survived a truncate, or a mis-pointed source).
+# Routes that intentionally serve a SUBSET of their source relation. This set is
+# EMPTY, and it is kept because the reconciliation reads it: a shortfall against
+# an entry here would be reported, never failed.
 #
-# `survey_surveys` is here for a MEASURED reason, and it is the one entry whose
-# defect is on the source side rather than a deliberate API default:
-# `/support/surveys` hard-codes `is_complete = TRUE` into its WHERE clause with
-# no parameter to lift it (t_f42c1bd4, dev 2026-10-04: `is_complete`,
-# `complete` and `include_incomplete` were each tried and the advertised total
-# stayed pinned at 27,161). The source holds 27,356 — **195 incomplete surveys,
-# all 195 of which have nps_score IS NULL**.
+# It held exactly one member until verisim t_d2f7dae5: `/support/surveys`
+# hard-coded `is_complete = TRUE` with no parameter to lift it, so raw_survey
+# held 27,161 of 27,356 surveys and every one of the 195 missing rows was an
+# unanswered survey (measured on dev 2026-10-04). The route now takes
+# `is_complete`, and SELECTOR_PASSES reads both halves, so `survey_surveys`
+# mirrors its relation and belongs here no more.
 #
-# That is not a rounding difference. An unanswered survey is the difference
-# between a response rate and a bias: sNPS computed over responses only is exactly
-# the statistic that overstates a contact centre whose detractors do not reply.
-# `raw_survey.surveys` is therefore a declared subset until the route grows the
-# parameter (verisim card filed), and `mart_support_snps_trend` reports the
-# response rate this implies rather than presenting the sNPS as complete.
-SOURCE_PARTIAL = {"survey_surveys"}
+# An entry may only be added with a measurement and the route parameter that
+# causes it; a shortfall on an incremental table is legal only as LAG (rows above
+# the window) and is proven row-for-row by `_assert_window_covered`, not excused
+# here.
+SOURCE_PARTIAL: set = set()
+
 
 # Read order: a route that REFERENCES another relation is read BEFORE the route
 # that serves it, for the reason grocery_ingest_api gives and the same reason it
@@ -346,24 +417,45 @@ REFERENCING_ROUTES = [
 # early is stale in the same way a child is.
 
 # ---------------------------------------------------------------------------
-# The clock each table WOULD watermark on, if the source exposed it
+# What each remaining `full` table would need from the source to go incremental
 # ---------------------------------------------------------------------------
-# Not consumed by the loader — there is no code path reading it, which is exactly
-# why it is written as data with a test rather than as a comment that rots. The
-# verifier in dags/tests/test_support_ingest_contract.py asserts that every table
-# here is still `full` in TABLE_CONFIGS, so promoting one to `incremental` without
-# first adding the source-side route parameter fails CI instead of silently
-# stranding rows. The `needs_from_source` string is the change the verisim side
-# would have to make.
+# Not consumed by the loader, which is exactly why it is written as data with a
+# test rather than as a comment that rots: the verifier in
+# dags/tests/test_support_ingest_contract.py asserts that every table here is
+# still `full` in TABLE_CONFIGS, so promoting one without first adding the
+# source-side route parameter fails CI instead of silently stranding rows.
+# `needs_from_source` is the change verisim would have to make.
 INCREMENTAL_CANDIDATES = {
-    "support_tickets":         ("updated_at", "created_after on updated_at"),
-    "support_ticket_actions":  ("created_dt", "none — already an insert clock"),
-    "voice_calls":             ("created_at", "created_after on created_at"),
-    "chat_sessions":           ("created_at", "created_after on created_at"),
-    "chat_messages":           ("created_at", "created_after on created_at"),
-    "survey_surveys":          ("created_at", "created_after on created_at + is_complete param"),
-    "training_assignments":    ("updated_at", "updated_at column + created_after param"),
+    "support_ticket_comments": ("created_at", "created_after on created_at (payload projects created_dt only)"),
+    "support_ticket_actions":  ("created_at", "created_after on created_at (payload projects created_dt only)"),
 }
+
+for _tid, (_clock, _start, _end) in STATE_CLOCKS.items():
+    _cfg = {c[0]: c for c in TABLE_CONFIGS}.get(_tid)
+    if _cfg is None:
+        raise ValueError(f"STATE_CLOCKS names {_tid!r}, which TABLE_CONFIGS does not declare")
+    if _cfg[5] != "incremental":
+        raise ValueError(
+            f"{_tid!r} declares a state clock ({_clock}) but its strategy is "
+            f"{_cfg[5]!r}; a state clock only means anything for an incremental load")
+    if _start != "updated_after" or _end != "updated_before":
+        raise ValueError(
+            f"STATE_CLOCKS[{_tid!r}] must filter the state clock with "
+            f"updated_after/updated_before, got {_start!r}/{_end!r} — the source "
+            f"filter is `{_clock} >=` on exactly those two parameters")
+
+for _tid, _passes in SELECTOR_PASSES.items():
+    if _tid not in {c[0] for c in TABLE_CONFIGS}:
+        raise ValueError(f"SELECTOR_PASSES names {_tid!r}, which TABLE_CONFIGS does not declare")
+    if not _passes or any(not isinstance(p, dict) or not p for _, p in _passes):
+        raise ValueError(f"SELECTOR_PASSES[{_tid!r}] must be a non-empty tuple of (label, params)")
+
+_full_with_clock = sorted(c[0] for c in TABLE_CONFIGS
+                          if c[5] == "full" and any(c[6:9]))
+if _full_with_clock:
+    raise ValueError("full-reload table(s) name a watermark, which reads as windowed: "
+                     + ", ".join(_full_with_clock))
+
 
 _unmapped = sorted(c[0] for c in TABLE_CONFIGS if c[0] not in SOURCE_RELATIONS)
 if _unmapped:
@@ -400,6 +492,28 @@ def _raw_columns(conn, schema: str, table: str) -> list:
             "where table_schema=%s and table_name=%s order by ordinal_position",
             (schema, table))
         return [r[0] for r in cur.fetchall()]
+
+
+def _watermark_value(conn, schema: str, table: str, col: str):
+    """MAX(col) of the raw table as the API would send it back, or None.
+
+    Returned as text, not parsed: the source filters on `>=`/`<=` against a
+    timestamptz, and handing back the stored ISO string keeps the comparison in
+    the source's own clock and timezone offset rather than round-tripping it
+    through this process's locale. The raw layer stores every column as TEXT, so
+    the MAX is a text MAX — sound only because the source's serialisation is
+    ISO-8601 with a fixed width, which is the same assumption the staging layer
+    makes when it casts. A NULL means "no watermark", and the caller decides what
+    that means for its table.
+    """
+    with conn.cursor() as cur:
+        cur.execute("select to_regclass(%s) is not null",
+                    (f'"{schema}"."{table}"',))
+        if not cur.fetchone()[0]:
+            return None
+        cur.execute(f'select max("{col}"::timestamptz) from "{schema}"."{table}"')
+        value = cur.fetchone()[0]
+    return value.isoformat() if value is not None else None
 
 
 def _request_page(url: str, p: dict, timeout_s: int, path: str) -> requests.Response:
@@ -668,12 +782,15 @@ def _lock_hash(key: str) -> int:
 def _acquire_table_lock(conn, raw_schema: str, raw_table: str, task_id: str) -> None:
     """Serialise loads of the SAME raw table across schedulers and hand-runs.
 
-    This DAG truncates before it reloads, so two concurrent runs of the same
-    table destroy each other. `max_active_runs=1` guards one scheduler; this
-    guards the data against a second Airflow, a hand-run loader, or the raw-layer
-    recovery recipe. The lock is scoped to (INGEST_LOCK_NAMESPACE, table key) —
-    a DIFFERENT namespace from grocery_ingest_api's, so the two pipelines can
-    never block each other even though they share the EDW database.
+    A `full` load truncates before it reloads, and a delta load's window must not
+    be read by two writers at once either: two concurrent runs of the same table
+    would each compute a watermark from a table the other is filling, and the
+    second would re-read a window the first is still writing. `max_active_runs=1`
+    guards one scheduler; this guards the data against a second Airflow, a
+    hand-run loader, or the raw-layer recovery recipe. The lock is scoped to
+    (INGEST_LOCK_NAMESPACE, table key) — a DIFFERENT namespace from
+    grocery_ingest_api's, so the two pipelines can never block each other even
+    though they share the EDW database.
     """
     key = _ingest_lock_key(raw_schema, raw_table)
     deadline = time.monotonic() + INGEST_LOCK_WAIT_S
@@ -722,12 +839,23 @@ def ingest_table(
     cut_from=(),
     **context,
 ) -> dict:
-    """Load one table: truncate, page the route, upsert, reconcile.
+    """Load one table: `full` truncates and re-reads, `incremental` takes a delta.
 
-    The load is a `full` mirror. The run reconciles what it READ against what the
-    API ADVERTISED for that read (`total`), which is what catches a lost page; the
-    DAG's final `verify_raw_vs_source` then catches the reverse shape — raw holding
-    more rows than the source — one table at a time, after every load.
+    A `full` load is a mirror: truncate, page the whole route, upsert. Its
+    completeness is the route's advertised `total` for that read.
+
+    An `incremental` load reads ONE PASS PER CLOCK — the insert clock always, and
+    the state clock as well when STATE_CLOCKS names one — each over the window
+    `[MAX(<that clock>) in raw, <run end>]`, with a SELECTOR_PASSES split read
+    inside each window where the route serves a partition. Nothing is truncated:
+    the raw table is the accumulated history and the delta is the only thing
+    fetched. Every pass still reconciles against its own window's advertised
+    total, and `verify_raw_vs_source` then proves the union landed (see
+    `_assert_window_covered`).
+
+    The delta's window end is the run's read cut when a referencing route
+    reported one, so a row written after a child's read cannot be loaded as a
+    parent that child never saw.
     """
     params_conf = context.get("params") or {}
     extracted_at = datetime.now(timezone.utc).isoformat()
@@ -770,37 +898,51 @@ def ingest_table(
             # 29 orphans (t_7e427ee6).
             read_cut = max(cuts)
 
-    # A params-driven window narrows the read on any table. With no incremental
-    # strategy in the registry this is how a targeted heal is requested — and it
-    # is why the truncation below is conditional on the same thing: a partial read
-    # must never be mistaken for a full mirror.
+    run_end = read_cut or now_iso
+
+    # A params-driven window widens or narrows the read on any table. On a `full`
+    # table it selects a slice of business time; on an incremental table it
+    # REPLACES the watermark window (a heal, or a first load with a known start).
+    # Either way the truncation below stays conditional on it: a partial read must
+    # never be mistaken for a full mirror.
     forced_start = params_conf.get("start_dt")
     forced_end = params_conf.get("end_dt")
     windowed = bool(forced_start and forced_end)
-
-    params: dict = {}
-    if windowed:
-        params["start_dt"] = forced_start
-        params["end_dt"] = forced_end
 
     conn = _edw_conn()
     try:
         _acquire_table_lock(conn, raw_schema, raw_table, task_id)
         try:
-            if not windowed:
-                # A full mirror: truncate first so a row the source DELETED does
-                # not linger in the EDW forever. (No support route deletes rows
-                # today — grepped the generator for DELETE/TRUNCATE and found
-                # none — but the truncate is what makes that a property of the
-                # source rather than an assumption about it.)
-                #
+            _ensure_schema(conn, raw_schema)
+            raw_cols = _raw_columns(conn, raw_schema, raw_table)
+            table_exists = bool(raw_cols)
+            clocks = [c for c in (watermark_col,
+                                  (STATE_CLOCKS.get(task_id) or (None,))[0]) if c]
+            # A table that predates a clock column cannot yield a watermark on it.
+            # That is the transition case (the source grew `updated_at` and this
+            # is the first run to see it): there is no delta to compute, so the
+            # load is a whole-table read, which both fills the column and proves
+            # the mirror. Same reasoning as grocery_ingest_api's
+            # missing-watermark branch, except that here a full read is affordable
+            # and a bounded fallback window is not worth the risk of stranding
+            # history that sits outside it.
+            missing_clocks = [c for c in clocks if c not in raw_cols]
+            delta = (strategy == "incremental" and table_exists
+                     and not windowed and not missing_clocks)
+            if missing_clocks and table_exists:
+                log.warning(
+                    "[%s] %s.%s has rows but not the clock column(s) %s — this is "
+                    "the first run after the source grew them, so the load is a "
+                    "whole-table read (nothing to watermark on yet)",
+                    task_id, raw_schema, raw_table, ", ".join(missing_clocks))
+
+            if not delta:
+                # Whole-table read: truncate first so a row the source DELETED
+                # does not linger in the EDW forever, then page everything.
                 # `to_regclass` first: on the FIRST run of a brand-new raw schema
                 # the table does not exist yet, and an unconditional `delete from`
-                # raises UndefinedTable and fails every table in the run. The
-                # first run of a loader creating its tables is the normal case,
-                # not an error case.
+                # raises UndefinedTable and fails every table in the run.
                 with conn.cursor() as cur:
-                    _ensure_schema(conn, raw_schema)
                     cur.execute(
                         "select to_regclass(%s) is not null",
                         (f'"{raw_schema}"."{raw_table}"',))
@@ -810,48 +952,116 @@ def ingest_table(
                         log.info("[%s] %s.%s does not exist yet — first load",
                                  task_id, raw_schema, raw_table)
                 conn.commit()
+                passes = [{"label": "full",
+                           "params": ({api_start_param: forced_start,
+                                       api_end_param: forced_end}
+                                      if windowed else {}),
+                           "clock": None,
+                           "start": forced_start if windowed else None}]
+            else:
+                passes = []
+                state = STATE_CLOCKS.get(task_id)
+                clock_specs = [(watermark_col, api_start_param, api_end_param)]
+                if state:
+                    clock_specs.append(state)
+                for clock, start_param, end_param in clock_specs:
+                    wm = _watermark_value(conn, raw_schema, raw_table, clock)
+                    if wm is None:
+                        # The table holds rows but this clock is entirely NULL —
+                        # cannot happen for a `DEFAULT NOW()` column, and if it
+                        # does the honest move is a full read, not a silent
+                        # "delta from the beginning of time".
+                        raise RuntimeError(
+                            f"[{task_id}] {raw_schema}.{raw_table} holds rows but "
+                            f"MAX({clock}) is NULL — refusing to compute a delta "
+                            f"on a clock the loaded rows do not carry")
+                    passes.append({"label": clock,
+                                    "params": {start_param: wm, end_param: run_end},
+                                    "clock": clock,
+                                    "start": wm})
 
+            # Windows are per pass; selectors fan out INSIDE a window, because a
+            # partition read is still the same window (`is_complete` is not a
+            # time bound). A route with no selector is one pass per window.
+            selectors = SELECTOR_PASSES.get(task_id, (("all", {}),))
             loaded = 0
-            distinct: set | None = set()
-            # What the ROUTE advertised at the instant the read began. Captured
-            # here rather than re-read from the source at the end of the run: by
-            # the time a run finishes, the support generator has written another
-            # tick's worth of rows, and reconciling against the later number
-            # reports a shortfall for rows the loader never failed to fetch. This
-            # is the baseline that makes the comparison sound on a live source.
-            pager = _Pager(api_path, params)
-            for page in pager.pages():
-                if not page:
-                    continue
-                if not loaded:
-                    _ensure_table(conn, raw_schema, raw_table, pk_col, page[0])
-                    _detect_schema_drift(conn, raw_schema, raw_table, page[0])
-                raw_cols = _raw_columns(conn, raw_schema, raw_table)
-                loaded += _upsert_rows(conn, raw_schema, raw_table, page,
-                                      pk_col, raw_cols, extracted_at)
-                if distinct is None and loaded <= DISTINCT_TRACK_MAX:
-                    distinct = set()
-                if distinct is not None:
-                    for row in page:
-                        distinct.add(_row_key(row, pk_col))
+            prepared = False
+            advertised = {}
+            window_starts = []
+            for spec in passes:
+                for label, selector in selectors:
+                    params = {**spec["params"], **selector}
+                    pass_label = (f'{spec["label"]}/{label}' if len(selectors) > 1
+                                  else spec["label"])
+                    pager = _Pager(api_path, params)
+                    written = 0
+                    distinct: set | None = set()
+                    for page in pager.pages():
+                        if not page:
+                            continue
+                        if not prepared:
+                            if not table_exists:
+                                _ensure_table(conn, raw_schema, raw_table, pk_col, page[0])
+                                table_exists = True
+                                log.info("[%s] created table %s.%s", task_id,
+                                         raw_schema, raw_table)
+                            # One call per run: a route's payload shape cannot
+                            # change mid-pass, and this is what ALTERs a clock
+                            # column into a raw table that predates it.
+                            _detect_schema_drift(conn, raw_schema, raw_table, page[0])
+                            raw_cols = _raw_columns(conn, raw_schema, raw_table)
+                            prepared = True
+                        written += _upsert_rows(conn, raw_schema, raw_table, page,
+                                                pk_col, raw_cols, extracted_at)
+                        if distinct is not None:
+                            for row in page:
+                                distinct.add(_row_key(row, pk_col))
+                            if len(distinct) > DISTINCT_TRACK_MAX:
+                                distinct = None
+                                log.warning("[%s] more than %d distinct keys — "
+                                            "stopping the landed-row check for this "
+                                            "pass", task_id, DISTINCT_TRACK_MAX)
+                    advertised[pass_label] = pager.advertised_total
+                    landed = len(distinct) if distinct is not None else written
+                    if (pager.advertised_total is not None
+                            and landed < pager.advertised_total):
+                        # `_Pager.pages()` raises on this before returning; stated
+                        # again here because a delta's window is the only place a
+                        # lost page can hide — the accumulated raw table cannot
+                        # show it.
+                        raise RuntimeError(
+                            f"[{task_id}] {pass_label}: {landed} distinct rows "
+                            f"landed against the route's advertised "
+                            f"{pager.advertised_total} for this window — refusing "
+                            f"to report a partial delta as success")
+                    log.info("[%s] %s.%s [%s]: %d rows upserted from %s "
+                             "(route advertised %s over %s)",
+                             task_id, raw_schema, raw_table, pass_label, written,
+                             api_path, pager.advertised_total,
+                             ", ".join(f"{k}={v}" for k, v in params.items()))
+                    loaded += written
+                    if spec["start"]:
+                        window_starts.append(spec["start"])
 
-            log.info("[%s] %s.%s: %d rows upserted from %s (route advertised %s)",
-                     task_id, raw_schema, raw_table, loaded, api_path,
-                     pager.advertised_total)
             return {
                 "task_id": task_id,
                 "raw_table": f"{raw_schema}.{raw_table}",
                 "rows": loaded,
-                "distinct": len(distinct) if distinct is not None else None,
-                "advertised_total": pager.advertised_total,
-                "cut": read_cut.isoformat() if read_cut else now_iso,
+                "strategy": strategy,
+                "delta": delta,
+                "clock_columns": clocks,
+                "windows": {p["label"]: p["start"] for p in passes},
+                "window_start": min(window_starts) if window_starts else None,
+                "window_end": run_end,
+                "advertised_total": (None if delta else advertised.get("full")),
+                "advertised": advertised,
+                "cut": run_end,
                 "windowed": windowed,
             }
         finally:
             _release_table_lock(conn, raw_schema, raw_table)
     finally:
         conn.close()
-
 
 # ---------------------------------------------------------------------------
 # Reconciliation — the invariant that makes a partial load impossible to call success
@@ -912,55 +1122,102 @@ def _assert_api_is_this_source() -> None:
         )
 
 
+def _raw_pks(conn, schema: str, table: str, pk_col) -> set:
+    cols = _pk_cols(pk_col)
+    if len(cols) != 1:
+        raise RuntimeError(
+            f"_raw_pks assumes a single-column key; {schema}.{table} declares "
+            f"{cols}. Extend the window guard before registering a composite key.")
+    with conn.cursor() as cur:
+        cur.execute(f'select "{cols[0]}" from "{schema}"."{table}"')
+        return {str(r[0]) for r in cur.fetchall()}
+
+
+def _source_window_pks(relation: str, pk_col: str, clock_cols: list,
+                       window_end: str) -> set:
+    """Primary keys of `relation` whose WINDOW clock is at or before `window_end`.
+
+    The clock set is the tables' own pass clocks: `created_at` for an insert-once
+    route, `created_at`/`updated_at` for a mutated one. `>=`/`<=` are inclusive on
+    the source, so `<= window_end` is exactly the set this run could have seen.
+    """
+    cond = " or ".join(f"{c} <= %s" for c in clock_cols)
+    conn = _source_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"select {pk_col}::text from {relation} where {cond}",
+                        [window_end] * len(clock_cols))
+            return {r[0] for r in cur.fetchall()}
+    finally:
+        conn.close()
+
+
+def _assert_window_covered(task_id: str, relation: str, pk_col: str,
+                           clock_cols: list, window_end: str,
+                           conn, schema: str, table: str) -> tuple:
+    """Prove no source row inside this run's window is missing from raw.
+
+    THIS IS THE GUARD A DELTA NEEDS AND DID NOT HAVE.
+    A full reload cannot lose a row silently: it truncates and re-reads, so a
+    lost page shows up as a shortfall against the route's advertised total. A
+    delta can: the row was inside a window nobody re-reads, so no later run
+    revisits it, and the accumulated raw table cannot show what it never held.
+    `verify_raw_vs_source`'s count comparison is no help either — the window's
+    advertised total was met, and the raw total legitimately differs from the
+    source total by whatever landed after the window closed.
+
+    So the comparison is on KEYS, against the source itself, bounded by this
+    run's own window end: every source row whose clock is at or before that
+    instant must already be in raw. Rows written after it are LAG, which the next
+    run takes.
+
+    Returns (checked, missing_examples) so the caller can report how much it
+    looked at — a "0 missing" from an empty set is not evidence.
+    """
+    src = _source_window_pks(relation, pk_col, clock_cols, window_end)
+    raw = _raw_pks(conn, schema, table, pk_col)
+    missing = sorted(src - raw)
+    return len(src), missing
+
+
 def verify_raw_vs_source(**context) -> None:
-    """Compare every raw table against the total its OWN ROUTE advertised.
+    """Reconcile every raw table against its route and, for deltas, its window.
     trigger_rule=all_done.
 
-    THE BASELINE IS WHAT THE API SAID AT READ TIME, NOT A LATER SOURCE COUNT.
+    Two strategies mean two different proofs, and each is stated where it is
+    enforced — this function is the second opinion, not the only one.
 
-    This is the third and correct version of this function, and the first two were
-    both wrong in a way worth recording.
+    `full` tables
+      Direction 1 (lost page): raw < the `total` its route advertised for the
+      read that produced it. The baseline is the route's own number from the same
+      response that carried the rows — NOT a later source count. That distinction
+      is measured history: v1 of this function counted raw then counted the live
+      source and failed 13 of 14 tables, because the generator writes a tick of
+      comments and actions every 30 seconds and the two counts were never about
+      the same instant. v2 reordered the two counts and failed by 69 rows on the
+      fastest-growing table. Ordering was never the problem.
+      Direction 3 (excess): raw > the LIVE source count, which cannot race — a
+      deleted source row only ever makes raw look larger.
 
-    v1 counted raw first, then counted the source and demanded equality. The
-    support generator writes a tick's worth of comments and actions every 30
-    seconds, so it compared two different instants of a moving relation and failed
-    13 of 14 tables with "the load lost rows" — while the loader had in fact paged
-    to completeness (measured: /support/ticket-comments advertised total=48,509
-    and returned 48,509 distinct rows over 11 pages, reproducibly, twice).
+    `incremental` tables
+      Direction 1 is enforced per pass inside `ingest_table` (the route's total
+      for that window, on distinct keys), because the accumulated raw table is
+      deliberately larger than any window.
+      Direction 2 is `_assert_window_covered`: every source row whose window clock
+      is at or before this run's window end must be in raw, compared KEY BY KEY
+      against the source. That is the only check that can catch a delta that
+      quietly skipped rows — the shape t_51bbc12e cost the grocery pipeline twice.
+      Direction 3 (excess vs the live source) still applies.
 
-    v2 read the source count FIRST and still demanded equality, which only moved
-    the race earlier. It failed on support.ticket_comments by 69 rows: the fastest
-    -growing relation in the schema outruns the verification itself, so no fixed
-    ordering of two live counts is sound. Ordering is not the problem; the two
-    counts are simply not about the same instant.
-
-    v3 takes the baseline from the ROUTE, which reported `total` as part of the
-    same response that carried the rows. That number was true at an instant this
-    run has already passed, so the comparison is closed and sound:
-
-        raw < advertised_total   a page was genuinely lost
-        raw = advertised_total   the load mirrored the route exactly
-        raw > advertised_total   the EDW holds rows this read never saw, which is
-                                expected — the source kept writing while the load
-                                ran, and those rows land on the next run
-
-    The one-sided EXCESS test against the live source is kept separately, and only
-    for the genuinely-wrong direction: a raw row the source no longer holds at all
-    is a stale row that survived a truncate, or a mis-pointed source. That
-    direction does not race, because a deleted source row can only make raw look
-    larger, never smaller.
-
-    Two-sided against the route's total for the tables that mirror their relation;
-    excess-only for SOURCE_PARTIAL, whose shortfall is a known source gap.
     Runs even when an ingest task failed — the invariant exists to be loud, so it
     must not be skipped because a sibling already failed.
     """
     _assert_api_is_this_source()
 
-    # Each ingest task's own advertised total, as reported by the route it read.
-    # A task that failed has no XCom; that is its task's error to report, not this
-    # one's, so it is collected as a note rather than invented into a comparison.
-    advertised: dict = {}
+    # Each ingest task's own load result. A task that failed has no XCom; that is
+    # its task's error to report, not this one's, so it is collected as a note
+    # rather than invented into a comparison.
+    results: dict = {}
     ti = context.get("ti")
     for cfg in TABLE_CONFIGS:
         pulled = ti.xcom_pull(task_ids=f"ingest_{cfg[2]}.{cfg[0]}") \
@@ -968,10 +1225,7 @@ def verify_raw_vs_source(**context) -> None:
         if isinstance(pulled, list):
             pulled = pulled[0] if pulled else None
         if isinstance(pulled, dict):
-            # `advertised_total` is None for the unpaged list routes (queues,
-            # categories, courses), which is a legitimate "no total to compare",
-            # not a missing value.
-            advertised[cfg[0]] = pulled.get("advertised_total")
+            results[cfg[0]] = pulled
 
     relations = [SOURCE_RELATIONS[c[0]] for c in TABLE_CONFIGS]
     live, err = _source_counts(relations)
@@ -984,7 +1238,8 @@ def verify_raw_vs_source(**context) -> None:
     try:
         with conn.cursor() as cur:
             for cfg in TABLE_CONFIGS:
-                task_id, _api, schema, table = cfg[0], cfg[1], cfg[2], cfg[3]
+                task_id, _api, schema, table, pk_col, strategy = \
+                    cfg[0], cfg[1], cfg[2], cfg[3], cfg[4], cfg[5]
                 relation = SOURCE_RELATIONS[task_id]
                 # A table whose ingest task failed has no relation, and counting it
                 # would raise UndefinedTable here — replacing the real error (the
@@ -1001,30 +1256,65 @@ def verify_raw_vs_source(**context) -> None:
                 cur.execute(f'select count(*) from "{schema}"."{table}"')
                 rows = cur.fetchone()[0]
 
-                if task_id not in advertised:
+                if task_id not in results:
                     failures.append(
                         f"{task_id}: no load result on XCom — cannot reconcile a "
                         f"table whose read this run cannot describe")
                     continue
 
-                baseline = advertised[task_id]
-                partial = task_id in SOURCE_PARTIAL
+                result = results[task_id]
+                relation_summary = f"{task_id}: {rows} raw"
 
-                # Direction 1: did we lose a page? Judged against the route's own
-                # advertised total, which is the only count from this run's window.
-                if baseline is not None and rows < baseline and not partial:
-                    failures.append(
-                        f"{task_id} ({relation}): raw holds {rows} rows against the "
-                        f"{baseline} its route advertised — the load lost rows. A "
-                        f"page was not fetched, or the route caps a page below its "
-                        f"own total.")
-                elif baseline is not None and rows < baseline and partial:
-                    notes.append(f"{task_id}: {rows}/{baseline} (declared subset)")
+                if strategy == "full":
+                    # `advertised_total` is None for the unpaged list routes
+                    # (queues, categories, courses), which is a legitimate "no
+                    # total to compare", not a missing value.
+                    baseline = result.get("advertised_total")
+                    partial = task_id in SOURCE_PARTIAL
+                    if baseline is not None and rows < baseline and not partial:
+                        failures.append(
+                            f"{task_id} ({relation}): raw holds {rows} rows against "
+                            f"the {baseline} its route advertised — the load lost "
+                            f"rows. A page was not fetched, or the route caps a page "
+                            f"below its own total.")
+                    elif baseline is not None and rows < baseline:
+                        notes.append(f"{relation_summary}/{baseline} (declared subset)")
+                    else:
+                        notes.append(f"{relation_summary}/"
+                                     f"{baseline if baseline is not None else 'n/a'} ok")
                 else:
-                    notes.append(
-                        f"{task_id}: {rows}/{baseline if baseline is not None else 'n/a'} ok")
+                    window_end = result.get("window_end")
+                    clocks = result.get("clock_columns") or [cfg[6]]
+                    if not window_end:
+                        failures.append(
+                            f"{task_id}: incremental load returned no window_end — "
+                            f"cannot prove the delta covered anything")
+                    elif result.get("delta") is False:
+                        # A whole-table read that will be a delta next run: the
+                        # mirror is judged by direction 3 only, and direction 2
+                        # would compare the entire source against raw (true by
+                        # construction after a truncate).
+                        notes.append(f"{relation_summary} (whole-table load; "
+                                     f"delta from the next run)")
+                    else:
+                        checked, missing = _assert_window_covered(
+                            task_id, relation, pk_col, clocks, window_end,
+                            conn, schema, table)
+                        if missing:
+                            failures.append(
+                                f"{task_id} ({relation}): {len(missing)} source "
+                                f"row(s) inside this run's window (<= {window_end}) "
+                                f"are not in {schema}.{table} — the delta stranded "
+                                f"them and no later window will re-read them. First "
+                                f"keys: {missing[:5]}"
+                                + (f" (of {checked} checked)" if checked else ""))
+                        else:
+                            notes.append(f"{relation_summary} window "
+                                         f"{result.get('window_start')} -> "
+                                         f"{window_end}: {checked} source key(s) "
+                                         f"checked, all present")
 
-                # Direction 2: does the EDW hold rows the source does not? Judged
+                # Direction 3: does the EDW hold rows the source does not? Judged
                 # against the LIVE source, because this direction cannot race: a
                 # source deletion only ever makes raw look larger.
                 src_now = live.get(relation)
@@ -1042,8 +1332,10 @@ def verify_raw_vs_source(**context) -> None:
     if failures:
         raise RuntimeError("verify_raw_vs_source failed:\n  - "
                            + "\n  - ".join(failures))
-    log.info("verify_raw_vs_source: %d tables reconciled against the route's own "
-             "advertised total", len(notes))
+    log.info("verify_raw_vs_source: %d tables reconciled (%d full, %d incremental)",
+             len(notes),
+             sum(1 for c in TABLE_CONFIGS if c[5] == "full"),
+             sum(1 for c in TABLE_CONFIGS if c[5] != "full"))
 
 
 # ---------------------------------------------------------------------------
@@ -1057,15 +1349,17 @@ for cfg in TABLE_CONFIGS:
 # is worse than none, because it reads as a checked fact (t_b332c9f7).
 _TABLE_COUNT = len(TABLE_CONFIGS)
 _SCHEMA_COUNT = len(grouped)
+_INCREMENTAL_COUNT = sum(1 for c in TABLE_CONFIGS if c[5] != "full")
 
 with build_dag(
     dag_id="support_ingest_api",
     description=(
         f"API ingest verisim support → EDW raw ({_TABLE_COUNT} tables, "
-        f"{_SCHEMA_COUNT} schemas, ALL full-reload). Full reload is forced by the "
-        f"source: no /support route projects an insert clock and the generator "
-        f"backdates business time and UPDATEs rows in place (see the module "
-        f"docstring for the measured stranded-row table)."
+        f"{_SCHEMA_COUNT} schemas: {_INCREMENTAL_COUNT} delta on the source's "
+        f"insert clock (its state clock too where rows mutate in place), "
+        f"{_TABLE_COUNT - _INCREMENTAL_COUNT} full-reload master data — see the "
+        f"module docstring). Every delta is proven landed row-for-row against the "
+        f"source by verify_raw_vs_source."
     ),
     default_args={"retries": 1},
     start_date=datetime(2026, 1, 1),

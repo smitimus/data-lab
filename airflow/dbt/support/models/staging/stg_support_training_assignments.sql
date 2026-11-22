@@ -55,6 +55,14 @@ renamed as (
         -- nps_bucket in stg_support_surveys.
         extract(day from (due_dt::timestamp - assigned_dt::timestamp))
                                                     as allotted_days,
+        -- The source's two clocks, exposed unchanged. `assigned_dt` is business
+        -- time and is backdated by the generator; `created_at` is when the row
+        -- was written and `updated_at` bumps on every ladder step (in_progress,
+        -- scored, completed, expired). An `overdue` assignment carries no
+        -- business timestamp of its own, so `updated_at` is the ONLY column that
+        -- says when that state arrived — which is why the ingest windows on it.
+        created_at::timestamptz                 as created_at,
+        updated_at::timestamptz                 as updated_at,
         _sdc_extracted_at::timestamp            as _extracted_at
     from source
 )

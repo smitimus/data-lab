@@ -22,7 +22,6 @@
 --
 --     2026-10-02 chat  response_rate_pct = 122.09
 --     2026-10-02 voice response_rate_pct = 105.05
---     2026-10-01 chat  response_rate_pct = 122.22
 --
 -- i.e. more responses than there were contacts to respond to, which is impossible
 -- and should have been read as a modelling error immediately. The fix is to
@@ -31,57 +30,48 @@
 -- channel says which relation it belongs to), so numerator and denominator are the
 -- same population by construction.
 --
--- ── THE RESPONSE RATE IS THE MOST IMPORTANT COLUMN IN THIS MART ──
--- stg_support_surveys is a declared SUBSET of survey.surveys: the route
--- hard-codes `is_complete = TRUE` and offers no parameter to lift it, so the 195
--- surveys that were sent and never answered are absent from raw — and they are
--- absent precisely because they have no nps_score (measured 2026-10-04: 27,358
--- sent, 27,161 served, 197 missing, and every missing one has nps_score IS NULL).
+-- ── THE DENOMINATOR IS THE SEND, AND IT ONLY BECAME MEASURABLE ON 2026-11-22 ──
+-- Until verisim t_d2f7dae5, stg_support_surveys held RESPONDED surveys only:
+-- /support/surveys hard-coded `is_complete = TRUE` with no parameter to lift it,
+-- so the sent-and-never-answered rows were absent from the warehouse entirely
+-- (27,161 of 27,356 served, every missing row unanswered). The rate this mart
+-- published was therefore answered / contacts_closed — two different populations,
+-- and it read ~100% for a second reason too: the generator re-drew the answer
+-- decision on every tick (~2,880 draws a day), so an unanswered survey was
+-- effectively always answered. Measured pre-fix: 100,406 of 100,407 surveys
+-- complete on the long-running dev dir; 3-day backfill chat 0.838 / voice 0.670
+-- against configured rates of 0.45 / 0.30.
 --
--- sNPS is computed over RESPONDENTS. Non-response is not random: a caller who
--- waited 20 minutes for an answer and hung up is far less likely to fill in a
--- survey than a caller answered in 30 seconds. So an sNPS with no denominator
--- beside it is the statistic most likely to look best exactly when service is
--- worst.
+-- The route now takes `is_complete`, the ingest reads BOTH halves, and the
+-- generator makes ONE answer decision per row from `md5(survey_id)`. So the rate
+-- is computed the way a response rate is defined:
 --
--- Therefore every score here ships with `surveys_sent`, `surveys_responded` and
--- `response_rate_pct` in the SAME ROW as `snps`. There is no view of this table
--- in which a score appears without them.
+--     response_rate_pct = answered / sent, both counted from THIS model's rows
 --
--- ── WHAT THE DENOMINATOR ACTUALLY IS (measured, and it is not what I first wrote) ──
--- This mart originally published `surveys_sent_is_estimated = true`, on the
--- reading that the source SAMPLES which contacts get surveyed. Measurement says
--- otherwise, per channel, on dev 2026-10-04:
+-- `surveys_sent` is a count of SURVEYS, not of contacts. `contacts_closed` stays
+-- beside it because the two numbers answer different questions, and their ratio
+-- (surveys per contact) is how a change in the source's sampling would show up.
 --
---     channel   contacts closed   surveys
---     voice            19,847      20,764
---     chat              5,601       6,594
---     ticket           10,872           0
+-- sNPS is computed over RESPONDENTS and nothing else (`has_nps`): an unanswered
+-- survey has no score, so it belongs in the denominator and never in the
+-- numerator. Non-response is not random — a caller who waited 20 minutes for an
+-- answer and hung up is far less likely to fill in a survey than one answered in
+-- 30 seconds — so an sNPS with no denominator beside it is the statistic most
+-- likely to look best exactly when service is worst. There is no view of this
+-- table in which `snps` appears without `surveys_sent`, `surveys_responded` and
+-- `response_rate_pct` in the same row.
 --
--- Three things follow, and all three are load-bearing:
---
---  1. SURVEYS EXCEED CLOSED CONTACTS on voice and chat (20,764 > 19,847). The
---     surplus is surveys for interactions this EDW does not hold — see point 3.
---     So the denominator is NOT a ceiling, and a rate of exactly 100.00% means
---     "one survey per closed contact", not "everyone answered".
---
---  2. EVERY CLOSED CONTACT IS SURVEYED on voice and chat. There is no sampling.
---     The response rate is therefore not a sampling estimate — it is precisely
---     (surveys completed) / (surveys sent), and the only reason it is not 100% is
---     that the unanswered ones are invisible to the API. `surveys_sent_is_estimated`
---     is therefore FALSE and is computed from the data rather than hard-coded, so
---     the column stops lying if the source ever starts sampling.
---
---  3. TICKET SURVEYS STARTED LATER — and whether the channel exists is a FACT
---     ABOUT THE DATA, not a modelling choice. On the 2026-10-04 measurement
---     (14-day backfill) there were ZERO ticket surveys against 10,872 closed
---     tickets, despite support/config.yaml declaring `response_rate_ticket: 0.22`;
---     the mart therefore had no `ticket` rows at all. Re-measured against the full
---     live source on 2026-11-21: 27,465 ticket surveys, every one sent on or after
---     2026-10-04 and none before. So the ticket channel IS covered now, with a
---     history that starts three weeks later than voice and chat — the chart plots
---     whatever the mart holds rather than suppressing a channel it once could not
---     see, and a shorter ticket line is a coverage fact, not a zero.
+-- ── TICKET SURVEYS EXIST NOW ──
+-- The ticket channel published ZERO surveys for two independent source-side
+-- reasons, both fixed in t_d2f7dae5:
+--   * the survey selector asks for tickets resolved 1-2 days before the simulated
+--     instant, and `models/tickets.py` stamped `resolved_dt = NOW()` — the wall
+--     clock of a backfill — instead of the simulated instant, so on any backfilled
+--     window the selector matched nothing. It now stamps `sim_dt`;
+--   * the per-tick answer draw above.
+-- Measured after the fix on a 3-day backfill: 634 ticket surveys where the old
+-- code produced none. A ticket series that starts later than voice/chat is a
+-- coverage fact about the source's history, not a zero.
 --
 -- NPS is computed the standard way: %promoters - %detractors, NOT an average of
 -- nps_score. Averaging 0-10 scores and calling it sNPS is the most common
@@ -102,6 +92,7 @@ with survey_attributed as (
         i.interaction_date as contact_date,
         s.channel,
         s.survey_id,
+        s.has_nps,
         s.nps_score,
         s.csat_score,
         s.nps_bucket,
@@ -119,6 +110,8 @@ with survey_attributed as (
 ),
 
 -- The population those surveys were drawn FROM: contacts that closed that day.
+-- Kept beside the survey counts because "surveys per contact" is how sampling — or
+-- a coverage gap — becomes visible, not because it is the response denominator.
 population as (
     select
         i.interaction_date as contact_date,
@@ -137,12 +130,15 @@ daily as (
     select
         contact_date,
         channel,
-        count(*)                                                       as surveys_responded,
-        count(*) filter (where nps_score is not null)                  as nps_responses,
+        -- Every survey SENT to a contact that day: the denominator. Includes the
+        -- ones nobody answered — that is what reading both is_complete halves is
+        -- for, and it is the whole point of the 2026-11-22 change.
+        count(*)                                                       as surveys_sent,
+        count(*) filter (where has_nps)                                as surveys_responded,
         count(*) filter (where csat_score is not null)                 as csat_responses,
 
         count(*) filter (where nps_bucket = 'promoter')               as promoters,
-        count(*) filter (where nps_bucket = 'passive')                as passives,
+        count(*) filter (where nps_bucket = 'passive')                 as passives,
         count(*) filter (where nps_bucket = 'detractor')              as detractors,
 
         round(avg(nps_score)::numeric, 2)                             as avg_nps_score,
@@ -156,11 +152,15 @@ daily as (
 with_scores as (
     select
         d.*,
-        round(100.0 * d.promoters / nullif(d.nps_responses, 0), 2)    as promoter_pct,
-        round(100.0 * d.detractors / nullif(d.nps_responses, 0), 2)  as detractor_pct,
+        -- NPS's own denominator: respondents. NOT surveys_sent — a non-respondent
+        -- has no score to be a promoter or a detractor, and mixing the two is how
+        -- a "sNPS" ends up near zero on a healthy queue.
+        d.surveys_responded                                          as nps_responses,
+        round(100.0 * d.promoters / nullif(d.surveys_responded, 0), 2)   as promoter_pct,
+        round(100.0 * d.detractors / nullif(d.surveys_responded, 0), 2)  as detractor_pct,
         -- The standard sNPS. NOT avg_nps_score.
         round(100.0 * (d.promoters - d.detractors)
-              / nullif(d.nps_responses, 0), 2)                       as snps
+              / nullif(d.surveys_responded, 0), 2)                   as snps
     from daily d
 )
 
@@ -170,18 +170,16 @@ select
     p.contacts_closed,
     p.contacts_resolved,
     w.surveys_responded,
-    -- Every closed contact on that day: the denominator. See the header for why it
-    -- is NOT a ceiling (surveys outnumber closed contacts) and why a 100.00% rate
-    -- means "one survey per closed contact", not "everyone answered".
-    p.contacts_closed                                             as surveys_sent,
-    -- FALSE because the source surveys every closed contact rather than sampling,
-    -- so this denominator is a count of real contacts, not an extrapolation. Kept
-    -- as a column and computed here rather than hard-coded so it reports the
-    -- evidence: where responses exceed closed contacts the denominator is not
-    -- covering every survey, and the flag says so on the affected row.
-    (w.surveys_responded > p.contacts_closed)                     as surveys_sent_is_estimated,
+    w.surveys_sent,
+    -- TRUE when more surveys were sent that day than contacts the warehouse holds
+    -- for it: the survey population then includes interactions this EDW does not
+    -- attribute to that day (surveys for contacts before the ingested history), so
+    -- `surveys_sent` is a LOWER bound on the true denominator. False on a complete
+    -- history. Computed from the data rather than hard-coded, so it reports the
+    -- evidence instead of asserting it.
+    (w.surveys_sent > p.contacts_closed)                          as surveys_sent_is_estimated,
     round(100.0 * w.surveys_responded
-          / nullif(p.contacts_closed, 0), 2)                        as response_rate_pct,
+          / nullif(w.surveys_sent, 0), 2)                          as response_rate_pct,
     w.nps_responses,
     w.csat_responses,
     w.promoters,
