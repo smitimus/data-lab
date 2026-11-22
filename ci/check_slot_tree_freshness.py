@@ -72,44 +72,53 @@ only reason this can be a gate at all.
                   be on the guest's disk. This is the assertion that would have
                   failed on the incident, and the one the existing guard cannot
                   make.
-  * behind count: computed on the DEPLOY host, which has both objects, and
-                  reported. It is informational plus the `--max-behind` gate; it
-                  is never computed on the guest, where it would be wrong.
+  * behind count: how far the tree is behind the SHIPPED commit, as
+                  `HEAD..shipped` — the commits the shipped tree has that this
+                  tree lacks. Computed wherever both objects resolve; after a
+                  tar-deploy the shipped commit's objects are on the slot, so
+                  `--deployed` makes it computable there. It is informational
+                  plus the `--max-behind` gate, and it is never derived from the
+                  slot's own remote ref, which cannot move.
 
 CASES (each covered by ci/tests/test_check_slot_tree_freshness.py)
   1  tree at the shipped commit, layer complete            -> 0
   2  a MODEL main has is missing from the slot              -> 1, named  (the incident)
   3  tree resolves to a DIFFERENT commit than was shipped  -> 1, named both shas
-  4  tree behind the shipped commit by more than --max-behind -> 1, counted
+  4  tree is an ANCESTOR of the shipped commit, N > --max-behind  -> 1, counted
   5  --expect-main the host cannot resolve                  -> 2
   6  repo/project missing or not a checkout                 -> 2
   7  --check-layer naming a layer with no tracked .sql       -> 2
   8  content-agnostic: globs the directory, holds no name list
 
-WHY THIS CANNOT ASK THE SLOT ABOUT A COMMIT THE SLOT DOES NOT HOLD
-------------------------------------------------------------------
-Measured on CT107: `git cat-file -t <gitea-main>` on the guest is
-"could not get object info". The slot has no credential for the push URL, so it
-has never fetched main's objects — its pack predates the deploys that are
-supposed to have landed. So passing real main's sha returns rc=2 on the very
-slot this check exists to protect, forever.
+WHICH HOST RUNS IT, AND WHY THAT IS NOT A COMPROMISE
+----------------------------------------------------
+Measured on CT107, before a deploy: `git cat-file -t <gitea-main>` on the guest
+is "could not get object info". The slot has no credential for the push URL, so
+it never fetches main; its pack holds only what tar-deploys have put there.
+Asking the guest to resolve *Gitea's current* main therefore returns rc=2
+forever, on exactly the slot this check exists to protect.
 
-Two hosts therefore do two different jobs, and each does the half it can:
+The caller that exists is `deploy.sh`, and it runs this guard ON THE GUEST over
+stdin, as:
 
-  * ON THE SLOT: compare its HEAD against the commit the tree itself claims —
-    the value in .git/packed-refs. The slot holds that object (a tar-deploy put
-    it there), so the comparison is computable with no network. This is what
-    catches the unmoved ref, and on CT107 it reports exactly that: HEAD 54a8520d
-    vs the packed f6bffa80, 48 commits behind.
-  * ON THE DEPLOY HOST: run it with --allow-unresolvable and --manifest-from,
-    which reduces the whole question to the committed LIST of expected .sql per
-    layer and then compares that list against what the slot reports. The deploy
-    host holds both objects, so it can answer for a commit the slot cannot see,
-    and the slot only ever has to run plain ls.
+    python3 - --repo /opt/data-lab --deployed $TREE_SHA --check-layer marts
 
-That split is why --manifest-from exists rather than a smarter single-host mode:
-requiring the guest to resolve main would make this guard refuse on exactly the
-slot that needs it.
+That works because the tar carried `.git`: the shipped commit's OBJECTS are on
+the guest even when the guest's ref was never moved — that is precisely the
+incident. So `--deployed $TREE_SHA` resolves locally, `git rev-parse HEAD`
+resolves locally, and `HEAD..$TREE_SHA` is computable on the guest with no
+network. The slot gains zero bytes and needs no credential; the guard is
+read-only by construction.
+
+The two-host mode is a FALLBACK, not the primary path: when the guest genuinely
+cannot resolve the shipped sha (pruned object, partial tar), run it from the
+deploy host with
+
+    --deployed <sha> --allow-unresolvable --manifest-from <repo that holds it>
+
+and the layer list is read from the committed tree in that repo rather than from
+a name list typed into this file. The ref/behind halves are then reported as
+NOT CHECKED — never as agreement.
 """
 from __future__ import annotations
 
@@ -225,9 +234,14 @@ def main(argv: list[str] | None = None) -> int:
     ref_mismatch = shipped is not None and head != shipped
 
     # ---- finding 2: behind count, computed where both objects exist -------
+    # Direction matters and got this wrong once: `shipped..head` counts commits
+    # HEAD has that the shipped commit lacks — how far the tree is AHEAD. The
+    # question here is how far it is BEHIND, which is `head..shipped`: the
+    # commits the shipped tree has that this tree does not. On the card's own
+    # shas that is 51, not 0 (54a8520d..6389fb1 = 51, 6389fb1..54a8520d = 0).
     behind = None
     if shipped is not None:
-        rc, out = git(repo, "rev-list", "--count", f"{shipped}..{head}")
+        rc, out = git(repo, "rev-list", "--count", f"{head}..{shipped}")
         if rc == 0 and out.strip().isdigit():
             behind = int(out.strip())
 
@@ -318,8 +332,15 @@ def main(argv: list[str] | None = None) -> int:
             f"(allowed: {args.max_behind})")
 
     if not problems:
-        print("\nSLOT TREE FRESHNESS: PASS — this tree is the shipped commit and "
-              "its layer is complete.")
+        # A tolerated ref mismatch is still a mismatch: saying "this tree IS the
+        # shipped commit" here would be the same kind of comfortable lie the
+        # guard exists to prevent.
+        if ref_mismatch:
+            print(f"\nSLOT TREE FRESHNESS: PASS — within --max-behind "
+                  f"({behind} <= {args.max_behind}); the layer is complete.")
+        else:
+            print("\nSLOT TREE FRESHNESS: PASS — this tree is the shipped commit and "
+                  "its layer is complete.")
         return 0
 
     print(f"\nSLOT TREE FRESHNESS: FAIL — {len(problems)} finding(s).",

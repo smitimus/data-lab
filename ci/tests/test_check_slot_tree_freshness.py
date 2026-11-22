@@ -184,29 +184,53 @@ def run_cases(root: str) -> None:
     check("case 3 rc=0 when the ref matches the shipped commit", rc == 0,
           f"got {rc}")
 
-    print("\n=== case 4: --max-behind bounds the drift ===")
+    print("\n=== case 4: --max-behind bounds drift, and 'behind' points the right way ===")
     d = seed(root, "c4", marts=2, tests=2)
-    tip = git(d, "rev-parse", "HEAD")
+    base = git(d, "rev-parse", "HEAD")
     for i in range(4):
         w(os.path.join(d, "airflow/dbt/grocery/models/marts/x.sql"), f"-- {i}\n")
         git(d, "add", "-A")
-        git(d, "commit", "-qm", f"c{i}")
-    head = git(d, "rev-parse", "HEAD")
-    behind = int(git(d, "rev-list", "--count", f"{tip}..{head}"))
+        git(d, "commit", "-qm", f"main moves on {i}")
+    shipped = git(d, "rev-parse", "HEAD")
+    # HEAD is REWOUND, so the tree is an ANCESTOR of the shipped commit — the
+    # direction the card's incident had (slot 51 behind main, 0 ahead). The
+    # first version of this case built commits ON TOP of tip and called that
+    # "behind", which pinned the inverted arithmetic: `shipped..head` counts
+    # what HEAD has and shipped lacks, i.e. AHEAD. With that, the card's own
+    # shas reported "behind: 0" for a slot 51 commits behind.
+    git(d, "reset", "-q", "--hard", base)
+    behind = int(git(d, "rev-list", "--count", f"{base}..{shipped}"))
+    check("case 4 fixture: HEAD is an ANCESTOR of the shipped commit",
+          behind == 4, f"fixture is wrong: {behind} commits behind, expected 4")
+    check("case 4 fixture: the INVERTED count is 0 — so direction is the only variable",
+          git(d, "rev-list", "--count", f"{shipped}..{base}") == "0",
+          "fixture does not discriminate the two directions")
     # ISOLATE the bound: the layer stays complete, so the only finding available
     # is the behind-count. Deleting the bound must therefore turn this red.
-    rc, out = run_guard(["--repo", d, "--expect-main", tip, "--max-behind", "10",
-                         "--quiet"])
+    rc, out = run_guard(["--repo", d, "--expect-main", shipped, "--max-behind", "10"])
     check(f"case 4 within bound (behind={behind} <= 10) -> 0", rc == 0, f"got {rc}")
-    rc, out = run_guard(["--repo", d, "--expect-main", tip, "--max-behind", "1",
-                         "--quiet"])
+    check("case 4 a tolerated mismatch does not claim the tree IS the shipped commit",
+          "within --max-behind" in out and "this tree is the shipped commit" not in out,
+          f"verdict wording is dishonest: {out!r}")
+    # Not --quiet: the printed count is the assertion. A guard counting the
+    # other direction would print "behind: 0" here and still fail the bound,
+    # so the bound alone cannot catch the inversion.
+    rc, out = run_guard(["--repo", d, "--expect-main", shipped, "--max-behind", "1"])
     check("case 4 beyond bound -> 1", rc == 1, f"got {rc}")
+    check("case 4 reports the real behind count (4), not the ahead count (0)",
+          "behind      : 4 commit(s)" in out,
+          f"output did not print the behind count: {out!r}")
     check("case 4 the BEHIND finding is what fired",
           "commits behind the shipped commit" in out,
           "expected the behind-count finding")
     check("case 4 did NOT co-fire a missing-model finding",
           "cannot select them" not in out,
           "a missing-model finding also fired, so the bound is not isolated")
+    # No bound at all: a tree that is behind must still be refused by the exact
+    # ref check — --max-behind is an opt-in tolerance, not the gate.
+    rc, out = run_guard(["--repo", d, "--expect-main", shipped, "--quiet"])
+    check("case 4 with no --max-behind the unmoved-ref finding fires", rc == 1,
+          f"got {rc}")
 
     print("\n=== case 5: unresolvable authority -> 2, never a verdict ===")
     d = seed(root, "c5")

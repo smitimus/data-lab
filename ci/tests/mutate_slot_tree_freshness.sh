@@ -86,6 +86,16 @@ src = src.replace(
     "and behind > args.max_behind:",
     "and False:  # MUTANT")
 '
+# Direction, not arithmetic: `shipped..head` is how far the tree is AHEAD. The
+# suite once pinned that inverted form, so on the card's own shas a slot 51
+# commits behind printed "behind: 0" and --max-behind permitted it. Case 4 now
+# builds HEAD as an ancestor of the shipped commit, and this mutation proves the
+# direction is actually asserted.
+mutate "M8 behind count inverted (shipped..head counts AHEAD)" '
+src = src.replace(
+    "f\"{head}..{shipped}\"",
+    "f\"{shipped}..{head}\"  # MUTANT")
+'
 
 echo
 echo "=============================================================="
