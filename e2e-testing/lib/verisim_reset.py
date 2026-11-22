@@ -92,6 +92,26 @@ INDUSTRY = os.getenv("VERISIM_INDUSTRY", "grocery")
 
 REQUEST_TIMEOUT_S = float(os.getenv("VERISIM_PROBE_TIMEOUT_S", "20"))
 
+# The reset POST is SYNCHRONOUS: the endpoint runs the whole wipe (27 tables, child
+# first) in one transaction on the source's own connection and answers only after it
+# commits. It is therefore sized by how much generated data the slot holds, not by how
+# fast the route is.
+#
+# Measured on CT107 2026-11-22 against the 1.3.8 image, on a data dir holding 2.36M
+# generated rows: `DELETE FROM fulfillment.items` alone ran for 3m19s inside the
+# transaction. The 120 s floor this used to have therefore expired mid-wipe and the
+# caller reported `reset request failed in transport (ReadTimeout)` while the server
+# was still deleting — and then went on to drop the raw layer and rebuild against a
+# half-wiped source. The disposable container the module was written against held
+# 50,230 rows and wiped in 0.67 s, which is why 120 s looked generous.
+#
+# 60 min, and deliberately generous: the measured wipe was still inside its first
+# table (of 27) after 4 minutes on this slot, and dev/106 holds a longer history than
+# test/107 does. The cost of a high ceiling is a slower failure; the cost of a low one
+# is a caller that treats a live DELETE as "the reset did not happen".
+# Override with VERISIM_RESET_TIMEOUT_S on a bigger slot.
+RESET_TIMEOUT_S = float(os.getenv("VERISIM_RESET_TIMEOUT_S", "3600"))
+
 # The token the route requires. Named here so the refusal below can quote it and a
 # caller cannot "fix" a 422 by dropping the parameter.
 RESET_CONFIRM_TOKEN = "WIPE_AND_RESEED"
@@ -163,11 +183,12 @@ def _get(path: str, params: dict | None = None) -> tuple[int | None, Any, str | 
 
 
 def _post(path: str, params: dict | None = None,
-          json_body: Any = None) -> tuple[int | None, Any, str | None]:
+          json_body: Any = None,
+          timeout: float = RESET_TIMEOUT_S) -> tuple[int | None, Any, str | None]:
     url = f"{API_BASE}{path}"
     try:
         resp = requests.post(url, params=dict(params or {}), json=json_body,
-                             timeout=max(REQUEST_TIMEOUT_S, 120))
+                             timeout=timeout)
     except requests.RequestException as exc:
         return None, None, f"{type(exc).__name__}: {exc}"
     try:
@@ -271,7 +292,12 @@ def do_reset(backfill_days: int) -> tuple[bool, str]:
     log(f"  RESET: POST {path}?confirm={RESET_CONFIRM_TOKEN}&backfill_days={backfill_days}")
     status, payload, error = _post(path, params=params)
     if status is None:
-        return False, f"reset request failed in transport ({error})"
+        # The wipe is synchronous, so a transport failure does not mean "nothing
+        # happened" — it means we stopped listening. Say which, so the caller does not
+        # drop the raw layer while a DELETE is still open on the source.
+        return False, (f"reset request failed in transport ({error}). The wipe is "
+                       f"synchronous: the server may still be deleting "
+                       f"(VERISIM_RESET_TIMEOUT_S, default {RESET_TIMEOUT_S:.0f}s)")
     if status == 404:
         return False, (f"{path} is HTTP 404 — the route vanished between the "
                        f"capability probe and the reset (an image pull in between?)")

@@ -182,7 +182,14 @@ phase_reset() {
   case $rc in
     0) pass "reset + backfill complete, source ready for ingest" ;;
     3) echo "OVERALL: NOT CAPABLE — the reset route vanished mid-run"; exit 3 ;;
-    *) fail "reset cycle (exit $rc — see the reason above)" ;;
+    *) fail "reset cycle (exit $rc — see the reason above)"
+       # STOP HERE. Phases 3-5 drop the raw layer and rebuild from whatever the source
+       # holds right now; with a reset that did not take, every reconcile assert below
+       # would be certifying the dataset that was already there — the exact false
+       # assurance lib/verisim_reset.py's docstring refuses to give. Measured
+       # 2026-11-22: a transport timeout on the (synchronous) wipe let the run continue
+       # and drop raw while the source's DELETE transaction was still open.
+       return 1 ;;
   esac
   return 0
 }
@@ -197,7 +204,7 @@ phase_drop_raw() {
   # is being able to compare what was there against what the fresh build produces.
   docker exec postgres psql -U postgres -d grocery -tAc \
     "select schemaname || '=' || sum(n_live_tup) from pg_stat_user_tables
-      where schemaname like 'raw\_%' group by 1 order by 1" |
+      where schemaname like 'raw\_%' group by schemaname order by schemaname" |
     tee "$LOG_DIR/raw_before_reset.txt" | sed 's/^/  before: /'
 
   local dbs
@@ -317,7 +324,15 @@ if ! phase_quiesce; then
   echo "             \"select dag_id, run_id, state from dag_run where state in ('running','queued')\""
   exit 5
 fi
-phase_reset
+# Same rule as phase 1: a failed reset must stop the cycle, because every phase after
+# it asserts something about data the reset was supposed to replace.
+if ! phase_reset; then
+  echo
+  echo "OVERALL: FAIL — the reset did not take; nothing was rebuilt"
+  echo "         (re-run once the source is idle: the wipe is synchronous and may"
+  echo "          still be deleting server-side — see the transport detail above)"
+  exit 1
+fi
 phase_drop_raw
 phase_rebuild
 phase_assert_reconcile

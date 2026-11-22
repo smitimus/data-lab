@@ -60,6 +60,9 @@ case "$1" in
   *verisim_reset.py*)
     case "${RESET_TEST_MODE:-capable}" in
       nocap) exit 3 ;;   # probe says HTTP 404
+      # "resetfail": the route is served (probe passes) but the destructive call does
+      # not take — the case that must stop the cycle before phase 3.
+      resetfail) case "$*" in *--probe*) exit 0 ;; *) exit 4 ;; esac ;;
       *)     exit 0 ;;   # probe says the route is served
     esac ;;
       *psql*) exit 0 ;;
@@ -133,6 +136,33 @@ else check "no raw schema was dropped" 0; fi
 # 4. Usage guard.
 run_case "bad-usage" capable 2 "unknown arg" "" "--bogus"
 
+# 5. A reset that does NOT take stops the cycle before the raw layer is dropped.
+#    Phases 3-5 rebuild from whatever the source holds, so continuing here would let
+#    every reconcile assert certify the dataset that was already there — the false
+#    assurance lib/verisim_reset.py's docstring exists to prevent. Found by running the
+#    cycle against a populated slot (t_bd653ceb, 2026-11-22): a transport timeout on the
+#    synchronous wipe was recorded as a phase-2 FAIL and the run went on to drop raw
+#    while the source's DELETE transaction was still open.
 echo
-if [ "$FAILS" = 0 ]; then echo "RESET-CYCLE TESTS: PASS (4 cases, $CHECKS assertions)"; exit 0
+echo "=========== case: reset-failed (must not drop raw, must not rebuild)"
+: > "$LOGS/resetfail.calls"
+out=$(RESET_TEST_MODE=resetfail PATH="$STUB:$PATH" LOG_DIR="$LOGS/resetfail" \
+      STUB_LOG="$LOGS/resetfail.calls" timeout 120 bash "$SCRIPT" 2>&1); rc=$?
+echo "$out" | grep -vE '^\s*$' | tail -12 | sed 's/^/    | /'
+echo "  --- exit=$rc"
+[ "$rc" = 1 ]; check "exit code = 1 (phase failed)" $?
+printf '%s' "$out" | grep -qF "the reset did not take"; check "names the reset as the reason" $?
+printf '%s' "$out" | grep -qF "Phase 3"; if [ $? = 0 ]; then check "stopped before phase 3 (no raw drop)" 1
+else check "stopped before phase 3 (no raw drop)" 0; fi
+if grep -q "drop schema" "$LOGS/resetfail.calls"; then
+  echo "  BAD  the raw layer was dropped despite a failed reset:"
+  sed 's/^/        /' "$LOGS/resetfail.calls"; check "no raw schema was dropped" 1
+else check "no raw schema was dropped" 0; fi
+# And the rebuild was never triggered (that is a dagRuns POST, not a psql read).
+if grep -qE "dagRuns|grocery_complete_pipeline.*dagRuns" "$LOGS/resetfail.calls"; then
+  check "the rebuild was not triggered" 1
+else check "the rebuild was not triggered" 0; fi
+
+echo
+if [ "$FAILS" = 0 ]; then echo "RESET-CYCLE TESTS: PASS (5 cases, $CHECKS assertions)"; exit 0
 else echo "RESET-CYCLE TESTS: FAIL ($FAILS of $CHECKS assertions)"; exit 1; fi
