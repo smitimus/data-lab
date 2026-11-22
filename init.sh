@@ -241,6 +241,7 @@ superset/setup.py|superset/setup.py
 superset/_superset_query_context.py|superset/_superset_query_context.py
 superset/_superset_chart_params.py|superset/_superset_chart_params.py
 superset/_superset_dataset_metadata.py|superset/_superset_dataset_metadata.py
+superset/_superset_lookup.py|superset/_superset_lookup.py
 superset/create_missing_dashboards.py|superset/create_missing_dashboards.py
 superset/create_grocery_ops_dashboard.py|superset/create_grocery_ops_dashboard.py
 superset/create_data_quality_dashboard.py|superset/create_data_quality_dashboard.py

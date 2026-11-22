@@ -225,20 +225,17 @@ def create_chart(token, base_url, ds_id, slice_name, viz_type, params_extra):
 
 
 def _find_dataset_id(token, base_url, db_id, table_name, schema="mart"):
-    try:
-        r = requests.get(
-            urljoin(base_url, "/api/v1/dataset/"),
-            headers=headers(token),
-            params={"q": json.dumps({"page_size": 500})},
-            timeout=20,
-        )
-        if r.status_code == 200:
-            for d in r.json().get("result", []):
-                if d.get("table_name") == table_name and d.get("schema") == schema:
-                    return d["id"]
-    except Exception:
-        pass
-    return None
+    """Existing dataset id for (schema, table_name, db_id), or None.
+
+    Shared with the Grocery Operations seed: `_superset_lookup` pages the
+    listing (FAB clamps `page_size` to 100) and takes the LOWEST id, since the
+    list is `changed_on` DESC rather than id-ordered. The single
+    `page_size: 500` call this replaced saw one clamped page — 70 datasets
+    today, so latent, and one more mart or semantic table would have started
+    re-registering datasets instead of reusing them (t_8ce57e40, t_3255e0c9).
+    """
+    from _superset_lookup import dataset_id_by_table
+    return dataset_id_by_table(token, base_url, db_id, table_name, schema)
 
 
 def _find_chart_id(token, base_url, slice_name, ds_id):
@@ -256,49 +253,34 @@ def _find_chart_id(token, base_url, slice_name, ds_id):
     the caller resolved is part of the lookup: a same-named chart on a DIFFERENT
     dataset is reported and skipped, and the chart this definition asks for is
     built (precedent: create_grocery_ops_dashboard.py's `_find_chart_ids()`).
+
+    The name lookup itself lives in `_superset_lookup.chart_rows_by_name()`: it
+    pages, it re-matches the name client-side, and for a name the API refuses to
+    filter on (`&` in the value -> 400) it walks the unfiltered listing. A
+    refused lookup used to read as "no such chart" here and appended another row
+    every seed run — 15 rows for one tile by 2026-11-22 (t_3255e0c9).
     """
+    from _superset_lookup import chart_rows_by_name
+    rows = chart_rows_by_name(token, base_url, slice_name)
     ids = []
     foreign = []
-    try:
-        page = 0
-        # The API caps an effective page at 100 rows whatever we ask for, so ask
-        # for exactly that and keep paging while a page comes back full. (A
-        # requested page_size of 500 returns the first 100 rows, which looks like
-        # "the last page" — that hid every chart past the 100th and made a re-run
-        # append a duplicate row instead of reusing the one it could not see.)
-        page_size = 100
-        while True:
-            r = requests.get(
-                urljoin(base_url, "/api/v1/chart/"),
-                headers=headers(token),
-                # Filter server-side by name: instances accumulate several hundred
-                # charts, and a plain page walk can miss the row we need.
-                params={"q": json.dumps({
-                    "filters": [{"col": "slice_name", "opr": "eq", "value": slice_name}],
-                    "page": page,
-                    "page_size": page_size,
-                })},
-                timeout=20,
-            )
-            if r.status_code != 200:
-                print(f"  ⚠ Chart lookup for '{slice_name}' failed: "
-                      f"{r.status_code} {r.text[:200]}")
-                break
-            batch = r.json().get("result", [])
-            for c in batch:
-                if c.get("datasource_id") != ds_id:
-                    foreign.append((c["id"], c.get("datasource_id")))
-                    continue
-                ids.append(c["id"])
-            if len(batch) < page_size or page >= 20:
-                break
-            page += 1
-    except Exception as e:  # network/JSON problems must not kill the seed
-        print(f"  ⚠ Chart lookup for '{slice_name}' raised: {e}")
+    for c in rows:
+        if c.get("datasource_id") != ds_id:
+            foreign.append((c["id"], c.get("datasource_id")))
+            continue
+        ids.append(c["id"])
     if foreign:
         print(f"  ℹ '{slice_name}' also exists on other datasets "
               f"{sorted(set(d for _, d in foreign))} — not adopted, this "
               f"definition asks for dataset {ds_id}")
+    if len(ids) > 1:
+        # Not deleted here: a chart another dashboard places must not vanish
+        # under it, and this lookup cannot see the layout. Say it out loud
+        # instead — an instance seeded before t_3255e0c9 carries one extra row
+        # per run, and this is the list an operator deletes.
+        print(f"  ⚠ '{slice_name}' has {len(ids)} rows on dataset {ds_id} "
+              f"(ids {sorted(ids)}) — reusing {min(ids)}; the rest are leftovers "
+              f"a failed lookup appended, not this definition's chart")
     # Oldest first, like the Grocery Operations seed: the row a first seed run
     # created is the one a later run should extend, not the newest duplicate.
     return min(ids) if ids else None

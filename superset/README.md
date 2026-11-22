@@ -281,13 +281,33 @@ with, and their column list is refreshed by the same seed path when a spec's sha
   clamps to `FAB_API_MAX_PAGE_SIZE`, 100 by default and not overridden here), so a
   single "complete-looking" page never sees a chart past the 100th. Asserted offline
   by `bash e2e-testing/test-seed-chart-identity.sh`.
+  **A `&` in the chart name breaks the `q` filter — and a refused filter is not an
+  empty result (t_3255e0c9).** `q={"filters":[{"col":"slice_name","opr":"eq",
+  "value":"A & B"}], …}` answers **400 `Not a valid rison/json argument`** (a space
+  is fine; a name that does not exist fails the same way, so it is the character),
+  while the unfiltered listing serves every such row. The lookup used to treat
+  non-200 as "no such chart", so `Cancellation & No-Show Rate by Channel` grew one
+  row per `superset-setup`: 15 chart rows by 2026-11-22, all 15 in dashboard 10's
+  `dashboard_slices`. The lookup now falls back to walking the unfiltered listing
+  and reports the refusal, and both dashboard seeds share ONE implementation —
+  `superset/_superset_lookup.py` (`chart_rows_by_name()`, `dataset_id_by_table()`,
+  `all_pages()`), which `init.sh` seeds into `_conf/superset/` beside them. It also
+  re-matches the name **client-side** even on the filtered fast path, because a
+  server that ignores a filter it was handed must not be able to hand back a
+  foreign row; and it takes the LOWEST id, since the listing answers `changed_on`
+  DESC. Asserted offline by `bash e2e-testing/test-seed-lookup.sh` (with red
+  controls for the missing fallback and for a missing client-side match).
   **`setup.py` carried the same clamp and paid for it (t_8ce57e40).** Its chart
   existence map was one `page_size: 300` call, so once the instance passed 100 charts
   every overview chart looked absent and a reseed CREATED it again — measured on
   CT107 2026-11-22: the eight Grocery Overview tiles were duplicated as ids 122–129
   and the four `Semantic *` tiles as 130–133, with the layout moving to the copies and
   the originals orphaned. It now uses `existing_charts_by_name()`, which walks pages
-  and keeps the lowest id per name.
+  and keeps the lowest id per name. `setdefault` had kept the FIRST row the listing
+  returned, and the listing answers `changed_on` DESC — the most recently changed
+  row, not the oldest — so both that map and `existing_datasets_by_key()` compare
+  ids (t_3255e0c9). `setup.py`'s walker is `_superset_lookup.all_pages()` now, the
+  same one the two dashboard seeds use.
   **Reuse also RE-ASSERTS the definition.** The payload is built before the existence
   check and the reuse path `PUT`s it over the chart's oldest row (minus `dashboards`,
   which would unlink it), so a chart seeded before `_superset_query_context` existed

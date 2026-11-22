@@ -98,7 +98,23 @@ bash test-seed-chart-identity.sh # offline tests for the chart-identity rule in
                                 # warning, and the lookup pages past the 100-row page
                                 # Superset actually serves. Drives the real module against
                                 # a fake chart API; a red control runs the same driver
-                                # against the pre-fix name-only lookup (t_0f87aab9)
+                                # against the pre-fix name-only lookup (t_0f87aab9).
+                                # Also covers the `&`-in-the-name refusal: a chart called
+                                # 'Cancellation & No-Show Rate by Channel' must be REUSED
+                                # (the fake answers 400 "Not a valid rison/json argument"
+                                # for that filter, as the live API does), including when
+                                # its row sits past page 0 — with a red control for the
+                                # pre-fix no-fallback lookup (t_3255e0c9)
+
+bash test-seed-lookup.sh        # offline tests for superset/_superset_lookup.py, the ONE
+                                # list-API lookup both dashboard seeds and setup.py use:
+                                # the 100-row page clamp, the unfiltered fallback for a
+                                # filter the API refuses ('&'), the client-side re-match
+                                # that stops a filter-ignoring server from handing back a
+                                # foreign chart, and the LOWEST-id rule in setup.py's
+                                # existence maps over a changed_on-DESC listing. Three red
+                                # controls (no fallback / no re-match / setdefault), plus
+                                # wiring checks that init.sh seeds the module (t_3255e0c9)
 
 bash test-secret-defaults.sh    # offline tests for global.env's shipped secret defaults:
                                 # the three session/JWT keys are the GENERATE_ME_SECRET

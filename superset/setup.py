@@ -502,21 +502,14 @@ def all_pages(token, endpoint, page_size=100):
 
     `page_size` is a parameter so a probe can force the multi-page path on a
     small instance — at the default this returns one page and proves nothing.
+
+    The walk itself is `_superset_lookup.all_pages()`: the two dashboard seeds
+    (create_missing_dashboards.py, create_grocery_ops_dashboard.py) grew their
+    own copies of this loop, and one implementation is what keeps the third
+    caller from being written without the clamp in mind (t_3255e0c9).
     """
-    page = 0
-    while True:
-        r = requests.get(
-            f"{BASE}{endpoint}",
-            headers=h(token),
-            params={"q": json.dumps({"page": page, "page_size": page_size})},
-            timeout=60,
-        )
-        r.raise_for_status()
-        rows = r.json().get("result", [])
-        yield from rows
-        if len(rows) < page_size or page >= 20:
-            return
-        page += 1
+    from _superset_lookup import all_pages as _walk
+    yield from _walk(token, BASE, endpoint, page_size)
 
 
 def existing_datasets_by_key(token):
@@ -524,10 +517,16 @@ def existing_datasets_by_key(token):
 
     Keep the LOWEST id per key, for the same reason `existing_charts_by_name()`
     does: the row a first seed created is the one later seeds should extend.
+    `setdefault` did NOT do that — the API answers `changed_on` DESC (dataset
+    page 0 started 50, 47, 55 on test/107, 2026-11-22), so "the first row seen"
+    is the most recently touched one, not the oldest. Harmless while no key is
+    duplicated, and a misdirected re-assert the moment one is (t_3255e0c9).
     """
     found: dict = {}
     for d in all_pages(token, "/api/v1/dataset/"):
-        found.setdefault((d["schema"], d["table_name"], d["database"]["id"]), d["id"])
+        key = (d["schema"], d["table_name"], d["database"]["id"])
+        if key not in found or d["id"] < found[key]:
+            found[key] = d["id"]
     return found
 
 
@@ -742,6 +741,12 @@ def existing_charts_by_name(token):
     `all_pages()` does the walking (it is shared with the dataset lookup, which
     had the same clamp). Keep the LOWEST id per name: the row a first seed run
     created is the one later runs should extend, not the newest duplicate.
+    `setdefault` did NOT do that — the API answers `changed_on` DESC (chart page 0
+    ran 121, 120, 119 … 15 and page 1 continued 14, 13, 12 … 101, 100, 86 on
+    test/107, 2026-11-22), so "the first row seen" is the most recently changed
+    row. That is the same failure shape `_find_chart_id()`'s `min(ids)` already
+    avoids: with a duplicate present the re-assert would land on the newest row
+    while the dashboard places an older one (t_3255e0c9).
 
     The whole ROW is returned, not just the id, because the reuse path has to
     compare the spec against what the chart currently is: the list row carries
@@ -752,7 +757,9 @@ def existing_charts_by_name(token):
     """
     found: dict = {}
     for chart in all_pages(token, "/api/v1/chart/"):
-        found.setdefault(chart["slice_name"], chart)
+        cur = found.get(chart["slice_name"])
+        if cur is None or chart["id"] < cur["id"]:
+            found[chart["slice_name"]] = chart
     return found
 
 
