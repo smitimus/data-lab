@@ -706,7 +706,8 @@ phase_pipeline() {
     # DagRun, so the umbrella's `serve` task would block in wait_for_completion until its
     # 20-minute execution_timeout and fail the cycle's own pipeline run. Measured on
     # CT107 2026-11-22: is_paused=t left the triggered run `queued` for 40 s; the same
-    # run reached `success` 90 s after the unpause (24 specs, 136 rows).
+    # run reached `success` 90 s after the unpause (24 specs; the row count tracks the
+    # loaded days, so it is not quoted here).
     airflow dags unpause -y grocery_semantic_serve >/dev/null 2>&1'
   # Unpausing on a fresh metadata db hands the slot a scheduler-created catch-up
   # run (see the phase-6 slot drain above). Drain whatever it created BEFORE

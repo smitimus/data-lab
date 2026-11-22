@@ -29,7 +29,7 @@ MUST BE ARMED — a paused DAG does not run its triggered DagRuns. Measured on
 CT107 2026-11-22: with `is_paused=t`, a triggered run sat `queued` for 40 s and
 would have held the parent's `serve` task in `wait_for_completion` until its
 20-minute `execution_timeout`; `airflow dags unpause` then carried the same run to
-`success` ("24 spec(s); 136 row(s)"). This is the same shape `airflow/README.md`
+`success` ("24 spec(s); N row(s)"). This is the same shape `airflow/README.md`
 already records for a paused `grocery_ingest_api` ("pausing a child is the wrong
 lever"). It is armed by infra `app-layer.sh` step 8 (card t_0a732573) and by
 `e2e-testing/full-cycle.sh` after a reseed; nothing in this repo can arm it on a

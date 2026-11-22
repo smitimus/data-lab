@@ -370,14 +370,22 @@ docker exec -w /opt/airflow/dbt/grocery airflow-worker \
 ```
 
 Both of those must print the same rows — measured on CT107 2026-11-22 for gross margin, fill
-rate and YTD revenue by city, and the YTD total reconciled to the cent (40,718,237.23 both
-from `SUM(...) group by month` over the served table and from `mf query`).
+rate and YTD revenue by city.
 
-> **For a cumulative metric, reconcile the LATEST bucket.** The equality holds row for row, but
-> the month buckets are each evaluated at their *first* date (see the spec-rules row above), so
-> an earlier bucket is not a monthly figure and does not equal a month-over-month sum. Of the
-> three `ytd_revenue` buckets, only `2026-12-01` (40,718,237.23) is the year-to-date total; the
-> October and November buckets read 212.86 and 4,391,255.72 by MetricFlow's own rule.
+> **For a cumulative metric the served table IS `mf query`'s output, forward-filled tail
+> included.** Verified after the day-grain re-spec (t_629a4c7a): `semantic.metric_ytd_revenue_day`
+> is 86/86 rows against `mf query --metrics ytd_revenue --group-by metric_time__day`, and
+> `semantic.metric_ytd_revenue_location_day` is 256/256 against the by-city query — same keys,
+> same values, including the 40 future-dated rows each carries (MetricFlow fills the spine to
+> the end of the accumulation window). Every one of the 46 days that have data also equals an
+> independent running `SUM(total_revenue)` over `mart.mart_daily_revenue` **to the cent**
+> (2026-10-31 → 4,138,280.37; 2026-11-21 → 40,718,237.23), and so do all 136 location-days of
+> the by-city variant.
+>
+> Two traps when scripting the reconcile: `mf` prints six significant digits, so a diff against
+> its stdout needs a ~1e-5 relative tolerance or it reports 82 false mismatches
+> (`4.07182e+07` vs `40718237.23`); and compare against the **real** dates — the served table's
+> tail has no counterpart in a mart-side running sum.
 
 > **`mf` needs a current manifest.** A stale `target/manifest.json` silently serves the old
 > semantics, so `dbt parse` (with visible output) is the preflight when running this by hand
