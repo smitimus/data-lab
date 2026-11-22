@@ -32,6 +32,70 @@ Why the schema is ONE constant and not part of every spec
 be dropped by a `dbt run`). The guard test asserts the composed name is
 `semantic.<table>` for every spec and that SCHEMA is neither of dbt's.
 
+PRUNE — the one place this module DELETES, and why the contract changed
+----------------------------------------------------------------------
+The rule above ("this module writes only what its specs name") is about WRITES,
+and it stays true. But writes alone left a failure mode this module created:
+when a spec's grain or shape changes, the old table is never written again and
+stays in `semantic` **forever, frozen at its last build**, with nothing marking
+it as superseded. That is not a stale cache — it is a table of wrong numbers
+that a dataset picker still offers (t_bf9db359: the six month-grain cumulative
+tables left behind when the cumulatives moved to day grain; the `2026-10-01`
+bucket in one of them reads 212.86 where the true cumulative is 4,138,280.37).
+
+So the contract is restated DELIBERATELY, in these terms:
+
+    this module OWNS the `semantic.metric_*` namespace. It writes the tables in
+    SERVINGS, and it PRUNES — drops — only tables that satisfy ALL of:
+
+      1. the relation is in schema `semantic` (this module's single constant);
+      2. its name matches `metric_[a-z0-9_]*` — `mart_*`, `staging_*` and every
+         other relation in the schema are reported and never touched;
+      3. its COMMENT carries this module's stamp (`served by semantic_serve.py`),
+         which only `serve_one` writes — a hand-made table in the schema is
+         never a candidate;
+      4. it is not named by any current `Serving` (a spec's own table is never a
+         candidate, even if a stale one shares the name); and
+      5. it is either
+           * SUPERSEDED — a spec still serves its metric at another grain
+             (`metric_ytd_revenue_month` while `metric_ytd_revenue_day` is
+             served); these are dropped by default; or
+           * RETIRED — no spec serves its metric at all; dropped only with
+             `--force`, because that is the shape a spec from a NEWER commit
+             takes, and a checkout that is behind must not delete the tables a
+             newer checkout created; and
+      6. no chart still reads it. The Superset metadata database (same Postgres
+         server, dbname `superset`) is queried for `slices` bound to the table;
+         a table with a chart is KEPT and its COMMENT is rewritten to
+         `SUPERSEDED …` naming the chart, because dropping it would break a
+         chart that a dashboard may still show. This is the one rule whose
+         input lives outside Postgres-EDW; if the metadata database cannot be
+         read the prune is SKIPPED (loudly) rather than run blind — serving is
+         unaffected.
+
+`semantic_serve.__doc__` used to promise "writes only what its specs name" with
+no delete path at all; this is the deliberate replacement, and the guard
+(`tests/test_semantic_serve_spec.py` check [J]) asserts each of the five rules
+above with a purpose-built mutant. The prune is not silent: every candidate is
+printed with its verdict and row count, and `--json` carries `pruned`/`kept`.
+
+What prune canNOT do, and what covers the remaining gap:
+  * It never runs inside a spec's replace. `serve()` prunes only after every
+    spec has been materialised and committed, so a failed compile leaves both
+    the tables and the orphans exactly as they were.
+  * It cannot see Superset. A dataset (and a chart) bound to a superseded table
+    is `superset/setup.py`'s business: that seed lists `semantic` datasets not
+    in `SEMANTIC_TABLES` and refuses to delete one that any chart still
+    references, naming the chart — and refuses ALL of them as long as any
+    referencing chart is linked to a dashboard. So a table a live dashboard
+    still reads cannot disappear silently: a chart on a dropped table 500s
+    loudly and the seed says which dataset and chart to retire.
+  * A slot runs the code in its own checkout. If two different generations of
+    this file run on the same EDW, the older one prunes only `superseded`
+    tables; a table with no surviving spec for its metric is `retired` and
+    needs `--force`, which the DAG never passes.
+
+
 Why the compile is `--explain`, not `--csv` or the Python API
 --------------------------------------------------------------
 `--explain` prints the SQL and exits: no result set to re-parse, no duckdb (not
@@ -59,12 +123,17 @@ Usage::
     python semantic_serve.py                        # serve every spec
     python semantic_serve.py --dry-run              # compile + print, no writes
     python semantic_serve.py --only metric_fill_rate_month
+    python semantic_serve.py --prune                # + drop superseded leftovers
+    python semantic_serve.py --prune --force        # + drop retired tables too
+    python semantic_serve.py --prune --dry-run      # report what would be dropped
     python semantic_serve.py --project /opt/airflow/dbt/grocery \\
                              --profiles-dir /opt/airflow/dbt
 
 The DAG that calls this is `grocery_semantic_serve.py`; it runs after `transform`
 in `grocery_complete_pipeline` because the specs read marts and MetricFlow reads
-the `manifest.json` a dbt invocation writes.
+the `manifest.json` a dbt invocation writes. It passes `--prune` and never
+`--force`: a re-spec that renames a grain must not leave its predecessor behind,
+and the superseded class is the only one a re-spec creates.
 """
 from __future__ import annotations
 
@@ -88,6 +157,21 @@ DBT_PROFILES = "/opt/airflow/dbt"
 # Postgres truncates identifiers at 63 bytes; a longer name would be silently
 # cut and collide with a sibling.
 _TABLE_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
+
+# The naming convention this module owns. A table that does NOT match this is
+# never a prune candidate, whatever its comment says: `semantic` is a namespace,
+# and another tool (or a hand-written table) is not this module's to delete.
+_PRUNE_RE = re.compile(r"^metric_[a-z0-9_]{1,56}$")
+
+# The one marker that proves a table was written by THIS module. It goes into the
+# COMMENT that `serve_one` stamps after every rename, and `classify_orphan` will
+# not drop a relation without it — a hand-made `semantic.metric_*` table stays.
+STAMP = "served by semantic_serve.py"
+
+# The `__build` suffix `serve_one` uses for the transactional replace. A build
+# table left behind by a crashed run matches _PRUNE_RE too; it is a candidate on
+# its own (it is by construction this module's), reported separately.
+BUILD_SUFFIX = "__build"
 
 # The grains MetricFlow derives `metric_time` into.
 TIME_GRAINS = ("day", "week", "month", "quarter", "year")
@@ -352,7 +436,7 @@ def serve_one(cursor, serving: Serving, sql: str, schema: str = SCHEMA) -> int:
     for ident in (schema, serving.table):
         if not _TABLE_RE.match(ident):
             raise ServeError(f"unsafe identifier {ident!r} (must match {_TABLE_RE.pattern})")
-    build = f"{serving.table}__build"
+    build = f"{serving.table}{BUILD_SUFFIX}"
     cursor.execute(f"DROP TABLE IF EXISTS {schema}.{build}")
     cursor.execute(f"CREATE TABLE {schema}.{build} AS {sql}")
     cursor.execute(f"SELECT count(*) FROM {schema}.{build}")
@@ -362,15 +446,261 @@ def serve_one(cursor, serving: Serving, sql: str, schema: str = SCHEMA) -> int:
     cursor.execute(
         f"COMMENT ON TABLE {schema}.{serving.table} IS "
         f"'MetricFlow: {serving.metric} by {','.join(serving.group_by)} "
-        f"(served by semantic_serve.py; do not edit by hand)'"
+        f"({STAMP}; do not edit by hand)'"
     )
     return rows
 
 
+# ---------------------------------------------------------------------------
+# Prune — the ONLY delete path (see the module docstring)
+# ---------------------------------------------------------------------------
+
+_STAMP_METRIC_RE = re.compile(r"^MetricFlow: ([a-z0-9_]+) by ([a-z0-9_,]+) \(")
+
+
+def parse_stamp(comment: str | None):
+    """`(metric, group_by tuple)` from a COMMENT `serve_one` wrote, else None.
+
+    The stamp is the provenance token that makes a table prunable at all. It is
+    parsed, not sniffed for a substring, so a table whose comment says
+    "superseded by …" but was never served here (a hand-written marker) is still
+    not this module's to delete.
+    """
+    if not comment or STAMP not in comment:
+        return None
+    match = _STAMP_METRIC_RE.match(comment)
+    if not match:
+        return None
+    return match.group(1), tuple(match.group(2).split(","))
+
+
+def classify_orphan(name: str, comment: str | None, servings, **_) -> tuple[str, str]:
+    """Classify ONE relation that a spec does not name. Pure — no connection.
+
+    Verdicts (the guard exercises every one of them):
+
+      ``build``      a `<table>__build` leftover of a crashed replace. This
+                     module's by construction; dropped on ``--prune``.
+      ``superseded`` a spec still serves its metric, at another grain. Dropped
+                     on ``--prune`` — this is the class a re-spec creates.
+      ``retired``    no spec serves its metric any more. Dropped only with
+                     ``--force``: a checkout behind a newer commit would
+                     otherwise delete the newer commit's tables.
+      ``foreign``    not this module's. Never dropped, whatever the flags.
+    """
+    if not _PRUNE_RE.match(name):
+        return "foreign", "name does not match metric_*"
+    if name.endswith(BUILD_SUFFIX):
+        base = name[: -len(BUILD_SUFFIX)]
+        if base in {s.table for s in servings}:
+            return "build", f"leftover build table of the served {base}"
+        return "build", f"leftover build table of the unserved {base}"
+    stamp = parse_stamp(comment)
+    if stamp is None:
+        return "foreign", f"no `{STAMP}` stamp in the table COMMENT"
+    metric = stamp[0]
+    siblings = sorted(s.table for s in servings if s.metric == metric)
+    if siblings:
+        return "superseded", (f"{metric} is still served as "
+                              f"{', '.join(siblings)}")
+    return "retired", f"no spec in SERVINGS serves {metric} any more"
+
+
+def superseded_comment(comment: str | None, servings, refs) -> str:
+    """The COMMENT a superseded-but-charted table gets instead of being dropped.
+
+    Keeps the `MetricFlow: … (`served by semantic_serve.py`…)` prefix `serve_one`
+    writes, so the table stays recognisably this module's and a later prune (after
+    the chart is retired) can still classify it — and appends the marker naming
+    the replacement and the chart that blocks the drop.
+    """
+    stamp = parse_stamp(comment)
+    replacement = ", ".join(sorted(s.table for s in servings if s.metric == stamp[0])) \
+        if stamp else ""
+    head = (f"MetricFlow: {stamp[0]} by {','.join(stamp[1])} ({STAMP}; do not edit "
+            f"by hand)") if stamp else f"({STAMP})"
+    return (f"{head} — {SUPERSEDED_MARK}"
+            + (f" by {replacement}" if replacement else "")
+            + f" (t_bf9db359): no spec names this table any more, but "
+              f"{', '.join(refs)} still read(s) it. Retire or re-point that chart "
+              f"(t_fec9c741); the next prune drops this table.")
+
+
+def list_relations(cursor, schema: str) -> list[tuple[str, str]]:
+    """`[(name, table_comment)]` for every ordinary table in `schema`.
+
+    Read from the catalogue, not from a caller-supplied list: the whole point is
+    to find what the spec list does not know about. Only `relkind='r'`
+    (ordinary tables) — a view or a sequence in `semantic` is not a served table
+    and stays untouched.
+    """
+    cursor.execute(
+        "select c.relname, coalesce(obj_description(c.oid, 'pg_class'), '') "
+        "from pg_class c join pg_namespace n on n.oid = c.relnamespace "
+        "where n.nspname = %s and c.relkind = 'r' order by c.relname",
+        (schema,),
+    )
+    return [(row[0], row[1]) for row in cursor.fetchall()]
+
+
+# The Superset metadata database, on the SAME Postgres server as the EDW in this
+# stack. Read ONLY by the prune, to answer "does any chart still read this
+# table?" — a table a chart reads is never dropped, it is marked instead.
+SUPERSET_METADATA_DB = os.environ.get("SUPERSET_METADATA_DB", "superset")
+
+# The marker written into the COMMENT of a superseded table that cannot be
+# dropped yet because a chart still reads it. Parsed by nothing; read by humans.
+SUPERSEDED_MARK = "SUPERSEDED"
+
+
+def charted_tables(names, *, profiles_dir: str = DBT_PROFILES) -> dict:
+    """``{table_name: ["chart <id> '<name>' on dashboard <id> '<title>'", …]}``.
+
+    The prune's view of its consumers, read from the Superset metadata database on
+    the same Postgres server (same credentials as the EDW, different `dbname`).
+    This is deliberately NOT part of serving: nothing about materialising a metric
+    needs Superset, and a stack that keeps its metadata elsewhere still serves
+    every spec. It is only the DELETE path that must know, because a table a chart
+    still reads must not vanish from under it (t_bf9db359).
+
+    Raises on any connection/query problem; ``serve()`` turns that into "prune
+    skipped" rather than an error, so a failure here can never fail a serve.
+    """
+    names = [n for n in names if _TABLE_RE.match(n)]
+    if not names:
+        return {}
+    kwargs = profile_connection_kwargs(profiles_dir)
+    kwargs["dbname"] = SUPERSET_METADATA_DB
+    kwargs.setdefault("connect_timeout", 10)
+
+    import psycopg2
+
+    conn = psycopg2.connect(**kwargs)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "select t.table_name, s.id, s.slice_name, d.id, d.dashboard_title "
+                "from tables t "
+                "join slices s on s.datasource_id = t.id "
+                "and s.datasource_type = 'table' "
+                "left join dashboard_slices ds on ds.slice_id = s.id "
+                "left join dashboards d on d.id = ds.dashboard_id "
+                "where t.schema = %s and t.table_name = any(%s) "
+                "order by t.table_name, s.id",
+                (SCHEMA, names),
+            )
+            charted: dict = {}
+            for table, chart_id, chart_name, dash_id, dash_title in cursor.fetchall():
+                label = f"chart {chart_id} '{chart_name}'"
+                if dash_id:
+                    label += f" on dashboard {dash_id} '{dash_title}'"
+                charted.setdefault(table, []).append(label)
+            return charted
+    finally:
+        conn.close()
+
+
+def prune_orphans(cursor, servings, *, schema: str = SCHEMA, force: bool = False,
+                  dry_run: bool = False, charted: dict | None = None,
+                  log=print) -> tuple[list[dict], list[dict]]:
+    """Drop the tables in `schema` that this module built and no spec still names.
+
+    Returns ``(dropped, kept)``. Caller owns the transaction — `serve()` calls
+    this once, after every spec has been replaced and committed, and rolls the
+    whole prune back if a drop fails. Nothing is dropped silently: every
+    candidate and every refusal is printed with its reason and row count.
+
+    The six rules are in the module docstring; `classify_orphan` is their pure
+    form and the guard asserts each verdict with a fake catalogue cursor. `charted`
+    is the external half (rule 6): ``{table: [chart label, …]}`` from
+    `charted_tables` — a table a chart still reads is kept and MARKED, never
+    dropped.
+    """
+    if schema != SCHEMA:
+        raise ServeError(f"refusing to prune schema {schema!r}: this module owns "
+                         f"{SCHEMA!r} only (mart/staging belong to dbt)")
+    if not _TABLE_RE.match(schema):
+        raise ServeError(f"unsafe schema {schema!r}")
+
+    served = {s.table for s in servings}
+    dropped: list[dict] = []
+    kept: list[dict] = []
+    for name, comment in list_relations(cursor, schema):
+        if name in served:
+            continue        # a spec's own table: not a candidate, not reported
+        if not _TABLE_RE.match(name):        # pragma: no cover - defensive
+            kept.append({"table": f"{schema}.{name}",
+                         "reason": "not a legal identifier"})
+            continue
+        verdict, detail = classify_orphan(name, comment, servings)
+        if verdict == "foreign":
+            kept.append({"table": f"{schema}.{name}", "reason": detail})
+            log(f"  · kept {schema}.{name}: {detail}")
+            continue
+        if verdict == "retired" and not force:
+            kept.append({"table": f"{schema}.{name}", "reason": detail})
+            log(f"  · kept {schema}.{name}: {detail} — pass --force to drop a "
+                f"retired table (the DAG never does)")
+            continue
+        refs = (charted or {}).get(name) or ()
+        if refs:
+            # A chart still reads it. Dropping the table would break that chart
+            # (and a dashboard may show it), so MARK instead of drop — the
+            # dataset/chart half is card t_fec9c741.
+            kept.append({"table": f"{schema}.{name}",
+                         "reason": f"still read by {', '.join(refs)}"})
+            log(f"  · kept {schema}.{name}: {detail}, but {', '.join(refs)} still "
+                f"read(s) it — marked {SUPERSEDED_MARK} instead of dropped")
+            if not dry_run:
+                cursor.execute(f"COMMENT ON TABLE {schema}.{name} IS %s",
+                               (superseded_comment(comment, servings, refs),))
+            continue
+        cursor.execute(f"SELECT count(*) FROM {schema}.{name}")
+        rows = int(cursor.fetchone()[0])
+        if not dry_run:
+            cursor.execute(f"DROP TABLE {schema}.{name}")
+        dropped.append({"table": f"{schema}.{name}", "rows": rows,
+                        "verdict": verdict, "reason": detail})
+        log(f"  {'− would drop' if dry_run else '− dropped'} {schema}.{name} "
+            f"({rows} row(s)): {detail}")
+    return dropped, kept
+
+
+def _charted_or_skip(cursor, servings, schema: str, profiles_dir: str,
+                     log) -> dict | None:
+    """`charted_tables(…, names=…)` for the prune, or None when it cannot be read.
+
+    FAIL CLOSED. Rule 6 of the prune is "no chart still reads it", and that fact
+    lives in the Superset metadata database, not in the EDW. If that read fails,
+    the prune does not run at all: a delete path that cannot see its consumers
+    must not delete. Serving has already succeeded by this point, so the run stays
+    green — the line below is the signal, and the next --prune tries again.
+    """
+    names = {name for name, _comment in list_relations(cursor, schema)}
+    try:
+        return charted_tables(names, profiles_dir=profiles_dir)
+    except Exception as exc:                              # noqa: BLE001 - reported
+        log(f"  ⚠ prune SKIPPED: cannot read the Superset metadata database "
+            f"({SUPERSET_METADATA_DB}): {exc}. A table a chart still reads must "
+            f"not be dropped blind — fix the connection and re-run with --prune. "
+            f"Serving is unaffected.")
+        return None
+
+
 def serve(servings=SERVINGS, *, schema: str = SCHEMA, project: str = DBT_PROJECT,
           profiles_dir: str = DBT_PROFILES, only=None, dry_run: bool = False,
-          log=print) -> list[dict]:
-    """Compile (and unless `dry_run`) materialise every spec. Returns a report."""
+          prune: bool = False, force_prune: bool = False,
+          log=print) -> dict:
+    """Compile (and unless `dry_run`) materialise every spec, then optionally prune.
+
+    Returns ``{"servings": [...], "pruned": [...], "kept": [...]}``.
+
+    ORDER IS LOAD-BEARING: pruning runs after every spec has been replaced and
+    COMMITTED, in its own transaction. A compile failure therefore leaves the
+    orphan set exactly as it was, and a drop failure rolls the whole prune back
+    instead of deleting half of it. Each spec's replace is still its own
+    transaction (see the docstring) — one bad spec never removes a good table.
+    """
     if not _TABLE_RE.match(schema):
         raise ServeError(f"unsafe schema {schema!r}")
     only = set(only or ())
@@ -379,20 +709,36 @@ def serve(servings=SERVINGS, *, schema: str = SCHEMA, project: str = DBT_PROJECT
         raise ServeError(f"--only names no such served table: {sorted(unknown)}")
 
     selected = [s for s in servings if not only or s.table in only]
+    report: list[dict] = []
+    pruned: list[dict] = []
+    kept: list[dict] = []
 
     if dry_run:
-        report = []
         for serving in selected:
             sql = compile_sql(serving, project)
             report.append(_entry(serving, sql=sql))
             log(f"  ✓ {serving.qualified} ← {serving.metric} "
                 f"by {','.join(serving.group_by)} (dry run, "
                 f"{len(sql.splitlines())} lines)")
-        return report
+        if prune:
+            import psycopg2
+
+            conn = psycopg2.connect(**profile_connection_kwargs(profiles_dir))
+            try:
+                with conn.cursor() as cursor:
+                    charted = _charted_or_skip(cursor, servings, schema,
+                                               profiles_dir, log)
+                    if charted is not None:
+                        pruned, kept = prune_orphans(
+                            cursor, servings, schema=schema, force=force_prune,
+                            dry_run=True, charted=charted, log=log)
+                conn.rollback()     # a dry run writes nothing, not even the drops
+            finally:
+                conn.close()
+        return {"servings": report, "pruned": pruned, "kept": kept}
 
     import psycopg2
 
-    report = []
     conn = psycopg2.connect(**profile_connection_kwargs(profiles_dir))
     try:
         conn.autocommit = False
@@ -418,9 +764,26 @@ def serve(servings=SERVINGS, *, schema: str = SCHEMA, project: str = DBT_PROJECT
                 else:
                     log(f"  ✓ {serving.qualified} ← {serving.metric} "
                         f"by {','.join(serving.group_by)} ({rows} rows)")
+            if prune:
+                charted = _charted_or_skip(cursor, servings, schema, profiles_dir,
+                                           log)
+                if charted is None:
+                    # Fail closed: the drops stay undone, and the reason is on the
+                    # line above. A serve must not fail because a read-only
+                    # consumer check could not run.
+                    conn.rollback()
+                else:
+                    try:
+                        pruned, kept = prune_orphans(
+                            cursor, servings, schema=schema, force=force_prune,
+                            charted=charted, log=log)
+                        conn.commit()
+                    except Exception:
+                        conn.rollback()
+                        raise
     finally:
         conn.close()
-    return report
+    return {"servings": report, "pruned": pruned, "kept": kept}
 
 
 def _entry(serving: Serving, *, rows: int | None = None,
@@ -450,27 +813,49 @@ def main(argv=None) -> int:
                         metavar="TABLE", help="serve only this table (repeatable)")
     parser.add_argument("--dry-run", action="store_true",
                         help="compile and print, write nothing")
+    parser.add_argument("--prune", action="store_true",
+                        help="after serving, drop `semantic.metric_*` tables this "
+                             "module built and no spec names any more "
+                             "(superseded grains are dropped; a table whose "
+                             "metric no spec serves needs --force)")
+    parser.add_argument("--force", action="store_true",
+                        help="with --prune: also drop RETIRED tables, whose metric "
+                             "no spec in SERVINGS serves any more — the shape a "
+                             "spec from a NEWER commit takes, so the DAG never "
+                             "passes this")
     parser.add_argument("--json", action="store_true",
                         help="print the report as JSON instead of a table")
     args = parser.parse_args(argv)
 
+    if args.force and not args.prune:
+        parser.error("--force only means something together with --prune")
+
     import json
 
     try:
-        report = serve(project=args.project, profiles_dir=args.profiles_dir,
-                       only=args.only, dry_run=args.dry_run)
+        result = serve(project=args.project, profiles_dir=args.profiles_dir,
+                       only=args.only, dry_run=args.dry_run,
+                       prune=args.prune, force_prune=args.force)
     except ServeError as exc:
         print(f"FAIL {exc}", file=sys.stderr)
         return 1
 
+    report = result["servings"]
+    pruned = result["pruned"]
+    kept = result["kept"]
     empty = [r["table"] for r in report if r["rows"] == 0]
     total_rows = sum(r["rows"] or 0 for r in report)
     if args.json:
         print(json.dumps({"servings": report, "empty": empty,
-                          "total_rows": total_rows}, indent=2))
+                          "total_rows": total_rows,
+                          "pruned": pruned, "kept": kept}, indent=2))
     else:
         print(f"\n{len(report)} spec(s); {total_rows} row(s) across the served "
               f"tables" + (f"; {len(empty)} empty: {', '.join(empty)}" if empty else ""))
+        if args.prune:
+            print(f"{len(pruned)} left-over table(s) "
+                  f"{'would be ' if args.dry_run else ''}dropped, "
+                  f"{len(kept)} left alone")
     return 0
 
 

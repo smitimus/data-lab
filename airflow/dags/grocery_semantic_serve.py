@@ -25,6 +25,14 @@ transactional) and fails the umbrella run, which is the correct signal: a stale
 served metric is a wrong dashboard, and silence is the one outcome this must not
 produce.
 
+The task also PRUNES (t_bf9db359): after every spec is materialised and
+committed, `--prune` drops the `semantic.metric_*` tables this module built that
+no spec names any more and whose metric is still served at another grain. Without
+it, a re-spec leaves its predecessor frozen at its last build for ever; see the
+module docstring's "PRUNE" section for the five rules and for what it refuses to
+touch (`mart`, `staging`, an unstamped table, another generation's retired
+table).
+
 MUST BE ARMED — a paused DAG does not run its triggered DagRuns. Measured on
 CT107 2026-11-22: with `is_paused=t`, a triggered run sat `queued` for 40 s and
 would have held the parent's `serve` task in `wait_for_completion` until its
@@ -49,7 +57,15 @@ from pipeline_dag import build_dag
 SERVE_METRICS = (
     "python /opt/airflow/dags/semantic_serve.py "
     "--project /opt/airflow/dbt/grocery "
-    "--profiles-dir /opt/airflow/dbt"
+    "--profiles-dir /opt/airflow/dbt "
+    # PRUNE (t_bf9db359): a re-spec that moves a metric to another grain leaves
+    # the old table in `semantic` FOREVER at its last build — a table of wrong
+    # numbers a dataset picker still offers. The prune is the superseded class
+    # only (its metric is still served by a spec this run just materialised);
+    # a table whose metric no spec serves needs --force, which this DAG never
+    # passes, so a checkout that is behind a newer commit cannot delete the
+    # newer commit's tables.
+    "--prune"
 )
 
 with build_dag(

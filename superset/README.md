@@ -76,8 +76,26 @@ The by-city variant stays materialised and registered (`metric_ytd_revenue_locat
 anyone who needs the JOINED grain, but it is deliberately not on the dashboard — every
 non-aggregating tile shape over it is a truncated series. Changing a served table's grain
 renames the table, so its dataset and tile are created under a new name on the next seed; the
-old dataset row survives (see the note on the seed's reuse path in `setup.py`).
+old dataset row is then pruned (or, if a chart still reads it, marked `SUPERSEDED`) — see
+"Left-over `semantic` datasets are pruned too" below.
 
+
+**Left-over `semantic` datasets are pruned too (t_bf9db359).** `SEMANTIC_TABLES` lists what the
+specs materialise *today*; a re-spec renames a table (`metric_ytd_revenue_location_month` →
+`…_day`), so its old dataset was left registered for ever — a picker entry that answers with the
+superseded series and no marker. The seed is the DATASET half of the cleanup:
+
+* a dataset in schema `semantic` whose table is **not** in `SEMANTIC_TABLES` is stale;
+* a stale dataset **no chart reads** is deleted (`− deleted stale dataset semantic.…`);
+* a stale dataset a chart **still reads** is kept and its description stamped `SUPERSEDED — …
+  (card t_bf9db359)` naming the chart, because deleting the dataset under a chart is how a tile
+  dies with no error (the chart half is card t_fec9c741 — re-pointing or deleting that chart is
+  what lets the next seed delete the dataset);
+* a `semantic` relation whose name does not match `metric_*` is never touched.
+
+This runs on every seed, so a stale dataset cannot outlive one. The table half — and why the
+prune refuses a table a chart still reads — is in `airflow/README.md` § "Served MetricFlow
+metrics".
 
 **Ordering, and what a fresh seed does.** The seed runs at stack start, before any pipeline
 run, so `semantic.*` does not exist yet: registration is then SKIPPED with an explicit

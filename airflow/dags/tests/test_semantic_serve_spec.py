@@ -69,6 +69,25 @@ WHAT THIS ASSERTS (no warehouse, no Airflow, no `mf` binary)
       `transform >> serve` — serving before the marts are rebuilt compiles
       against a stale manifest and reports success.
 
+  [I] THE SERVE DAG PRUNES, AND ONLY THE SAFE CLASS. `grocery_semantic_serve`
+      must pass `--prune` (a re-spec that renames a grain must not leave its
+      predecessor in `semantic` for ever) and must NEVER pass `--force` (a table
+      whose metric no spec serves is the shape a spec from a NEWER commit takes;
+      a checkout that is behind must not delete it).
+
+  [J] THE PRUNE'S SAFETY RULES, exercised with a fake catalogue cursor. This is
+      the assertion that keeps a delete path honest, and it needs no warehouse:
+      a served table is never a candidate; an unstamped `metric_*` table is never
+      touched; `mart`/`staging` are refused outright; a `__build` leftover and a
+      superseded grain are dropped; a retired table is kept without `--force`;
+      and a table any chart still reads is KEPT and its COMMENT marked
+      SUPERSEDED instead of dropped.
+
+  [K] THE SEED'S DATASET HALF. `superset/setup.py` must carry
+      `prune_stale_semantic_datasets` and CALL it — a dataset whose table no
+      spec registers is stale, and the seed is the only code that knows both the
+      registry and the charts. Both READMEs must document the prune.
+
 USAGE
 
     python airflow/dags/tests/test_semantic_serve_spec.py
@@ -585,6 +604,250 @@ def check_chart_references(path: str) -> None:
               f"error raised (t_629a4c7a)")
 
 
+class FakeCursor:
+    """Just enough of a psycopg2 cursor to exercise `prune_orphans` with no DB.
+
+    Serves the catalogue query from `relations`, the row-count queries from
+    `counts`, and records every statement so the assertions can say exactly what
+    the prune did — and, more importantly, what it did NOT do.
+    """
+
+    def __init__(self, relations, counts=None):
+        self.relations = list(relations)
+        self.counts = dict(counts or {})
+        self.statements = []
+        self._rows: list = []
+
+    def execute(self, sql, params=None):
+        self.statements.append((" ".join(sql.split()), params))
+        text = " ".join(sql.split())
+        if text.startswith("select c.relname"):
+            self._rows = list(self.relations)
+        elif text.upper().startswith("SELECT COUNT(*)"):
+            name = text.split()[-1].split(".")[-1]
+            self._rows = [(self.counts.get(name, 3),)]
+        else:
+            self._rows = []
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def dropped(self) -> set:
+        out = set()
+        for sql, _params in self.statements:
+            if sql.startswith("DROP TABLE "):
+                out.add(sql.split()[-1].split(".")[-1])
+        return out
+
+    def written(self) -> set:
+        """Bare names of every table a DROP or COMMENT statement targets."""
+        out = set()
+        for sql, _params in self.statements:
+            if sql.startswith("DROP TABLE "):
+                out.add(sql.split()[-1].split(".")[-1])
+            elif sql.startswith("COMMENT ON TABLE "):
+                out.add(sql.split()[3].split(".")[-1])
+        return out
+
+    def mentioned(self, name: str) -> bool:
+        """Did any statement write to (DROP/COMMENT) exactly `name`?"""
+        return name in self.written()
+
+
+def check_prune_dag(serve_dag_path: str) -> None:
+    print("\n[I] the serve DAG prunes, and never force-prunes")
+    if not os.path.isfile(serve_dag_path):
+        check("the serve DAG exists", False, f"no file at {serve_dag_path}")
+        return
+    with open(serve_dag_path) as handle:
+        source = handle.read()
+    check("the serve task passes --prune", '"--prune"' in source,
+          "a re-spec that renames a grain leaves its predecessor frozen in "
+          "`semantic` for ever unless the child prunes (t_bf9db359)")
+    check("the serve task never passes --force", '"--force"' not in source,
+          "--force drops a table whose metric NO spec serves — the shape a spec "
+          "from a NEWER commit takes. A checkout behind must not delete it, so "
+          "the DAG must never pass the flag")
+
+
+def check_prune_safety(module) -> None:
+    print("\n[J] the prune's safety rules (fake catalogue cursor, no warehouse)")
+    prune_orphans = getattr(module, "prune_orphans", None)
+    check("the module exposes prune_orphans", callable(prune_orphans),
+          "semantic_serve.prune_orphans must exist — it is the only DELETE path")
+    if not callable(prune_orphans):
+        return
+    check("the module stamps its tables", isinstance(getattr(module, "STAMP", None), str),
+          "serve_one's COMMENT must carry a STAMP the prune can require")
+    check("the module documents the prune contract", "PRUNE" in (module.__doc__ or ""),
+          "the module docstring promised 'writes only what its specs name'; the "
+          "delete path must be restated there deliberately, not implied")
+    regex = getattr(module, "_PRUNE_RE", None)
+    check("the module owns a prune-name pattern", regex is not None,
+          "a name pattern is what keeps mart/staging out of reach")
+    if regex is not None:
+        for good in ("metric_fill_rate_month", "metric_ytd_revenue_day",
+                     "metric_fill_rate_month__build"):
+            check(f"prune pattern accepts {good}", bool(regex.match(good)))
+        for bad in ("mart_daily_revenue", "staging_stg_orders", "dashboards",
+                    "metric_", "metric_X", "semantic.metric_fill_rate_month"):
+            check(f"prune pattern refuses {bad!r}", not regex.match(bad),
+                  "the pattern must refuse everything that is not a bare "
+                  "metric_<name> identifier")
+
+    Serving = getattr(module, "Serving")
+    STAMP = getattr(module, "STAMP")
+    servings = [
+        Serving("metric_ytd_revenue_day", "ytd_revenue",
+                ("metric_time__day",), "day"),
+        Serving("metric_fill_rate_month", "fill_rate",
+                ("metric_time__month",), "month"),
+    ]
+
+    def stamp(metric, groups):
+        return (f"MetricFlow: {metric} by {','.join(groups)} "
+                f"({STAMP}; do not edit by hand)")
+
+    served_stamp = stamp("fill_rate", ["metric_time__month"])
+    relations = [
+        # a spec's own table: MUST NOT be touched
+        ("metric_ytd_revenue_day", stamp("ytd_revenue", ["metric_time__day"])),
+        ("metric_fill_rate_month", served_stamp),
+        # superseded: the same metric is still served, at another grain -> dropped
+        ("metric_ytd_revenue_month", stamp("ytd_revenue", ["metric_time__month"])),
+        # superseded AND charted -> kept and marked, never dropped
+        ("metric_ytd_revenue_location_month",
+         stamp("ytd_revenue", ["metric_time__month", "location__city"])),
+        # retired: no spec serves this metric -> kept without --force
+        ("metric_legacy_thing_day", stamp("legacy_thing", ["metric_time__day"])),
+        # not this module's: a hand-made table, a mart-style name, a build leftover
+        ("metric_handmade_day", "hand written, no stamp"),
+        ("mart_daily_revenue", stamp("x", ["metric_time__day"])),
+        ("metric_fill_rate_month__build", ""),
+    ]
+    charted = {"metric_ytd_revenue_location_month":
+               ["chart 132 'Semantic YTD Revenue by Location'"]}
+
+    cursor = FakeCursor(relations)
+    dropped, kept = prune_orphans(cursor, servings, charted=charted, log=lambda *_: None)
+    names = {d["table"].split(".")[-1] for d in dropped}
+    check("a superseded grain is dropped",
+          "metric_ytd_revenue_month" in names, f"dropped={sorted(names)}")
+    check("a charted superseded table is NOT dropped",
+          "metric_ytd_revenue_location_month" not in names,
+          "a chart still reads it; dropping the table breaks that chart, and a "
+          "dashboard may show it (t_bf9db359)")
+    check("a charted superseded table is marked instead",
+          any(k["table"].endswith("metric_ytd_revenue_location_month")
+              and "chart 132" in k["reason"] for k in kept),
+          f"kept={kept}")
+    check("a __build leftover is dropped",
+          "metric_fill_rate_month__build" in names, f"dropped={sorted(names)}")
+    check("a served table is never a candidate",
+          not cursor.mentioned("metric_ytd_revenue_day")
+          and not cursor.mentioned("metric_fill_rate_month"),
+          "the prune must not even COMMENT a table a spec just materialised")
+    check("an unstamped metric_* table is never touched",
+          not cursor.mentioned("metric_handmade_day") and "metric_handmade_day" not in names,
+          "no STAMP means this module did not write it")
+    check("a mart-style name is never touched",
+          not cursor.mentioned("mart_daily_revenue") and "mart_daily_revenue" not in names,
+          "the prune owns semantic.metric_* only")
+    check("a retired table is kept without --force",
+          "metric_legacy_thing_day" not in names
+          and any(k["table"].endswith("metric_legacy_thing_day") for k in kept),
+          "no surviving spec for that metric is what a NEWER commit's spec looks "
+          "like from here; a checkout that is behind must not delete it")
+
+    forced = FakeCursor(relations)
+    forced_names = {d["table"].split(".")[-1] for d in
+                    prune_orphans(forced, servings, charted=charted, force=True,
+                                  log=lambda *_: None)[0]}
+    check("--force drops the retired table too",
+          "metric_legacy_thing_day" in forced_names, f"dropped={sorted(forced_names)}")
+    check("--force still does not drop a charted table",
+          "metric_ytd_revenue_location_month" not in forced_names,
+          "the chart rule is not a policy choice — it is what keeps a live tile up")
+    check("--force still does not touch an unstamped or mart-style table",
+          "metric_handmade_day" not in forced_names
+          and "mart_daily_revenue" not in forced_names,
+          "--force widens the RETIRED class only: provenance (the STAMP) and the "
+          "metric_* name pattern are not negotiable")
+
+    marked_cursor = FakeCursor(relations)
+    prune_orphans(marked_cursor, servings, charted=charted, log=lambda *_: None)
+    comment_sql = [sql for sql, _p in marked_cursor.statements
+                   if sql.startswith("COMMENT ON TABLE")]
+    check("the mark keeps the stamp so the table stays prunable later",
+          bool(comment_sql) and any("metric_ytd_revenue_location_month" in sql
+                                    for sql in comment_sql),
+          f"comment statements: {comment_sql}")
+    check("the mark names the chart that blocks the drop",
+          bool(comment_sql) and "chart 132" in str(marked_cursor.statements),
+          "the operator has to be told WHICH chart to retire")
+
+    for foreign_schema in ("mart", "staging"):
+        try:
+            prune_orphans(FakeCursor([]), servings, schema=foreign_schema,
+                          log=lambda *_: None)
+        except Exception as exc:                       # noqa: BLE001 - asserted
+            check(f"the prune refuses schema {foreign_schema!r}", True)
+            check(f"the {foreign_schema!r} refusal names the schema",
+                  foreign_schema in str(exc), str(exc))
+        else:
+            check(f"the prune refuses schema {foreign_schema!r}", False,
+                  "prune_orphans accepted a dbt schema — it must raise")
+
+
+def check_seed_prune(path: str) -> None:
+    print(f"\n[K] the seed prunes stale semantic datasets ({path})")
+    if not os.path.isfile(path):
+        check("the Superset seed exists", False, f"no file at {path}")
+        return
+    with open(path) as handle:
+        tree = ast.parse(handle.read(), filename=path)
+    defined = {node.name for node in ast.walk(tree)
+               if isinstance(node, ast.FunctionDef)}
+    check("setup.py defines prune_stale_semantic_datasets",
+          "prune_stale_semantic_datasets" in defined,
+          "the dataset half of the prune lives in the seed: it is the only code "
+          "that knows both SEMANTIC_TABLES and the charts (t_bf9db359)")
+    called = any(isinstance(node, ast.Call)
+                 and isinstance(node.func, ast.Name)
+                 and node.func.id == "prune_stale_semantic_datasets"
+                 for node in ast.walk(tree))
+    check("setup.py CALLS prune_stale_semantic_datasets", called,
+          "a defined-but-uncalled prune is the bug it was written to fix")
+    check("setup.py carries the SUPERSEDED dataset note",
+          "SUPERSEDED_DATASET_NOTE" in {node.id for node in ast.walk(tree)
+                                        if isinstance(node, ast.Name)},
+          "a stale dataset a chart still reads is marked, not deleted")
+
+    for label, rel, needle in (
+        ("airflow/README.md", os.path.join("airflow", "README.md"), "--prune"),
+        ("superset/README.md", os.path.join("superset", "README.md"), "prune"),
+    ):
+        if not REPO:
+            # Inside the worker the dags dir is mounted WITHOUT the repository, so
+            # the READMEs are not there to read. CI always runs from a checkout,
+            # where this is a hard check; say so rather than report a false pass.
+            print(f"  SKIP  {label}: no repository root above {DAGS_DIR} "
+                  f"(deployed mount) — CI runs this from the checkout")
+            continue
+        readme = os.path.join(REPO, rel)
+        if not os.path.isfile(readme):
+            check(f"{label} exists", False, f"no file at {readme}")
+            continue
+        with open(readme) as handle:
+            text = handle.read()
+        check(f"{label} documents the prune", needle in text,
+              f"{rel} must say what the prune does — a delete path nobody "
+              f"documented is how the next operator deletes the wrong table")
+
+
 def check_dag_wiring(servings, pipeline_path: str, serve_dag_path: str) -> None:
     print(f"\n[G] grocery_complete_pipeline triggers the serve DAG after transform")
     for label, path in (("pipeline", pipeline_path), ("serve DAG", serve_dag_path)):
@@ -636,6 +899,9 @@ def main(argv=None) -> int:
     check_specs(module, servings, args.project)
     check_superset_registry(servings, args.superset)
     check_chart_references(args.superset)
+    check_prune_safety(module)
+    check_prune_dag(args.serve_dag)
+    check_seed_prune(args.superset)
     check_dag_wiring(servings, args.pipeline, args.serve_dag)
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")

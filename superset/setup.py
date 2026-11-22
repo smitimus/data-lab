@@ -9,6 +9,7 @@ Run this after the superset service is healthy.
 
 import json
 import os
+import re
 import sys
 import time
 
@@ -593,6 +594,117 @@ def get_or_create_grocery_datasets(token, db_id):
     return datasets
 
 
+# ── Prune stale `semantic` datasets ───────────────────────────────────────────
+# `SEMANTIC_TABLES` says what a spec materialises TODAY. A re-spec renames a table
+# (`metric_ytd_revenue_location_month` → `…_day`), the writer stops refreshing the
+# old one, and its dataset used to stay registered for ever — a picker entry that
+# answers with the superseded series and no marker (t_bf9db359). So the seed is
+# also the DATASET half of the prune:
+#
+#   * a `semantic` dataset whose table is not in SEMANTIC_TABLES is a candidate;
+#   * it is only deleted when NO chart still reads it, because deleting a dataset
+#     out from under a chart is how a dashboard tile dies silently;
+#   * a candidate that a chart still reads is KEPT and its description is stamped
+#     `SUPERSEDED …`, naming the chart — the chart half is card t_fec9c741, and
+#     re-pointing/deleting that chart is what makes the next seed delete the
+#     dataset;
+#   * a name that does not match `metric_*` is never touched: the semantic schema
+#     is this deployment's, but a non-metric relation in it is somebody's.
+#
+# This runs on every seed, like the rest of setup.py: the seed is the only code
+# that knows both the registry and the consumers.
+METRIC_TABLE_RE = re.compile(r"^metric_[a-z0-9_]{1,56}$")
+SUPERSEDED_DATASET_NOTE = (
+    "SUPERSEDED — no spec in airflow/dags/semantic_serve.py SERVINGS names this "
+    "table any more, so nothing refreshes it (card t_bf9db359). Kept only because "
+    "a chart still reads it; retire or re-point that chart (card t_fec9c741) and "
+    "the next superset-setup deletes this dataset."
+)
+
+
+def prune_stale_semantic_datasets(token, db_id, dry_run=False):
+    """Delete `semantic` datasets no spec registers any more; mark the blocked ones.
+
+    Returns ``{"deleted": [...], "kept": [...], "ignored": [...]}`` (ids and
+    table names). Caller has already created/verified the registry's datasets, so
+    anything left in schema `semantic` and not in `SEMANTIC_TABLES` is by
+    definition stale.
+    """
+    registered = {table for table, schema, _dttm in SEMANTIC_TABLES
+                  if schema == "semantic"}
+
+    stale, ignored = [], []
+    for dataset in all_pages(token, "/api/v1/dataset/"):
+        if dataset.get("schema") != "semantic":
+            continue
+        if (dataset.get("database") or {}).get("id") != db_id:
+            continue
+        name = dataset.get("table_name") or ""
+        if name in registered:
+            continue
+        if not METRIC_TABLE_RE.match(name):
+            ignored.append({"id": dataset["id"], "table": name})
+            print(f"  · leaving semantic.{name} (dataset {dataset['id']}): not a "
+                  f"metric_* name — not this seed's to delete")
+            continue
+        stale.append(dataset)
+
+    if not stale:
+        print("  No stale semantic datasets.")
+        return {"deleted": [], "kept": [], "ignored": ignored}
+
+    # One pass over every chart: which datasets do charts still read, and on which
+    # dashboards. `datasource_id` on a chart row is the dataset id (datasource_type
+    # 'table'), and `dashboards` is the FAB list column — verified on test/107
+    # 2026-11-22 (t_bf9db359) rather than assumed.
+    readers: dict = {}
+    for chart in all_pages(token, "/api/v1/chart/"):
+        ds_id = chart.get("datasource_id")
+        if ds_id is None or chart.get("datasource_type") not in (None, "table"):
+            continue
+        readers.setdefault(ds_id, []).append(chart)
+
+    deleted, kept = [], []
+    for dataset in stale:
+        ds_id, name = dataset["id"], dataset["table_name"]
+        charts = readers.get(ds_id, [])
+        if charts:
+            where = []
+            for chart in charts:
+                dashes = chart.get("dashboards") or []
+                label = f"chart {chart['id']} '{chart['slice_name']}'"
+                if dashes:
+                    label += " on dashboard " + ", ".join(
+                        f"{d['id']} '{d.get('dashboard_title')}'" for d in dashes)
+                where.append(label)
+            print(f"  ⚠ keeping semantic.{name} (dataset {ds_id}) — still read by "
+                  f"{'; '.join(where)}. Marked SUPERSEDED; deleting the dataset "
+                  f"under a chart is card t_fec9c741's half.")
+            if not dry_run:
+                r = requests.put(f"{BASE}/api/v1/dataset/{ds_id}", headers=h(token),
+                                 json={"description": SUPERSEDED_DATASET_NOTE})
+                if r.status_code != 200:
+                    print(f"    WARNING: could not set the SUPERSEDED description on "
+                          f"dataset {ds_id}: {r.status_code} {r.text[:160]}")
+            kept.append({"id": ds_id, "table": name,
+                         "charts": [c["id"] for c in charts]})
+            continue
+        if dry_run:
+            print(f"  − would delete semantic.{name} (dataset {ds_id}): no chart "
+                  f"reads it")
+            deleted.append({"id": ds_id, "table": name})
+            continue
+        r = requests.delete(f"{BASE}/api/v1/dataset/{ds_id}", headers=h(token))
+        if r.status_code in (200, 204):
+            print(f"  − deleted stale dataset semantic.{name} (id={ds_id})")
+            deleted.append({"id": ds_id, "table": name})
+        else:
+            print(f"  WARNING: could not delete stale dataset {ds_id} "
+                  f"({name}): {r.status_code} {r.text[:160]}")
+            kept.append({"id": ds_id, "table": name, "charts": []})
+    return {"deleted": deleted, "kept": kept, "ignored": ignored}
+
+
 # ── Grocery charts ────────────────────────────────────────────────────────────
 
 def existing_charts_by_name(token):
@@ -972,6 +1084,12 @@ def main():
 
     print("Setting up datasets...")
     gr_datasets = get_or_create_grocery_datasets(token, gr_db_id)
+
+    # The DATASET half of the semantic prune (t_bf9db359): a table a re-spec
+    # renamed leaves a dataset behind that answers with the superseded series.
+    # Delete the chartless ones, mark the ones a chart still reads.
+    print("Pruning stale semantic datasets...")
+    prune_stale_semantic_datasets(token, gr_db_id)
 
     if gr_datasets:
         print("Setting up charts...")

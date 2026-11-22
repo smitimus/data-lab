@@ -336,6 +336,35 @@ window where the relation does not exist — Superset renders tiles concurrently
 compiles to 0 rows is reported (`! semantic.x: 0 rows`) and does not fail the run: an empty
 domain is a data condition, not a serve defect.
 
+**Prune — the one delete path (t_bf9db359).** Writing only what `SERVINGS` names left a hole:
+when a spec's grain or shape changes, the old table is never written again and sits in
+`semantic` **for ever, frozen at its last build**, with a registered dataset that answers with
+the superseded series and no marker. That is not a stale cache, it is a table of wrong numbers
+(the six month-grain cumulative tables left behind by t_629a4c7a: `metric_ytd_revenue_month`
+reads 212.86 at `2026-10-01` where the true cumulative through Oct 31 is 4,138,280.37). So the
+contract is restated deliberately, not quietly broken: this module owns the `semantic.metric_*`
+namespace, and it prunes only relations that satisfy **all** of
+
+1. schema `semantic` — `prune_orphans` raises on `mart`/`staging`;
+2. name matches `metric_[a-z0-9_]+` — a `mart_*` name, a view, or any other relation is
+   reported and never touched;
+3. the COMMENT carries this module's stamp (`served by semantic_serve.py`), which only
+   `serve_one` writes — a hand-made table in the schema is never a candidate;
+4. no current spec names it (a spec's own table is never a candidate);
+5. it is **superseded** (a spec still serves its metric at another grain → dropped) or
+   **retired** (no spec serves that metric → kept unless `--force`, because that is the shape a
+   spec from a *newer* commit takes and a checkout that is behind must not delete it); and
+6. no Superset chart still reads it — the metadata DB (`dbname=superset`, same credentials) is
+   queried, and a charted table is KEPT with its COMMENT rewritten to `SUPERSEDED …`, naming
+   the chart. If that read fails, the prune is SKIPPED (loudly) rather than run blind.
+
+The prune runs **after** every spec has been replaced and committed, in its own transaction, so
+a compile failure leaves the orphan set untouched and a failed drop rolls the whole prune back.
+It is not silent: every candidate prints its verdict and row count, and `--json` carries
+`pruned`/`kept`. `grocery_semantic_serve` passes `--prune` and never `--force`. The dataset
+half of the same cleanup (a stale dataset is deleted; one a chart still reads is marked) lives
+in `superset/setup.py` — `superset/README.md` has it.
+
 **Spec rules that bite** (each is guarded by `tests/test_semantic_serve_spec.py`):
 
 | Rule | Why |
@@ -345,6 +374,10 @@ domain is a data condition, not a serve defect.
 | a cumulative metric's day series runs past the last loaded day | MetricFlow fills the spine to the end of the accumulation window (`grain_to_date: year` → 2026-12-31) carrying the last value — 40 future-dated rows of 86 on CT107 2026-11-22. The served table is NOT clipped (it stays row-for-row equal to `mf query`); read the last **real** date, and never build a "latest row" tile on the tail |
 | address a joined dimension through the **owning** entity (`location__city`) | t_305d5b36 renamed the owner's address space (`location_performance__city` → `location__city`) |
 | the table name is `metric_<metric>_<grain>` and lives in `semantic` | collisions and mart writes become impossible to express |
+| every table a spec **no longer** names is pruned — `--prune`, passed by the DAG on every run | a re-spec renames a table; without a delete path the predecessor sits in `semantic` for ever, frozen at its last build, and a dataset picker still offers the superseded series with no marker (t_bf9db359: six month-grain cumulative tables, one reading 212.86 where the true cumulative is 4,138,280.37). This is the ONE place the module deletes, and the module docstring restates the contract in full |
+| the prune only drops `semantic.metric_*` relations stamped `served by semantic_serve.py` | an unstamped table in `semantic` is somebody else's; `mart`/`staging` belong to dbt (`prune_orphans` raises on any other schema) |
+| a table whose metric **no** spec serves is dropped only with `--force`, and the DAG never passes it | that is the shape a spec from a NEWER commit takes. A checkout that is behind must not delete the tables a newer checkout created |
+| a table any Superset chart still reads is KEPT and its COMMENT marked `SUPERSEDED` | dropping it breaks a chart a dashboard may still show. `prune_orphans` reads the Superset metadata DB (`dbname=superset`) for that; if it cannot, the prune is skipped loudly rather than run blind |
 | a joined grain must be unique on its owner side | a non-unique side inflates every measure silently (measured: 495×) |
 | every `datasets.get("…")` in the seed's chart specs must name a registered table | an unregistered name makes `datasets.get` return None and the seed print one "Skipping chart" line, so the tile is silently absent — that is how a re-spec can quietly drop a tile (t_629a4c7a) |
 
