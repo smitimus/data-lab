@@ -35,16 +35,34 @@ WHAT THIS ASSERTS (no warehouse, no Airflow, no `mf` binary)
       A group-by on a grain the model only declares as foreign is legal; a
       group-by on a column that model does not have is not.
 
-  [D] CUMULATIVE METRICS CARRY `metric_time`. MetricFlow rejects
+  [D] CUMULATIVE METRICS CARRY `metric_time`, AT DAY GRAIN. MetricFlow rejects
       `ytd_revenue --group-by location__city` alone and accepts it with
       `metric_time__<grain>` added — its own rule, not this project's. Encoding
       it here turns a run-time rejection into a PR-time failure.
+
+      The GRAIN is asserted too, and that is the point of card t_629a4c7a: a
+      cumulative is evaluated at each bucket's FIRST available date, so a
+      month/week grain serves "as of the bucket start" values dressed as a
+      period series. Measured on CT107 2026-11-22, `ytd_revenue` at
+      `metric_time__month` reads 212.86 / 4,391,255.72 / 40,718,237.23 for the
+      Oct/Nov/Dec buckets while the true running totals through those dates are
+      4,138,280.37 / 40,718,237.23 / 40,718,237.23; at `metric_time__day` it is
+      a correct non-decreasing running total. The old [D] passed happily with
+      month grain — which is why the assertion is here now.
 
   [E] THE SUPERSET REGISTRY MATCHES. `superset/setup.py` carries the tables the
       seed registers (`SEMANTIC_TABLES`). If a spec is added and the seed not
       updated, the dataset silently never exists and the tile is missing with no
       error; if the seed names a table no spec serves, it 422s on every reseed.
       Both directions are checked, plus each entry's schema and dttm column.
+
+  [H] EVERY CHART'S DATASET IS REGISTERED. The chart specs on the Grocery
+      Overview reach their table with `datasets.get("<table>")`, which returns
+      None for an unregistered name and makes the seed print one "Skipping chart"
+      line — the tile then simply is not there, with no error anywhere. That is
+      how a re-spec can leave a dashboard silently short a tile (t_629a4c7a), so
+      every literal `datasets.get("…")` must name a `SEMANTIC_TABLES` /
+      `GROCERY_MART_TABLES` entry.
 
   [F] THE DAG IS WIRED AFTER `transform`. `grocery_complete_pipeline` must
       declare a `TriggerDagRunOperator` for `grocery_semantic_serve` and order
@@ -284,8 +302,8 @@ def address_space(model_names: set, models: dict, grain_owner: dict) -> set:
 # Superset registry + DAG wiring (read, not imported)
 # ---------------------------------------------------------------------------
 
-def superset_registry(path: str) -> list:
-    """`SEMANTIC_TABLES` from setup.py, read as a literal via `ast`.
+def module_list_literal(path: str, name: str) -> list:
+    """A module-level list constant from a seed script, read as a literal.
 
     Importing the seed script would drag in `requests` and, worse, look like
     running it; `ast.literal_eval` reads the one constant this guard needs.
@@ -295,9 +313,45 @@ def superset_registry(path: str) -> list:
     for node in tree.body:
         if isinstance(node, ast.Assign):
             for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == "SEMANTIC_TABLES":
+                if isinstance(target, ast.Name) and target.id == name:
                     return ast.literal_eval(node.value)
-    raise SystemExit(f"{path} has no module-level SEMANTIC_TABLES")
+    raise SystemExit(f"{path} has no module-level {name}")
+
+
+def superset_registry(path: str) -> list:
+    """`SEMANTIC_TABLES` from setup.py, read as a literal via `ast`."""
+    return module_list_literal(path, "SEMANTIC_TABLES")
+
+
+def chart_dataset_refs(path: str) -> list:
+    """Every literal `datasets.get("<table>")` in the seed's chart specs.
+
+    `datasets.get(table_name)` — a variable — is the registration loop itself and
+    is skipped; only the hardcoded lookups the chart specs make are returned.
+    """
+    with open(path) as handle:
+        tree = ast.parse(handle.read(), filename=path)
+    refs = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not (isinstance(func, ast.Attribute) and func.attr == "get"
+                and isinstance(func.value, ast.Name) and func.value.id == "datasets"):
+            continue
+        if node.args and isinstance(node.args[0], ast.Constant) \
+                and isinstance(node.args[0].value, str):
+            refs.append(node.args[0].value)
+    return refs
+
+
+def registered_tables(path: str) -> set:
+    """The names the seed can produce a dataset for: marts + semantic tables."""
+    names = set()
+    for constant in ("GROCERY_MART_TABLES", "SEMANTIC_TABLES"):
+        for entry in module_list_literal(path, constant):
+            names.add(entry[0] if isinstance(entry, (list, tuple)) else entry)
+    return names
 
 
 def chain_edges(source: str) -> set:
@@ -420,20 +474,29 @@ def check_specs(module, servings, project: str) -> None:
                   f"{sorted(leaves)} (metric_time, metric_time__<grain>, "
                   f"{other})")
 
-    print("\n[D] cumulative metrics carry metric_time (MetricFlow's own rule)")
+    print("\n[D] cumulative metrics carry metric_time, and at DAY grain")
     for serving in servings:
         spec = metrics.get(serving.metric)
         if not spec or spec["type"] != "cumulative":
             continue
-        has_time = any(item == "metric_time" or item.startswith("metric_time__")
-                       for item in serving.group_by)
-        check(f"{serving.table}: cumulative metric groups by metric_time", has_time,
+        time_items = [item for item in serving.group_by
+                      if item == "metric_time" or item.startswith("metric_time__")]
+        check(f"{serving.table}: cumulative metric groups by metric_time",
+              bool(time_items),
               "MetricFlow rejects a cumulative metric grouped only by a joined "
               "grain (e.g. `ytd_revenue --group-by location__city`); add "
               "metric_time__<grain>")
         check(f"{serving.table}: cumulative metric exposes a date column",
               serving.main_dttm_col is not None,
               "a cumulative table without a time column cannot be time-filtered")
+        check(f"{serving.table}: cumulative metric is served at day grain",
+              bool(time_items) and time_items[0] == "metric_time__day",
+              "a cumulative is evaluated at each bucket's FIRST available date, "
+              "so a coarser grain serves 'as of the bucket start' values as if "
+              "they were period totals (measured: ytd_revenue at month grain = "
+              "212.86 / 4,391,255.72 / 40,718,237.23 against true running totals "
+              "4,138,280.37 / 40,718,237.23 / 40,718,237.23). Serve "
+              "metric_time__day — see card t_629a4c7a")
 
     print("\n[E] every spec exposes its time axis to Superset")
     for serving in servings:
@@ -501,6 +564,27 @@ def check_superset_registry(servings, path: str) -> None:
                   f"{serving.main_dttm_col!r}")
 
 
+def check_chart_references(path: str) -> None:
+    print(f"\n[H] every chart's dataset is a registered table ({path})")
+    if not os.path.isfile(path):
+        check("the Superset seed exists", False, f"no file at {path}")
+        return
+    try:
+        registered = registered_tables(path)
+        refs = chart_dataset_refs(path)
+    except (OSError, SyntaxError, SystemExit) as exc:
+        check("setup.py's chart specs parse", False, str(exc))
+        return
+    check(f"chart dataset references found ({len(refs)})", bool(refs),
+          "no literal `datasets.get(\"…\")` in setup.py — the check would be vacuous")
+    for ref in sorted(set(refs)):
+        check(f"chart dataset '{ref}' is registered", ref in registered,
+              f"no GROCERY_MART_TABLES/SEMANTIC_TABLES entry for {ref!r}: "
+              f"`datasets.get({ref!r})` returns None and the seed prints one "
+              f"\"Skipping chart\" line, so the tile is simply absent with no "
+              f"error raised (t_629a4c7a)")
+
+
 def check_dag_wiring(servings, pipeline_path: str, serve_dag_path: str) -> None:
     print(f"\n[G] grocery_complete_pipeline triggers the serve DAG after transform")
     for label, path in (("pipeline", pipeline_path), ("serve DAG", serve_dag_path)):
@@ -551,6 +635,7 @@ def main(argv=None) -> int:
 
     check_specs(module, servings, args.project)
     check_superset_registry(servings, args.superset)
+    check_chart_references(args.superset)
     check_dag_wiring(servings, args.pipeline, args.serve_dag)
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")

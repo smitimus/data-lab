@@ -428,23 +428,23 @@ SEMANTIC_TABLES = [
     ("metric_discount_rate_pct_month", "semantic", "metric_time__month"),
     ("metric_avg_transaction_value_month", "semantic", "metric_time__month"),
     ("metric_avg_transaction_value_location_month", "semantic", "metric_time__month"),
-    ("metric_ytd_revenue_month", "semantic", "metric_time__month"),
-    ("metric_ytd_revenue_location_month", "semantic", "metric_time__month"),
-    ("metric_mtd_revenue_month", "semantic", "metric_time__month"),
+    ("metric_ytd_revenue_day", "semantic", "metric_time__day"),
+    ("metric_ytd_revenue_location_day", "semantic", "metric_time__day"),
+    ("metric_mtd_revenue_day", "semantic", "metric_time__day"),
     ("metric_revenue_wow_growth_week", "semantic", "metric_time__week"),
     ("metric_revenue_dod_growth_day", "semantic", "metric_time__day"),
     # fulfillment
     ("metric_fill_rate_month", "semantic", "metric_time__month"),
     ("metric_fulfillment_completion_rate_month", "semantic", "metric_time__month"),
-    ("metric_ytd_fulfillment_volume_month", "semantic", "metric_time__month"),
+    ("metric_ytd_fulfillment_volume_day", "semantic", "metric_time__day"),
     # inventory / shrink
-    ("metric_ytd_shrink_value_month", "semantic", "metric_time__month"),
+    ("metric_ytd_shrink_value_day", "semantic", "metric_time__day"),
     # labor / attendance
     ("metric_attendance_rate_month", "semantic", "metric_time__month"),
     ("metric_no_show_rate_month", "semantic", "metric_time__month"),
     ("metric_schedule_attainment_rate_month", "semantic", "metric_time__month"),
     ("metric_labor_cost_variance_month", "semantic", "metric_time__month"),
-    ("metric_ytd_labor_cost_month", "semantic", "metric_time__month"),
+    ("metric_ytd_labor_cost_day", "semantic", "metric_time__day"),
     # loyalty
     ("metric_avg_lifetime_value_month", "semantic", "metric_time__month"),
     ("metric_avg_points_per_member_month", "semantic", "metric_time__month"),
@@ -705,14 +705,28 @@ def get_or_create_grocery_charts(token, datasets):
                 "$,.0f",
             ),
         ),
-        # ── Served MetricFlow metrics (t_8ce57e40) ───────────────────────────
+        # ── Served MetricFlow metrics (t_8ce57e40, regrained by t_629a4c7a) ───
         # Four tiles, one per shape the semantic layer exists for: a ratio a plain
-        # dataset cannot express (gross margin, fill rate), a cumulative read
-        # across a JOINED grain (YTD revenue by city — `location__city` is
-        # addressed through the grain sm_location_performance owns), and a derived
-        # offset metric (week-over-week revenue growth). The tables may not exist
-        # on a stack-start seed; the chart is then skipped with one line, and a
-        # re-run of this seed after the pipeline creates it.
+        # dataset cannot express (gross margin, fill rate), a cumulative, and a
+        # derived offset metric (week-over-week revenue growth). The tables may
+        # not exist on a stack-start seed; the chart is then skipped with one
+        # line, and a re-run of this seed after the pipeline creates it.
+        #
+        # The cumulative tile is a BIG NUMBER on purpose. A cumulative is served
+        # at day grain (superset/README.md § "the cumulative tile"):
+        #   * `metric_ytd_revenue_day` is 86 rows (46 real days + 40 future dates
+        #     MetricFlow fills to the end of the accumulation window), and the
+        #     by-city variant is 256 — both past a `table` tile's row limit, so a
+        #     table would truncate the series mid-flight.
+        #   * `MAX` over the day series is the latest value because an YTD
+        #     revenue cumulative is non-decreasing (measured: 0 drops across all
+        #     256 location rows on CT107). It is NOT a "latest row" shortcut for
+        #     a cumulative that can reset — `mtd_revenue` drops at a month
+        #     boundary and must never be charted this way.
+        # The by-city variant stays materialised and registered
+        # (`metric_ytd_revenue_location_day`) so the JOINED grain keeps a
+        # consumer-ready table; it is deliberately not on this dashboard, because
+        # every non-aggregating tile shape over it is a truncated series.
         (
             "Semantic Gross Margin % (monthly)",
             "table",
@@ -728,12 +742,12 @@ def get_or_create_grocery_charts(token, datasets):
                                 ["metric_time__month"], "fill_rate"),
         ),
         (
-            "Semantic YTD Revenue by Location",
-            "table",
-            datasets.get("metric_ytd_revenue_location_month"),
-            params_metric_table(datasets.get("metric_ytd_revenue_location_month"),
-                                ["metric_time__month", "location__city"],
-                                "ytd_revenue"),
+            "Semantic YTD Revenue (latest)",
+            "big_number_total",
+            datasets.get("metric_ytd_revenue_day"),
+            params_big_number(datasets.get("metric_ytd_revenue_day"),
+                              "ytd_revenue", "MAX", "$,.0f",
+                              "year to date, through the latest loaded day"),
         ),
         (
             "Semantic Revenue WoW Growth (weekly)",
@@ -754,6 +768,15 @@ def get_or_create_grocery_charts(token, datasets):
             # before _superset_query_context existed (or created via the dashboards zip import)
             # are therefore permanent zombies: they render "Chart has no query context saved"
             # and every reseed skips past them. Repair on the reuse path so a reseed heals them.
+            #
+            # KNOWN LIMIT (t_629a4c7a): this path NEVER updates `viz_type`, `params` or
+            # `datasource_id`. Changing a chart's shape in this file therefore has no effect on
+            # a slot that already has a chart under the same name — the reseed would PUT a
+            # query_context built from the NEW spec against the OLD datasource, which is worse
+            # than doing nothing. When a spec's shape changes, give the chart a NEW name (that
+            # is why "Semantic YTD Revenue by Location" became "Semantic YTD Revenue (latest)"
+            # when its table moved to day grain); the old chart is then unlinked by
+            # link_charts_to_dashboard() and left as an orphan row.
             cid = existing[name]
             from _superset_query_context import build_query_context
             qc = build_query_context(ds_id, json.loads(chart_params), token, BASE)
@@ -819,13 +842,13 @@ GROCERY_OVERVIEW_LAYOUT = [
     ("Grocery Top Product Categories",        6, 80),
     ("Grocery Coupon vs Deal Savings",        6, 80),
     ("Grocery Avg Daily Revenue by Location", 12, 60),
-    # Served MetricFlow metrics (t_8ce57e40). One row of four: two ratios, a
-    # cumulative across the JOINED location grain, and a derived week-over-week
-    # metric. Omitted automatically (with a WARNING) when their dataset is not
-    # materialised yet — see SEMANTIC_TABLES.
+    # Served MetricFlow metrics (t_8ce57e40). One row of four: two ratios, the
+    # cumulative (a big number at day grain — t_629a4c7a), and a derived
+    # week-over-week metric. Omitted automatically (with a WARNING) when their
+    # dataset is not materialised yet — see SEMANTIC_TABLES.
     ("Semantic Gross Margin % (monthly)",      3, 60),
     ("Semantic Fill Rate % (monthly)",         3, 60),
-    ("Semantic YTD Revenue by Location",       3, 60),
+    ("Semantic YTD Revenue (latest)",          3, 60),
     ("Semantic Revenue WoW Growth (weekly)",   3, 60),
 ]
 

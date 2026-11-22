@@ -341,10 +341,12 @@ domain is a data condition, not a serve defect.
 | Rule | Why |
 |---|---|
 | a cumulative metric must group by `metric_time__<grain>` | MetricFlow refuses `ytd_revenue --group-by location__city` on its own |
-| a cumulative metric at `metric_time__<grain>` is evaluated at each bucket's **FIRST** date, not its end | `ytd_revenue` at month grain reads 212.86 / 4.39M / 40.72M for the Oct/Nov/Dec buckets while the true cumulative is 4.14M / 40.72M / 40.72M — only the latest bucket means "year to date". With a joined dimension each group uses its own first date (Oct sums to 1,877.46 across 3 cities vs 212.86 ungrouped). Day grain is monotone; re-speccing the cumulative metrics is card **t_629a4c7a** |
+| a cumulative metric must be served at **`metric_time__day`** | MetricFlow evaluates a cumulative at each bucket's **FIRST** available date, so a coarser grain is "as of the bucket start" values wearing period labels: `ytd_revenue` at month grain read 212.86 / 4.39M / 40.72M for the Oct/Nov/Dec buckets while the true running totals were 4.14M / 40.72M / 40.72M, and with a joined dimension each group used its own first date (Oct summed to 1,877.46 across 3 cities vs 212.86 ungrouped). At day grain the series is a correct non-decreasing running total. Guarded since t_629a4c7a — the earlier rule passed happily with month grain |
+| a cumulative metric's day series runs past the last loaded day | MetricFlow fills the spine to the end of the accumulation window (`grain_to_date: year` → 2026-12-31) carrying the last value — 40 future-dated rows of 86 on CT107 2026-11-22. The served table is NOT clipped (it stays row-for-row equal to `mf query`); read the last **real** date, and never build a "latest row" tile on the tail |
 | address a joined dimension through the **owning** entity (`location__city`) | t_305d5b36 renamed the owner's address space (`location_performance__city` → `location__city`) |
 | the table name is `metric_<metric>_<grain>` and lives in `semantic` | collisions and mart writes become impossible to express |
 | a joined grain must be unique on its owner side | a non-unique side inflates every measure silently (measured: 495×) |
+| every `datasets.get("…")` in the seed's chart specs must name a registered table | an unregistered name makes `datasets.get` return None and the seed print one "Skipping chart" line, so the tile is silently absent — that is how a re-spec can quietly drop a tile (t_629a4c7a) |
 
 **Operating it**
 

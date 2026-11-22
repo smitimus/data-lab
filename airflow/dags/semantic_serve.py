@@ -142,9 +142,23 @@ class Serving:
 # cross-model JOIN compiles (`location__city` is addressed through the grain
 # sm_location_performance OWNS, per t_305d5b36).
 #
-# Grain choices that are not "month" are not cosmetic:
-#   * cumulative metrics (ytd_*, mtd_*) are cumulative **to date**, so a month
-#     grain is the coarsest that still means anything;
+# Grain choices are NOT cosmetic (t_629a4c7a):
+#   * cumulative metrics (ytd_*, mtd_*) are served per DAY, and only per day.
+#     MetricFlow evaluates a cumulative at each `metric_time__<grain>` bucket's
+#     FIRST available date, so a coarser grain is a series of "as of the bucket
+#     start" values, not a series of bucket totals. Measured on CT107
+#     2026-11-22: `ytd_revenue` at month grain reads 212.86 / 4,391,255.72 /
+#     40,718,237.23 for the Oct/Nov/Dec buckets — the first two are Oct 1 and
+#     Nov 1 only — while the true running totals are 4,138,280.37 /
+#     40,718,237.23 / 40,718,237.23. At day grain the same metric is a correct,
+#     non-decreasing running total (40,147,700 on 2026-11-20, 40,718,237 on
+#     2026-11-21), and grouped by city it is non-decreasing in all 256 rows.
+#     A cumulative at day grain ALSO carries dates past the last loaded day:
+#     MetricFlow fills the spine to the end of the accumulation window
+#     (`grain_to_date: year` → 2026-12-31) holding the last value, 40 such rows
+#     on CT107. Do not clip that with hand-written SQL — the served table must
+#     stay row-for-row equal to `mf query`; consumers must read the LAST real
+#     date, and a `table` tile on the 256-row location variant is not usable.
 #   * `revenue_wow_growth` compares a week to the week 7 days earlier — at a
 #     month grain the offset no longer lines up with the bucket, so it is served
 #     per week;
@@ -161,12 +175,12 @@ SERVINGS: tuple[Serving, ...] = (
             ("metric_time__month",), "month"),
     Serving("metric_avg_transaction_value_location_month", "avg_transaction_value",
             ("metric_time__month", "location__city"), "location_month"),
-    Serving("metric_ytd_revenue_month", "ytd_revenue",
-            ("metric_time__month",), "month"),
-    Serving("metric_ytd_revenue_location_month", "ytd_revenue",
-            ("metric_time__month", "location__city"), "location_month"),
-    Serving("metric_mtd_revenue_month", "mtd_revenue",
-            ("metric_time__month",), "month"),
+    Serving("metric_ytd_revenue_day", "ytd_revenue",
+            ("metric_time__day",), "day"),
+    Serving("metric_ytd_revenue_location_day", "ytd_revenue",
+            ("metric_time__day", "location__city"), "location_day"),
+    Serving("metric_mtd_revenue_day", "mtd_revenue",
+            ("metric_time__day",), "day"),
     Serving("metric_revenue_wow_growth_week", "revenue_wow_growth",
             ("metric_time__week",), "week"),
     Serving("metric_revenue_dod_growth_day", "revenue_dod_growth",
@@ -176,11 +190,11 @@ SERVINGS: tuple[Serving, ...] = (
             ("metric_time__month",), "month"),
     Serving("metric_fulfillment_completion_rate_month", "fulfillment_completion_rate",
             ("metric_time__month",), "month"),
-    Serving("metric_ytd_fulfillment_volume_month", "ytd_fulfillment_volume",
-            ("metric_time__month",), "month"),
+    Serving("metric_ytd_fulfillment_volume_day", "ytd_fulfillment_volume",
+            ("metric_time__day",), "day"),
     # --- inventory / shrink ----------------------------------------------
-    Serving("metric_ytd_shrink_value_month", "ytd_shrink_value",
-            ("metric_time__month",), "month"),
+    Serving("metric_ytd_shrink_value_day", "ytd_shrink_value",
+            ("metric_time__day",), "day"),
     # --- labor / attendance ----------------------------------------------
     Serving("metric_attendance_rate_month", "attendance_rate",
             ("metric_time__month",), "month"),
@@ -190,8 +204,8 @@ SERVINGS: tuple[Serving, ...] = (
             ("metric_time__month",), "month"),
     Serving("metric_labor_cost_variance_month", "labor_cost_variance",
             ("metric_time__month",), "month"),
-    Serving("metric_ytd_labor_cost_month", "ytd_labor_cost",
-            ("metric_time__month",), "month"),
+    Serving("metric_ytd_labor_cost_day", "ytd_labor_cost",
+            ("metric_time__day",), "day"),
     # --- loyalty ----------------------------------------------------------
     Serving("metric_avg_lifetime_value_month", "avg_lifetime_value",
             ("metric_time__month",), "month"),

@@ -15,7 +15,7 @@ BI and dashboarding platform. Pre-loaded with dashboards built on the verisim gr
 
 Alongside the `mart` datasets, this instance binds **`semantic`** tables: materialised
 MetricFlow metrics, one table per metric × grain (`semantic.metric_fill_rate_month`,
-`semantic.metric_ytd_revenue_location_month`, …). They are not dbt models and must never be
+`semantic.metric_ytd_revenue_location_day`, …). They are not dbt models and must never be
 edited by hand — `dbt run` does not build them and a hand change is overwritten on the next
 pipeline cycle.
 
@@ -23,37 +23,54 @@ pipeline cycle.
 |---|---|
 | `airflow/dags/semantic_serve.py` | THE writer. A declarative `SERVINGS` tuple (24 specs) is compiled with `mf query --explain` and installed with a transactional `CREATE … __build` → `DROP` → `RENAME`, so a failure leaves the previous table intact. |
 | `airflow/dags/grocery_semantic_serve.py` | The DAG (schedule `None`) that runs the writer, triggered by `grocery_complete_pipeline`'s `serve` task **after** `transform`. |
-| `superset/setup.py` | Registers each table as a dataset (`SEMANTIC_TABLES`, schema `semantic`), sets `main_dttm_col` to the spec's `metric_time__*` column, and places four tiles on **Grocery Overview**: gross margin % and fill rate (ratios), YTD revenue by city (cumulative across the JOINED `location` grain) and week-over-week revenue growth (derived). |
-| `airflow/dags/tests/test_semantic_serve_spec.py` | The guard: specs vs the semantic YAMLs, vs `SEMANTIC_TABLES`, vs the DAG wiring. Blocking in CI. |
+| `superset/setup.py` | Registers each table as a dataset (`SEMANTIC_TABLES`, schema `semantic`), sets `main_dttm_col` to the spec's `metric_time__*` column, and places four tiles on **Grocery Overview**: gross margin % and fill rate (ratios), YTD revenue (a `big_number` over the day-grain cumulative) and week-over-week revenue growth (derived). |
+| `airflow/dags/tests/test_semantic_serve_spec.py` | The guard: specs vs the semantic YAMLs, vs `SEMANTIC_TABLES`, vs the chart specs' dataset lookups, vs the DAG wiring. Blocking in CI. |
 
 Why these tables exist at all: a ratio (`fill_rate = picked / requested`), a cumulative
 (`ytd_revenue`) and an offset metric (`revenue_wow_growth`) cannot be expressed by a plain
 Superset dataset without re-writing the metric's SQL by hand. Serving the compiled SQL keeps
 one definition of each metric (the dbt semantics) instead of two.
 
-**How to read the YTD tile — the month bucket is a START date, not an end date.** A cumulative
-metric in MetricFlow is evaluated at each `metric_time__<grain>` bucket's **first available
-date**, so the monthly series is a series of "as of the 1st" values, not monthly totals.
-Measured on test/107 2026-11-22 (t_8ce57e40):
+## The cumulative tile — day grain, and why month grain was wrong
 
-| bucket in `semantic.metric_ytd_revenue_month` | value | what it actually is |
+**A cumulative metric is served at `metric_time__day`, and only at day grain** (t_629a4c7a;
+the guard asserts it, so a month/week spec fails in CI). MetricFlow evaluates a cumulative at
+each `metric_time__<grain>` bucket's **first available date**, so a coarser grain is a series
+of "as of the bucket start" values wearing period labels, not a series of period totals.
+Measured on test/107 2026-11-22, `semantic.metric_ytd_revenue_month`:
+
+| bucket | value | what it actually was |
 |---|---|---|
-| `2026-10-01` | 212.86 | revenue on 2026-10-01 alone — the first day with data |
-| `2026-11-01` | 4,391,255.72 | revenue through 2026-11-01 (Oct's 4,138,280.37 + Nov 1) |
-| `2026-12-01` | 40,718,237.23 | revenue through 2026-11-21, the latest data — **the true YTD** |
+| `2026-10-01` | 212.86 | revenue on 2026-10-01 alone — the first day with data (the true cumulative through Oct 31 was 4,138,280.37) |
+| `2026-11-01` | 4,391,255.72 | cumulative through 2026-11-01 (the true cumulative through Nov 30 was 40,718,237.23) |
+| `2026-12-01` | 40,718,237.23 | cumulative through 2026-11-21, the latest data |
 
-**Read the latest bucket.** It is the only row that answers "year to date"; the earlier rows are
-each that month's first day. Joining a dimension makes this sharper, because every group is
-evaluated at *its own* first date: the same metric grouped by month × city sums to **1,877.46**
-at the October bucket across three cities, against 212.86 ungrouped — the two numbers are not
-comparable and neither is "October's YTD revenue". This is MetricFlow's own evaluation, not the
-serving layer: a read-only `mf query --metrics ytd_revenue --group-by metric_time__month` from a
-`/tmp` copy of the project reproduces 212.86 / 4.39M / 40.72M exactly, and at `metric_time__day`
-the same cumulative is correct and monotone (40,147,700 on 2026-11-20, 40,718,237 on 2026-11-21).
-Day grain is therefore the better axis for a cumulative *series*; month grain is kept for these
-specs because the tile is a snapshot and one row per period is what a `table` tile can show.
-Changing the cumulative specs to day grain is its own decision — card **t_629a4c7a**, not a silent
-re-spec here.
+Only the last row answered "year to date", and a joined dimension made it worse: month × city
+summed to **1,877.46** at the October bucket across three cities against 212.86 ungrouped,
+because every group is evaluated at *its own* first date. At `metric_time__day` the same
+metric is a correct running total — 40,147,700 on 2026-11-20, 40,718,237 on 2026-11-21 — and
+non-decreasing across all 256 rows of the by-city variant.
+
+**What day grain brings with it.** MetricFlow fills the day spine to the **end of the
+accumulation window**, carrying the last value: `grain_to_date: year` → rows through
+2026-12-31, `month` → through the month end. On test/107 that is 40 future-dated rows on every
+YTD table (86 rows where 46 days have data). That is MetricFlow's own spine, not a serving
+bug, and it is **not** clipped here: the served table stays row-for-row equal to `mf query`, so
+a reconcile is a plain diff. Read the **last real date** (`metric_time__day <=` the max
+`transaction_date` in `mart.mart_daily_revenue`), and do not build a "latest row" tile on the
+future tail.
+
+**Why the tile is a `big_number` and not a `table`.** The by-city day table is 256 rows and the
+ungrouped one is 86 — both past a `table` tile's 60-row limit, so a table would truncate the
+series mid-flight. The tile therefore shows `MAX(ytd_revenue)` over
+`semantic.metric_ytd_revenue_day`, which *is* the latest cumulative because an YTD revenue
+series is non-decreasing (measured: zero drops). That identity is a property of the metric, not
+of the tile type: **`mtd_revenue` resets at a month boundary** and must never be read this way.
+The by-city variant stays materialised and registered (`metric_ytd_revenue_location_day`) for
+anyone who needs the JOINED grain, but it is deliberately not on the dashboard — every
+non-aggregating tile shape over it is a truncated series. Changing a served table's grain
+renames the table, so its dataset and tile are created under a new name on the next seed; the
+old dataset row survives (see the note on the seed's reuse path in `setup.py`).
 
 
 **Ordering, and what a fresh seed does.** The seed runs at stack start, before any pipeline
