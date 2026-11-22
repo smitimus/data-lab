@@ -582,7 +582,10 @@ def charted_tables(names, *, profiles_dir: str = DBT_PROFILES) -> dict:
                 "select t.table_name, s.id, s.slice_name, d.id, d.dashboard_title "
                 "from tables t "
                 "join slices s on s.datasource_id = t.id "
-                "and s.datasource_type = 'table' "
+                # `datasource_type` is 'table' for every chart on this instance
+                # (measured: 130/130 on CT107), but a NULL means "assume a table
+                # chart" on purpose — the safe direction is to KEEP the table.
+                "and (s.datasource_type = 'table' or s.datasource_type is null) "
                 "left join dashboard_slices ds on ds.slice_id = s.id "
                 "left join dashboards d on d.id = ds.dashboard_id "
                 "where t.schema = %s and t.table_name = any(%s) "
