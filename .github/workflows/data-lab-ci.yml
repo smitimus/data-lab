@@ -77,6 +77,16 @@ jobs:
       - name: DAG lint (blocking)
         run: python ci/lint_dags.py
 
+      # BLOCKING. The `semantic` serving contract (t_8ce57e40): every spec in
+      # airflow/dags/semantic_serve.py must name a metric that exists in
+      # models/semantics, a group_by that resolves for THAT metric, a
+      # `metric_<metric>_<grain>` table in the `semantic` schema, a matching entry
+      # in superset/setup.py's SEMANTIC_TABLES, and be wired after `transform` in
+      # grocery_complete_pipeline. No warehouse, no Airflow, no `mf` binary — it
+      # reads the semantic YAMLs, the seed's literal and the DAG source.
+      - name: Semantic-serve spec guard (blocking)
+        run: python airflow/dags/tests/test_semantic_serve_spec.py
+
       # BLOCKING. Every model .sql must be documented in a models YAML, and
       # vice versa. A model that lands without a YAML entry builds and ships
       # with no description, no tests and no MetricFlow exposure, and dbt does

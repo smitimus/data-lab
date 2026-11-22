@@ -10,6 +10,9 @@ Runs the full grocery pipeline end-to-end:
                            before anything reads it (see PRUNE_ORPHANS below;
                            t_60bb7df9)
   2. grocery_dbt         — transform raw → staging → marts
+  2b. grocery_semantic_serve — materialise the served MetricFlow metrics into the
+                          `semantic` schema (after the marts and the manifest the
+                          transform just wrote — see the `serve` task)
   3. grocery_freshness   — check source freshness (via grocery_dbt DAG)
 
 Each child DAG runs to completion before the next starts.
@@ -279,4 +282,30 @@ with build_dag(
         execution_timeout=timedelta(hours=1),
     )
 
-    wait_for_verisim >> ingest >> wait_for_loads_at_rest >> prune_orphans >> transform
+    # The consumer step (t_8ce57e40). It runs AFTER transform because both of its
+    # inputs are produced there: the marts the specs read, and the
+    # `target/manifest.json` MetricFlow resolves metrics from (a dbt invocation
+    # writes it). A `serve` placed earlier — or a manual run against a stale
+    # manifest — compiles last run's semantics and reports success, which is the
+    # one failure shape this step must not have.
+    #
+    # `wait_for_completion=True` like its siblings: the run is only real when the
+    # tables are, and a failed serve must fail THIS run rather than leave a stale
+    # `semantic` table feeding a dashboard silently.
+    serve = TriggerDagRunOperator(
+        task_id="serve",
+        trigger_dag_id="grocery_semantic_serve",
+        wait_for_completion=True,
+        poke_interval=15,
+        execution_timeout=timedelta(minutes=20),
+        doc_md=(
+            "Materialises the served MetricFlow metrics into `semantic.*` "
+            "(`grocery_semantic_serve` → `semantic_serve.py`). Ordered after "
+            "`transform` because it reads the rebuilt marts and the "
+            "`manifest.json` that dbt writes; each table is replaced "
+            "transactionally, so a failure leaves the previous table intact and "
+            "fails this run rather than serving stale metrics quietly."
+        ),
+    )
+
+    wait_for_verisim >> ingest >> wait_for_loads_at_rest >> prune_orphans >> transform >> serve

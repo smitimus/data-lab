@@ -121,6 +121,7 @@ The only thing that ever runs them is `grocery_complete_pipeline`, which *is* sc
 | `grocery_complete_pipeline` | `0 */6 * * *` | the scheduler (timetable) |
 | `grocery_ingest_api` | `None` | the parent's `ingest` task |
 | `grocery_dbt` | `None` | the parent's `transform` task |
+| `grocery_semantic_serve` | `None` | the parent's `serve` task, **after** `transform` — materialises the served MetricFlow metrics into `semantic.*` (see "Served MetricFlow metrics" below). **Must be UNPAUSED**: a paused DAG does not execute a triggered DagRun, so the parent's `serve` task would sit in `wait_for_completion` until its 20-minute `execution_timeout` and then fail the run — measured on CT107 2026-11-22 (a `queued` run 40 s after the trigger, `success` 90 s after `airflow dags unpause`). It is armed by `e2e-testing/full-cycle.sh` after a reseed; the provisioning list (`infra/scripts/app-layer.sh` step 8) does **not** carry it yet — card **t_0a732573** |
 | `grocery_freshness` | `0 */6 * * *` | the scheduler, independently of the chain — armed by provisioning like the rest (`is_paused=f` on dev/106 and test/107, measured 2026-11-15) |
 | `grocery_retention` | `0 5 * * *` | the scheduler — delete-by-date retention on the raw layer **and** the verisim source DB (EDW first, then source). Two Airflow Variables: `grocery_retention_raw_days` (default 32) and `grocery_retention_source_days` (default 31, the generator's published minimum — the tool refuses below it). The EDW's MUST stay above the source's (32 vs 31): the ingest can re-read anything the source still holds, so a tighter EDW window re-creates children whose parents it deleted, and the tool refuses an EDW `--apply`/`--verify` below `min_source_retention_days + 1`. The source connection needs no DSN: it reuses the ingest's `VERISIM_DB_*`. Policy: `docs/RETENTION.md` (t_bfeb43d3, t_6bd8199e, t_6159aa95, t_dcc91646) |
 | `grocery_ops_volume` | `35 * * * *` | the scheduler, independently of the chain (t_5a0dbd70) |
@@ -298,6 +299,80 @@ docker exec airflow-apiserver airflow dags unpause grocery_complete_pipeline
 Pausing a *child* is the wrong lever: `grocery_ingest_api` paused leaves the parent
 firing its `ingest` task, which then waits on a paused DAG until `execution_timeout`
 (2 h) and fails the parent run.
+
+## Served MetricFlow metrics (`semantic.*`)
+
+`grocery_semantic_serve` exists so a metric that a plain Superset dataset cannot express —
+a ratio (`fill_rate = picked / requested`), a cumulative (`ytd_revenue`) or an offset metric
+(`revenue_wow_growth`) — is readable in the BI layer **without a second hand-written
+definition of the same number**. It materialises the metric's own compiled SQL; it does not
+re-implement it.
+
+```
+grocery_complete_pipeline
+  … ingest → prune_orphans → transform (grocery_dbt) → serve (grocery_semantic_serve)
+                                                          │
+                                     semantic_serve.py: for each Serving in SERVINGS
+                                       mf query --metrics M --group-by G --explain
+                                       CREATE TABLE semantic.<t>__build AS <that SQL>
+                                       DROP TABLE semantic.<t>; RENAME __build → <t>
+```
+
+**Why it is ordered after `transform`** — both inputs are produced there: the specs read
+`mart.*` (rebuilt this run) and MetricFlow resolves metrics from the dbt project's
+`target/manifest.json`, which a dbt invocation writes. Serving first — or re-running the
+module by hand against a stale manifest — compiles last run's semantics and reports success.
+That is why `serve` is a task in the chain rather than a second schedule.
+
+**Reads and writes.** 24 specs (`airflow/dags/semantic_serve.py: SERVINGS`) covering the 21
+non-`simple` metrics plus three extra grain variants. The 49 `simple` metrics are deliberately
+not served: `total_revenue` is `sum(total_revenue)`, which Superset's aggregate dropdown
+already does. `semantic` is **not** a dbt schema — never write into `mart`/`staging` from
+here, because `dbt run` rebuilds those.
+
+**Atomicity.** Each table is replaced inside one transaction (create-under-`__build`, drop,
+rename, commit), so a failure leaves the previous table exactly as it was and never exposes a
+window where the relation does not exist — Superset renders tiles concurrently. A spec that
+compiles to 0 rows is reported (`! semantic.x: 0 rows`) and does not fail the run: an empty
+domain is a data condition, not a serve defect.
+
+**Spec rules that bite** (each is guarded by `tests/test_semantic_serve_spec.py`):
+
+| Rule | Why |
+|---|---|
+| a cumulative metric must group by `metric_time__<grain>` | MetricFlow refuses `ytd_revenue --group-by location__city` on its own |
+| address a joined dimension through the **owning** entity (`location__city`) | t_305d5b36 renamed the owner's address space (`location_performance__city` → `location__city`) |
+| the table name is `metric_<metric>_<grain>` and lives in `semantic` | collisions and mart writes become impossible to express |
+| a joined grain must be unique on its owner side | a non-unique side inflates every measure silently (measured: 495×) |
+
+**Operating it**
+
+```bash
+# what would be served, compiled, without writing anything
+docker exec airflow-worker python /opt/airflow/dags/semantic_serve.py \
+  --project /opt/airflow/dbt/grocery --profiles-dir /opt/airflow/dbt --dry-run
+
+# one table
+docker exec airflow-worker python /opt/airflow/dags/semantic_serve.py \
+  --only metric_fill_rate_month --project /opt/airflow/dbt/grocery
+
+# the guard (no warehouse, no Airflow, no `mf` binary — also a blocking CI step)
+python airflow/dags/tests/test_semantic_serve_spec.py
+
+# reconcile a served table against the metric itself
+docker exec postgres psql -U postgres -d grocery -c \
+  "select * from semantic.metric_fill_rate_month order by 1"
+docker exec -w /opt/airflow/dbt/grocery airflow-worker \
+  mf query --metrics fill_rate --group-by metric_time__month
+```
+
+Both of those must print the same rows — measured on CT107 2026-11-22 for gross margin, fill
+rate and YTD revenue by city, and the YTD total reconciled to the cent (40,718,237.23 both
+from `SUM(...) group by month` over the served table and from `mf query`).
+
+> **`mf` needs a current manifest.** A stale `target/manifest.json` silently serves the old
+> semantics, so `dbt parse` (with visible output) is the preflight when running this by hand
+> outside the pipeline. `serve` inside the chain inherits a manifest the transform just wrote.
 
 ## Source Addressing (verisim → ingest)
 
