@@ -104,28 +104,57 @@
 -- project asserts ledger coverage at that grain today. This file's verdict is
 -- about the days the ledger HAS, in either direction.
 --
+-- THE FLOOR IS NOT THE FLOOR'S DAY. Raw retention trims the event feed by
+-- TIMESTAMP (`now() - make_interval(days => N)`, tools/apply_retention.py), not by
+-- whole days, so the OLDEST day the feed still holds is half-deleted by
+-- construction: the ledger kept the whole day, the event feed lost its prefix.
+-- The first implementation compared `demand_date >= min(event_dt)::date` and so
+-- included that partial day in BOTH arms — measured on dev/106 2026-11-23, one
+-- row: 2026-10-22, location fb6a1643…, product eb151b60…, ledger 17.707 lost vs
+-- events 15.865, the missing event being the source's 2026-10-22 00:00 row
+-- (lost 1.842) while raw's first event that day is 02:00. Source and raw agree on
+-- every other event of the day, so the row is a retention boundary artefact, not
+-- a divergence — and a guard that reads it as one is red every day for as long as
+-- retention keeps a partial day (it always does), which is how a permanently red
+-- test stops catching the next real break (t_e8dd729a's lesson).
+--
+-- So the boundary day keeps the UNDER-report arm only (`is_interior` is false
+-- there): retention can DELETE event rows, it cannot invent them, so "the events
+-- found more lost demand than the ledger recorded" remains impossible-therefore-
+-- assertable. The over-report arm — the arm that catches an accumulated ledger —
+-- is asserted on every fully-retained closed day.
+--
 -- A passing test returns 0 rows. An empty mart returns 0 rows.
 
-with gapped as (
+with bounds as (
+
+    -- NULL when the event feed is empty; the comparison below then yields no
+    -- rows, which is the intended verdict on a slot whose source predates the
+    -- feed at all.
+    select min(e.event_dt)::date as event_floor
+    from {{ ref('stg_inv_stockout_events') }} e
+
+),
+
+gapped as (
 
     select
-        location_id,
-        product_id,
-        demand_date,
-        requested_units,
-        lost_units,
-        event_lost_units,
+        m.location_id,
+        m.product_id,
+        m.demand_date,
+        m.requested_units,
+        m.lost_units,
+        m.event_lost_units,
         -- `round(event_lost_units - lost_units, 3)`, named once in the model and
         -- read once here, so the two arms below cannot drift apart on direction.
-        ledger_vs_event_unit_gap,
-        demand_last_updated,
-        last_short_event_dt
-    from {{ ref('mart_lost_sales_safety_stock') }}
-    where demand_date < current_date
-      and demand_date >= (
-            select min(e.event_dt)::date
-            from {{ ref('stg_inv_stockout_events') }} e
-          )
+        m.ledger_vs_event_unit_gap,
+        m.demand_last_updated,
+        m.last_short_event_dt,
+        m.demand_date > b.event_floor as is_interior
+    from {{ ref('mart_lost_sales_safety_stock') }} m
+    cross join bounds b
+    where m.demand_date < current_date
+      and m.demand_date >= b.event_floor
 
 ),
 
@@ -142,12 +171,15 @@ violations as (
 
     -- The ledger reports lost demand the event feed has no line for. This arm is
     -- the one that was unassertable while the source accumulated a re-written day
-    -- (see the header); it is the arm that catches the 106 inflation.
+    -- (see the header); it is the arm that catches the 106 inflation. Not asserted
+    -- on the retention boundary day, whose event feed is half-deleted (see the
+    -- floor note above).
     select
         'ledger_over_reports' as direction,
         g.*
     from gapped g
     where g.ledger_vs_event_unit_gap < -0.001
+      and g.is_interior
 
 )
 
