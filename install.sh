@@ -1146,7 +1146,9 @@ main() {
   log "Detected IP: ${IP}, Timezone: ${TZ_VAL}, Docker GID: ${DOCKER_GID}"
 
   # --- Generate secrets ----------------------------------------------------
-  # Six distinct secrets are generated fresh for every new install:
+  # Every secret a fresh install has to generate, listed so the block's scope is
+  # explicit rather than counted — a number here went stale the moment the EDW
+  # and MinIO credentials were added (t_5377b572 review).
   #   FERNET_KEY:    Airflow encrypts stored connection passwords with this.
   #   SHARED_SECRET: Airflow and Superset both use this to sign session cookies.
   #   DOCKHAND_KEY:  Dockhand encrypts stored Docker API credentials with this.

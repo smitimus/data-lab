@@ -65,7 +65,90 @@ fi
 
 TOTAL=0
 STALE=0
-while IFS=$'\t' read -r SRC DEST; do
+
+# render_is_current SRC DEST — is a RENDERED seeded file current for this host?
+# Prints the reason and exits 1 when it is not.
+#
+# Byte-identity is the wrong question for these: init.sh renders the host's
+# POSTGRES_PASSWORD into them at seed time (render_cloudbeaver_datasources), so a
+# correct copy NEVER equals its source. The right question is "was it rendered
+# from this tree's seed AND this host's current global.env?" — compared here
+# without invoking the renderer, because a report must not write.
+#
+# The password comparison is what catches the real case: a rotation that updated
+# global.env but did not re-seed leaves CloudBeaver's console unable to
+# authenticate, and it would otherwise look in step because nothing else changed.
+render_is_current() {
+    STACKS="$STACKS" SRC="$1" DEST="$2" python3 <<'PY'
+import json, os, re, stat, sys
+
+src, dest, stacks = os.environ["SRC"], os.environ["DEST"], os.environ["STACKS"]
+
+
+def fail(msg):
+    print(msg)
+    sys.exit(1)
+
+
+def global_value(key):
+    try:
+        for line in open(os.path.join(stacks, "global.env"), errors="replace"):
+            m = re.match(r"^%s=(.*)$" % key, line.rstrip("\n"))
+            if m:
+                return m.group(1).split("#")[0].strip()
+    except OSError:
+        pass
+    return ""
+
+
+mode = stat.S_IMODE(os.stat(dest).st_mode)
+if mode != 0o600:
+    fail("is mode %04o, not 0600 (it carries this host's credentials)" % mode)
+
+try:
+    seed = json.load(open(src))
+    got = json.load(open(dest))
+except Exception as exc:  # noqa: BLE001 - any parse error means not a usable seed
+    fail("is not readable JSON (%s)" % exc)
+
+
+def shape(conn):
+    """The connection as seeded, minus what the render legitimately changes."""
+    out = json.loads(json.dumps(conn))
+    out.pop("_datalab-seed-note", None)
+    conf = out.get("configuration", {})
+    conf.pop("_datalab-seed-note", None)
+    auth = conf.get("auth-properties", {})
+    auth.pop("password", None)
+    auth.pop("user", None)
+    return out
+
+
+pw = global_value("POSTGRES_PASSWORD")
+if pw == "" or pw == "GENERATE_ME_SECRET" or pw.startswith("YOUR_"):
+    # init.sh's degraded path: no usable password, so the file is the plain seed.
+    if open(src, "rb").read() != open(dest, "rb").read():
+        fail("was rendered from a password this tree cannot read, and differs from the seed")
+    sys.exit(0)
+
+for cid, seed_conn in seed.get("connections", {}).items():
+    got_conn = got.get("connections", {}).get(cid)
+    if got_conn is None:
+        fail("is missing connection %s" % cid)
+    if shape(got_conn) != shape(seed_conn):
+        fail("connection %s no longer matches the tree's seed" % cid)
+
+expected_user = global_value("POSTGRES_USER") or "postgres"
+for cid in ("postgres-jdbc-grocery-edw", "postgres-jdbc-airflow-meta"):
+    auth = got.get("connections", {}).get(cid, {}).get("configuration", {}).get("auth-properties", {})
+    if auth.get("password") != pw:
+        fail("holds a different POSTGRES_PASSWORD than global.env — re-seed so the console can log in")
+    if auth.get("user") != expected_user:
+        fail("holds a different POSTGRES_USER (%s) than global.env" % auth.get("user"))
+PY
+}
+
+while IFS=$'\t' read -r SRC DEST KIND; do
     [ -n "${SRC:-}" ] || continue
     TOTAL=$((TOTAL + 1))
     S="$STACKS/$SRC"
@@ -79,6 +162,13 @@ while IFS=$'\t' read -r SRC DEST; do
     if [ ! -e "$D" ]; then
         STALE=$((STALE + 1))
         echo "STALE: _conf/$DEST is MISSING (never seeded from this tree) — re-seed: bash init.sh --seed-only"
+        continue
+    fi
+    if [ "$KIND" = "render" ]; then
+        if ! WHY="$(render_is_current "$S" "$D")"; then
+            STALE=$((STALE + 1))
+            echo "STALE: _conf/$DEST $WHY — re-seed: bash init.sh --seed-only"
+        fi
         continue
     fi
     if ! cmp -s "$S" "$D"; then

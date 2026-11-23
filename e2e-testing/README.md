@@ -175,9 +175,26 @@ bash test-secret-defaults.sh    # offline tests for global.env's shipped secret 
                                 # after generate-secrets.sh, and from install.sh's own
                                 # fill, its already-exists branch and its global.env
                                 # (t_bec3549f).
+                                # Part 8 runs install.sh's own Generate-secrets +
+                                # Patch blocks + the sync on a fresh-tree fixture,
+                                # and part 8b runs init.sh's CloudBeaver renderer on
+                                # it, so the generated POSTGRES_PASSWORD reaches the
+                                # console's connections (t_5377b572).
                                 # Slot-aware: run in place on a live slot it asserts the
                                 # COMMITTED global.env and says so — see "The
                                 # shipped-defaults guard on a slot" below.
+
+bash test-cloudbeaver-seed.sh  # the seed CloudBeaver's console reads (t_5377b572,
+                                # audit M4): the tracked data-sources.json carries NO
+                                # password and no save-password: true, and init.sh
+                                # RENDERS this host's POSTGRES_PASSWORD into the
+                                # workspace copy at seed time, mode 600 — including
+                                # awkward values (quote, backslash, space, unicode),
+                                # the degraded path (unset / sentinel: seed the
+                                # connection, ship no password, warn) and a re-render
+                                # after a rotation. Why it matters: install.sh rotates
+                                # the superuser password BEFORE init.sh runs, so a
+                                # copied literal cannot authenticate on a fresh host.
 
 bash test-superset-secret-rotation.sh # offline tests for the SUPERSET_SECRET_KEY rotation
                                 # guard (t_002d0cd4): a tree reset restores the

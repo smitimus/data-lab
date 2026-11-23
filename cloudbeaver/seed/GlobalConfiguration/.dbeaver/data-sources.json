@@ -5,7 +5,8 @@
 			"provider": "postgresql",
 			"driver": "postgres-jdbc",
 			"name": "Grocery — EDW",
-			"save-password": true,
+			"_datalab-seed-note": "Credentials are NOT in this file. init.sh renders it per host with global.env's POSTGRES_PASSWORD and installs the copy mode 600; see the block comment on render_cloudbeaver_datasources() in init.sh and cloudbeaver/README.md. Reason: audit M4 (t_deea3f25).",
+			"save-password": false,
 			"configuration": {
 				"host": "postgres",
 				"port": "5432",
@@ -16,8 +17,7 @@
 				"closeIdleConnection": true,
 				"auth-model": "native",
 				"auth-properties": {
-					"user": "postgres",
-					"password": "postgres"
+					"user": "postgres"
 				},
 				"bootstrap": {
 					"autocommit": true
@@ -28,7 +28,8 @@
 			"provider": "postgresql",
 			"driver": "postgres-jdbc",
 			"name": "Verisim — Grocery Source",
-			"save-password": true,
+			"_datalab-seed-note": "Credentials are NOT in this file — see the note on the EDW connection above.",
+			"save-password": false,
 			"configuration": {
 				"host": "verisim-base-postgres",
 				"port": "5432",
@@ -39,8 +40,7 @@
 				"closeIdleConnection": true,
 				"auth-model": "native",
 				"auth-properties": {
-					"user": "verisim",
-					"password": "verisim"
+					"user": "verisim"
 				},
 				"bootstrap": {
 					"autocommit": true
@@ -51,7 +51,8 @@
 			"provider": "postgresql",
 			"driver": "postgres-jdbc",
 			"name": "Airflow — Metadata DB",
-			"save-password": true,
+			"_datalab-seed-note": "Credentials are NOT in this file — see the note on the EDW connection above.",
+			"save-password": false,
 			"configuration": {
 				"host": "postgres",
 				"port": "5432",
@@ -62,8 +63,7 @@
 				"closeIdleConnection": true,
 				"auth-model": "native",
 				"auth-properties": {
-					"user": "postgres",
-					"password": "postgres"
+					"user": "postgres"
 				},
 				"bootstrap": {
 					"autocommit": true

@@ -366,7 +366,7 @@ while IFS= read -r f; do
     BAD="$BAD ${f#$ROOT/}:$k"
   done
 done < <(find "$ROOT" -name '.env.example' -not -path '*/.git/*' | sort)
-check_eq "every template value for the eight keys is a placeholder" "$BAD" ""
+check_eq "every template value for a generated secret is a placeholder" "$BAD" ""
 echo
 
 # --- part 3: the two key-shaped defaults are format-valid -------------------
@@ -898,6 +898,55 @@ check_eq_secret "a per-host S3_SECRET_KEY is NOT rotated" \
   "$(env_value "$I9/global.env" S3_SECRET_KEY)" "$P_S3S"
 check_eq "the red-control run reports all three as kept" \
   "$(grep -cE 'Kept (POSTGRES_PASSWORD|S3_ACCESS_KEY|S3_SECRET_KEY) in global.env \(already per-host\)' "$I9/run.log")" 3
+
+# --- part 8b: the seed CloudBeaver's console actually reads -----------------
+# install.sh rotates POSTGRES_PASSWORD BEFORE it runs init.sh, so the connection
+# file CloudBeaver seeds must be RENDERED from global.env at seed time — a copy
+# of the tracked seed would carry the published literal and both Postgres
+# connections would fail to authenticate on a fresh host. init.sh's renderer is
+# EXTRACTED here and run on the same fixture part 8 just rotated, so this is the
+# end-to-end claim: generated password in global.env -> console can log in, and
+# nothing sensitive is in the file the repo ships.
+echo "part 8b — init.sh renders the CloudBeaver seed from global.env (extracted, run)"
+# The function's body contains a heredoc whose python closes a dict on a line
+# that starts with `}` — so extract to the NEXT top-level marker, not to the
+# first line that looks like a closing brace.
+sed -n '/^render_cloudbeaver_datasources() {/,/^# seed_conf — copy/p' "$ROOT/init.sh" \
+  | sed '$d' > "$WORK/i8-renderer.sh"
+check "init.sh's CloudBeaver renderer was extracted" \
+  "$(grep -q '^render_cloudbeaver_datasources() {' "$WORK/i8-renderer.sh" && echo 0 || echo 1)"
+I8_SEED="$I8/cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json"
+I8_CB="$I8/_conf/cloudbeaver/workspace/GlobalConfiguration/.dbeaver/data-sources.json"
+mkdir -p "$(dirname "$I8_SEED")" "$(dirname "$I8_CB")"
+cp "$ROOT/cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json" "$I8_SEED"
+(
+  cd "$I8" || exit 1
+  STACKS="$I8"
+  # shellcheck disable=SC1090
+  . "$WORK/i8-renderer.sh"
+  render_cloudbeaver_datasources "$I8_SEED" "$I8_CB"
+) > "$I8/render.log" 2>&1
+check "the renderer runs on the rotated fixture" $?
+check_eq "the seeded CloudBeaver file is 0600" "$(mode_of "$I8_CB")" 600
+cb_auth() {   # cb_auth <connection id> -> rendered password
+  python3 - "$I8_CB" "$1" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(d["connections"][sys.argv[2]]["configuration"]["auth-properties"].get("password", "<absent>"))
+PY
+}
+for cid in postgres-jdbc-grocery-edw postgres-jdbc-airflow-meta; do
+  check_eq_secret "CloudBeaver's $cid carries the generated POSTGRES_PASSWORD" \
+    "$(cb_auth "$cid")" "$I8_PG"
+done
+check "CloudBeaver's Verisim connection was rendered too" \
+  "$([ -n "$(cb_auth postgres-jdbc-grocery-source)" ] && [ "$(cb_auth postgres-jdbc-grocery-source)" != "<absent>" ] && echo 0 || echo 1)"
+check_eq_secret "no published EDW credential in the console's password fields" \
+  "$(for cid in postgres-jdbc-grocery-edw postgres-jdbc-airflow-meta; do cb_auth "$cid"; done | grep -cE '^(postgres|admin|adminadmin)$')" 0
+check_eq "the tracked seed carries no password value at all" \
+  "$(grep -c '"password"' "$I8_SEED" | tr -d ' ')" 0
+check "the rendered copy really was rendered, not copied" \
+  "$(cmp -s "$I8_SEED" "$I8_CB" && echo 1 || echo 0)"
 echo
 
 if [ "$FAILS" = 0 ]; then

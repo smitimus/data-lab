@@ -22,12 +22,27 @@ If it says `GENERATE_ME_SECRET`, the host has never run the generator:
 
 ## What It Does
 Web-based database IDE (DBeaver in a browser). Pre-configured with connections to all databases in the stack:
-- **EDW** — `postgres:5432/edw` (postgres + `POSTGRES_PASSWORD` from `global.env`)
-- **Verisim Grocery** — `verisim-grocery:5432/grocery` (verisim/verisim)
-- **Airflow metadata** — `postgres:5432/airflow` (same superuser; `POSTGRES_PASSWORD` from `global.env`)
+- **Grocery — EDW** — `postgres:5432/grocery`, superuser `POSTGRES_USER` + `POSTGRES_PASSWORD` from `global.env`
+- **Verisim Grocery** — `verisim-base-postgres:5432/grocery` (verisim/verisim)
+- **Airflow metadata** — `postgres:5432/airflow`, the same superuser and password
+
+**No database password is committed to this repository.** The tracked seed
+(`cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json`) carries the
+connections and user names only; `init.sh` renders this host's
+`POSTGRES_PASSWORD` into the workspace copy at seed time and installs it mode
+**600**, with `save-password: false`. That matters on a fresh install: `install.sh`
+rotates the EDW superuser password *before* it seeds, so a copy of the published
+literal would fail to authenticate from the first login (t_5377b572 / audit M4).
+
+Rotating `POSTGRES_PASSWORD` on a running host therefore needs a re-seed: after
+`global.env` changes, run `bash init.sh --seed-only`, then reconnect the console
+once. Until then the rendered file holds the old value and both Postgres
+connections fail — `scripts/check-conf-drift.sh` reports it as STALE, naming the
+cause.
 
 ## Key Config Files
-- `_conf/cloudbeaver/GlobalConfiguration/` — connection definitions (seeded from `stacks/cloudbeaver/data-sources.json` by `init.sh`)
+- `cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json` — tracked connection definitions (**no passwords**)
+- `_conf/cloudbeaver/workspace/GlobalConfiguration/.dbeaver/data-sources.json` — the copy CloudBeaver reads: rendered per host from the seed by `init.sh`, mode 600, not in git
 
 ## Usage Notes
 - **Admin credentials:** `CB_ADMIN_NAME` / `CB_ADMIN_PASSWORD` from `global.env`,
@@ -35,7 +50,7 @@ Web-based database IDE (DBeaver in a browser). Pre-configured with connections t
   container refuses to start rather than silently falling back to a default.
 - Connections are pre-loaded — expand the connection tree on the left to browse tables
 - SQL editor: right-click a database → SQL Editor
-- If connections disappear after a reset, re-run `init.sh` to reseed from `stacks/cloudbeaver/data-sources.json`
+- If connections disappear after a reset, re-run `init.sh` to reseed from `cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json`
 
 ## Rotating the admin password
 `CB_ADMIN_NAME` / `CB_ADMIN_PASSWORD` are applied by CloudBeaver **only when the

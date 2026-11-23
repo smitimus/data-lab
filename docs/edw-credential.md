@@ -138,9 +138,12 @@ way that looks like something else:
   A rotated EDW password leaves the stored URI stale: `/api/v1/database/` errors
   while login and dashboards stay 200. Re-enter it with
   `docker exec superset superset set-database-uri -d Grocery -u "postgresql+psycopg2://$POSTGRES_USER:$POSTGRES_PASSWORD@postgres:5432/grocery"`.
-* **CloudBeaver** stores its data sources in the workspace, not in the environment.
-  Edit the connection in the console, or re-seed the workspace file
-  (`init.sh --seed-only` + restart) and re-enter anything saved since.
+* **CloudBeaver** stores its data sources in the workspace, not in the environment —
+  but `init.sh --seed-only` re-renders them from `global.env` (mode 600), so the
+  re-seed is the whole fix: `bash init.sh --seed-only`, then restart the cloudbeaver
+  container. `scripts/check-conf-drift.sh` reports the workspace file as STALE while
+  it still holds the previous password. Anything saved in the console since is
+  CloudBeaver's own state and is not touched by the seed.
 
 Finally, anything *outside* this stack that reads `global.env` literally must be
 re-derived from the new file — on the monitoring pane that is the per-slot

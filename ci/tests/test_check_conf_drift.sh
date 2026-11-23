@@ -62,8 +62,19 @@ REAL_MANIFEST="$(bash "$ROOT/init.sh" --seed-manifest)"
 while IFS=$'\t' read -r SRC _; do
     [ -n "${SRC:-}" ] || continue
     mkdir -p "$FIX/$(dirname "$SRC")"
-    printf 'v1 of %s\n' "$SRC" > "$FIX/$SRC"
+    case "$SRC" in
+        # The rendered seed is real JSON in the tree, and the render step parses
+        # it: a placeholder would only exercise the degraded path. Copy the
+        # shipped file so the fixture tests what a host actually seeds.
+        cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json)
+            cp "$ROOT/$SRC" "$FIX/$SRC" ;;
+        *)  printf 'v1 of %s\n' "$SRC" > "$FIX/$SRC" ;;
+    esac
 done <<< "$REAL_MANIFEST"
+# This host's EDW credential, as install.sh would have written it. Only the
+# rendered seed reads it, and it is what makes "rendered, not copied" testable.
+FIXTURE_PW='conf-drift-fixture-pw-0001'
+printf 'POSTGRES_USER=postgres\nPOSTGRES_PASSWORD=%s\n' "$FIXTURE_PW" > "$FIX/global.env"
 
 # The paths the containers actually mount. Pinned here on purpose: the manifest and
 # the drift check share one list, so they agree with each other by construction —
@@ -168,6 +179,39 @@ expect_same "repair: homepage/services.yaml now the tree's" \
   "$FIX/homepage/config/services.yaml" "$FIX/_conf/homepage/services.yaml"
 expect_eq "repair: an unseeded copy was not rewritten" \
   "$(sha256sum "$FIX/_conf/superset/_superset_query_context.py" | awk '{print $1}')" "$SHA_OTHER"
+
+# --- 7b. a rendered seed is per-host, 600, and stale after a rotation -------
+# cloudbeaver's connection file is NOT a copy of the tree's seed: init.sh renders
+# the host's POSTGRES_PASSWORD into _conf/ at seed time (install.sh rotates that
+# password before init.sh runs, so a copied literal would not authenticate). The
+# report has to ask the right question for that file — "rendered from THIS
+# global.env?" — because byte-identity is false by construction, and a rotation
+# without a re-seed is the failure that locks the console out.
+echo "== render: the CloudBeaver workspace file is rendered per host, not copied"
+SEED_REL='cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json'
+CB="$FIX/_conf/cloudbeaver/workspace/GlobalConfiguration/.dbeaver/data-sources.json"
+expect_file "render" "$CB"
+expect_eq "render: the seeded copy is mode 600" "$(stat -c '%a' "$CB")" 600
+cb_pw() {
+    python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["connections"]["postgres-jdbc-grocery-edw"]["configuration"]["auth-properties"].get("password",""))' "$1"
+}
+expect_eq "render: it carries this host's POSTGRES_PASSWORD" "$(cb_pw "$CB")" "$FIXTURE_PW"
+expect_eq "render: the tracked seed carries no password value" \
+  "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sum(1 for c in d["connections"].values() if "password" in c["configuration"].get("auth-properties", {})))' "$FIX/$SEED_REL")" 0
+run_chk
+expect_rc "render: a freshly rendered copy is in step" "$RC" 0
+# rotate the credential without re-seeding: the console would still send the old one
+sed -i 's|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=rot2|' "$FIX/global.env"
+run_chk
+expect_rc "render: a rotated global.env is STALE" "$RC" 1
+expect_has "render: the rotation is named" "$OUT" "holds a different POSTGRES_PASSWORD than global.env"
+run_init --seed-only
+run_chk
+expect_rc "render: re-seeding the slot clears it" "$RC" 0
+expect_eq "render: the copy now carries the rotated value" "$(cb_pw "$CB")" "rot2"
+# restore the section's fixture value for what follows
+sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$FIXTURE_PW|" "$FIX/global.env"
+run_init --seed-only
 
 # --- 8. --seed-only never wipes, even with --wipe, even with no TTY ---------
 # A re-seed runs on a live slot whose _conf/ holds the EDW. If it could ever take
