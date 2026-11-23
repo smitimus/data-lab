@@ -1,6 +1,6 @@
 # AGENTS.md — dbt Grocery Project
 
-dbt project at `airflow/dbt/grocery/`. 41 staging models, 47 mart models, 40 custom tests.
+dbt project at `airflow/dbt/grocery/`. 41 staging models, 47 mart models, 54 custom tests.
 
 ## Structure
 
@@ -19,8 +19,8 @@ grocery/
 ├── snapshots/               # 3 SCD2 tables + snapshots.yml (t_0c0e5528)
 │   ├── snap_*.sql           # {% snapshot %} blocks, built by `dbt snapshot`
 │   └── snapshots.yml        # Descriptions + grain (grain MUST be documented)
-├── tests/                   # 40 custom assert_* tests (data quality)
-├── macros/                  # 4 custom macros
+├── tests/                   # 54 custom assert_* tests (data quality)
+├── macros/                  # 5 custom macros
 └── target/                  # Build artifacts (gitignored)
 ```
 
