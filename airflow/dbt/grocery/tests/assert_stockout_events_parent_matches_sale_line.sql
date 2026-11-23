@@ -47,12 +47,13 @@
 -- Measured, both ways, on CT107 (both real: `syntax error at or near "select"`)
 -- and CT106 (both degraded).
 --
--- ARM B IS VACUOUS WHERE THE COLUMNS ARE ABSENT, and as of 2026-11-23 that is
--- every slot: verisim t_09e8b318 (58cc071) is itself stranded on the unmerged
--- branch `t_09e8b318-stockout-line-grain`, so no image serves the columns. A green
--- run today is ARM A's green. Arm B's proof is the substituted-execution
--- measurement on t_e368c05f (the shipped SQL run with only the refs replaced by a
--- line-parent overlay: 0 violations on real rows, ≥1 on each doctored arm).
+-- ARM B IS VACUOUS WHERE THE COLUMNS ARE ABSENT. That was every slot until
+-- verisim 76aae63 (2026-11-23), which ships both columns and migration 007 so an
+-- EXISTING data dir gains them on boot. dev/106 was reseeded onto that image and
+-- the arm then examined 2,145 rows that name a line (1,485 POS + 660 online) with
+-- 0 violations — the green run t_e368c05f's substituted-execution measurement had
+-- to stand in for. On a slot whose image predates 76aae63 a green run is still
+-- ARM A's green; do not read it as ARM B's.
 --
 -- (Note for the next editor: a Jinja delimiter inside a `--` SQL comment is STILL
 -- parsed — dbt fails with `Expected an expression, got 'end of statement block'`

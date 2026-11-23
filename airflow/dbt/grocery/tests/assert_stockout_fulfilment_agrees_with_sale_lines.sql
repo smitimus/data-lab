@@ -45,11 +45,15 @@
 -- predates the columns passes here instead of dying on a missing column; the
 -- teeth on such a slot are the basket-grain arm of the sibling test.
 --
--- AS OF 2026-11-23 THIS TEST IS VACUOUS ON EVERY SLOT: verisim t_09e8b318
--- (58cc071) is stranded on the unmerged branch `t_09e8b318-stockout-line-grain`,
--- so no image serves the line parents. Its non-vacuous proof is the
--- substituted-execution measurement on t_e368c05f, not a green run here — do not
--- read this file's PASS as evidence that the source agrees with the sale lines.
+-- THIS TEST IS ONLY EVIDENCE WHERE THE SOURCE SERVES THE LINE PARENTS. The
+-- substitution has ended: verisim 76aae63 carries the two columns AND the
+-- migration (007) that reaches an EXISTING data dir, and dev/106 was reseeded
+-- onto it on 2026-11-23. That population had 1,485 POS + 660 online rows naming
+-- a line and 0 fulfilled rows without one, so the arms below examined 2,145
+-- rows instead of a typed-empty set — a real green, not a vacuous one. On a slot
+-- whose image predates 76aae63 the arms still degrade to zero rows by design
+-- (see the probes above); there the evidence is the sibling test's basket arm
+-- plus t_e368c05f's overlay measurement, never a green run here.
 --
 -- (Note for the next editor: a Jinja delimiter inside a `--` SQL comment is STILL
 -- parsed. Keep delimiters out of comments.)
