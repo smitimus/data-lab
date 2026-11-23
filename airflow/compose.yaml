@@ -139,6 +139,25 @@ x-airflow-common:
     _PIP_ADDITIONAL_REQUIREMENTS: ${_PIP_ADDITIONAL_REQUIREMENTS:-}
     DBT_PROFILES_DIR: /opt/airflow/dbt
     TZ: ${TZ}
+    # The EDW password reaches the containers, not just the .env files (t_521f96b2).
+    #
+    # airflow/dbt/profiles.yml reads `env_var('POSTGRES_PASSWORD')`, and that
+    # profile is bind-mounted into these containers (DBT_PROFILES_DIR above), so
+    # without this the dbt tasks would connect with the empty default — or, before
+    # t_521f96b2, with the literal `postgres` that was hardcoded in the profile.
+    # Compose reads airflow/.env for this interpolation, and global-env-sync.py
+    # keeps that file current from global.env.
+    POSTGRES_USER: ${POSTGRES_USER:-postgres}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set — run generate-secrets.sh}
+    # MinIO root credentials, same reasoning (t_521f96b2): airflow/dags/export_exec_report.py
+    # reads S3_ACCESS_KEY / S3_SECRET_KEY from the environment at import time, and
+    # the exec_report_s3_export_dag DAG runs here. No default on purpose — a blank
+    # fails the export loudly instead of silently using a published root key.
+    S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+    S3_BUCKET: ${S3_BUCKET:-reports}
+    S3_REGION: ${S3_REGION:-us-east-1}
+    S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is not set — run generate-secrets.sh}
+    S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY is not set — run generate-secrets.sh}
     # Failure alerting (t_e5a0c41f). Set on the shared `x-airflow-common` block
     # because a DAG-level on_failure_callback is executed by the DAG PROCESSOR
     # (dag_processing.processor._execute_dag_callbacks), not by the worker that

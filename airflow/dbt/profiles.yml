@@ -6,7 +6,7 @@ grocery:
       host: postgres
       port: 5432
       user: postgres
-      password: postgres
+      password: "{{ env_var('POSTGRES_PASSWORD', '') }}"
       dbname: grocery
       schema: staging
       threads: 4
@@ -21,8 +21,13 @@ grocery:
       # remote host an unexpected certificate fails the task instead of writing
       # warehouse output over a plaintext session to a stranger's database.
       #
-      # This copy is hardcoded rather than env_var-driven (unlike
-      # dbt-docs/profiles.yml) because it is what gets mounted into
-      # airflow-worker. The CA is mounted at this path by airflow/compose.yaml.
+      # The password is env_var-driven (t_521f96b2): this tree is published, so a
+      # literal here was the shipped superuser password, public by construction.
+      # The profile is bind-mounted into airflow-worker, so POSTGRES_PASSWORD has
+      # to be in those containers' environment — the x-airflow-common anchor in
+      # airflow/compose.yaml sets it from airflow/.env. The empty default fails
+      # loudly at connect time rather than falling back to a published password.
+      #
+      # The CA is mounted at this path by airflow/compose.yaml.
       sslmode: verify-full
       sslrootcert: /etc/pg/tls/ca.crt

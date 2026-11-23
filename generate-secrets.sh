@@ -8,17 +8,20 @@
 #
 # What it does:
 #   1. Detects environment (IP, timezone, install/conf dirs)
-#   2. Generates 3 secret types: Fernet key, shared session secret,
-#      Dockhand encryption key
+#   2. Generates 6 secret types: Fernet key, shared session secret,
+#      Dockhand encryption key, EDW password, MinIO root user + password
 #   3. Checks global.env for existing non-placeholder values before generating
 #   4. Writes new secrets to global.env via set_env_var (upsert)
 #   5. Runs global-env-sync.py to propagate secrets to all 9 service .env files
 #
 # Secrets managed:
-#   AIRFLOW_FERNET_KEY      – Airflow connection encryption
 #   AIRFLOW_SECRET_KEY      – Airflow webserver session signing (shared)
 #   AIRFLOW_JWT_SECRET      – Airflow API JWT signing (shared)
 #   SUPERSET_SECRET_KEY     – Superset session signing (shared)
+#   POSTGRES_PASSWORD       – EDW superuser password (postgres/superset/dbt-docs)
+#   S3_ACCESS_KEY           – MinIO root user
+#   S3_SECRET_KEY           – MinIO root password (>= 8 chars, MinIO refuses below)
+#   AIRFLOW_FERNET_KEY      – Airflow connection encryption
 #   ENCRYPTION_KEY          – Dockhand credential encryption at rest
 #   CB_ADMIN_NAME           – CloudBeaver console username
 #   CB_ADMIN_PASSWORD       – CloudBeaver console password
@@ -146,6 +149,43 @@ print("".join(pw))
 PY
 }
 
+# generate_password
+# A 32-character password from an alphabet with NO shell/URL/YAML metacharacters.
+#
+# The charset is the whole point. These values do not stop at global.env — they
+# land in a Compose interpolation (${POSTGRES_PASSWORD} inside
+# postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow),
+# in dbt's profiles.yml, in a shell command on the CLI, and in Superset's
+# database URI. base64 (what generate_secret uses) emits '+', '/' and '='; a '+'
+# or '/' inside a URL userinfo component is legal but a '?' or '#' would truncate
+# it and a ':' or '@' would move the host. Base64 has no ':' or '@', but it can
+# carry '=' padding and characters that a naive quoting layer mangles, so this
+# avoids base64 entirely: alphanumerics plus '-_' only, which is URL-safe
+# unquoted and inert in YAML, shell, SQL and dbt.
+generate_password() {
+    openssl rand -base64 48 | tr -dc 'A-Za-z0-9_-' | head -c 32
+    # head closing the pipe early can SIGPIPE openssl under `set -o pipefail`;
+    # a short read is still a valid password, so only a truly empty result fails.
+    printf '\n'
+}
+
+# generate_s3_access_key
+# MinIO's root USER, not a password: 20 chars, same safe charset, >= 3.
+# MinIO requires the access key to be at least 3 characters and the secret key
+# at least 8; generate_password clears both, and the 8-char floor is asserted in
+# the caller (and by e2e-testing/test-secret-defaults.sh) because it is the one
+# constraint whose violation stops MinIO from starting at all.
+generate_s3_access_key() {
+    openssl rand -base64 24 | tr -dc 'A-Za-z0-9_-' | head -c 20
+    printf '\n'
+}
+
+# MINIO_MIN_SECRET_LEN
+# MinIO's documented minimum for MINIO_ROOT_PASSWORD. The shipped default was
+# 'adminadmin' purely because 'admin' is below this floor; a generator that
+# produced 5 characters would leave a host whose MinIO never comes up.
+MINIO_MIN_SECRET_LEN=8
+
 # --- Env file helpers --------------------------------------------------------
 
 # set_env_var FILE KEY VALUE
@@ -184,6 +224,51 @@ is_missing() {
     return 1
 }
 
+# is_shipped_credential VALUE
+# Returns 0 (true) if VALUE is one of the CONCRETE credentials this tree used to
+# publish, and which therefore still has to be rotated on an already-provisioned
+# host (t_521f96b2).
+#
+# Why this function exists at all, when global.env now ships sentinels for these
+# three keys: a sentinel only fixes hosts seeded from the tree AFTER the change.
+# Every live host already seeded from the old tree still holds the concrete
+# values in its own site-local global.env, and is_missing() reads a concrete value
+# as "this host's real credential" and skips it. That is precisely the failure
+# this card exists to close — left here, the published superuser password would
+# survive on exactly the hosts that already have it.
+#
+# So the three values are recognised by plaintext, the way is_shipped_default_key()
+# recognises the two key-shaped dummies. Two properties keep this safe:
+#   - the list is exact, not a pattern: 'postgres' as a POSTGRES_USER or a database
+#     name is legitimate and must not be rewritten;
+#   - it is only consulted for the specific key being generated (see
+#     is_missing_credential), never as a blanket "is this a default" test, so a
+#     generated password that happens to equal a listed value — vanishingly
+#     unlikely, but the property is what makes this defensible — cannot cause a
+#     re-rotation loop.
+#
+# NOT here: AIRFLOW_FERNET_KEY / ENCRYPTION_KEY. Those are handled by
+# is_shipped_default_key(), which WARNS rather than rotates, because rotating them
+# destroys stored state.
+is_shipped_credential() {
+    local val="$1"
+    case "$val" in
+        postgres|admin|adminadmin) return 0 ;;
+        *)                          return 1 ;;
+    esac
+}
+
+# is_missing_credential VALUE
+# is_missing() OR is_shipped_credential() — the predicate for the three keys that
+# were concrete in the published tree. The first catches a sentinel/empty value
+# (a fresh clone); the second catches the concrete published value (a host seeded
+# before t_521f96b2).
+is_missing_credential() {
+    is_missing "$1" && return 0
+    is_shipped_credential "$1" && return 0
+    return 1
+}
+
 # is_shipped_default_key VALUE
 # Returns 0 (true) if VALUE is one of the two key-shaped shipped defaults that
 # global.env carries (AIRFLOW_FERNET_KEY, ENCRYPTION_KEY).
@@ -205,10 +290,24 @@ is_shipped_default_key() {
 
 # get_env FILE KEY
 # Reads the current value of KEY from FILE. Returns empty string if not found.
+#
+# The trailing-comment strip is NOT cosmetic (t_eee5f92c). `KEY=value  # note`
+# means two different things: compose's ${VAR} interpolation strips the comment,
+# while docker's env-file parser and any shell reader take everything after `=`
+# literally. Live hosts seeded before t_521f96b2 carry
+# `S3_ACCESS_KEY=admin   # ${S3_ACCESS_KEY} - MinIO root user (default)`, so a
+# literal read is "admin   # …" — which is_missing_credential() does not
+# recognise as the published default and silently SKIPS. The rotation then
+# reports "already set" and the published key survives on exactly the host it was
+# supposed to leave. Strip the comment the way compose does, and strip it on
+# every read (the lines are bare after the first rotation; a reader that is only
+# correct while its input is formatted one way is the same bug waiting for the
+# next edit).
 get_env() {
     local file="$1" key="$2"
     # grep returns 1 on no match — swallow it so set -e doesn't abort
-    grep "^${key}=" "$file" 2>/dev/null | head -1 | cut -d= -f2- || true
+    grep "^${key}=" "$file" 2>/dev/null | head -1 | cut -d= -f2- \
+        | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//' || true
 }
 
 # ---------------------------------------------------------------------------
@@ -432,6 +531,105 @@ if is_missing "$CB_PASS_EXISTING"; then
     warn "  script does for you. See cloudbeaver/README.md."
 else
     info "CB_ADMIN_PASSWORD already set — skip"
+fi
+
+# POSTGRES_PASSWORD (EDW superuser — unique)
+# Was a concrete `postgres` in global.env's body, outside this script's scope, so
+# every host seeded from the tree ran the EDW superuser on a published password
+# (t_521f96b2). It is a sentinel now, so is_missing() sees it as missing.
+#
+# This is the one generated secret that CANNOT be rotated by writing global.env
+# alone: it is the password of a live Postgres role, so the role keeps the old
+# password until ALTER USER, and every consumer that reads this file then fails
+# to connect. The generated value is still correct to write on a fresh clone
+# (where the container bootstraps the role from it) — the warning is about the
+# already-provisioned case, and it names the exact sequence.
+PG_EXISTING=$(get_env "$GLOBAL_ENV" "POSTGRES_PASSWORD")
+PG_GENERATED_HERE=false
+if is_missing_credential "$PG_EXISTING"; then
+    if [[ -n "$PG_EXISTING" ]]; then
+        warn "POSTGRES_PASSWORD held a published default — rotating it"
+    fi
+    PG_PASSWORD=$(generate_password)
+    if [[ "${#PG_PASSWORD}" -lt 16 ]]; then
+        err "generated POSTGRES_PASSWORD is only ${#PG_PASSWORD} chars — refusing to write it"
+        exit 1
+    fi
+    set_env_var "$GLOBAL_ENV" "POSTGRES_PASSWORD" "$PG_PASSWORD"
+    success "Set POSTGRES_PASSWORD"
+    GENERATED=$((GENERATED + 1))
+    PG_GENERATED_HERE=true
+else
+    info "POSTGRES_PASSWORD already set — skip"
+fi
+
+# S3_ACCESS_KEY / S3_SECRET_KEY (MinIO root user + password — unique pair)
+# Were concrete `admin` / `adminadmin` in global.env's body (t_521f96b2). Both are
+# sentinels now.
+#
+# Unlike the keys above, rotating MinIO's root credential destroys nothing: it
+# invalidates previously-issued credentials, which is the intent, and no stored
+# ciphertext is keyed on it. So this one is safe to regenerate — the consumer is
+# just the minio + minio-init containers, which read it at start.
+S3A_EXISTING=$(get_env "$GLOBAL_ENV" "S3_ACCESS_KEY")
+S3S_EXISTING=$(get_env "$GLOBAL_ENV" "S3_SECRET_KEY")
+if is_missing_credential "$S3A_EXISTING" || is_missing_credential "$S3S_EXISTING"; then
+    if [[ -n "$S3A_EXISTING" ]] || [[ -n "$S3S_EXISTING" ]]; then
+        warn "S3_ACCESS_KEY/S3_SECRET_KEY held a published default — rotating them"
+    fi
+    S3_ACCESS_KEY=$(generate_s3_access_key)
+    S3_SECRET_KEY=$(generate_password)
+    # The 8-char floor is MinIO's, not ours: below it MinIO REFUSES TO START, so a
+    # short key is a host that cannot boot the service at all. Assert it here
+    # rather than trusting the generator — the shipped default was ugly precisely
+    # because of this constraint, and reproducing that trap is the bug this card
+    # exists to close.
+    if [[ "${#S3_SECRET_KEY}" -lt "$MINIO_MIN_SECRET_LEN" ]]; then
+        err "generated S3_SECRET_KEY is ${#S3_SECRET_KEY} chars, MinIO requires >= ${MINIO_MIN_SECRET_LEN}"
+        err "  MinIO would refuse to start. Not writing it — re-run or set it by hand."
+        exit 1
+    fi
+    if [[ "${#S3_ACCESS_KEY}" -lt 3 ]]; then
+        err "generated S3_ACCESS_KEY is ${#S3_ACCESS_KEY} chars, MinIO requires >= 3"
+        exit 1
+    fi
+    set_env_var "$GLOBAL_ENV" "S3_ACCESS_KEY" "$S3_ACCESS_KEY"
+    set_env_var "$GLOBAL_ENV" "S3_SECRET_KEY" "$S3_SECRET_KEY"
+    success "Set S3_ACCESS_KEY (${#S3_ACCESS_KEY} chars)"
+    success "Set S3_SECRET_KEY (${#S3_SECRET_KEY} chars, MinIO floor ${MINIO_MIN_SECRET_LEN})"
+    GENERATED=$((GENERATED + 2))
+else
+    info "S3_ACCESS_KEY already set — skip"
+    info "S3_SECRET_KEY already set — skip"
+    # A pre-existing short secret key is the historical bug, not a new one: the
+    # shipped default was 'adminadmin' because MinIO would not start on 'admin'.
+    # Flag it without touching it — it is this host's live credential.
+    if [[ -n "$S3S_EXISTING" && "${#S3S_EXISTING}" -lt "$MINIO_MIN_SECRET_LEN" ]]; then
+        warn "S3_SECRET_KEY is ${#S3S_EXISTING} chars — below MinIO's ${MINIO_MIN_SECRET_LEN}-char floor."
+        warn "  A live MinIO cannot have started on that value, so check what is actually"
+        warn "  in minio/.env before assuming this is the running credential."
+    fi
+fi
+
+# --- Rotate-the-live-Postgres warning ----------------------------------------
+# Printed only when this run actually replaced POSTGRES_PASSWORD, and only when
+# the stack looks provisioned. Superset stores its connection passwords encrypted
+# under SUPERSET_SECRET_KEY (separate, warned above); what this credential breaks
+# is plain connectivity — every consumer of the EDW URI.
+if [[ "$PG_GENERATED_HERE" == true ]]; then
+    warn "POSTGRES_PASSWORD was the EDW superuser password of an already-running"
+    warn "  Postgres. The new value is in global.env and every service .env, but the"
+    warn "  ROLE still has the old password — writing the file is not the rotation."
+    warn "  Finish it, in this order:"
+    warn "    docker exec postgres psql -U postgres -c \"ALTER USER postgres WITH PASSWORD '\$NEW';\""
+    warn "  (needs a local socket/psql superuser path that does not read POSTGRES_PASSWORD)"
+    warn "  Then update the consumers that do NOT follow global.env by themselves:"
+    warn "    - airflow/dbt/profiles.yml reads env_var('POSTGRES_PASSWORD'), so the"
+    warn "      airflow containers must be RECREATED to pick the value up."
+    warn "    - superset's stored database URI (dbs row) embeds the old password:"
+    warn "      superset set-database-uri -d Grocery -u <uri with the new password>"
+    warn "    - the pane's pg-exporter DSNs are rendered from this file; re-render them."
+    warn "  Restart the affected stacks afterwards. See global.env (Secrets)."
 fi
 
 # --- Lock down global.env ---------------------------------------------------
