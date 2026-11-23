@@ -892,7 +892,33 @@ phase_verify() {
   [ "$dr_rc" -eq 0 ] && pass "DAG bundle clean (no shadow DAG file, attribution matches the declarer)" \
     || fail "a file the repo does not track can win the DAG parse (check exit $dr_rc)"
 
-  # 8a-vi: the retention policy's own guards. These two suites are the teeth of
+  # 8a-vi: every dbt count the docs quote must match the project. The one-liners
+  # in AGENTS.md, airflow/README.md and the dbt project's own AGENTS.md are
+  # snapshots; nothing re-derived them, and nothing ran the guard that does (the
+  # only hits for test_manifest_vs_docs were the guard itself and a docstring in
+  # ci/). Measured consequence: eight tests/*.sql landed between cb4ac3b and
+  # dc813bf while three of four doc one-liners stayed at 40, and no phase saw it —
+  # every other gate reads the tree or the DB, and the docs are neither. The truth
+  # here is the slot's target/manifest.json (written by the pipeline phase, and the
+  # authority for which nodes dbt will actually build); --dbt-parse is deliberately
+  # NOT passed, because re-parsing costs minutes and would check a manifest this
+  # run did not build.
+  #
+  # Run from the CHECKOUT, never containerised: the guard locates the docs by
+  # walking up from its own __file__, so at /opt/airflow/dags/tests/ inside
+  # airflow-worker the repo is unreachable, it prints `SKIP no doc claims checked`
+  # and returns 0 — a green line that verified nothing. The `SKIP` is the guard
+  # being honest about a container path, not the check.
+  local mc_out mc_rc
+  mc_out="$(python3 "$DATALAB/airflow/dags/tests/test_manifest_vs_docs.py" \
+      --project "$DATALAB/airflow/dbt/grocery" 2>&1)"; mc_rc=$?
+  printf '%s\n' "$mc_out" >> "$LOG_DIR/verify_seed.out"
+  printf '%s\n' "  --- dbt docs counts vs the tree ---"
+  printf '%s\n' "$mc_out" | grep -E "^(truth from|PASS |FAIL |[0-9]+ passed|failed:)" | sed 's/^/  /'
+  [ "$mc_rc" -eq 0 ] && pass "dbt docs counts match the tree" \
+    || fail "a doc's dbt count disagrees with the tree (gate exit $mc_rc)"
+
+  # 8a-vii: the retention policy's own guards. These two suites are the teeth of
   # `grocery_retention` — the source window must track the generator's published
   # contract (and refuse below it, fail-closed), and the registry must refuse a
   # dimension table, a load-time date and a `--days 0`. Neither suite was wired into

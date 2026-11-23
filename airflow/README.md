@@ -1693,6 +1693,12 @@ On a slot, run it against the deployed project from the checkout on the host:
 python airflow/dags/tests/test_manifest_vs_docs.py --project /opt/data-lab/airflow/dbt/grocery
 ```
 
+`e2e-testing/full-cycle.sh` runs exactly that command as **phase_verify 8a-vi**, on
+every cycle, from the checkout — no `--dbt-parse`, because the pipeline phase has
+just written `target/manifest.json` and that manifest is the thing being checked.
+A doc count that drifts from the project therefore fails the cycle at 8a-vi with
+the claim named, instead of waiting for someone to run this by hand.
+
 It needs **no warehouse**: `dbt parse` resolves every node from the project
 files alone (verified rc=0 with the profile pointed at `127.0.0.1:1`), so a
 docs typo fails in a PR rather than on a deployed slot. Each wrong claim is
