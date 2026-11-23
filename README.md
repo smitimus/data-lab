@@ -39,7 +39,7 @@ Verisim Grocery          →  API DAG (Airflow)      →  PostgreSQL EDW
 | Dockhand | http://SERVER_IP:3000 | admin / admin | Docker management |
 | Verisim UI | http://SERVER_IP:8501 | no auth | Generator control |
 | Verisim API | http://SERVER_IP:8010/docs | no auth | REST API |
-| PostgreSQL EDW | SERVER_IP:5432 | postgres / postgres | Analytics database |
+| PostgreSQL EDW | SERVER_IP:5432 | postgres / generated (see `global.env`) | Analytics database |
 | Verisim DB | SERVER_IP:5499 | verisim / verisim | Source database |
 
 ---

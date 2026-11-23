@@ -20,8 +20,9 @@ worker instead. That is not a documented path, and the reason it worked was not
 |---|---|---|
 | `postgres/compose.yaml` | `${POSTGRES_USER}` / `${POSTGRES_PASSWORD}` — compose's `.env` parser | strips a trailing comment |
 | `airflow`, `superset`, `dbt-docs`, `cloudbeaver`, `verisim-grocery` | the same, from their own `.env` files, which `global-env-sync.py` writes from `global.env` | the sync writes **clean** values (it strips comments), so service `.env` files are always bare tokens |
-| `airflow/dbt/profiles.yml` (mounted into `airflow-worker` as `/opt/airflow/dbt/profiles.yml`) | **literal `password: postgres`** | a tracked copy. The worker's container environment does **not** carry `POSTGRES_PASSWORD`, so dbt cannot read it from the environment today — see *residual gap* |
-| `dbt-docs/profiles.yml` | `{{ env_var('POSTGRES_PASSWORD', 'postgres') }}` | the only consumer already env-driven, with the value as a fallback default |
+| `airflow/compose.yaml` → `x-airflow-common.environment` | `${POSTGRES_PASSWORD}` from `airflow/.env`, injected into every airflow container | this is what makes the next row work (t_eee5f92c) |
+| `airflow/dbt/profiles.yml` (mounted into `airflow-worker` as `/opt/airflow/dbt/profiles.yml`) | `{{ env_var('POSTGRES_PASSWORD') }}` | a tracked copy with **no** value in it: the profile reads the container environment, which the row above supplies. A rotation needs the airflow containers **recreated**, not this file edited |
+| `dbt-docs/profiles.yml` | `{{ env_var('POSTGRES_PASSWORD', 'postgres') }}` | env-driven, with the shipped default as a fallback |
 | anything outside compose: `docker run --env-file`, `env_file:`, a `grep '^KEY=' \| cut` script, a Prometheus exporter | the line **literally** | **strips nothing** — this is the reading that broke |
 
 ## The defect this file records (t_f96d2f11, measured 2026-11-15)
@@ -112,13 +113,13 @@ python3 global-env-sync.py
 # 4. Prove the file now opens the database BEFORE restarting anything.
 bash scripts/check-edw-credential.sh
 
-# 5. The two dbt profiles are NOT covered by the sync. airflow/dbt/profiles.yml is a
-#    tracked literal and dbt-docs/profiles.yml falls back to 'postgres':
-#      - airflow/dbt/profiles.yml: edit `password:` in the working tree, and commit it
-#        (it is a tracked file; a slot's `git reset --hard` will restore whatever
-#        main says, so an uncommitted edit is temporary by construction);
-#      - dbt-docs/profiles.yml: nothing to do — it reads env_var('POSTGRES_PASSWORD')
-#        first and only falls back to the literal when the variable is unset.
+# 5. The two dbt profiles are NOT covered by the sync. Both read the container
+#    environment now (t_eee5f92c), so neither needs an edit:
+#      - airflow/dbt/profiles.yml: password: "{{ env_var('POSTGRES_PASSWORD', '') }}"
+#        and airflow/compose.yaml injects POSTGRES_PASSWORD into every airflow
+#        container — step 6's --force-recreate is what makes it take effect;
+#      - dbt-docs/profiles.yml: reads env_var('POSTGRES_PASSWORD') first and only
+#        falls back to the literal when the variable is unset.
 
 # 6. Restart the consumers, in dependency order. Each one holds the old value in its
 #    process environment, so an env change is inert until its container is recreated
@@ -154,19 +155,19 @@ chmod 600 /opt/pg-exporter/.env
 cd /opt/pg-exporter && docker compose up -d
 ```
 
-## Residual gap: the tracked literal in `airflow/dbt/profiles.yml`
+## The tracked copies of the credential (closed by t_eee5f92c)
 
-`airflow/dbt/profiles.yml` hardcodes `password: postgres` because
-`POSTGRES_PASSWORD` is **not** in the airflow containers' environment — a value in
-`airflow/.env` only feeds compose's `${…}` substitution, it is not injected into the
-container. So the tracked file is a duplicate of the credential, and a rotation has
-to touch it (step 5 above) or dbt runs will keep using the old one.
+`airflow/dbt/profiles.yml` used to hardcode `password: postgres` because
+`POSTGRES_PASSWORD` was **not** in the airflow containers' environment — a value in
+`airflow/.env` only fed compose's `${…}` substitution, it was not injected into the
+container. So the tracked file was a duplicate of the credential, and a rotation had
+to edit it or dbt runs kept using the old one.
 
-Closing that properly means adding `POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}` to
-`x-airflow-common.environment` in `airflow/compose.yaml`, then switching the profile
-to `{{ env_var('POSTGRES_PASSWORD') }}` — the way `dbt-docs/profiles.yml` already
-does it. It needs an airflow recreate to take effect, so it is tracked as follow-up
-work rather than folded into the credential-format fix.
+That is closed: `airflow/compose.yaml` adds `POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}`
+to `x-airflow-common.environment`, and both profiles read
+`env_var('POSTGRES_PASSWORD')`. No tracked file carries the value any more, so a
+rotation is the `ALTER USER` + `global.env` + sync + **recreate the consumers**
+sequence above — nothing to edit, and nothing to commit.
 
 ## Verifying, without taking a commit message's word for it
 

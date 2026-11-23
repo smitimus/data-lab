@@ -22,9 +22,9 @@ If it says `GENERATE_ME_SECRET`, the host has never run the generator:
 
 ## What It Does
 Web-based database IDE (DBeaver in a browser). Pre-configured with connections to all databases in the stack:
-- **EDW** — `postgres:5432/edw` (postgres/postgres)
+- **EDW** — `postgres:5432/edw` (postgres + `POSTGRES_PASSWORD` from `global.env`)
 - **Verisim Grocery** — `verisim-grocery:5432/grocery` (verisim/verisim)
-- **Airflow metadata** — `postgres:5432/airflow` (postgres/postgres)
+- **Airflow metadata** — `postgres:5432/airflow` (same superuser; `POSTGRES_PASSWORD` from `global.env`)
 
 ## Key Config Files
 - `_conf/cloudbeaver/GlobalConfiguration/` — connection definitions (seeded from `stacks/cloudbeaver/data-sources.json` by `init.sh`)

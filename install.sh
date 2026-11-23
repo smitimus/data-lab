@@ -10,7 +10,8 @@ set -euo pipefail
 #   2.  Install Docker Engine if not present
 #   3.  Clone smitimus/data-lab to /opt/data-lab
 #   4.  Auto-detect server IP and Docker GID
-#   5.  Generate secrets (Fernet, JWT, Superset key, Dockhand key)
+#   5.  Generate secrets (Fernet, JWT, Superset key, Dockhand key, CloudBeaver
+#       console login, EDW superuser password, MinIO root key pair)
 #   6.  Generate all .env files from .env.example templates
 #   7.  Run global-env-sync.py to propagate globals
 #   8.  Run init.sh (seed _conf/ dirs)
@@ -170,22 +171,71 @@ print("".join(pw))
 PY
 }
 
+# EDW superuser password and MinIO root credentials (t_521f96b2, ported from
+# generate-secrets.sh).
+#
+# generate_password is 32 chars from [A-Za-z0-9_-] rather than base64, and the
+# charset is the whole point: these values do not stop at .env files.
+# POSTGRES_PASSWORD is interpolated by Compose into
+# postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@…, read by dbt's
+# profiles.yml through env_var(), and pasted into a Superset set-database-uri
+# URI. base64 emits '=' padding and '+'/'/', which are legal in that URL but a
+# nuisance for every layer that quotes it. Keep identical to the same-named
+# function in generate-secrets.sh — the two drifting is how one install path
+# generates on one rule and the other on another.
+generate_password() {
+  openssl rand -base64 48 | tr -dc 'A-Za-z0-9_-' | head -c 32
+  printf '\n'
+}
+
+# MinIO root USER (not a password): 20 chars, same safe charset. MinIO requires
+# at least 3 characters for the access key and 8 for the secret key.
+generate_s3_access_key() {
+  openssl rand -base64 24 | tr -dc 'A-Za-z0-9_-' | head -c 20
+  printf '\n'
+}
+
+# MinIO's documented minimum for MINIO_ROOT_PASSWORD. Below this MinIO REFUSES
+# TO START, which is why the published default was 'adminadmin' rather than
+# 'admin' — reproducing that trap would leave a fresh host whose MinIO cannot
+# boot at all.
+MINIO_MIN_SECRET_LEN=8
+
 # ------------------------------------------------------------
 # is_shipped_default VALUE
 #
 # Returns 0 (true) if VALUE is still a shipped default from global.env — empty,
-# a GENERATE_ME_*/YOUR_* placeholder, or one of the two key-shaped defaults
-# (AIRFLOW_FERNET_KEY, ENCRYPTION_KEY), which are valid keys that decode to
-# "data-lab-shipped-default-key-00N" and so cannot be a placeholder token.
+# a GENERATE_ME_*/YOUR_* placeholder, one of the two key-shaped defaults
+# (AIRFLOW_FERNET_KEY, ENCRYPTION_KEY), or one of the concrete credentials this
+# tree published for the EDW and MinIO (t_521f96b2: postgres / admin /
+# adminadmin).
 #
-# Keep in step with generate-secrets.sh::is_missing() + is_shipped_default_key():
-# both scripts decide "is this value still the tree's, or this host's" and they
-# must answer the same way (t_35b04ad9).
+# Keep in step with generate-secrets.sh::is_missing() + is_shipped_default_key()
+# + is_shipped_credential(): both scripts decide "is this value still the
+# tree's, or this host's" and they must answer the same way (t_35b04ad9,
+# t_521f96b2). The plaintext list below is generate-secrets.sh's
+# is_shipped_credential() verbatim — a host seeded before t_521f96b2 holds those
+# concrete values in its own site-local global.env, and a sentinel scheme alone
+# would read them as that host's real credential and keep them.
+#
+# The list is EXACT rather than a pattern, so a legitimate `postgres` username
+# or database name is never mistaken for a default. It is only ever consulted
+# for a value that is about to be replaced by the same generator that produced
+# the published one, which is what keeps a real per-host value from matching:
+# 'admin' is a published default *for S3_ACCESS_KEY*, so a re-run rewrites the
+# same byte sequence there — never a new credential.
+#
+# Note the one benign overlap: CB_ADMIN_NAME's generated value is literally
+# `admin` (generate_cb_admin_name). A re-run therefore classifies it as a
+# shipped default and rewrites the identical string — a no-op on disk, not a
+# rotation. Nothing about CloudBeaver's console login depends on the answer.
 # ------------------------------------------------------------
 is_shipped_default() {
   local val="$1" decoded
   [ -z "$val" ] && return 0
   case "$val" in GENERATE_ME_*|YOUR_*) return 0 ;; esac
+  # The concrete credentials t_521f96b2 rotated out of the published tree.
+  case "$val" in postgres|admin|adminadmin) return 0 ;; esac
   decoded="$(printf '%s' "$val" | tr '_-' '/+' | base64 -d 2>/dev/null)" || return 1
   case "$decoded" in data-lab-shipped-default-key-*) return 0 ;; esac
   return 1
@@ -991,7 +1041,11 @@ print_services() {
   printf "%-20s %-38s %-20s\n" "Dockhand"       "http://${ip}:3000"       "admin / admin"
   printf "%-20s %-38s %-20s\n" "Verisim UI"     "http://${ip}:8501"       "no auth"
   printf "%-20s %-38s %-20s\n" "Verisim API"    "http://${ip}:8010/docs"  "no auth"
-  printf "%-20s %-38s %-20s\n" "PostgreSQL EDW" "${ip}:5432/edw"          "postgres / postgres"
+  # Not "postgres / postgres" any more: this installer generates the EDW
+  # superuser password and writes it into global.env (t_521f96b2). Printing the
+  # value here would put a live credential in the operator's scrollback, so name
+  # where it lives instead — the table's other rows still show their defaults.
+  printf "%-20s %-38s %-20s\n" "PostgreSQL EDW" "${ip}:5432/edw"          "postgres / generated: global.env"
   printf "%-20s %-38s %-20s\n" "Verisim DB"     "${ip}:5499/grocery"      "verisim / verisim"
   echo ""
   echo "Next steps:"
@@ -1092,15 +1146,36 @@ main() {
   log "Detected IP: ${IP}, Timezone: ${TZ_VAL}, Docker GID: ${DOCKER_GID}"
 
   # --- Generate secrets ----------------------------------------------------
-  # Three distinct secrets are generated fresh for every new install:
+  # Six distinct secrets are generated fresh for every new install:
   #   FERNET_KEY:    Airflow encrypts stored connection passwords with this.
   #   SHARED_SECRET: Airflow and Superset both use this to sign session cookies.
   #   DOCKHAND_KEY:  Dockhand encrypts stored Docker API credentials with this.
+  #   PG_PASSWORD:   the EDW superuser password (t_521f96b2). Postgres bootstraps
+  #                  the role from it on first start, so it has to be right
+  #                  BEFORE start.sh — and until this card a fresh install left
+  #                  it on the password the tracked global.env published.
+  #   S3_ACCESS_KEY / S3_SECRET_KEY: MinIO's root user, which likewise reads them
+  #                  at first start (t_521f96b2).
   # They are written into .env files and never leave this machine.
   log "Generating secrets..."
   FERNET_KEY=$(generate_fernet_key)
   SHARED_SECRET=$(generate_secret)
   DOCKHAND_KEY=$(generate_encryption_key)
+  PG_PASSWORD=$(generate_password)
+  S3_ACCESS_KEY=$(generate_s3_access_key)
+  S3_SECRET_KEY=$(generate_password)
+  # Both floors are asserted, not assumed: they are the same ones
+  # generate-secrets.sh enforces, and a value below either one leaves a host
+  # that cannot boot the service (MinIO refuses < 8-char root secrets outright).
+  if [ "${#PG_PASSWORD}" -lt 16 ]; then
+    err "generated POSTGRES_PASSWORD is only ${#PG_PASSWORD} chars — refusing to write it"
+  fi
+  if [ "${#S3_SECRET_KEY}" -lt "$MINIO_MIN_SECRET_LEN" ]; then
+    err "generated S3_SECRET_KEY is ${#S3_SECRET_KEY} chars, MinIO requires >= ${MINIO_MIN_SECRET_LEN}"
+  fi
+  if [ "${#S3_ACCESS_KEY}" -lt 3 ]; then
+    err "generated S3_ACCESS_KEY is ${#S3_ACCESS_KEY} chars, MinIO requires >= 3"
+  fi
 
   # --- Ask about the internal container registry ----------------------------
   # The minio/mc images exist in no public registry, so this is the one value a
@@ -1169,12 +1244,14 @@ main() {
     -e "s|YOUR_HOSTNAME|$(hostname -s 2>/dev/null || echo localhost)|g" \
     global.env
 
-  # The five secrets too — global-env-sync.py pushes every variable global.env
+  # The five app secrets too — global-env-sync.py pushes every variable global.env
   # defines into each service .env, so a secret left at its shipped default in
   # global.env OVERWRITES the per-host value fill_env just generated.  That is
   # how the published defaults of b18088e came to be live on every host
-  # (t_35b04ad9).  patch_global_secret replaces a shipped default only, so a
-  # re-run against a live instance keeps that host's values.
+  # (t_35b04ad9), and the same mechanism carried the published EDW/MinIO
+  # credentials through until the patch calls below covered them (t_521f96b2).
+  # patch_global_secret replaces a shipped default only, so a re-run against a
+  # live instance keeps that host's values.
   # --- SUPERSET_SECRET_KEY: record the outgoing keys BEFORE patching --------
   # A tree reset restores this key's sentinel and the patch below writes a fresh
   # one — while the Superset metadata DB, which lives in the postgres stack,
@@ -1215,6 +1292,42 @@ main() {
   # cloudbeaver stack from starting rather than falling back to a default.
   patch_global_secret CB_ADMIN_NAME       "$(generate_cb_admin_name)"
   patch_global_secret CB_ADMIN_PASSWORD   "$(generate_cb_admin_password)"
+  # The EDW and MinIO credentials (t_521f96b2).  Same rule, same reason, and the
+  # reason the rule exists at all: while global.env still holds one of the values
+  # this tree published (postgres / admin / adminadmin) these go in, and on a
+  # re-run against a live instance that host's own values survive untouched.
+  # Until this block landed, install.sh generated nothing for these three, so a
+  # FRESH install left global.env — and therefore every service .env, through
+  # the sync below — on the published superuser password.
+  #
+  # PG_ROTATING is read BEFORE the patch, for the warning below: whether the
+  # patch replaced a shipped default is not visible afterwards.
+  PG_ROTATING=false
+  if is_shipped_default "$(sed -n 's|^POSTGRES_PASSWORD=||p' global.env | head -1 | sed 's/[[:space:]]*#.*$//')"; then
+    PG_ROTATING=true
+  fi
+  patch_global_secret POSTGRES_PASSWORD    "$PG_PASSWORD"
+  patch_global_secret S3_ACCESS_KEY        "$S3_ACCESS_KEY"
+  patch_global_secret S3_SECRET_KEY        "$S3_SECRET_KEY"
+  # Writing global.env is NOT the rotation, for this one credential
+  # (t_521f96b2). POSTGRES_PASSWORD is the password of a live Postgres ROLE: on
+  # a fresh host nothing is running yet and the container bootstraps the role
+  # from this value, so writing it IS the rotation; on an already-provisioned
+  # host the role keeps the old password, every consumer of this file stops
+  # authenticating, and start.sh's EDW-credential gate fails the stack. The
+  # container probe is what tells the two apart — generate-secrets.sh prints the
+  # same sequence, and an installer re-run must not be quieter about it.
+  if [ "${PG_ROTATING:-false}" = true ] \
+     && docker inspect -f '{{.State.Running}}' postgres 2>/dev/null | grep -q true; then
+    warn "POSTGRES_PASSWORD was the EDW superuser password of an already-running Postgres."
+    warn "  The new value is in global.env and every service .env, but the ROLE still has"
+    warn "  the old password — writing the file is not the rotation. Finish it, in this order:"
+    warn "    docker exec postgres psql -U postgres -c \"ALTER USER postgres WITH PASSWORD '<new>';\""
+    warn "  then RECREATE airflow (its dbt profile reads POSTGRES_PASSWORD from the"
+    warn "  environment) and re-point Superset's stored database URI:"
+    warn "    docker exec superset superset set-database-uri -d Grocery -u '<uri with the new password>'"
+    warn "  See global.env (Secrets) and docs/edw-credential.md."
+  fi
 
   # global.env is TRACKED as 100755, so a fresh clone starts world-readable and git
   # cannot express 0600 — this chmod is the only mechanism that carries it

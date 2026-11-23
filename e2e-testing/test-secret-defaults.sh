@@ -22,9 +22,16 @@
 #
 #   part 1: the five values are exactly the documented defaults — the three
 #           string keys are the GENERATE_ME_SECRET sentinel, the two
-#           key-shaped ones decode to "data-lab-shipped-default-key-00N";
+#           key-shaped ones decode to "data-lab-shipped-default-key-00N". The
+#           EDW + MinIO credentials (t_521f96b2) follow a different rule: what
+#           matters is not that they are sentinels but that BOTH paths that
+#           rotate them — generate-secrets.sh::is_shipped_credential() and
+#           install.sh::is_shipped_default() — classify whatever the tree
+#           ships as a default, and a per-host value as per-host. Those two
+#           are extracted and RUN here, because a comment saying "keep in
+#           step" is not a guarantee;
 #   part 2: no committed .env.example carries a concrete value for any of the
-#           five (the scanner's blind spot, asserted directly);
+#           eight (the scanner's blind spot, asserted directly);
 #   part 3: the two key-shaped dummies are format-valid — a Fernet key and
 #           Dockhand's key must decode to 32 bytes or their container refuses
 #           to start, which is exactly why those two cannot be a sentinel;
@@ -45,6 +52,11 @@
 #           0600 — the sync writes every service .env 0600 on EVERY run (not just
 #           at fill time), and install.sh's own fill and its global.env are 0600
 #           too (t_bec3549f). Both install.sh blocks are extracted and RUN.
+#   part 8: install.sh's own generate + patch blocks, extracted and RUN against a
+#           fresh-tree fixture whose global.env still carries the values this
+#           tree published (postgres / admin / adminadmin) — the shape every
+#           clone and every pre-t_521f96b2 host has. Afterwards neither
+#           global.env nor any service .env may hold one of them (t_521f96b2).
 #
 # Nothing here WRITES to the tree it asserts: the whole test runs on copies in a
 # temp dir, so it is safe to run in place on a live slot.
@@ -151,6 +163,19 @@ DUMMY_PREFIX=data-lab-shipped-default-key-
 KEYS_STRING="AIRFLOW_SECRET_KEY AIRFLOW_JWT_SECRET SUPERSET_SECRET_KEY"
 KEYS_SHAPED="AIRFLOW_FERNET_KEY ENCRYPTION_KEY"
 KEYS_CLOUDBEAVER="CB_ADMIN_NAME CB_ADMIN_PASSWORD"
+# The EDW superuser password and MinIO's root key pair (t_521f96b2). They were
+# CONCRETE in the published tree — postgres / admin / adminadmin — which is
+# exactly why they sat outside every generator's scope: a non-placeholder value
+# reads as "this host's real credential". Both rotation paths must therefore
+# recognise those three literals, not just a sentinel (part 1 / part 8).
+KEYS_CRED="POSTGRES_PASSWORD S3_ACCESS_KEY S3_SECRET_KEY"
+PUBLISHED_DEFAULTS="postgres admin adminadmin"
+# Every key either install path is allowed to rewrite in global.env. The
+# footprint assertions in part 6 are stated against this set, so adding a
+# secret means adding it here — never re-deriving a count into an assertion's
+# own name, which is what made two branches' expectations contradict each other
+# (t_eee5f92c).
+KEYS_GENERATED="$KEYS_STRING $KEYS_SHAPED $KEYS_CRED $KEYS_CLOUDBEAVER"
 
 env_value() {   # env_value <file> <key>   (strips an inline comment)
   sed -n "s/^$2=//p" "$1" | head -1 | sed 's/[[:space:]]*#.*$//'
@@ -166,6 +191,13 @@ sha_of() {      # sha_of <file> — sha256, empty if unreadable
 }
 mode_of() {     # mode_of <file> — permission bits in octal (GNU stat, BSD fallback)
   stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null
+}
+is_published() { # is_published <value> — 0 when it is one of the values the tree published
+  local v="$1" d
+  for d in $PUBLISHED_DEFAULTS; do
+    [ "$v" = "$d" ] && return 0
+  done
+  return 1
 }
 
 # --- which global.env is asserted (t_5807e8f9) ------------------------------
@@ -275,13 +307,57 @@ check_eq_secret "AIRFLOW_FERNET_KEY decodes to ${DUMMY_PREFIX}001" \
   "$(b64txt "$(env_value "$GLOBAL" AIRFLOW_FERNET_KEY)")" "${DUMMY_PREFIX}001"
 check_eq_secret "ENCRYPTION_KEY decodes to ${DUMMY_PREFIX}002" \
   "$(b64txt "$(env_value "$GLOBAL" ENCRYPTION_KEY)")" "${DUMMY_PREFIX}002"
+
+# --- the EDW + MinIO credentials (t_521f96b2) -------------------------------
+# For these three the question is not "is the value a sentinel" but "do BOTH
+# paths that rotate them agree on what a shipped default looks like". The tree
+# ships them as CONCRETE values (postgres / admin / adminadmin) rather than
+# sentinels, so a path that only understands GENERATE_ME_* reads them as this
+# host's credential and keeps them — which is how a fresh install ended up with
+# the published superuser password live. The two predicates are extracted from
+# the shipped scripts and RUN, never re-typed: generate-secrets.sh's
+# is_shipped_credential() and install.sh's is_shipped_default().
+{
+  sed -n '/^is_shipped_credential() {/,/^}/p' "$GEN"
+  sed -n '/^is_shipped_default() {/,/^}/p'    "$ROOT/install.sh"
+} > "$WORK/classify.sh"
+check "both classifiers were extracted from the shipped scripts" \
+  "$(grep -q '^is_shipped_credential() {' "$WORK/classify.sh" \
+     && grep -q '^is_shipped_default() {' "$WORK/classify.sh" && echo 0 || echo 1)"
+
+classify() {   # classify <fn> <value> -> default | host  (subshell: no state leaks)
+  ( . "$WORK/classify.sh"; "$1" "$2" ) >/dev/null 2>&1 && printf 'default' || printf 'host'
+}
+for k in $KEYS_CRED; do
+  v="$(env_value "$GLOBAL" "$k")"
+  check_eq "global.env $k is a shipped default to generate-secrets.sh" \
+    "$(classify is_shipped_credential "$v")" default
+  check_eq "global.env $k is a shipped default to install.sh" \
+    "$(classify is_shipped_default "$v")" default
+done
+# The negative control: a per-host value must read as per-host on BOTH sides, or
+# the "rotate me" answer above is really "rotate everything" — a lockout on
+# every re-run rather than a fix.
+for v in perhost-edw-value-0001 perhost-s3-access-01 perhost-s3-secret-01; do
+  check_eq "a per-host value ($v) reads as per-host on both sides" \
+    "$(classify is_shipped_credential "$v")/$(classify is_shipped_default "$v")" "host/host"
+done
+# ...and the lists must be EXACT, not patterns, on both sides: 'postgres' is a
+# legitimate POSTGRES_USER and a database name, and a near-miss password must
+# never be rewritten out from under a host.
+NEAR=""
+for v in postgres1 administrator adminadmin2 Postgres ADMIN 'postgres '; do
+  [ "$(classify is_shipped_credential "$v")/$(classify is_shipped_default "$v")" = "host/host" ] \
+    || NEAR="$NEAR $(redact "$v")"
+done
+check_eq "neither classifier treats a near-miss as a published default" "$NEAR" ""
 echo
 
 # --- part 2: no committed template carries a concrete value -----------------
 echo "part 2 — no committed .env.example carries a concrete value"
 BAD=""
 while IFS= read -r f; do
-  for k in $KEYS_STRING $KEYS_SHAPED; do
+  for k in $KEYS_STRING $KEYS_SHAPED $KEYS_CRED; do
     v="$(env_value "$f" "$k")"
     [ -z "$v" ] && continue
     case "$v" in
@@ -290,7 +366,7 @@ while IFS= read -r f; do
     BAD="$BAD ${f#$ROOT/}:$k"
   done
 done < <(find "$ROOT" -name '.env.example' -not -path '*/.git/*' | sort)
-check_eq "every template value for the five keys is a placeholder" "$BAD" ""
+check_eq "every template value for the eight keys is a placeholder" "$BAD" ""
 echo
 
 # --- part 3: the two key-shaped defaults are format-valid -------------------
@@ -442,22 +518,28 @@ check "install.sh still defines is_shipped_default()" \
   "$(grep -q '^is_shipped_default() {' "$WORK/patch-fns.sh" && echo 0 || echo 1)"
 check "install.sh still defines patch_global_secret()" \
   "$(grep -q '^patch_global_secret() {' "$WORK/patch-fns.sh" && echo 0 || echo 1)"
-check "install.sh still calls patch_global_secret for all five keys" \
-  "$(for k in $KEYS_STRING $KEYS_SHAPED; do grep -q "^  patch_global_secret $k " "$ROOT/install.sh" || echo miss; done | grep -q miss && echo 1 || echo 0)"
-# CloudBeaver's two (t_29683062). This assertion is not belt-and-braces: when
-# compose.yaml's :? guard landed while install.sh did NOT patch these, a fresh
-# install shipped GENERATE_ME_SECRET straight into cloudbeaver/.env and the
-# stack refused to start. install.sh keeps its own copies of the generators
-# rather than sourcing generate-secrets.sh, so every sentinel it owns has to be
-# patched here too or the two paths drift.
-check "install.sh still calls patch_global_secret for both CloudBeaver keys" \
-  "$(for k in $KEYS_CLOUDBEAVER; do grep -q "patch_global_secret $k " "$ROOT/install.sh" || echo miss; done | grep -q miss && echo 1 || echo 0)"
+check "install.sh still calls patch_global_secret for every generated secret" \
+  "$(for k in $KEYS_GENERATED; do grep -q "^  patch_global_secret $k " "$ROOT/install.sh" || echo miss; done | grep -q miss && echo 1 || echo 0)"
+# That assertion is not belt-and-braces for the CloudBeaver pair (t_29683062):
+# when compose.yaml's :? guard landed while install.sh did NOT patch CB_ADMIN_*,
+# a fresh install shipped GENERATE_ME_SECRET straight into cloudbeaver/.env and
+# the stack refused to start. install.sh keeps its own copies of the generators
+# rather than sourcing generate-secrets.sh, so every secret it owns has to be
+# patched here too or the two paths drift — the EDW/MinIO three are the latest
+# example (t_521f96b2): generate-secrets.sh rotated them for a month while
+# install.sh still left them at the published values on a fresh tree.
 
 P_SHARED="SYNTHETIC-shared-secret-0001"
 P_FERNET="U1lOVEhFVElDLWZlcm5ldC1rZXktMzItYnl0ZXMtMDE="
 P_ENC="U1lOVEhFVElDLWRvY2toYW5kLWtleS0zMi1ieXRlcy0y"
 P_CBUSER="probeadmin"
 P_CBPASS="Pr0beGeneratedPw99"
+# Synthetic stand-ins for the three generated credentials (t_521f96b2). Never a
+# real one, and not a credential-shaped literal: these are what install.sh would
+# put in global.env, so the assertion below never has to name a live value.
+P_PG="SYNTHETIC-edw-password-0001"
+P_S3A="SYNTHETIC-s3-access-01"
+P_S3S="SYNTHETIC-s3-secret-01"
 # install.sh's logger, stubbed: the extracted functions log what they did
 log() { :; }
 # the patch writes `global.env` in its cwd, so give it one
@@ -474,6 +556,9 @@ cp "$GLOBAL" "$WORK/patchdir/global.env"
   patch_global_secret ENCRYPTION_KEY      "$P_ENC"
   patch_global_secret CB_ADMIN_NAME       "$P_CBUSER"
   patch_global_secret CB_ADMIN_PASSWORD   "$P_CBPASS"
+  patch_global_secret POSTGRES_PASSWORD   "$P_PG"
+  patch_global_secret S3_ACCESS_KEY       "$P_S3A"
+  patch_global_secret S3_SECRET_KEY       "$P_S3S"
 ) > "$WORK/patch.log" 2>&1
 check "the extracted patch functions run" $?
 for k in $KEYS_STRING; do
@@ -488,17 +573,31 @@ check_eq_secret "install.sh writes AIRFLOW_FERNET_KEY into global.env" \
   "$(env_value "$WORK/patchdir/global.env" AIRFLOW_FERNET_KEY)" "$P_FERNET"
 check_eq_secret "install.sh writes ENCRYPTION_KEY into global.env" \
   "$(env_value "$WORK/patchdir/global.env" ENCRYPTION_KEY)" "$P_ENC"
+check_eq_secret "install.sh writes POSTGRES_PASSWORD into global.env" \
+  "$(env_value "$WORK/patchdir/global.env" POSTGRES_PASSWORD)" "$P_PG"
+check_eq_secret "install.sh writes S3_ACCESS_KEY into global.env" \
+  "$(env_value "$WORK/patchdir/global.env" S3_ACCESS_KEY)" "$P_S3A"
+check_eq_secret "install.sh writes S3_SECRET_KEY into global.env" \
+  "$(env_value "$WORK/patchdir/global.env" S3_SECRET_KEY)" "$P_S3S"
+# Scoped to a KEY=<sentinel> line, not the bare word: global.env's prose may name
+# the sentinel vocabulary, and a bare grep would then fail on a file that had in
+# fact been fully patched (t_521f96b2).
 check "no sentinel left after the patch" \
-  "$(grep -q "$SENTINEL" "$WORK/patchdir/global.env" && echo 1 || echo 0)"
+  "$(grep -qE "^[A-Za-z_][A-Za-z_0-9]*=$SENTINEL([[:space:]]|$)" "$WORK/patchdir/global.env" && echo 1 || echo 0)"
 check "the shipped-default comments survive the patch" \
   "$(grep -qc '^# Shipped default' "$WORK/patchdir/global.env" && echo 0 || echo 1)"
-# the patch's footprint must be exactly the seven secrets — nothing else may move
+# the patch's footprint must be exactly the generated secrets — nothing else may
+# move. This is asserted as a SET, derived from KEYS_GENERATED, not as a count
+# written into the assertion's own name: the two halves of this card's lineage
+# each counted their own baseline ("seven", "eight") and the merged install.sh
+# patched all ten, so both expectations failed against a correct file
+# (t_eee5f92c). A set has no such baseline to get stale.
 cp "$GLOBAL" "$WORK/before.rest"
 cp "$WORK/patchdir/global.env" "$WORK/after.rest"
 CHANGED="$(diff "$WORK/before.rest" "$WORK/after.rest" \
   | sed -n 's/^[<>] \([A-Za-z_][A-Za-z_0-9]*\)=.*/\1/p' | sort -u | tr '\n' ' ')"
-check_eq "the patch changes only the seven secrets" \
-  "$CHANGED" "AIRFLOW_FERNET_KEY AIRFLOW_JWT_SECRET AIRFLOW_SECRET_KEY CB_ADMIN_NAME CB_ADMIN_PASSWORD ENCRYPTION_KEY SUPERSET_SECRET_KEY "
+check_eq "the patch changes only the generated secrets (app keys + CB_ADMIN_* + EDW/MinIO)" \
+  "$CHANGED" "$(for k in $KEYS_GENERATED; do printf '%s\n' "$k"; done | sort | tr '\n' ' ')"
 # the re-run promise: a value this host already owns must survive untouched
 (
   cd "$WORK/patchdir" || exit 1
@@ -511,6 +610,9 @@ check_eq "the patch changes only the seven secrets" \
   patch_global_secret ENCRYPTION_KEY      "U1lOVEhFVElDLWRvY2toYW5kLWtleS0zMi1ieXRlcy05OQ=="
   patch_global_secret CB_ADMIN_NAME       "another-cb-user-9999"
   patch_global_secret CB_ADMIN_PASSWORD   "An0therCBPa55word999"
+  patch_global_secret POSTGRES_PASSWORD   "ANOTHER-edw-password-9999"
+  patch_global_secret S3_ACCESS_KEY       "ANOTHER-s3-access-99"
+  patch_global_secret S3_SECRET_KEY       "ANOTHER-s3-secret-99"
 ) > /dev/null 2>&1
 for k in $KEYS_STRING; do
   check_eq_secret "a re-run keeps the per-host $k" \
@@ -524,6 +626,16 @@ check_eq_secret "a re-run keeps the per-host AIRFLOW_FERNET_KEY" \
   "$(env_value "$WORK/patchdir/global.env" AIRFLOW_FERNET_KEY)" "$P_FERNET"
 check_eq_secret "a re-run keeps the per-host ENCRYPTION_KEY" \
   "$(env_value "$WORK/patchdir/global.env" ENCRYPTION_KEY)" "$P_ENC"
+# The same promise for the EDW + MinIO credentials (t_521f96b2) — the negative
+# control that keeps part 6's "install.sh writes ..." assertions from being
+# satisfied by a patch that rewrites them on every run (which would be a
+# lockout on any host whose Postgres role already holds the old password).
+check_eq_secret "a re-run keeps the per-host POSTGRES_PASSWORD" \
+  "$(env_value "$WORK/patchdir/global.env" POSTGRES_PASSWORD)" "$P_PG"
+check_eq_secret "a re-run keeps the per-host S3_ACCESS_KEY" \
+  "$(env_value "$WORK/patchdir/global.env" S3_ACCESS_KEY)" "$P_S3A"
+check_eq_secret "a re-run keeps the per-host S3_SECRET_KEY" \
+  "$(env_value "$WORK/patchdir/global.env" S3_SECRET_KEY)" "$P_S3S"
 echo
 
 # --- part 7: install.sh writes its own .env files 0600 ----------------------
@@ -604,8 +716,15 @@ cp "$GLOBAL" "$WORK/gp/global.env"
 chmod 755 "$WORK/gp/global.env"          # what a fresh clone has (tracked 100755)
 (
   cd "$WORK/gp" || exit 1
-  IP=127.0.0.1 TZ_VAL=UTC INSTALL_DIR=/opt/data-lab CONF_DIR=/opt/data-lab/_conf
+  IP=127.0.0.1 TZ_VAL=UTC INSTALL_DIR="$WORK/gp" CONF_DIR="$WORK/gp/_conf"
   SHARED_SECRET=fx-shared FERNET_KEY=fx-fernet DOCKHAND_KEY=fx-dock
+  # The patch block also hands the three EDW/MinIO credentials to
+  # patch_global_secret (t_521f96b2). They are stubbed out below — this part is
+  # about file modes only — but they still have to be in scope, or `set -u` makes
+  # the block abort before the chmod this part asserts. Deliberately short values:
+  # the function that consumes them is a no-op, and a longer one in this shape is
+  # a `secret-assignment` finding in the mirror scan.
+  PG_PASSWORD=fx-pg S3_ACCESS_KEY=fx-s3a S3_SECRET_KEY=fx-s3s
   patch_global_secret() { :; }           # part 6 owns what that function writes
   generate_cb_admin_name() { echo cb-fixture-user; }
   generate_cb_admin_password() { echo CbFixturePw99; }
@@ -615,6 +734,170 @@ chmod 755 "$WORK/gp/global.env"          # what a fresh clone has (tracked 10075
 ) > "$WORK/patch-block.log" 2>&1
 check "the extracted global.env block runs" $?
 check_eq "install.sh leaves global.env 0600" "$(mode_of "$WORK/gp/global.env")" 600
+echo
+
+# --- part 8: install.sh rotates the EDW + MinIO credentials (t_521f96b2) ----
+# The other half of this card, measured rather than read. Part 6 proves the patch
+# *functions* write what they are handed; this proves the shipped install puts the
+# right things in their hands. install.sh's own three blocks are EXTRACTED and RUN,
+# in order, exactly as main() runs them:
+#   1. `# --- Generate secrets ---` — which must produce PG_PASSWORD,
+#      S3_ACCESS_KEY and S3_SECRET_KEY (never re-typed here: if the block stops
+#      generating them the fixture's global.env keeps the published defaults and
+#      every assertion below fails);
+#   2. the `# --- Patch global.env ---` block, with the REAL is_shipped_default /
+#      patch_global_secret (part 6 stubs the patch, so this is the only place the
+#      two rules meet);
+#   3. global-env-sync.py, which is what carries global.env into every service
+#      .env — the step that made a published value in global.env beat the one
+#      fill_env had just generated.
+# The fixture is a fresh clone: global.env as the tree ships it, with the three
+# values forced back to the published literals. Those are the bytes every clone
+# and every pre-t_521f96b2 host carries, and a sentinel alone would never rotate
+# them — so the fixture is what makes this non-vacuous, not a convenience.
+echo "part 8 — install.sh generates the EDW + MinIO credentials (extracted blocks, run end to end)"
+{
+  sed -n '/^generate_fernet_key() {/,/^}/p'      "$ROOT/install.sh"
+  sed -n '/^generate_secret() {/,/^}/p'          "$ROOT/install.sh"
+  sed -n '/^generate_encryption_key() {/,/^}/p'  "$ROOT/install.sh"
+  sed -n '/^generate_cb_admin_name() {/,/^}/p'   "$ROOT/install.sh"
+  sed -n '/^generate_cb_admin_password() {/,/^}/p' "$ROOT/install.sh"
+  sed -n '/^generate_password() {/,/^}/p'        "$ROOT/install.sh"
+  sed -n '/^generate_s3_access_key() {/,/^}/p'   "$ROOT/install.sh"
+  sed -n '/^MINIO_MIN_SECRET_LEN=/p'             "$ROOT/install.sh"
+} > "$WORK/i8-generators.sh"
+check "install.sh's generators were extracted" \
+  "$(grep -q '^generate_password() {' "$WORK/i8-generators.sh" \
+     && grep -q '^generate_s3_access_key() {' "$WORK/i8-generators.sh" \
+     && grep -q '^MINIO_MIN_SECRET_LEN=' "$WORK/i8-generators.sh" && echo 0 || echo 1)"
+sed -n '/^  # --- Generate secrets ---/,/^  # --- Ask about the internal container registry ---/p' \
+  "$ROOT/install.sh" | sed '$d' > "$WORK/i8-generate-block.sh"
+check "install.sh's 'Generate secrets' block was extracted" \
+  "$(grep -qE '^[[:space:]]+PG_PASSWORD=\$\(generate_password\)' "$WORK/i8-generate-block.sh" \
+     && grep -qE '^[[:space:]]+S3_SECRET_KEY=\$\(generate_password\)' "$WORK/i8-generate-block.sh" \
+     && echo 0 || echo 1)"
+
+# a fresh-clone fixture: the tree's global.env, the service templates as .env,
+# and the three keys forced back to the published literals
+i8_fixture() { # i8_fixture <dir>
+  local d="$1" svc
+  mkdir -p "$d"
+  cp "$GLOBAL" "$d/global.env"
+  cp "$ROOT/global-env-sync.py" "$d/"
+  # never let the fixture write into a live slot's _conf (see part 4)
+  sed -i "s|^CONF=.*|CONF=$d/_conf|; s|^STACKS=.*|STACKS=$d|" "$d/global.env"
+  sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=postgres|" "$d/global.env"
+  sed -i "/^S3_ACCESS_KEY=/d;/^S3_SECRET_KEY=/d" "$d/global.env"
+  [ -n "$(tail -c1 "$d/global.env")" ] && printf '\n' >> "$d/global.env"
+  # ...with the trailing comment a live host actually carries, because
+  # install.sh strips it before classifying and that reader is under test here.
+  printf 'S3_ACCESS_KEY=admin   # ${S3_ACCESS_KEY} - MinIO root user (default)\n' >> "$d/global.env"
+  printf 'S3_SECRET_KEY=adminadmin   # ${S3_SECRET_KEY} - MinIO root password (>=8 chars)\n' >> "$d/global.env"
+  for svc in postgres minio airflow superset dbt-docs; do
+    mkdir -p "$d/$svc"
+    cp "$ROOT/$svc/compose.yaml" "$ROOT/$svc/.env.example" "$d/$svc/"
+    cp "$d/$svc/.env.example" "$d/$svc/.env"
+  done
+}
+
+i8_run() {   # i8_run <dir> <logfile> — the three blocks, in main()'s order
+  (
+    cd "$1" || exit 1
+    IP=127.0.0.1 TZ_VAL=UTC INSTALL_DIR="$1" CONF_DIR="$1/_conf"
+    # the real loggers, minus the colour: only key NAMES are ever logged by these
+    # blocks, and part of the assertion is what the patch says it did.
+    log()  { printf 'log: %s\n'  "$*"; }
+    warn() { printf 'warn: %s\n' "$*"; }
+    err()  { printf 'ERR: %s\n'  "$*" >&2; exit 1; }
+    # shellcheck disable=SC1090
+    . "$WORK/i8-generators.sh"
+    # shellcheck disable=SC1090
+    . "$WORK/patch-fns.sh"          # part 6's extraction: the shipped functions
+    # shellcheck disable=SC1090
+    . "$WORK/i8-generate-block.sh"
+    # shellcheck disable=SC1090
+    . "$WORK/patch-block.sh"        # part 7's extraction: the shipped calls
+  ) > "$2" 2>&1
+}
+
+I8="$WORK/i8"
+i8_fixture "$I8"
+check_eq "the fixture starts on all three published defaults" \
+  "$(for k in $KEYS_CRED; do is_published "$(env_value "$I8/global.env" "$k")" && printf 'published\n' || printf 'other\n'; done | sort -u | tr '\n' ' ')" \
+  "published "
+i8_run "$I8" "$I8/run1.log"
+check "install.sh's generate + patch blocks run on a fresh tree" $?
+for k in $KEYS_CRED; do
+  check_eq "install.sh replaced the published $k" \
+    "$(if is_published "$(env_value "$I8/global.env" "$k")"; then echo still-published; else echo rotated; fi)" rotated
+done
+I8_PG="$(env_value "$I8/global.env" POSTGRES_PASSWORD)"
+I8_S3A="$(env_value "$I8/global.env" S3_ACCESS_KEY)"
+I8_S3S="$(env_value "$I8/global.env" S3_SECRET_KEY)"
+check "the generated POSTGRES_PASSWORD clears the 16-char floor" \
+  "$([ "${#I8_PG}" -ge 16 ] && echo 0 || echo 1)"
+check "the generated S3_SECRET_KEY clears MinIO's 8-char floor" \
+  "$([ "${#I8_S3S}" -ge 8 ] && echo 0 || echo 1)"
+check "the generated S3_ACCESS_KEY clears MinIO's 3-char floor" \
+  "$([ "${#I8_S3A}" -ge 3 ] && echo 0 || echo 1)"
+# These three do not stop at .env: they land in a Compose interpolation, in a
+# URL userinfo component and in dbt's profiles.yml, so the charset is a contract.
+I8_BAD=""
+for v in "$I8_PG" "$I8_S3A" "$I8_S3S"; do
+  case "$v" in *[!A-Za-z0-9_-]*) I8_BAD="$I8_BAD $(redact "$v")" ;; esac
+done
+check_eq "the generated credentials use only [A-Za-z0-9_-]" "$I8_BAD" ""
+
+( cd "$I8" && python3 global-env-sync.py ) > "$I8/sync.log" 2>&1
+check "global-env-sync.py runs on the fixture tree" $?
+for k in $KEYS_CRED; do
+  case "$k" in
+    POSTGRES_PASSWORD) I8_CONSUMERS="postgres superset airflow dbt-docs" ;;
+    S3_*)              I8_CONSUMERS="minio airflow" ;;
+  esac
+  for svc in $I8_CONSUMERS; do
+    check_eq_secret "$svc/.env $k follows global.env" \
+      "$(env_value "$I8/$svc/.env" "$k")" "$(env_value "$I8/global.env" "$k")"
+  done
+done
+# The card's acceptance, literally: no postgres/admin/adminadmin for these keys
+# anywhere install.sh wrote. POSTGRES_USER=postgres stays — it is the public
+# image's bootstrap user name, not a credential — which is why this is scoped to
+# the three KEYS rather than a grep for the words.
+I8_LEFT=""
+for f in "$I8/global.env" "$I8"/*/.env; do
+  for k in $KEYS_CRED; do
+    is_published "$(env_value "$f" "$k")" && I8_LEFT="$I8_LEFT ${f#$I8/}:$k"
+  done
+done
+check_eq "no published EDW/MinIO credential is left in global.env or any service .env" \
+  "$I8_LEFT" ""
+I8_BEFORE="$(for k in $KEYS_CRED; do env_value "$I8/global.env" "$k"; done | sha256sum)"
+i8_run "$I8" "$I8/run2.log"
+check "a second install.sh run exits 0" $?
+I8_AFTER="$(for k in $KEYS_CRED; do env_value "$I8/global.env" "$k"; done | sha256sum)"
+check_eq "a second install.sh run re-rotates nothing (idempotent)" "$I8_AFTER" "$I8_BEFORE"
+I8_KEPT="$(grep -cE 'Kept (POSTGRES_PASSWORD|S3_ACCESS_KEY|S3_SECRET_KEY) in global.env \(already per-host\)' "$I8/run2.log")"
+check_eq "the second run reports all three as already per-host" "$I8_KEPT" 3
+
+# red control: a host whose three values are already its own must be left alone.
+# Without this, part 8 would pass on an installer that rewrites them every run —
+# a lockout on any host whose Postgres role and MinIO already hold other values.
+I9="$WORK/i9"
+i8_fixture "$I9"
+sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$P_PG|"  "$I9/global.env"
+sed -i "s|^S3_ACCESS_KEY=.*|S3_ACCESS_KEY=$P_S3A|"          "$I9/global.env"
+sed -i "s|^S3_SECRET_KEY=.*|S3_SECRET_KEY=$P_S3S|"          "$I9/global.env"
+i8_run "$I9" "$I9/run.log"
+check "install.sh's blocks run on an already-provisioned tree" $?
+check_eq_secret "a per-host POSTGRES_PASSWORD is NOT rotated" \
+  "$(env_value "$I9/global.env" POSTGRES_PASSWORD)" "$P_PG"
+check_eq_secret "a per-host S3_ACCESS_KEY is NOT rotated" \
+  "$(env_value "$I9/global.env" S3_ACCESS_KEY)" "$P_S3A"
+check_eq_secret "a per-host S3_SECRET_KEY is NOT rotated" \
+  "$(env_value "$I9/global.env" S3_SECRET_KEY)" "$P_S3S"
+check_eq "the red-control run reports all three as kept" \
+  "$(grep -cE 'Kept (POSTGRES_PASSWORD|S3_ACCESS_KEY|S3_SECRET_KEY) in global.env \(already per-host\)' "$I9/run.log")" 3
 echo
 
 if [ "$FAILS" = 0 ]; then
