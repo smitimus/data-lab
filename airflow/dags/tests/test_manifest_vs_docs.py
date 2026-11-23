@@ -151,10 +151,19 @@ def counts_from_manifest(manifest_path: str) -> dict:
     # reported 0 against a project with 15. Count on original_file_path and
     # keep the assert_ prefix so a future non-assert test is not silently
     # folded into a number the docs describe as "custom assert_* tests".
+    # The prefix filter is on the BASENAME, not the whole path: `path` is the
+    # bare filename and `original_file_path` is `tests/<filename>`, so a
+    # startswith on the full path would answer a different question. It has to
+    # match counts_from_files()' `tests/assert_*.sql` glob exactly — the two
+    # branches must return the same number for the same tree, or the same
+    # commit demands N+1 docs numbers on a slot that has a manifest and N on a
+    # fresh checkout that does not.
     custom_tests = len({
         v.get("original_file_path", v["path"]) for k, v in nodes.items()
         if v["resource_type"] == "test"
         and v.get("original_file_path", v["path"]).startswith("tests/")
+        and os.path.basename(
+            v.get("original_file_path", v["path"])).startswith("assert_")
     })
     # dbt keys `sources` by `source.<package>.<source_name>.<table>`, so the
     # raw SCHEMAS are the distinct `source_name`s. A doc sentence about which
