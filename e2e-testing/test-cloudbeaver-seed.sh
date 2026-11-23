@@ -154,15 +154,15 @@ done
 
 # Degraded paths: no value must mean "seed the connection, ship no password",
 # never "ship whatever the shell happened to have".
-for case in __UNSET__ __SENTINEL__; do
-  set_pg_pw "$FX" "$case"
+for degraded in __UNSET__ __SENTINEL__; do
+  set_pg_pw "$FX" "$degraded"
   run_seed "$FX"
-  eq "$case: init.sh --seed-only still exits 0" "$SEED_RC" 0
-  eq "$case: warns instead of shipping a value" \
+  eq "$degraded: init.sh --seed-only still exits 0" "$SEED_RC" 0
+  eq "$degraded: warns instead of shipping a value" \
     "$(grep -c 'WARNING: POSTGRES_PASSWORD is unset or still a placeholder' "$FX/init.log")" 1
-  eq "$case: the connection is still seeded" \
+  eq "$degraded: the connection is still seeded" \
     "$(auth_pw "$OUT" postgres-jdbc-grocery-edw)" "<absent>"
-  eq "$case: the degraded copy is still mode 600" "$(stat -c '%a' "$OUT")" 600
+  eq "$degraded: the degraded copy is still mode 600" "$(stat -c '%a' "$OUT")" 600
 done
 
 # A tree that ships the published value still renders it — that IS the password
