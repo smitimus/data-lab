@@ -82,6 +82,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 
@@ -314,6 +315,46 @@ def append_rows(cur, rows, schema, table):
     return inserted
 
 
+# The ONLY Jinja form a postgres profile's `password` may use. profiles.yml is read
+# by dbt (which renders it) AND by the loaders here (which do not), so a template
+# handed straight to libpq authenticates with the literal template text.
+# Measured on test/107 (t_f4bd4e9b): after profiles.yml moved to
+# `password: "{{ env_var('POSTGRES_PASSWORD', '') }}"` (t_521f96b2), the retention
+# at-rest sensor died with
+#   `password authentication failed for user "postgres"`
+# and took the whole cycle's phase 6 with it — the string it sent as the password
+# was the Jinja expression itself. Anything more elaborate than this pattern is a
+# hard error rather than a guess: a loader that silently sends a template is worse
+# than one that refuses.
+_ENV_VAR_TEMPLATE = re.compile(
+    r"^\s*\{\{\s*env_var\(\s*['\"](?P<name>[A-Za-z_][A-Za-z0-9_]*)['\"]"
+    r"\s*(?:,\s*['\"](?P<default>[^'\"]*)['\"]\s*)?\)\s*\}\}\s*$"
+)
+
+
+def resolve_profile_value(value, where="profiles.yml"):
+    """Render the one Jinja form dbt allows in a profile: `{{ env_var('X', 'd') }}`.
+
+    A plain value is returned unchanged. A template that is not exactly this form
+    raises, because guessing would authenticate with garbage.
+    """
+    if not isinstance(value, str) or "{{" not in value:
+        return value
+    match = _ENV_VAR_TEMPLATE.match(value)
+    if not match:
+        raise ValueError(
+            f"{where} uses a Jinja expression this loader cannot render: {value!r}"
+            f" (only {{{{ env_var('NAME'[, 'default']) }}}} is supported)")
+    name, default = match.group("name"), match.group("default")
+    if name in os.environ:
+        return os.environ[name]
+    if default is None:
+        raise RuntimeError(
+            f"{where} reads env_var({name!r}) with no default and {name} is not"
+            " set in this process — refusing to connect with an empty credential")
+    return default
+
+
 def load_profile_dsn(profiles_dir, profile_name="grocery", target=None):
     """Build a libpq DSN from dbt's OWN profiles.yml.
 
@@ -370,7 +411,8 @@ def load_profile_dsn(profiles_dir, profile_name="grocery", target=None):
         "host": out.get("host"),
         "port": out.get("port"),
         "user": out.get("user"),
-        "password": out.get("password"),
+        "password": resolve_profile_value(out.get("password"),
+                                          f"{path} {profile_name}/{target}"),
         "dbname": out.get("dbname"),
         "sslmode": out.get("sslmode"),
         "sslrootcert": out.get("sslrootcert"),

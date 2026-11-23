@@ -154,6 +154,23 @@ SCHEMA = "semantic"
 DBT_PROJECT = "/opt/airflow/dbt/grocery"
 DBT_PROFILES = "/opt/airflow/dbt"
 
+# tools/ holds the shared profile loader; a DAG task gets dags/ on sys.path, not
+# its subdirectories, so this module resolves the helper the same way
+# grocery_retention.py does (sys.path.insert of <dags>/tools).
+_TOOLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools")
+
+
+def _render_profile_password(value, where):
+    """Resolve a `{{ env_var('X'[, 'default']) }}` profile password, or raise."""
+    if _TOOLS_DIR not in sys.path:
+        sys.path.insert(0, _TOOLS_DIR)
+    try:
+        from record_source_freshness import resolve_profile_value
+    except ImportError as exc:                      # noqa: BLE001 - loud
+        raise ServeError(
+            f"cannot resolve the profile password in {where}: {exc}") from exc
+    return resolve_profile_value(value, where)
+
 # Postgres truncates identifiers at 63 bytes; a longer name would be silently
 # cut and collide with a sibling.
 _TABLE_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
@@ -420,6 +437,13 @@ def profile_connection_kwargs(profiles_dir: str = DBT_PROFILES,
     missing = [k for k in ("host", "user", "dbname") if k not in kwargs]
     if missing:
         raise ServeError(f"{path} {profile}/{target} is missing {missing}")
+    if "password" in kwargs:
+        # profiles.yml is rendered by dbt, not by yaml.safe_load, so
+        # `password: "{{ env_var('POSTGRES_PASSWORD', '') }}"` arrives here as the
+        # template text. Sending that to libpq authenticates with the expression
+        # itself (measured on test/107, t_f4bd4e9b). Reuse the ONE renderer the
+        # other profile consumers use, so this cannot drift from them.
+        kwargs["password"] = _render_profile_password(kwargs["password"], path)
     return kwargs
 
 

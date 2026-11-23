@@ -936,9 +936,10 @@ phase_verify() {
   local ret_out ret_rc
   ret_out="$(docker exec -e PYTHONPATH=/opt/airflow/dags airflow-worker sh -c '
       python /opt/airflow/dags/tests/test_source_window_contract.py && \
-      python /opt/airflow/dags/tests/test_retention_registry.py' 2>&1)"; ret_rc=$?
+      python /opt/airflow/dags/tests/test_retention_registry.py && \
+      python /opt/airflow/dags/tests/test_profile_env_var.py' 2>&1)"; ret_rc=$?
   printf '%s\n' "$ret_out" >> "$LOG_DIR/verify_seed.out"
-  printf '%s\n' "  --- retention guards (source window contract + registry) ---"
+  printf '%s\n' "  --- retention guards (source window contract + registry + profile credentials) ---"
   printf '%s\n' "$ret_out" | grep -E "^(All [0-9]+|FAILED|  FAIL)" | sed 's/^/  /'
   [ "$ret_rc" -eq 0 ] && pass "retention guards green (source window contract + registry)" \
     || fail "a retention guard failed (see verify_seed.out)"
