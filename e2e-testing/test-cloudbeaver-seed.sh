@@ -177,7 +177,8 @@ eq "the published default is still rendered, so a default host works" \
 # ---------------------------------------------------------------------------
 echo "=== 3. no tracked executable file carries the removed password literals"
 # ---------------------------------------------------------------------------
-LEAK="$(python3 - "$TREE" <<'PY'
+if [ "$(git -C "$TREE" rev-parse --show-toplevel 2>/dev/null)" = "$TREE" ]; then
+  LEAK="$(python3 - "$TREE" <<'PY'
 import os, re, subprocess, sys, tokenize
 
 tree = sys.argv[1]
@@ -213,7 +214,12 @@ for rel in files:
 print("\n".join(hits))
 PY
 )"
-eq "no tracked executable file carries a postgres/verisim password literal" "$LEAK" ""
+  eq "no tracked executable file carries a postgres/verisim password literal" "$LEAK" ""
+else
+  # A git archive has no .git, and `git ls-files` there would print nothing and
+  # make this assertion vacuously green. Say so instead.
+  echo "  skip no tracked executable file... — $TREE is not a git work tree"
+fi
 
 echo
 if [ "$FAIL" = 0 ]; then
