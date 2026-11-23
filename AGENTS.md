@@ -210,7 +210,7 @@ The dbt staging layer expects these 41 source tables from Verisim's generator:
 | transport | loads | stg_transport_loads | Truck dispatch records |
 | transport | load_items | stg_transport_load_items | Load contents |
 | inv | stock_levels | stg_inv_stock_levels | Inventory counts |
-| inv | stockout_events | stg_inv_stockout_events | Recorded stockouts + channel (composite key) |
+| inv | stockout_events | stg_inv_stockout_events | Recorded stockouts + channel — one row per stockout line; a row with no sale parent is a **walk-away** (whole basket out of stock), not an orphan |
 | inv | sku_demand_daily | stg_inv_sku_demand_daily | Demand per SKU/day — **composite key** (`location_id`+`product_id`+`demand_date`) |
 | inv | shrinkage_events | stg_inv_shrinkage_events | Loss/shrinkage |
 | inv | receipts | stg_inv_receipts | Warehouse receipts |
@@ -226,12 +226,15 @@ The dbt staging layer expects these 41 source tables from Verisim's generator:
 | pricing | ad_items | stg_pricing_ad_items | Ad line items |
 | timeclock | events | stg_timeclock_events | Clock in/out, breaks |
 
-**Three of the 40 are composite-keyed or otherwise not a plain 1:1 mirror**, so a
-`primary key` assumption written against this table is wrong for them:
-`inv.sku_demand_daily` (location_id+product_id+demand_date, and the generator
-`ON CONFLICT ... DO UPDATE` **accumulates** into the row, so its totals are only
-correct while the day is inside the ingest reach), `inv.stockout_events`, and
-`pos.returns` (1 per transaction).
+**Two of the 41 are not a plain single-column mirror**, so a `primary key`
+assumption written against this table is wrong for them:
+`inv.sku_demand_daily` (`PRIMARY KEY (location_id, product_id, demand_date)`, and
+the generator's `ON CONFLICT ... DO UPDATE` **accumulates** into the row, so its
+totals are only correct while the day is inside the ingest reach), and
+`pos.returns` (a transaction produces at most one return — generator behaviour,
+not a DB constraint). `inv.stockout_events` IS keyed by a single `stockout_id`
+(so a `unique` test belongs on it), but one of its two sale parents may be NULL
+by design — see the row above.
 
 **The count is derived, not maintained.** 41 = the `source()` blocks in
 `airflow/dbt/grocery/models/sources.yml`, which was cross-checked against
