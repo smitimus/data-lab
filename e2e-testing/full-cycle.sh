@@ -663,6 +663,14 @@ phase_pipeline() {
   tok=$(airflow_token)
   [ -z "$tok" ] && { fail "airflow auth"; return; }
   # Unpause + trigger full pipeline on the empty EDW → full backfill pull
+  # ⚠ This body is ONE single-quoted argument. An apostrophe inside it ends the
+  # string early: bash then passes the remaining lines as extra argv to `bash -c`
+  # instead of executing them, silently. That is not theoretical — t_f4bd4e9b
+  # measured it on test/107: one possessive apostrophe cut the body after the
+  # third unpause, so grocery_retention and grocery_semantic_serve stayed paused
+  # while the phase reported nothing worse than `line 711: ambiguous redirect`, and
+  # the umbrella pipeline would then block on a `serve` task whose DAG could never
+  # run. Keep possessives out of this block (rephrase, or write "the X of Y").
   docker exec airflow-apiserver bash -c '
     airflow dags unpause -y grocery_complete_pipeline >/dev/null 2>&1
     airflow dags unpause -y grocery_dbt >/dev/null 2>&1
@@ -678,7 +686,7 @@ phase_pipeline() {
     # policy never runs — and the source half is the half a reseed cannot recover
     # without a fresh backfill.
     #
-    # IT DOES NOT DELETE NOTHING. That was this comment's claim and it was wrong
+    # IT DOES NOT DELETE NOTHING. That was the claim in this comment and it was wrong
     # twice (measured on test/107, 2026-11-15, fresh wipe + cycle; t_010b12d5):
     #
     #   * the verisim SEED is deeper than the policy — pos.transactions came back
@@ -691,20 +699,21 @@ phase_pipeline() {
     # Two things follow, and the phases below are built around them:
     #
     #   * `grocery_retention` is in TRACKED_DAGS, so phase 6 DRAINS its catch-up
-    #     run BEFORE triggering the cycle's own pipeline run. Unpausing a
+    #     run BEFORE triggering the pipeline run this cycle starts. Unpausing a
     #     scheduled DAG runs it NOW, and on a wiped slot "now" is minutes before
     #     the ingest has created the raw layer it reads — which is how every
     #     fresh provision got one red run at birth. Serialised, the EDW half
     #     legitimately reports "nothing to do yet" (docs/RETENTION.md §4) and
-    #     the source half trims the seed's pre-policy band.
+    #     the source half trims the pre-policy band the seed created.
     #   * after both halves have run the EDW holds one policy-band day MORE than
     #     the source by construction, so 8b-ii compares the two layers inside the
     #     window they both still hold instead of on total counts.
     airflow dags unpause -y grocery_retention >/dev/null 2>&1
     # The semantic serve child (t_8ce57e40) must be armed for the same reason the two
     # chain children above are, only more so: a PAUSED DAG does not execute a triggered
-    # DagRun, so the umbrella's `serve` task would block in wait_for_completion until its
-    # 20-minute execution_timeout and fail the cycle's own pipeline run. Measured on
+    # DagRun, so the `serve` task of the umbrella would block in wait_for_completion
+    # until its 20-minute execution_timeout and fail the pipeline run of this cycle.
+    # Measured on
     # CT107 2026-11-22: is_paused=t left the triggered run `queued` for 40 s; the same
     # run reached `success` 90 s after the unpause (24 specs; the row count tracks the
     # loaded days, so it is not quoted here).
