@@ -50,11 +50,18 @@
 #          pulled that exact digest into a throwaway container and read the app —
 #          all six vendor routes answer 200, /openapi.json publishes `limit` max
 #          2000 (suppliers) / 5000 (five siblings), and all 41 routes that
-#          grocery_ingest_api.TABLE_CONFIGS declares answer 200. Docker Hub serves
-#          this digest; the estate registry does NOT hold it yet (Gitea-side
-#          publishes still cannot work — Hub-only is the contract, t_f6ce3eed), so
-#          a slot that points VERISIM_IMAGE_PREFIX at the estate registry and
-#          loses its `.env` pin has nothing to fall back to.
+#          grocery_ingest_api.TABLE_CONFIGS declares answer 200.
+#          CORRECTED 261123 (t_0868b03b): the sentence that used to sit here — "the
+#          estate registry does NOT hold it yet" — is false now. The package moved
+#          from the user namespace `admin/` to the org namespace `infra/`
+#          (t_62b06c60, option B′) and `<estate>/infra/verisim-grocery@sha256:45bdc612…`
+#          resolves by digest, anonymously, HTTP 200 (re-measured 261123; the old
+#          `<estate>/admin/` path is a 404). Hub-only is STILL the pin default, but
+#          for a narrower reason than the one written there: the estate registry is
+#          LAN-only, so CI cannot publish to it (t_f6ce3eed). A slot that points
+#          VERISIM_IMAGE_PREFIX at the estate registry and loses its `.env` pin now
+#          has these exact bytes to fall back to — they are simply unrefreshed by CI,
+#          which is why the default stays Hub.
 
 services:
 
@@ -114,7 +121,7 @@ services:
     # without re-encoding), so:
     #
     #   smiti/verisim-grocery@sha256:b1589f84…                    OK (HTTP 200, Hub)
-    #   <estate>/admin/verisim-grocery@sha256:b1589f84…            OK (HTTP 200)
+    #   <estate>/infra/verisim-grocery@sha256:b1589f84…            OK (HTTP 200)
     #
     # Both resolve; the digest is the cross-registry identity, and a reader who
     # only ever pulls from Hub gets these exact bytes. So the public mirror of this
@@ -123,8 +130,10 @@ services:
     # VERISIM_IMAGE_PREFIX and the bytes are unchanged.
     #
     # WHY THE VARIABLE IS A PREFIX AND NOT JUST A HOST: the two registries name
-    # this project differently — `smiti/` on Docker Hub, `admin/` on the estate's
-    # own. Set a host-only variable and the path silently renders
+    # this project differently — `smiti/` on Docker Hub, `infra/` on the estate's
+    # own (it was `admin/` until the 261123 move to an org namespace, t_62b06c60;
+    # digests are unchanged because the bytes were copied, not rebuilt). Set a
+    # host-only variable and the path silently renders
     # `<estate>/smiti/verisim-grocery`, which is a 404 (measured 261004: gitea
     # does not auto-create an owner namespace, and `smiti` is not an owner here).
     # A prefix carries both halves, so the wrong one cannot be combined by

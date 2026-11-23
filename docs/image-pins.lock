@@ -202,6 +202,45 @@ ghcr.io/gethomepage/homepage@sha256:643bd0be730d40f69d58028a55d1a896739333e88157
 # delegated to a non-owner team, a plain user's cannot (t_62b06c60) — and it is the
 # operator's call, still blocked on that card.
 #
+# --- 261123 (t_0868b03b): THE OPERATOR TOOK THAT CALL — THE NAMESPACE MOVED ------
+# The paragraph above ends "still blocked on that card". It is not blocked any more,
+# and the outcome is the one it anticipated: Chris approved option B′ on t_62b06c60
+# and the package now lives in the ORG namespace `infra/verisim-grocery`, with a
+# packages-only team (`ci-publishers`) holding the Gitea Packages unit for a
+# non-admin service account. THAT is why the org mattered — a user namespace caps a
+# non-owner team at READ, so `admin/` could never have been least-privileged, while
+# an org can delegate write. The advice to treat it as a credential decision, not a
+# namespace one, was right.
+#
+# The warning that a move "invalidates every existing pin and orphans every rollback
+# digest" was accurate and was paid for rather than ignored: the migration was a
+# COPY of the bytes, not a rebuild, so the digests did not move and NO PIN CHANGED.
+# Re-measured 261123 against the live registry, anonymously:
+#
+#   infra/verisim-grocery@sha256:45bdc612…   -> 200   (1.3.6, the pin below)
+#   infra/verisim-grocery@sha256:b1589f84…   -> 200   (tag dev-2026-10-04-1011)
+#   infra/verisim-grocery@sha256:b19b86c1…   -> 200   (tag dev-2026-10-04-1541)
+#   the same digest at the old user-namespace path -> 404   (that path is gone)
+#
+# 31 tags are present: the 30 pre-existing tags plus `1.3.6`. Per the t_62b06c60
+# migration (verisim-dev's measurement, not re-derived here), the four
+# `legacy-1.1.0/1.2.0/1.2.1/1.2.2` tags were bare single-platform manifests and the
+# copy wrapped each in an index; the CHILD manifest digests are unchanged and still
+# addressable by digest, so digest pins are unaffected. The org is `public` — the
+# manual above used an anonymous token, which is how a credential-free pull behaves.
+#
+# SCOPE — this is `admin/` -> `infra/` for VERISIM-GROCERY ONLY. The minio/mc pins
+# above were NOT migrated and are still correct as written: measured 261123,
+# `admin/minio` and `admin/mc` answer 200 at their pinned digests while `infra/minio`
+# and `infra/mc` answer 404. A tree-wide find-and-replace on `admin/` would break
+# them — and would also hit `admin/data-lab`, which is the GITEA REPO path, not a
+# registry namespace at all.
+#
+# Still NOT changed by any of this: the Hub-only pin DEFAULT. The estate registry is
+# LAN-only (6/6 external probes time out, 0 self-hosted runners), so CI still cannot
+# publish there and a release still lands on Docker Hub only. See the 1.3.6 entry
+# below, corrected the same day.
+#
 # --- 261004 (PM): RE-PINNED AGAIN — the rule above was followed for the pin and
 # ---              missed for the NEXT release, four hours later -------------------
 # The line above says "Publish new verisim releases there too (t_6543a6fe) or
@@ -240,7 +279,7 @@ ghcr.io/gethomepage/homepage@sha256:643bd0be730d40f69d58028a55d1a896739333e88157
 # in verisim-grocery/compose.yaml move together or verify-image-pins.sh fails (case
 # 9d/9e of e2e-testing/test-image-pins.sh are the negative controls for exactly
 # this pair).
-${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:45bdc6124502d809d8631a125743c81ce9099508db2c40b7410efc4b69b433b7	# verisim 6c38d36 / release 1.3.6 — the FIRST PUBLISH SINCE 2026-10-04 (t_f6ce3eed), and it supersedes the Oct 4 vendor stopgap above. Docker Hub tags `1.3.6`, `latest`, `6c38d36979df…`, one index sha256:45bdc612… (linux/amd64 child sha256:f6a8ef72… plus a provenance attestation — NO arm64 child, unlike the Oct 4 index it replaces), CI-pushed 2026-11-16T19:52Z. Source commit 6c38d36 = verisim main's tip: it carries everything through 8d43296, i.e. the vendor layer (t_bed5eab3) AND the API/scenario fix, so it serves the six /{industry}/inventory vendor routes every earlier digest 404s and the rest of the ingest set with them. `1.3.5` was cut and NEVER PUBLISHED — its run went red in the release-gate self-test, so it is a skipped version and no image exists; do not go looking for one. HUB-ONLY: this digest is NOT in the estate registry (gitea.afastbox.com/admin/verisim-grocery -> manifest unknown, measured 261116), because Gitea-side publishes still cannot work and the Hub-only default is the contract (t_f6ce3eed); a slot that sets VERISIM_IMAGE_PREFIX to the estate registry and loses its `.env` pin has nothing to pull. Verified 2026-11-16 on dev 106 by running this exact digest in a throwaway container: all six vendor routes answer 200, /openapi.json publishes limit max 2000 (suppliers) / 5000 (five siblings), and all 41 routes grocery_ingest_api.TABLE_CONFIGS declares answer 200 — 41, not the 40 those earlier notes name: the vendor merge took it 34 -> 40 and pos_customers (0e1b36a) took it to 41 the same day. Previous pin b19b86c1… (c63ba74a, the Oct 4 vendor stopgap — still on Hub and in the estate registry, kept so a rollback resolves), before that b1589f84… (416ea83), 03a0692e… (52a93b5, dev-2026-10-04-0845)
+${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:45bdc6124502d809d8631a125743c81ce9099508db2c40b7410efc4b69b433b7	# verisim 6c38d36 / release 1.3.6 — the FIRST PUBLISH SINCE 2026-10-04 (t_f6ce3eed), and it supersedes the Oct 4 vendor stopgap above. Docker Hub tags `1.3.6`, `latest`, `6c38d36979df…`, one index sha256:45bdc612… (linux/amd64 child sha256:f6a8ef72… plus a provenance attestation — NO arm64 child, unlike the Oct 4 index it replaces), CI-pushed 2026-11-16T19:52Z. Source commit 6c38d36 = verisim main's tip: it carries everything through 8d43296, i.e. the vendor layer (t_bed5eab3) AND the API/scenario fix, so it serves the six /{industry}/inventory vendor routes every earlier digest 404s and the rest of the ingest set with them. `1.3.5` was cut and NEVER PUBLISHED — its run went red in the release-gate self-test, so it is a skipped version and no image exists; do not go looking for one. HUB-ONLY BY DEFAULT, BUT PRESENT IN THE ESTATE REGISTRY — CORRECTED 261123 (t_0868b03b). This note used to claim the digest was entirely absent from the estate registry, measured 261116 under the then-current user namespace. That is false now, on both counts. The package moved from the USER namespace `admin/` to the ORG namespace `infra/` (t_62b06c60, option B′: a user namespace caps a non-owner team at READ, so the Gitea Packages unit could not be granted least privilege), and `<estate>/infra/verisim-grocery@sha256:45bdc612…` resolves BY DIGEST, ANONYMOUSLY, HTTP 200 — re-measured 261123, while the old user-namespace path 404s. What is still true, and why the Hub-only DEFAULT stays (t_f6ce3eed): CI cannot publish to the estate registry, because it is LAN-only (6/6 external probes time out, 0 self-hosted runners), so a GitHub-hosted release still lands on Docker Hub only. The consequence for a slot changes though — one that sets VERISIM_IMAGE_PREFIX to the estate registry no longer has "nothing to pull"; these exact bytes are there. It is still mirrored by hand rather than by CI, which is the whole reason the default does not move. Verified 2026-11-16 on dev 106 by running this exact digest in a throwaway container: all six vendor routes answer 200, /openapi.json publishes limit max 2000 (suppliers) / 5000 (five siblings), and all 41 routes grocery_ingest_api.TABLE_CONFIGS declares answer 200 — 41, not the 40 those earlier notes name: the vendor merge took it 34 -> 40 and pos_customers (0e1b36a) took it to 41 the same day. Previous pin b19b86c1… (c63ba74a, the Oct 4 vendor stopgap — still on Hub and, at `infra/`, in the estate registry as tag `dev-2026-10-04-1541`, re-verified by digest 261123, kept so a rollback resolves), before that b1589f84… (416ea83), 03a0692e… (52a93b5, dev-2026-10-04-0845)
 
 # --- python:3.12-slim — the CSP sidecars' interpreter (t_3ad51939, 261116) ------
 # Three stacks run this ONE image and none of them recorded it: the csp-* sidecars
