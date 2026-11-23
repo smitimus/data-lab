@@ -32,6 +32,7 @@
 -- compiles. That is the same contract the elasticity macros already carry.
 
 {% set relation_exists = raw_relation_exists('raw_inv', 'stockout_events', 'stockout_id') %}
+{% set line_parents = stockout_line_parents_present() %}
 
 with source as (
 
@@ -50,6 +51,8 @@ with source as (
            null::text   as channel,
            null::text   as pos_transaction_id,
            null::text   as online_order_id,
+           null::text   as pos_transaction_item_id,
+           null::text   as online_order_item_id,
            null::text   as product_id,
            null::text   as product_name,
            null::text   as category,
@@ -90,18 +93,108 @@ with source as (
 -- pos.transaction_items carries CHECK (quantity > 0)). Those rows are
 -- legitimate and are not orphans —
 -- assert_stockout_events_walk_aways_are_unparented.sql owns that reading.
+--
+-- THE LINE-GRAIN PARENT (verisim t_09e8b318). The two `*_parent_id` columns above
+-- are BASKET grain and name the sale; `pos_transaction_item_id` /
+-- `online_order_item_id` are LINE grain and name the exact rung-up line, and are
+-- set iff that line exists to name, i.e. iff `fulfilled_quantity > 0`. Three
+-- shapes, all of them real, and only the line parent tells them apart:
+--
+--   basket + line  -> a PARTIAL LINE: this line rung up short
+--   basket only    -> a PARTIAL BASKET: the shopper bought the other lines and
+--                     this product was simply missing. `pos.transaction_items`
+--                     carries CHECK (quantity > 0), so a line covered 0 units is
+--                     dropped from the basket and leaves no row to name.
+--   neither        -> a WALK-AWAY: the whole basket was short, so no sale exists
+--
+-- Measured on CT107 before the columns landed: of 84,665 parented POS stockouts,
+-- 83,312 sat at fulfilled_quantity = 0 with 1-14 other lines in the basket. Those
+-- are the partial baskets, and a `has_sale_parent -> fulfilled > 0` invariant on
+-- the BASKET parent is therefore not an invariant at all — it is the misreading
+-- this model used to encode.
+--
+-- THE TWO COLUMNS ARE PROBED, NOT ASSUMED. This model projects an explicit column
+-- list, so referencing the line parents unconditionally on a slot whose source
+-- predates t_09e8b318 would raise `column "pos_transaction_item_id" does not
+-- exist` and take the ENTIRE staging layer down with it (one `dbt run --select
+-- staging` builds all of it). `stockout_line_parents_present()` asks the database
+-- instead, and both the real and the empty branch emit the columns either way so
+-- every consumer below and every test referencing this model keeps compiling:
+-- a slot that has not been reconciled yet gets NULL line parents, which is the
+-- truthful reading for its rows — every one of them predates the change.
+--
+-- The DERIVED flags are outside that conditional deliberately. A test that reads
+-- `has_line_parent` must compile on a slot where the column does not exist, or
+-- the degrade path stops being a degrade: `dbt test` fails on a missing column
+-- rather than passing vacuously. (Measured — this is exactly the failure the
+-- first cut of this model produced on CT106: `column "has_line_parent" does not
+-- exist`.) The flag is then simply always false there, which is the truthful
+-- reading, and the per-line arm of the walk-away test has nothing to assert.
+--
+-- (Note for the next editor: a Jinja delimiter inside a `--` SQL comment is STILL
+-- parsed — dbt fails with `Expected an expression, got 'end of statement block'`
+-- at the comment, not at the tag. Measured. Keep delimiters out of comments.)
+--
+-- WHY THE LINE COLUMNS ARE RENAMED IN THEIR OWN CTE. Postgres does not let a
+-- select list reference another alias from the SAME select list, and on the
+-- degrade path the two line columns are `null::text as …` renames introduced by
+-- this very model — a bare reference resolves against the source relation
+-- instead and raises `column "pos_transaction_item_id" does not exist`. Measured
+-- on CT106. So `with_parents` fixes the two columns under their real names and
+-- `renamed` derives the flags from THAT. This CTE is deliberately `select *` over
+-- the source (NOT the explicit list the rest of the model uses) precisely so the
+-- rename is the ONLY thing it changes: a column list here would need editing every
+-- time the source grows one, which is the failure mode this card exists to fix.
+-- It introduces no `_sdc_*` leakage because `renamed` still names every column.
+with_parents as (
+
+    -- `select *` plus, on the degrade path, the two missing columns as typed
+    -- NULLs. Deliberately NOT an explicit list — see the note above. The
+    -- starred relation is the raw landzone table, so `*` here does carry the
+    -- `_sdc_*` columns, and that is harmless: `renamed` names every column it
+    -- emits and nothing downstream reads a `_sdc_*` from this model.
+    select
+        *{% if not line_parents %},
+        -- Slot predates t_09e8b318: synthesise the two columns so the model's
+        -- SHAPE matches a reconciled slot and every consumer compiles. They are
+        -- NULL on every row, which is the truth for rows written before the
+        -- change existed.
+        null::text    as pos_transaction_item_id,
+        null::text    as online_order_item_id{% endif %}
+    from source
+
+),
+
 renamed as (
     select
         stockout_id,
         channel,
         pos_transaction_id,
         online_order_id,
+        pos_transaction_item_id,
+        online_order_item_id,
         case
             when pos_transaction_id is not null then pos_transaction_id
             else online_order_id
         end                                       as parent_id,
         (pos_transaction_id is not null
             or online_order_id is not null)       as has_sale_parent,
+        -- LINE grain, and channel-specific on purpose: on an online row
+        -- `pos_transaction_item_id` is NULL BY CONSTRUCTION, so a single
+        -- `has_line_parent` built on the POS column would report every online
+        -- stockout as having no line parent — the same trap as reading an online
+        -- row's walk-away off `pos_transaction_id`.
+        --
+        -- coalesce rather than `or ... is not null`: the two line columns are
+        -- guaranteed disjoint by the source CHECK (`stockout_single_line_parent`),
+        -- so coalesce picks the one that is set and is null exactly when neither
+        -- is — one expression, one reading, and the same value the tests want.
+        (coalesce(pos_transaction_item_id, online_order_item_id) is not null)
+                                                            as has_line_parent,
+        -- Which line, per channel. NULL on a partial basket and on a walk-away,
+        -- and that is the truth: there is no line to name.
+        coalesce(pos_transaction_item_id, online_order_item_id)
+                                                            as line_parent_id,
         product_id,
         product_name,
         category,
@@ -125,7 +218,7 @@ renamed as (
         event_dt::date                             as event_date,
         scenario_tag,
         _sdc_extracted_at                          as _extracted_at
-    from source
+    from with_parents
 )
 
 select * from renamed

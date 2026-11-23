@@ -79,6 +79,25 @@
     `dbt parse` and `dbt docs generate` see the complete model.
 #}
 {% macro raw_relation_exists(schema_name, table_name, probe_column) -%}
+    {{- return(relation_exists(schema_name, table_name, probe_column)) -}}
+{%- endmacro %}
+
+
+{#-
+    Does this relation exist on THIS slot, in the named schema?
+
+    Thin alias kept for the ~half-dozen call sites in models/staging that ask the
+    question about a `raw_*` landzone table, where the name is the reassurance that
+    the probe and the `source()` it guards name the same thing.
+
+    A test gating its own staging joins should call THIS name instead: a slot can
+    hold `raw_pos.transaction_items` and still have no
+    `staging.stg_pos_transaction_items`, because the staging layer is built by the
+    DAG rather than by the raw load. Measured on CT106 — the raw table is there
+    with 5,260,060 rows, while a bare `dbt test --select <test>` fails with
+    `relation "staging.stg_pos_transaction_items" does not exist`.
+#}
+{% macro relation_exists(schema_name, table_name, probe_column) -%}
     {%- if probe_column in _relation_column_names(schema_name, table_name, [probe_column]) -%}
         {{- return(true) -}}
     {%- else -%}
@@ -106,6 +125,44 @@
                  {{ alias }}.current_price::numeric)
     {%- else -%}
         {{ alias }}.current_price::numeric
+    {%- endif -%}
+{%- endmacro %}
+
+
+{#
+    Does `inv.stockout_events` carry the LINE-grain parent columns added by verisim
+    t_09e8b318 (`pos_transaction_item_id` / `online_order_item_id`)?
+
+    Present -> stg_inv_stockout_events projects them, and the per-line tests can
+               join a primary key instead of a non-key (transaction, product) pair.
+    Absent  -> every such column is emitted as a typed NULL, and the per-line
+               assertions degrade to "nothing to assert" rather than failing.
+
+    WHY A PROBE AND NOT JUST A PLAIN SELECT. stg_inv_stockout_events projects an
+    EXPLICIT column list (the raw landzone is built from the API JSON payload, so
+    `select *` would drag in the `_sdc_*` bookkeeping columns), which means a new
+    source column is dropped SILENTLY: the model compiles, builds, and passes every
+    existing test while never delivering the column. Postgres is not asked to parse
+    a name it has never seen, so there is no error to catch — the only thing that
+    can stop it is a compile-time decision about whether the column exists.
+
+    This is the same trade macros/pos_reference_price already makes for
+    `pos.products.reference_price`, on the same grounds: `schema.sql` reaches a fresh
+    bootstrap only, so a slot can be days away from the ADD COLUMN, and a hard
+    reference would red the WHOLE staging layer (one invocation builds it) over a
+    column this slot's source has not been reconciled with yet.
+
+    parse_time_columns lists the NEW shape, so `dbt parse` / `dbt docs generate`
+    (which parse with no connection) see the complete post-t_09e8b318 model.
+#}
+{% macro stockout_line_parents_present() -%}
+    {%- set cols = _relation_column_names('raw_inv', 'stockout_events',
+                                           ['stockout_id', 'pos_transaction_item_id',
+                                            'online_order_item_id']) -%}
+    {%- if 'pos_transaction_item_id' in cols and 'online_order_item_id' in cols -%}
+        {{- return(true) -}}
+    {%- else -%}
+        {{- return(false) -}}
     {%- endif -%}
 {%- endmacro %}
 

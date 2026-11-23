@@ -1580,11 +1580,60 @@ models:
           - relationships:
               to: ref('stg_online_orders')
               field: order_id
+      # THE LINE-GRAIN PARENT (verisim t_09e8b318). The four columns above/below
+      # are two parents at two grains, and they answer different questions:
+      # `pos_transaction_id` / `online_order_id` name the BASKET, set whenever a
+      # sale was written for it; `pos_transaction_item_id` /
+      # `online_order_item_id` name the exact rung-up LINE, set iff
+      # fulfilled_quantity > 0. Both nullable BY DESIGN, and neither gets a
+      # relationships test — deliberately, and this is worth stating because the
+      # omission looks like an oversight otherwise.
+      #
+      # A relationships test on the LINE parent would be unassertable until the
+      # slot is reseeded, and worse, it would be unassertable for the wrong
+      # reason: the tests that need the line parent join it on `item_id`, which
+      # IS a primary key, so referential integrity is already enforced by
+      #
+      #   assert_stockout_events_parent_matches_sale_line.sql
+      #
+      # — that test reports a line parent that does not resolve to a rung-up
+      # line, which is the same defect a relationships test would report, plus a
+      # quantity check on top. What the two together DO fix, and what a
+      # relationships test cannot, is a line parent pointing into the WRONG
+      # basket: see the `is distinct from` arms in that test.
+      #
+      # Do not "fix" the nullability with not_null: a partial basket and a
+      # walk-away both have no line, and both are real losses. On CT107, 83,312
+      # of 84,665 parented POS stockouts are partial baskets.
+      - name: pos_transaction_item_id
+        description: >
+          The exact pos.transaction_items row this loss rode (LINE grain). Null on
+          a partial basket (the line was covered 0 units and dropped by
+          CHECK (quantity > 0), so no row exists to name), on a walk-away, and on
+          an online row. NOT NULL iff fulfilled_quantity > 0.
+      - name: online_order_item_id
+        description: >
+          The exact online.order_items row this loss rode (LINE grain). Null on a
+          partial basket, on a walk-away, and on a POS row. NOT NULL iff
+          fulfilled_quantity > 0.
       - name: has_sale_parent
         description: >
           False on a walk-away (no sale was written). The invariant that a row is
           NOT both parented and unparented is a singular test — a boolean column
           cannot carry a cross-row "exactly one of two" assertion.
+      - name: has_line_parent
+        description: >
+          True iff this row names the exact rung-up line, i.e. iff
+          fulfilled_quantity > 0. This is the flag the walk-away test's arms
+          pivot on, and it is NOT the same question as has_sale_parent: on CT107
+          83,312 rows have a basket parent and no line parent, and they are
+          partial baskets, not contradictions. Channel-agnostic by construction —
+          it ORs the POS and online line columns, because each is NULL by
+          construction on the other channel's rows.
+      - name: line_parent_id
+        description: >
+          Which line, coalesced across the two channel-specific columns so a
+          consumer has one key. NULL on a partial basket and on a walk-away.
       - name: requested_quantity
         description: "What the shopper asked for, as at the till."
         tests: [not_null]
