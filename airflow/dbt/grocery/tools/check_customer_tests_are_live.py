@@ -40,7 +40,12 @@ import psycopg2
 TESTS_DIR = pathlib.Path(os.environ.get("TESTS_DIR", "")) if os.environ.get(
     "TESTS_DIR") else pathlib.Path(__file__).resolve().parents[1] / "tests"
 
-EDW = dict(host="postgres", port=5432, user="postgres", password="postgres",
+EDW = dict(host="postgres", port=5432, user="postgres",
+           # t_521f96b2 rotated the published `postgres` password off the repo.
+           # This control runs inside airflow-worker, so read the same env var
+           # dbt's profiles.yml reads; empty means nobody supplied it, and
+           # main() refuses rather than authenticating with a published literal.
+           password=os.environ.get("POSTGRES_PASSWORD", ""),
            dbname="grocery")
 
 TESTS = {
@@ -221,6 +226,10 @@ def main() -> int:
     if not TESTS_DIR.is_dir():
         print(f"FAIL TESTS_DIR does not exist: {TESTS_DIR} — set it to the dbt "
               f"tests/ directory")
+        return 1
+    if not EDW["password"]:
+        print("FAIL POSTGRES_PASSWORD is not set — run this inside airflow-worker "
+              "with the container env, or export the EDW credential first")
         return 1
     conn = psycopg2.connect(**EDW)
     try:
