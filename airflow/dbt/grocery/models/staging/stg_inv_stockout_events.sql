@@ -107,11 +107,12 @@ with source as (
 --                     dropped from the basket and leaves no row to name.
 --   neither        -> a WALK-AWAY: the whole basket was short, so no sale exists
 --
--- Measured on CT107 before the columns landed: of 84,665 parented POS stockouts,
--- 83,312 sat at fulfilled_quantity = 0 with 1-14 other lines in the basket. Those
--- are the partial baskets, and a `has_sale_parent -> fulfilled > 0` invariant on
--- the BASKET parent is therefore not an invariant at all — it is the misreading
--- this model used to encode.
+-- Measured on CT107 (2026-10-04, before the columns landed) of 84,665 parented POS
+-- stockouts, 83,312 sat at fulfilled_quantity = 0 with 1-14 other lines in the
+-- basket; on dev/106 (2026-11-23) it is 88,356 of 90,259 parented POS rows and
+-- 22,523 of 23,268 parented online ones. Those are the partial baskets, and a
+-- `has_sale_parent -> fulfilled > 0` invariant on the BASKET parent is therefore
+-- not an invariant at all — it is the misreading this model used to encode.
 --
 -- THE TWO COLUMNS ARE PROBED, NOT ASSUMED. This model projects an explicit column
 -- list, so referencing the line parents unconditionally on a slot whose source
@@ -153,15 +154,35 @@ with_parents as (
     -- starred relation is the raw landzone table, so `*` here does carry the
     -- `_sdc_*` columns, and that is harmless: `renamed` names every column it
     -- emits and nothing downstream reads a `_sdc_*` from this model.
+    --
+    -- THREE WAYS IN, and the third one is why this is not a bare `if not
+    -- line_parents` guard: when the raw relation does not exist AT ALL the degraded
+    -- `source` CTE below has ALREADY spelled the two line columns, so synthesising
+    -- them here would emit each name twice and `renamed` would fail on an
+    -- ambiguous reference. Measured by compiling this model with both probes
+    -- forced false (t_e368c05f): the whole-model shape guard
+    -- (tools/check_project_yaml.py) cannot see that, because it compares the
+    -- empty branch against `renamed` and both are correct in isolation.
+    {% if not line_parents and relation_exists %}
+
+    -- Raw relation present, line columns absent: synthesise them as typed NULLs.
+    -- The truth for rows written before the source change existed.
     select
-        *{% if not line_parents %},
-        -- Slot predates t_09e8b318: synthesise the two columns so the model's
-        -- SHAPE matches a reconciled slot and every consumer compiles. They are
-        -- NULL on every row, which is the truth for rows written before the
-        -- change existed.
+        *,
         null::text    as pos_transaction_item_id,
-        null::text    as online_order_item_id{% endif %}
+        null::text    as online_order_item_id
     from source
+
+    {% else %}
+
+    -- Either the source already carries them (line_parents) or there is no
+    -- source relation and the empty set already spells them (relation_exists
+    -- false). Either way there is nothing to add.
+    select
+        *
+    from source
+
+    {% endif %}
 
 ),
 

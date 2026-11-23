@@ -1603,8 +1603,12 @@ models:
       # basket: see the `is distinct from` arms in that test.
       #
       # Do not "fix" the nullability with not_null: a partial basket and a
-      # walk-away both have no line, and both are real losses. On CT107, 83,312
-      # of 84,665 parented POS stockouts are partial baskets.
+      # walk-away both have no line, and both are real losses. Measured on
+      # dev/106 2026-11-23: 88,356 of 90,259 parented POS stockouts and 22,523 of
+      # 23,268 parented online ones sit at fulfilled_quantity = 0 — partial
+      # baskets, not contradictions. (CT107 measured 83,312 of 84,665 on
+      # 2026-10-04, before its reseed; the ratio is the stable part, not the
+      # count.)
       - name: pos_transaction_item_id
         description: >
           The exact pos.transaction_items row this loss rode (LINE grain). Null on
@@ -1625,11 +1629,12 @@ models:
         description: >
           True iff this row names the exact rung-up line, i.e. iff
           fulfilled_quantity > 0. This is the flag the walk-away test's arms
-          pivot on, and it is NOT the same question as has_sale_parent: on CT107
-          83,312 rows have a basket parent and no line parent, and they are
-          partial baskets, not contradictions. Channel-agnostic by construction —
-          it ORs the POS and online line columns, because each is NULL by
-          construction on the other channel's rows.
+          pivot on, and it is NOT the same question as has_sale_parent: measured
+          on dev/106 2026-11-23, 88,356 POS rows and 22,523 online rows have a
+          basket parent and no line parent, and they are partial baskets, not
+          contradictions. Channel-agnostic by construction — it coalesces the POS
+          and online line columns, because each is NULL by construction on the
+          other channel's rows.
       - name: line_parent_id
         description: >
           Which line, coalesced across the two channel-specific columns so a
