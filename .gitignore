@@ -7,6 +7,16 @@ _conf/
 logs/
 _backups/
 
+# Agent/infra .bak copies of tracked files (harvest-slot-wip.sh:100 KEEP_RE
+# treats \.bak as runtime output — git has to agree, or `git add -A` stages
+# the .env.bak-* credential copies agents leave beside a stack's .env)
+*.bak*
+
+# deploy.sh stages the deploy host's global.env here on every deploy (its
+# STAGE_TRANSFORM renames ./global.env); the file carries the host's secrets
+# and is never a data-lab repo file
+/global-env.template
+
 # dbt artifacts
 airflow/dbt/**/logs/
 airflow/dbt/**/target/
