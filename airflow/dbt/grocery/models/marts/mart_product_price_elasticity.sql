@@ -109,6 +109,36 @@
 -- sees the uncertainty, and `is_reliable` applies a fixed t threshold rather
 -- than leaving "trust me" to the reader. A 10-day month legitimately produces a
 -- wider standard error; that is reported, not hidden.
+--
+-- WHAT `is_reliable` IS, AND WHAT IT IS NOT (t_876908f7)
+-- -----------------------------------------------------
+-- It is a PER-ROW test: abs(t) >= `elasticity_reliability_t` (dbt_project.yml,
+-- 2.0), applied to each published row on its own. It is NOT a family-wise or
+-- false-discovery-controlled statement, and over a build of m published rows it
+-- cannot be one: at a 5% two-sided per-row level the expected number of flags
+-- that are noise is about 0.05 * m. Measured 2026-11-29, both slots:
+--
+--   slot        published rows   is_reliable = true   expected by chance (0.05*m)
+--   dev/106          270                28                    13.5
+--   test/107         259                20                    12.95
+--
+-- The cut is also df-blind, and at these dfs |t| >= 2 is not a 5% test at all:
+-- the two-sided tail at t = 2 is 0.056 at df 26 but 0.139 at df 3, and dev
+-- publishes 6 rows that clear 2 while sitting BELOW their own 5% critical value
+-- (2.056 at df 26 .. 3.182 at df 3).
+--
+-- CORRECTING FOR MULTIPLICITY WAS MEASURED AND REJECTED. On that same day every
+-- flagged row on BOTH slots had |t| < 3.6 (max 3.479 on dev, 3.582 on test/107),
+-- so a Bonferroni cut (|t| >= 4.35 at df 26, 4.57 at df 20 — 3.9 is the normal
+-- quantile, the t quantile is larger) and Benjamini-Hochberg at q = 0.05 both
+-- flag ZERO of the 270 / 259 published rows. A corrected threshold would not
+-- make the column precise; it would make it constant false, and it would be a
+-- property of the build's m rather than of the row, so a row could lose its flag
+-- because an unrelated product's month entered the build. So the flag stays as
+-- it is and the RATE is what gets published (here and in marts.yml).
+-- A consumer that needs error control should compute a p-value from the two
+-- published columns `price_elasticity_t` and `df_units` and apply its own
+-- multiplicity rule; that is why both are projected.
 
 {{
     config(
@@ -132,7 +162,12 @@
 -- A share, not a level: the largest single day's contribution to
 -- price_variation_sxx may not exceed this. See the header.
 {% set max_single_day_variation_share = 0.5 %}
-{% set reliability_t_threshold = 2.0 %}
+-- The |t| cut is a VAR, not a local set: the singular test
+-- `assert_price_elasticity_is_measurable` asserts `is_reliable` tracks this same
+-- number, and hardcoding 2.0 in both files was two places to drift from one
+-- another. See dbt_project.yml for why it stays 2.0 and what is published about
+-- its false-discovery rate instead.
+{% set reliability_t_threshold = var('elasticity_reliability_t', 2.0) %}
 
 with panel as (
     select * from {{ ref('int_price_elasticity_panel') }}

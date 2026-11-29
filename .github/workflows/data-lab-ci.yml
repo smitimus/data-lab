@@ -378,6 +378,39 @@ jobs:
             exit 1
           }
           echo "fixture harness went RED on the widened ceiling and named the row"
+
+          # SECOND NEGATIVE CONTROL (t_876908f7): the FLAG constant. The harness
+          # pins `elasticity_reliability_t` to (1.9999, 2.0000] with fixture rows
+          # aaaa0011 (t = 1.9999, false) and aaaa0012 (t = 2.0000, true), so a
+          # constant moved in EITHER direction must redden it and name the row
+          # that moved. Without this arm the boundary rows could be inert and the
+          # constant could move silently in the two files that read it.
+          grep -q "var('elasticity_reliability_t', 2.0)" "$SRC" || {
+            echo "::error title=negative control drifted::the flag threshold is no" \
+                 "longer written as 'var('elasticity_reliability_t', 2.0)' — update" \
+                 "the mutation in this step, do not delete it"
+            exit 1
+          }
+          for PERTURB in 1.5:aaaa0011 2.0001:aaaa0012; do
+            BAD_T="${PERTURB%%:*}"
+            NAMED="${PERTURB##*:}"
+            sed "s/var('elasticity_reliability_t', 2.0)/var('elasticity_reliability_t', $BAD_T)/" \
+              "$SRC" > "$MUT/flag.sql"
+            if python ci/tests/test_price_elasticity_gate.py --psql-cmd "$PSQL_CMD" \
+                 --file "$MUT/flag.sql" > "$MUT/flag-$BAD_T.txt" 2>&1; then
+              echo "::error title=fixture harness did not bite::it passed with the" \
+                   "flag constant at $BAD_T, so the boundary rows pin nothing"
+              cat "$MUT/flag-$BAD_T.txt"
+              exit 1
+            fi
+            grep -q "$NAMED" "$MUT/flag-$BAD_T.txt" || {
+              echo "::error title=fixture harness failed for the wrong reason::the" \
+                   "constant $BAD_T went non-zero without naming $NAMED"
+              cat "$MUT/flag-$BAD_T.txt"
+              exit 1
+            }
+          done
+          echo "fixture harness went RED on both flag constants and named the boundary row"
           rm -rf "$MUT"
 
       # Always tear the database down: a service container persists for the rest

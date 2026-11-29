@@ -1,4 +1,8 @@
 {{ config(severity='error', tags=['post_marts']) }}
+-- The flag's threshold is the SAME var the mart reads (dbt_project.yml,
+-- `elasticity_reliability_t`). It used to be a literal 2 below, which meant the
+-- constant lived in two files and only one of them moved when it changed.
+{% set reliability_t_threshold = var('elasticity_reliability_t', 2.0) %}
 -- post_marts: refs a mart, so it must run AFTER run_marts (dbt_test_staging
 -- excludes the tag; dbt_test_marts selects it). Untagged, the ones that also
 -- ref a staging model were pulled into the staging test task by indirect
@@ -81,6 +85,18 @@
 -- Retuning that threshold after seeing this row would repeat the t_6a1efd3c
 -- defect in the other direction.
 --
+-- WHAT THE FLAG DOES NOT CLAIM (t_876908f7)
+-- ----------------------------------------
+-- `is_reliable` is a PER-ROW |t| >= `elasticity_reliability_t` test. It is not a
+-- family-wise statement and this arm cannot make it one: over m published rows
+-- ~0.05 * m flags are noise at that per-row level (measured 2026-11-29: dev/106
+-- 270 published / 28 flagged vs 13.5 expected, test/107 259 / 20 vs 12.95).
+-- Correcting it for multiplicity was measured and rejected — every flagged row
+-- on both slots had |t| < 3.6, so Bonferroni (>= 4.35) and BH at q = 0.05 flag
+-- NOTHING — and the model's header plus marts.yml carry the rate instead. This
+-- arm therefore checks only that the flag tracks the constant, which now lives
+-- in ONE place, the `elasticity_reliability_t` var.
+--
 -- The arms below therefore check the estimator's construction, and nothing about
 -- demand:
 --   * a published estimate carries a usable standard error;
@@ -105,6 +121,10 @@
 --
 -- ci/tests/test_price_elasticity_gate.py proves every arm FIRES, and pins the
 -- 462f0447 / 2026-11-01 row inside the ceiling: run it after changing this file.
+-- It also pins the FLAG boundary from both sides — aaaa0011 (t = 1.9999,
+-- is_reliable false) and aaaa0012 (t = 2.0000, is_reliable true) — so moving
+-- `elasticity_reliability_t` is a deliberate edit that reddens the harness
+-- instead of a quiet one that two files might disagree about.
 
 with published as (
     select
@@ -186,7 +206,11 @@ not_the_panel_slope as (
 
 -- A row flagged reliable must actually clear the threshold the model applies,
 -- and a row that clears it must be flagged. A flag that does not track its own
--- input is worse than no flag.
+-- input is worse than no flag. Both sides read `elasticity_reliability_t` from
+-- dbt_project.yml — one constant, not two literals (t_876908f7).
+--
+-- This arm says nothing about multiplicity: `is_reliable` is a per-row test, and
+-- the model's header carries the measured false-discovery rate (0.05 * m).
 flag_inconsistent as (
     select product_id, sale_month,
            'is_reliable disagrees with the t statistic' as failure,
@@ -194,7 +218,7 @@ flag_inconsistent as (
              || ' but abs(t) = ' || coalesce(abs(price_elasticity_t)::text, 'null') as detail
     from published
     where price_elasticity_t is not null
-      and is_reliable <> (abs(price_elasticity_t) >= 2)
+      and is_reliable <> (abs(price_elasticity_t) >= {{ reliability_t_threshold }})
 ),
 
 -- A row that published an estimate must have had enough dates, enough price

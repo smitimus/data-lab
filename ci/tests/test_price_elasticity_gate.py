@@ -14,12 +14,20 @@ exist today. So the arms are exercised against a FIXED fixture instead:
 
   * the original defect's signature (|e| = 495) must FAIL;
   * the one-day-share defect (max_day_share 0.92) must FAIL;
-  * a formattter-free estimator substitution must FAIL the identity arm;
+  * a formatter-free estimator substitution must FAIL the identity arm;
   * a published row with no panel row must FAIL the identity arm;
   * a missing standard error and a lying `is_reliable` must FAIL;
   * the real row 462f0447 / 2026-11-01 (-20.8921, t = -2.2434) must PASS, and so
     must a row sitting exactly ON the ceiling — while 100.0001 must fail, which
-    is what pins `> 100` as a strict boundary and not `>= 200` or `> 500`.
+    is what pins `> 100` as a strict boundary and not `>= 200` or `> 500`;
+  * the FLAG boundary must hold from both sides (t_876908f7): aaaa0011
+    (t = 1.9999, is_reliable false) fails if the cut drops to <= 1.9999 and
+    aaaa0012 (t = 2.0000, is_reliable true) fails if it rises above 2.0, so
+    `elasticity_reliability_t` is pinned to (1.9999, 2.0000]. The threshold now
+    lives in dbt_project.yml and is read by BOTH the mart and the test; the
+    harness additionally refuses to run if the test's inline default and the
+    project's var disagree, because dbt would use the project's value and the
+    pin would then cover a number nothing applies.
 
 The test SQL is read from the repo, not copied, so this harness fails when the
 file changes shape under it (fixture drift) instead of passing vacuously. It
@@ -46,6 +54,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEST_FILE = REPO_ROOT / "airflow/dbt/grocery/tests/assert_price_elasticity_is_measurable.sql"
+CANONICAL_TEST_FILE = TEST_FILE
 
 SCHEMA = "zz_elasticity_gate_tmp"
 MART = f"{SCHEMA}.mart_product_price_elasticity"
@@ -97,6 +106,12 @@ MART_ROWS = [
     ("aaaa0009-0000-0000-0000-000000000009", "2026-11-01", -2.0, 1.0, -2.000, 26, 0.010, 0.200, True),
     # not published: every other arm must ignore it
     ("aaaa0010-0000-0000-0000-000000000010", "2026-11-01", None, None, None, 26, 0.010, 0.900, False),
+    # THE FLAG BOUNDARY, pinned from both sides (t_876908f7). One ten-thousandth
+    # under the cut and flagged false: fails if the constant drops to <= 1.9999.
+    ("aaaa0011-0000-0000-0000-000000000011", "2026-11-01", 1.9999, 1.0, 1.9999, 26, 0.010, 0.200, False),
+    # exactly ON the cut and flagged true: fails if the constant rises above 2.0.
+    # Together with aaaa0011 this pins elasticity_reliability_t to (1.9999, 2.0000].
+    ("aaaa0012-0000-0000-0000-000000000012", "2026-11-01", 2.0000, 1.0, 2.0000, 26, 0.010, 0.200, True),
 ]
 
 # (product_id, sale_month, dx_price, dy_units) — the panel each published row's
@@ -123,6 +138,11 @@ PANEL_ROWS = [
     # aaaa0009 deliberately has no panel row
     ("aaaa0010-0000-0000-0000-000000000010", "2026-11-01", 1.0000, -2.0),
     ("aaaa0010-0000-0000-0000-000000000010", "2026-11-01", -1.0000, 2.0),
+    # the two flag-boundary rows: published slope must equal the panel slope
+    ("aaaa0011-0000-0000-0000-000000000011", "2026-11-01", 1.0000, 1.9999),
+    ("aaaa0011-0000-0000-0000-000000000011", "2026-11-01", -1.0000, -1.9999),
+    ("aaaa0012-0000-0000-0000-000000000012", "2026-11-01", 1.0000, 2.0),
+    ("aaaa0012-0000-0000-0000-000000000012", "2026-11-01", -1.0000, -2.0),
 ]
 
 CEILING_FAILURE = "published elasticity beyond the absolute ceiling"
@@ -149,6 +169,8 @@ EXPECTED = {
         "published elasticity is not the panel OLS slope"
     },
     "aaaa0010-0000-0000-0000-000000000010": set(),
+    "aaaa0011-0000-0000-0000-000000000011": set(),
+    "aaaa0012-0000-0000-0000-000000000012": set(),
 }
 
 REF_PATTERN = re.compile(r"\{\{\s*ref\(\s*'([a-z_]+)'\s*\)\s*\}\}")
@@ -157,22 +179,100 @@ REFS = {
     "int_price_elasticity_panel": PANEL,
 }
 
+DBT_PROJECT = REPO_ROOT / "airflow/dbt/grocery/dbt_project.yml"
+MODEL_FILE = REPO_ROOT / "airflow/dbt/grocery/models/marts/mart_product_price_elasticity.sql"
+
+# `{% set x = var('name', default) %}` — the repo's pattern for a constant shared
+# by a model and its singular test (t_876908f7 moved the flag threshold onto it).
+SET_VAR_PATTERN = re.compile(
+    r"\{%\s*set\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*var\(\s*'([a-z_]+)'\s*,\s*([^)]+?)\s*\)\s*%\}"
+)
+INLINE_VAR_PATTERN = re.compile(
+    r"\{\{\s*var\(\s*'([a-z_]+)'\s*,\s*([^)]+?)\s*\)\s*\}\}"
+)
+PROJECT_VAR_PATTERN = re.compile(
+    r"^[ \t]*elasticity_reliability_t:[ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*$", re.M
+)
+
 
 class Drift(RuntimeError):
     pass
 
 
+def resolve_vars(text: str) -> tuple[str, dict[str, str]]:
+    """Resolve `{% set x = var('name', default) %}` and `{{ var('name', default) }}`.
+
+    The default is what the harness pins, but only if it is the value dbt will
+    actually see: a var set in dbt_project.yml OVERRIDES the inline default, so a
+    test whose inline 2.0 disagreed with the project's value would pin a number
+    the mart never uses. Both are checked against each other, and against the
+    only other place the model could have hardcoded it.
+    """
+    pinned: dict[str, str] = {}
+
+    def _set(m: re.Match) -> str:
+        pinned[m.group(1)] = m.group(3).strip()
+        return ""
+
+    text = SET_VAR_PATTERN.sub(_set, text)
+    text = INLINE_VAR_PATTERN.sub(lambda m: m.group(2).strip(), text)
+    for name, value in pinned.items():
+        text = re.sub(r"\{\{\s*" + re.escape(name) + r"\s*\}\}", value, text)
+
+    if "reliability_t_threshold" in pinned:
+        inline = pinned["reliability_t_threshold"]
+        # Only the SHIPPING file is cross-checked: --file is how the CI negative
+        # controls hand in a deliberately mutated copy, and a copy's inline
+        # default is supposed to differ from the project's.
+        shipping = TEST_FILE.resolve() == CANONICAL_TEST_FILE.resolve()
+        if not shipping:
+            return text, pinned
+        try:
+            project_text = DBT_PROJECT.read_text()
+        except OSError as exc:
+            raise Drift(f"could not read {DBT_PROJECT}: {exc}") from exc
+        found = PROJECT_VAR_PATTERN.search(project_text)
+        if not found:
+            raise Drift(
+                "elasticity_reliability_t is no longer a var in dbt_project.yml — "
+                "the test's inline default would be the only value, which is the "
+                "two-places-to-drift defect this pin exists for"
+            )
+        project_value = found.group(1)
+        if float(project_value) != float(inline):
+            raise Drift(
+                f"the test's inline default for elasticity_reliability_t is {inline} "
+                f"but dbt_project.yml sets {project_value}; dbt uses the project "
+                "value, so the harness would pin a number the mart never applies"
+            )
+        try:
+            model_text = MODEL_FILE.read_text()
+        except OSError as exc:
+            raise Drift(f"could not read {MODEL_FILE}: {exc}") from exc
+        if "var('elasticity_reliability_t'" not in model_text:
+            raise Drift(
+                "the mart no longer reads elasticity_reliability_t from the var, "
+                "so the test and the model can disagree about the threshold"
+            )
+    return text, pinned
+
+
 def render_test_sql() -> str:
     """The singular test, Jinja resolved against the fixture schema.
 
-    Deliberately strict: a new ref, a `{% set %}`, or any other Jinja left in the
-    file is fixture drift and stops the run, because the alternative is a harness
-    that quietly tests something other than what dbt runs.
+    Deliberately strict: a new ref, a `{% set %}` this harness cannot resolve, or
+    any other Jinja left in the file is fixture drift and stops the run, because
+    the alternative is a harness that quietly tests something other than what dbt
+    runs.
     """
     text = TEST_FILE.read_text()
     if not text.startswith("{{ config("):
         raise Drift("the file no longer starts with its {{ config(...) }} line")
     text = text.split("\n", 1)[1]
+
+    text, pinned = resolve_vars(text)
+    for name, value in pinned.items():
+        print(f"  ..   resolved {{% set {name} %}} = {value} (a var this harness pins)")
 
     seen = set(REF_PATTERN.findall(text))
     unknown = seen - REFS.keys()

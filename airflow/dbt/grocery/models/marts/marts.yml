@@ -768,10 +768,28 @@ models:
       a NULL `price_elasticity` can be explained without re-deriving the panel.
   - name: is_reliable
     description: >
-      True only when the month identified a slope AND |t| >= 2. On a slot
-      running a pre-t_08deeddf image demand does not respond to price, so the
-      correct reading is a small estimate with a small t — is_reliable = false
-      is the correct answer there, not a failure.
+      True only when the month identified a slope AND |t| >= 2
+      (`elasticity_reliability_t`). A PER-ROW test applied one row at a time —
+      NOT a family-wise or false-discovery-controlled claim, and the column name
+      overstates it. Over a build of m published rows the expected number of
+      flags that are noise is about 0.05 * m: measured 2026-11-29 on both slots,
+      dev/106 published 270 rows and flagged 28 (13.5 expected by chance, ~48%)
+      while test/107 published 259 and flagged 20 (12.95 expected, ~65%). The cut
+      is also df-blind — at |t| = 2 the two-sided tail is 0.056 at df 26 but
+      0.139 at df 3, and dev publishes 6 rows that clear 2 while sitting below
+      their OWN 5% critical value.
+      Correcting for multiplicity was measured, not assumed: every flagged row on
+      both slots that day had |t| < 3.6, so a Bonferroni cut (>= 4.35 at df 26,
+      4.57 at df 20) and Benjamini-Hochberg at q = 0.05 both flag NOTHING. A
+      corrected threshold would make the column constant false, and it would be a
+      property of the build's m rather than of the row — which is why the cut
+      stayed at 2 and this rate is published instead. Read it as "the estimate is
+      about two standard errors from zero", never as "validated": for a decision
+      that needs error control, compute the p-value from `price_elasticity_t` and
+      `df_units` (both published) and apply your own multiplicity rule.
+      On a slot running a pre-t_08deeddf image demand does not respond to price,
+      so the correct reading is a small estimate with a small t —
+      is_reliable = false is the correct answer there, not a failure.
   - name: source_price_elasticity
     description: >
       The SKU's configured slope from `stg_pos_products.unit_price_elasticity`
@@ -787,6 +805,15 @@ models:
     description: >
       Dates the product sold in the month. A fresh seed's first month is partial
       (10 days measured on dev 106), which is why it publishes no elasticity.
+  - name: df_units
+    description: >
+      Residual degrees of freedom of the within-month slope: obs_days less the
+      product and date effects and the slope itself, floored at 1
+      (`greatest(count(*) - 3, 1)`). Published because the t statistic alone does
+      not name its own p-value: pair `price_elasticity_t` with this to get one
+      (at |t| = 2 the two-sided tail is 0.056 at df 26 but 0.139 at df 3). It is
+      the column a reader needs to apply a multiplicity rule of their own, since
+      `is_reliable` is deliberately the unadjusted per-row cut.
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 50
