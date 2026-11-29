@@ -50,14 +50,29 @@ echo "=== Dockhand — adopt stacks ==="
 
 wait_for "Dockhand" "$DOCKHAND_URL"
 
+# The credentials are only meaningful if Dockhand's auth is ON, and it ships OFF
+# on this stack (dockhand/adopt.py:8; measured 400 "not enabled" on both slots,
+# t_8bfb10c8 review). They are read from DOCKHAND_USERNAME / DOCKHAND_PASSWORD
+# FIRST: the old AUTO_YES branch hardcoded the published `admin`/`admin` pair in
+# front of the environment, so a host that had turned auth on was silently driven
+# onto a credential printed in install.sh's banner and in the public mirror. The
+# `admin` default stays only because it is the Dockhand app's own no-auth
+# fallback, not a secret this repo hands out; t_a5d61edf (H6) owns the service.
 if [[ "$AUTO_YES" == "true" ]]; then
-    DH_USER="admin"
-    DH_PASS="admin"
+    DH_USER="${DOCKHAND_USERNAME:-admin}"
+    DH_PASS="${DOCKHAND_PASSWORD:-admin}"
 else
-    read -r -p "Dockhand admin username [admin]: " DH_USER
-    DH_USER=${DH_USER:-admin}
-    read -r -s -p "Dockhand admin password [admin]: " DH_PASS
-    DH_PASS=${DH_PASS:-admin}
+    DH_USER="${DOCKHAND_USERNAME:-admin}"
+    read -r -p "Dockhand admin username [${DH_USER}]: " DH_ANSWER
+    DH_USER=${DH_ANSWER:-$DH_USER}
+    if [[ -n "${DOCKHAND_PASSWORD:-}" ]]; then
+        # Never print an operator-supplied password back, not even as a prompt
+        # default: this line lands in terminal scrollback and provisioning logs.
+        DH_PASS="$DOCKHAND_PASSWORD"
+    else
+        read -r -s -p "Dockhand admin password [admin]: " DH_ANSWER
+        DH_PASS=${DH_ANSWER:-admin}
+    fi
     echo ""
 fi
 

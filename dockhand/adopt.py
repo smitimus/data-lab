@@ -10,6 +10,12 @@ with at all. That fallback is a default for a service with no admin credential
 to leak — not a published secret. Dockhand is a different card's subject
 (t_a5d61edf / H6); what matters here is that nothing here is a silent
 overridable-only path (t_29683062 fixed that shape in cloudbeaver).
+
+Since t_8bfb10c8's review round, setup.sh passes the ENVIRONMENT's values
+through instead of hardcoding the literal in front of them, so a host that has
+turned Dockhand's auth on is not driven onto the pair the installer used to
+print. The installer banner and README no longer advertise `admin / admin`
+either; the app's own no-auth default is the only place that string still sits.
 """
 
 import argparse

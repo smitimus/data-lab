@@ -55,15 +55,17 @@ across seeds/reseeds (dashboard id 13 became 10 after the 2026-08 reseed and
 broke this DAG with a 404; it is 11 on dev/106 today). Set DASHBOARD_ID env to
 pin an id explicitly if the title lookup ever matches more than one dashboard.
 
-Auth: Superset login as `admin` with the password generated on this host
-(SUPERSET_ADMIN_PASSWORD, pushed in by global-env-sync.py since t_8bfb10c8;
-SUPERSET_PASS still overrides it explicitly).
+Auth: Superset login as `admin` with the password generated on this host —
+SUPERSET_ADMIN_PASSWORD, which global-env-sync.py pushes into airflow/.env and
+airflow/compose.yaml passes into this container (t_8bfb10c8). The precedence is
+stated once, in the Config block below.
 """
 from __future__ import annotations
 
 import csv
 import io
 import json
+import logging
 import os
 import sys
 import time
@@ -93,15 +95,38 @@ SUPERSET_URL = os.environ.get("SUPERSET_URL", "http://superset:8088")
 SUPERSET_USER = os.environ.get("SUPERSET_USER", "admin")
 # The Superset admin password is generated per host since t_8bfb10c8 and reaches
 # this container as SUPERSET_ADMIN_PASSWORD (global.env -> global-env-sync.py ->
-# airflow/.env -> the container's environment). SUPERSET_PASS stays supported for
-# an operator who pins it, and `admin` is the last resort: it is what a slot that
-# has not taken this change runs, and failing to IMPORT the module there would
-# break the DAG list rather than the one report.
-SUPERSET_PASS = (
-    os.environ.get("SUPERSET_ADMIN_PASSWORD")
-    or os.environ.get("SUPERSET_PASS")
-    or "admin"
-)
+# airflow/.env -> airflow/compose.yaml's `environment:`).
+PUBLISHED_ADMIN_DEFAULT = "admin"
+
+
+def _superset_password() -> str:
+    """The password the Superset login uses, and why the order is this one.
+
+    * SUPERSET_ADMIN_PASSWORD — the per-host generated value (t_8bfb10c8). It
+      wins, because it is the only one that tracks a rotation.
+    * SUPERSET_PASS — the pre-t_8bfb10c8 name. Still honoured: a slot that has
+      not had the deploy has no generated key, and this module must not fail to
+      import there (that would hide every DAG, not just the report). It is read
+      only when the generated key is absent, so a stale `SUPERSET_PASS=admin`
+      left in an .env cannot shadow a rotated value — the round-1 review caught
+      the docstring claiming the opposite of the code.
+    * `admin` — the published default, i.e. what an un-deployed slot runs. Last
+      resort, and warned about below so nobody has to infer it from a 401.
+    """
+    return (
+        os.environ.get("SUPERSET_ADMIN_PASSWORD")
+        or os.environ.get("SUPERSET_PASS")
+        or PUBLISHED_ADMIN_DEFAULT
+    )
+
+
+SUPERSET_PASS = _superset_password()
+if not (os.environ.get("SUPERSET_ADMIN_PASSWORD") or os.environ.get("SUPERSET_PASS")):
+    logging.getLogger(__name__).warning(
+        "export_exec_report: neither SUPERSET_ADMIN_PASSWORD nor SUPERSET_PASS is set; "
+        "falling back to the published default `admin`. The export fails with a 401 on "
+        "a host whose Superset admin password has been rotated (t_4c96a817)."
+    )
 
 # Dashboard resolved by title by default (ids drift across reseeds; the old
 # hardcoded id 13 went 404 after the 2026-08 reseed). DASHBOARD_ID env pins

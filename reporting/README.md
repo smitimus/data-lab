@@ -119,6 +119,16 @@ dashboard, the DAG (via CLI in the worker), and that the S3 bucket holds the
 expected files for a given date. Use it to satisfy the "verify a scheduled
 report delivers" acceptance criterion of #32:
 
+It reads the console credentials the same way the export DAG does — the
+generated `SUPERSET_ADMIN_PASSWORD` / `AIRFLOW_WWW_USER_PASSWORD` first, then the
+pre-`t_8bfb10c8` names `SUPERSET_PASS` / `AIRFLOW_PASS`, then the published
+`admin` **with a note printed** on the run. Both generated keys reach the worker
+through `airflow/compose.yaml`'s shared `environment:` block, so running this
+from the host against a rotated stack needs `-e`-equivalent exports (or
+`--env-file`); running it in the worker needs nothing. A `note:` line means the
+credential is not wired in that shell — it is not a pipeline failure
+(`t_8bfb10c8`, review round 1; the failure mode `t_79c54bc0` cost a month).
+
 ```bash
 python3 reporting/schedule_exec_report.py                # verify (no changes)
 python3 reporting/schedule_exec_report.py --run          # also trigger a fresh DAG run

@@ -67,11 +67,38 @@ S3_REGION = os.environ.get("S3_REGION", "us-east-1")
 
 SUPERSET_URL = os.environ.get("SUPERSET_URL", "http://localhost:8088")
 SUPERSET_USER = os.environ.get("SUPERSET_USER", "admin")
-SUPERSET_PASS = os.environ.get("SUPERSET_PASS", "admin")
 
 AIRFLOW_URL = os.environ.get("AIRFLOW_URL", "http://localhost:8080")
 AIRFLOW_USER = os.environ.get("AIRFLOW_USER", "admin")
-AIRFLOW_PASS = os.environ.get("AIRFLOW_PASS", "admin")
+
+# Console credentials. Generated per host since t_8bfb10c8:
+# global.env -> global-env-sync.py -> <service>/.env -> airflow/compose.yaml's
+# shared `environment:` block -> the container this script is documented to run
+# in (reporting/README.md:69 — inside airflow-worker).
+#
+# The legacy names (SUPERSET_PASS / AIRFLOW_PASS) are still read when the
+# generated key is absent, because a slot that has not had the deploy has no
+# generated key. The published `admin` is the last resort and is REPORTED, not
+# silent: this script used to default to it, which is how a rotated stack turns
+# into "FAIL on a healthy pipeline" — the failure mode t_79c54bc0 already cost
+# a month of.
+PUBLISHED_ADMIN_DEFAULT = "admin"
+
+
+def _console_password(generated, legacy):
+    """Return (password, used_published_default) for one console credential."""
+    value = os.environ.get(generated) or os.environ.get(legacy)
+    if value:
+        return value, False
+    return PUBLISHED_ADMIN_DEFAULT, True
+
+
+SUPERSET_PASS, _SUPERSET_USES_DEFAULT = _console_password(
+    "SUPERSET_ADMIN_PASSWORD", "SUPERSET_PASS"
+)
+AIRFLOW_PASS, _AIRFLOW_USES_DEFAULT = _console_password(
+    "AIRFLOW_WWW_USER_PASSWORD", "AIRFLOW_PASS"
+)
 
 
 def sup_token():
@@ -226,6 +253,23 @@ def main():
     ).strftime("%Y-%m-%d")
 
     print("== Executive Report (S3) readiness check — data-lab#32 ==")
+    # Say it out loud when a check is about to run on the published default: a
+    # 401 from a rotated stack then reads as "credential not wired", not as "the
+    # pipeline is broken" (the t_79c54bc0 failure mode).
+    if _SUPERSET_USES_DEFAULT or _AIRFLOW_USES_DEFAULT:
+        which = " ".join(
+            name
+            for name, used in (
+                ("Superset(SUPERSET_ADMIN_PASSWORD)", _SUPERSET_USES_DEFAULT),
+                ("Airflow(AIRFLOW_WWW_USER_PASSWORD)", _AIRFLOW_USES_DEFAULT),
+            )
+            if used
+        )
+        print(
+            f"  note: no generated console credential in this environment for {which}; "
+            "using the published default `admin`. A 401 below means the credential is "
+            "not wired here, not that the pipeline is down (t_8bfb10c8 / t_4c96a817)."
+        )
     all_ok = True
 
     # 1) Dashboard

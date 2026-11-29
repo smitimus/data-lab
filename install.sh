@@ -1113,7 +1113,7 @@ print_services() {
   printf "%-20s %-38s %-20s\n" "Superset"       "http://${ip}:8088"       "admin / generated: global.env"
   printf "%-20s %-38s %-20s\n" "CloudBeaver"    "http://${ip}:8978"       "set on first login"
   printf "%-20s %-38s %-20s\n" "dbt Docs"       "http://${ip}:8082"       "no auth"
-  printf "%-20s %-38s %-20s\n" "Dockhand"       "http://${ip}:3000"       "admin / admin"
+  printf "%-20s %-38s %-20s\n" "Dockhand"       "http://${ip}:3000"       "no auth (disabled)"
   printf "%-20s %-38s %-20s\n" "Verisim UI"     "http://${ip}:8501"       "no auth"
   printf "%-20s %-38s %-20s\n" "Verisim API"    "http://${ip}:8010/docs"  "no auth"
   # Not "postgres / postgres" any more: this installer generates the EDW

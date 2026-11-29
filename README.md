@@ -36,7 +36,7 @@ Verisim Grocery          →  API DAG (Airflow)      →  PostgreSQL EDW
 | Superset | http://SERVER_IP:8088 | admin / generated (see `global.env`) | BI dashboards |
 | CloudBeaver | http://SERVER_IP:8978 | set on first login | Database IDE |
 | dbt Docs | http://SERVER_IP:8082 | no auth | Data catalog |
-| Dockhand | http://SERVER_IP:3000 | admin / admin | Docker management |
+| Dockhand | http://SERVER_IP:3000 | no auth (disabled) | Docker management |
 | Verisim UI | http://SERVER_IP:8501 | no auth | Generator control |
 | Verisim API | http://SERVER_IP:8010/docs | no auth | REST API |
 | PostgreSQL EDW | SERVER_IP:5432 | postgres / generated (see `global.env`) | Analytics database |

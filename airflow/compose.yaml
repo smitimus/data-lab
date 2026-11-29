@@ -166,6 +166,24 @@ x-airflow-common:
     # restart fail for a reason that is not an error.
     VERISIM_DB_USER: ${VERISIM_POSTGRES_USER:-verisim}
     VERISIM_DB_PASSWORD: ${VERISIM_POSTGRES_PASSWORD:-verisim}
+    # The console credentials the DAG-facing code reads (t_8bfb10c8, review round 1).
+    #
+    # A key that exists only in airflow/.env reaches compose's INTERPOLATION, never
+    # the container: `environment:` is the only way in. airflow/dags/export_exec_report.py
+    # logs in to Superset and reporting/schedule_exec_report.py logs in to Superset
+    # AND Airflow, and the latter is documented as run inside this worker
+    # (reporting/README.md:69). Neither could see its generated value until these
+    # two lines existed — so both kept authenticating with the published `admin`,
+    # and t_4c96a817's rotation would have broken the daily exec report and turned
+    # the readiness check into a false FAIL on a healthy pipeline.
+    #
+    # `:?` and not a fallback: app-layer.sh runs "secrets + global-env-sync" (which
+    # writes global.env into every service .env) BEFORE "start stacks", so the keys
+    # are present on the deploy path. A stack that cannot see the password has a
+    # broken export DAG — that belongs at `compose up`, not at 06:00. Mirrors
+    # _AIRFLOW_WWW_USER_PASSWORD below, which airflow-init already required.
+    SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:?SUPERSET_ADMIN_PASSWORD is not set — run install.sh or generate-secrets.sh, and check global.env}
+    AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_WWW_USER_PASSWORD:?AIRFLOW_WWW_USER_PASSWORD is not set — run install.sh (fresh host) or generate-secrets.sh, and check global.env}
     # MinIO root credentials, same reasoning (t_521f96b2): airflow/dags/export_exec_report.py
     # reads S3_ACCESS_KEY / S3_SECRET_KEY from the environment at import time, and
     # the exec_report_s3_export_dag DAG runs here. No default on purpose — a blank

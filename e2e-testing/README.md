@@ -369,6 +369,19 @@ bash test-secret-defaults.sh    # offline tests for global.env's shipped secret 
                                 # and part 8b runs init.sh's CloudBeaver renderer on
                                 # it, so the generated POSTGRES_PASSWORD reaches the
                                 # console's connections (t_5377b572).
+                                # Part 10 is the only part that needs docker: it
+                                # resolves airflow/compose.yaml with `docker compose
+                                # config` and requires every service on the shared
+                                # x-airflow-common anchor to actually RECEIVE
+                                # SUPERSET_ADMIN_PASSWORD / AIRFLOW_WWW_USER_PASSWORD
+                                # (a key in .env is interpolation only — the round-1
+                                # review of t_8bfb10c8 found both consumers falling
+                                # back to the published `admin`). Without docker
+                                # compose it reports a failure rather than a skip, so
+                                # a wired-looking tree cannot pass on a host that
+                                # cannot prove the merge. Same part pins the Dockhand
+                                # decision (setup.sh takes DOCKHAND_* from the
+                                # environment; the banner no longer prints the pair).
                                 # Slot-aware: run in place on a live slot it asserts the
                                 # COMMITTED global.env and says so — see "The
                                 # shipped-defaults guard on a slot" below.

@@ -71,6 +71,20 @@
 #           the mirror case — a rotated service value is not replaced by a
 #           published default in global.env — and the negative control proves
 #           the adoption branch is reached rather than the generation branch.
+#   part 10: the consumers can SEE the credentials they read. A key moved into
+#           global.env is not wired until airflow/compose.yaml's `environment:`
+#           declares it — compose only INTERPOLATES airflow/.env, it does not
+#           inject it — so export_exec_report.py and schedule_exec_report.py sat
+#           on the published `admin` while the suite was green (round-1 review of
+#           t_8bfb10c8). Asserts the `:?` declarations, the code↔compose name
+#           contract, that no consumer defaults a PASSWORD to a published
+#           literal, and — with `docker compose config` — that every service on
+#           the shared anchor resolves to the value. Refuses to report PASS when
+#           docker compose is unavailable (the declaration half still runs), the
+#           same rule as test-accepted-sockets.sh. Also pins the Dockhand
+#           decision: setup.sh takes DOCKHAND_USERNAME/DOCKHAND_PASSWORD from the
+#           environment so a host with auth enabled is not driven onto the
+#           published pair, and nothing prints it as a credential.
 #
 # Nothing here WRITES to the tree it asserts: the whole test runs on copies in a
 # temp dir, so it is safe to run in place on a live slot.
@@ -1288,6 +1302,154 @@ sed -i "s|^SUPERSET_ADMIN_PASSWORD=.*|SUPERSET_ADMIN_PASSWORD=$P_SSP|" "$P9/supe
 check "the disagreement run exits 0" $?
 check_eq_secret "a rotated service value beats a published default in global.env" \
   "$(env_value "$P9/global.env" SUPERSET_ADMIN_PASSWORD)" "$P_SSP"
+echo
+
+# --- part 10: the consumers can SEE the credentials they read ----------------
+# A credential moved into an env var is not wired until the var is declared where
+# the container's environment is BUILT. airflow/dags/export_exec_report.py and
+# reporting/schedule_exec_report.py both read the generated console passwords,
+# and before this part existed neither could see one: the key lived in
+# airflow/.env — which compose only INTERPOLATES — and nowhere under
+# `environment:`, so the worker's os.environ never had it and both fell back to
+# the published `admin`. The round-1 review of t_8bfb10c8 found exactly that; a
+# green 202-assertion suite did not, because every assertion up to here is about
+# the TEMPLATES and none about whether a value can reach the code that reads it.
+#
+# Two facts, both required, neither implied by the other:
+#   1. the shared anchor declares each key, and declares it as a `:?` guard — a
+#      `:-admin` fallback renders happily and silently reproduces the default;
+#   2. every service that merges the anchor RESOLVES to the value, checked with
+#      `docker compose config` (the merge happens there, not in the file).
+# The offline half (1 + the red controls + the code↔compose contract) runs with
+# no docker; the resolved half refuses to report PASS without it, the same way
+# test-accepted-sockets.sh and test-dbt-permissions.sh do.
+echo "part 10 — the DAG consumers can see the credentials they read"
+
+P10_KEYS="SUPERSET_ADMIN_PASSWORD AIRFLOW_WWW_USER_PASSWORD"
+
+airflow_anchor_env() {   # <compose file> -> the x-airflow-common environment block
+  sed -n '/^  environment: &a3$/,/^  volumes:$/p' "$1"
+}
+airflow_env_offenders() {  # <compose file> -> one KEY per consumer key not declared as a :? guard
+  local f="$1" k block
+  block="$(airflow_anchor_env "$f")"
+  for k in $P10_KEYS; do
+    printf '%s\n' "$block" | grep -qF "    $k: \${$k:?" || printf '%s\n' "$k"
+  done
+}
+
+check_eq "x-airflow-common declares the console credentials the DAGs read (as :? guards)" \
+  "$(airflow_env_offenders "$ROOT/airflow/compose.yaml" | tr '\n' ' ')" ""
+
+# Red control 1: the pre-fix shape — the declaration is simply absent.
+mkdir -p "$WORK/red10a"
+grep -v '^    SUPERSET_ADMIN_PASSWORD:' "$ROOT/airflow/compose.yaml" > "$WORK/red10a/compose.yaml"
+check_eq "the red control names a deleted SUPERSET_ADMIN_PASSWORD declaration" \
+  "$(airflow_env_offenders "$WORK/red10a/compose.yaml" | tr '\n' ' ')" "SUPERSET_ADMIN_PASSWORD "
+# Red control 2: the friendlier face of the same defect — a default that renders,
+# so the stack comes up and the container quietly authenticates as `admin` again.
+mkdir -p "$WORK/red10b"
+sed 's|^    AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_WWW_USER_PASSWORD:?[^}]*}|    AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_WWW_USER_PASSWORD:-admin}|' \
+  "$ROOT/airflow/compose.yaml" > "$WORK/red10b/compose.yaml"
+check_eq "the red control names a :-admin fallback" \
+  "$(airflow_env_offenders "$WORK/red10b/compose.yaml" | tr '\n' ' ')" "AIRFLOW_WWW_USER_PASSWORD "
+
+# The code side of the same contract: the name the compose block declares is the
+# name these consumers read. A rename on either side has to touch both, and this
+# is what ties the two halves of the wiring test together.
+for p10pair in \
+  "airflow/dags/export_exec_report.py|SUPERSET_ADMIN_PASSWORD" \
+  "reporting/schedule_exec_report.py|SUPERSET_ADMIN_PASSWORD" \
+  "reporting/schedule_exec_report.py|AIRFLOW_WWW_USER_PASSWORD"; do
+  p10f="${p10pair%%|*}"; p10k="${p10pair##*|}"
+  check "$p10f reads $p10k" "$(grep -q "$p10k" "$ROOT/$p10f" && echo 0 || echo 1)"
+done
+
+# ...and no consumer may resolve a PASSWORD env var with a published literal as
+# its fallback. That is the t_79c54bc0 shape: on a rotated stack the readiness
+# check reports FAIL against a healthy pipeline, which cost a month before anyone
+# looked. Scoped to *PASSWORD / *_PASS / *_PWD names on purpose — the S3_*_KEY
+# pair's documented last resort is a different key family and a different card.
+P10_SCAN_PY='
+import re, sys
+pat = re.compile(r"os\.environ\.get\(\"([A-Z_]+)\",\s*\"([^\"]*)\"\)")
+published = ("admin", "postgres", "adminadmin", "verisim")
+off = []
+for path in sys.argv[1:]:
+    for i, line in enumerate(open(path, encoding="utf-8"), 1):
+        for key, default in pat.findall(line):
+            if default in published and re.search(r"(PASSWORD|PASSWD|_PASS|_PWD)$", key):
+                off.append("%s:%d:%s" % (path, i, key))
+print(" ".join(off))
+'
+check_eq "no consumer resolves a password env var to a published literal" \
+  "$(python3 -c "$P10_SCAN_PY" \
+       "$ROOT/airflow/dags/export_exec_report.py" "$ROOT/reporting/schedule_exec_report.py" 2>&1 \
+     | sed "s|^$ROOT/||g" | tr ' ' '\n' | grep -v '^$' | sort | tr '\n' ' ')" ""
+# ...but the fallback still has to exist for a slot that has not been deployed.
+# The rule is "name it, warn about it", not "crash at import and hide every DAG".
+check "export_exec_report.py names its published-default fallback" \
+  "$(grep -q 'PUBLISHED_ADMIN_DEFAULT' "$ROOT/airflow/dags/export_exec_report.py" && echo 0 || echo 1)"
+check "schedule_exec_report.py names its published-default fallback" \
+  "$(grep -q 'PUBLISHED_ADMIN_DEFAULT' "$ROOT/reporting/schedule_exec_report.py" && echo 0 || echo 1)"
+
+# The resolved half: `docker compose config` expands x-airflow-common into each
+# service exactly as the daemon will, which is the only claim that matters —
+# "the container can see it". Grepping the file proves the DECLARATION; this
+# proves the MERGE. A service that does not merge the anchor (redis) is skipped;
+# any service that does merge it must carry both keys, or a DAG running there is
+# back on the default.
+P10_PY='
+import json, sys
+want = sys.argv[1]
+svc = (json.load(sys.stdin) or {}).get("services") or {}
+off = []
+for name, body in svc.items():
+    env = body.get("environment") or {}
+    if "VERISIM_DB_PASSWORD" not in env:
+        continue
+    for key in ("SUPERSET_ADMIN_PASSWORD", "AIRFLOW_WWW_USER_PASSWORD"):
+        if env.get(key) != want:
+            off.append("%s:%s" % (name, key))
+print(" ".join(sorted(off)))
+'
+if docker compose version >/dev/null 2>&1; then
+  P10_PROBE="p10-interpolation-probe-not-a-credential"
+  P10_JSON="$(
+    cd "$ROOT/airflow" &&
+    AIRFLOW_WWW_USER_PASSWORD="$P10_PROBE" \
+    SUPERSET_ADMIN_PASSWORD="$P10_PROBE" \
+    POSTGRES_PASSWORD="$P10_PROBE" \
+    S3_ACCESS_KEY="$P10_PROBE" \
+    S3_SECRET_KEY="$P10_PROBE" \
+    docker compose -f "$ROOT/airflow/compose.yaml" config --format json 2>"$WORK/p10.err"
+  )"
+  check "airflow/compose.yaml resolves with the probe credentials" "$?"
+  check_eq "every service on the shared anchor receives both console credentials" \
+    "$(printf '%s' "$P10_JSON" | python3 -c "$P10_PY" "$P10_PROBE" 2>&1)" ""
+else
+  check "docker compose is available to resolve the airflow stack" 1
+  echo "       (the declaration checks above still ran; only the merge is unproven)"
+fi
+
+# Dockhand (review item 4, the documented decision): auth is DISABLED on both
+# slots, so `admin`/`admin` is the no-auth fallback of the app itself rather than
+# a live credential — but setup.sh used to put the literal IN FRONT OF the
+# environment, and the installer banner advertised it. Folded in here so the
+# decision is asserted, not merely described.
+dockhand_literal_pairs() {   # <setup.sh> -> how many times it hardcodes the pair
+  grep -cF 'DH_PASS="admin"' "$1"
+}
+check "setup.sh takes the Dockhand credential from the environment" \
+  "$(grep -qF 'DH_PASS="${DOCKHAND_PASSWORD:-admin}"' "$ROOT/setup.sh" && echo 0 || echo 1)"
+check_eq "setup.sh hardcodes the published Dockhand pair 0 times" \
+  "$(dockhand_literal_pairs "$ROOT/setup.sh")" 0
+check_eq "the install banner no longer advertises Dockhand admin / admin" \
+  "$(grep -F '"Dockhand"' "$ROOT/install.sh" | grep -cF 'admin / admin')" 0
+mkdir -p "$WORK/red10c"
+sed 's|DH_PASS="${DOCKHAND_PASSWORD:-admin}"|DH_PASS="admin"|' "$ROOT/setup.sh" > "$WORK/red10c/setup.sh"
+check_eq "the red control catches the hardcoded Dockhand pair" \
+  "$(dockhand_literal_pairs "$WORK/red10c/setup.sh")" 1
 echo
 
 if [ "$FAILS" = 0 ]; then
