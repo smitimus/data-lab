@@ -106,3 +106,42 @@ vars:
   # pins the boundary to (1.9999, 2.0000] from the outside, so the harness goes
   # red unless its fixture and this reasoning are updated together.
   elasticity_reliability_t: 2.0
+
+  # The |t| cut behind `mart_promotion_effectiveness.is_reliable` (t_af72c6c5).
+  # Read by the mart and by `assert_promo_lift_is_measurable`, whose
+  # `is_reliable <> (...)` arm carried its own hardcoded 2 — the same
+  # two-places-to-drift defect t_876908f7 removed for the elasticity mart.
+  #
+  # DECISION: it stays 2.0, unadjusted for multiplicity, and what gets published
+  # is the RATE — for the same reason, re-measured rather than inherited.
+  #
+  # THIS MART'S m IS NOT ITS ROW COUNT. `promo_lift_t` is a PER-PRODUCT estimate
+  # (one coefficient per product, from its own daily panel) carried unchanged
+  # onto each of that product's four ad-week rows, so the independent number of
+  # tests is the number of products with a t, not the number of rows. Measured
+  # 2026-11-29, both slots:
+  #
+  #   slot      rows  products  rows w/ t  products w/ t  flagged rows  flagged products  max |t|
+  #   dev/106   1980    495        288          72             28              7          3.4807
+  #   test/107  1980    495        316          79             16              4          2.8521
+  #
+  # So ~0.05 * m is 3.6 products on dev and 3.95 on test (the |t| >= 2 two-sided
+  # tail at these dfs is 0.0565..0.0617, i.e. ~4 and ~4.6) against 7 and 4
+  # observed: about half of dev's flagged products, and all four of test's, are
+  # what the per-row null predicts. Counting ROWS would say 14.4 expected against
+  # 28 and 15.8 against 16 — the same story with each product counted four times.
+  #
+  # Correcting for multiplicity flags NOTHING on either slot: with m = 72 / 79
+  # products the Bonferroni cut is |t| >= 3.868 (df 25) .. 4.043 (df 19) on dev
+  # and 3.904 (df 25) .. 4.177 (df 17) on test, and both slots' largest |t| are
+  # 3.4807 and 2.8521; Benjamini-Hochberg at q = 0.05 finds 0 discoveries (min p
+  # 0.00185 dev / 0.00859 test against a rank-1 cut of 0.000694 / 0.000633). A
+  # corrected threshold would not make this column precise, it would make it
+  # constant false — and it would be a property of the build's product set rather
+  # than of the row. So the cut is unchanged and the mart's header plus marts.yml
+  # carry the measured rate.
+  #
+  # Moving this number is a deliberate act: ci/tests/test_promotion_gate.py pins
+  # the boundary to (1.9999, 2.0000] from the outside, so the harness goes red
+  # unless its fixture and this reasoning are updated together.
+  promotion_reliability_t: 2.0

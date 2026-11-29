@@ -880,7 +880,9 @@ models:
     the source's daily volume regime, not the ad. The old figure is retained as
     `promo_lift_naive_pct` for audit and is never tested.
     The lift is NULL (not 0) when a product has fewer than 3 off-ad days to
-    compare against; `is_reliable` additionally requires |t| >= 2.
+    compare against; `is_reliable` additionally requires |t| >= 2
+    (`promotion_reliability_t`). See the `is_reliable` column for what that
+    threshold does and does not claim.
 
     `is_reliable` says ONLY that the estimate is big relative to its standard
     error. It is not a claim that the advertised price was honoured at the till:
@@ -977,7 +979,54 @@ models:
   - name: promo_lift_se
     description: "Standard error of the log-scale lift coefficient."
   - name: promo_lift_t
-    description: "t statistic of the lift; drives is_reliable."
+    description: "t statistic of the lift; drives is_reliable. NULL on rows whose product has too few off-ad days to identify one."
+  - name: is_reliable
+    description: >
+      True only when the product published a lift AND |t| >= 2
+      (`promotion_reliability_t`). An unadjusted PER-ROW predicate — NOT a
+      family-wise or false-discovery-controlled claim, and the column name
+      overstates it.
+
+      READ IT PER PRODUCT, NOT PER ROW. `promo_lift_t` is one coefficient per
+      product (from that product's own daily panel), repeated unchanged on each
+      of the product's four ad-week rows, so the independent number of tests is
+      the products carrying a t, not the rows. Measured 2026-11-29 on both slots:
+
+        slot       mart rows  products  rows w/ t  products w/ t
+        dev/106      1980       495        288          72
+        test/107     1980       495        316          79
+
+        slot       flagged rows  flagged products  expected by chance  max |t|
+        dev/106         28              7          3.6 products (14.4 rows) 3.4807
+        test/107        16              4          3.95 products (15.8 rows) 2.8521
+
+      At these dfs (17..25) the two-sided tail at |t| = 2 is 0.0565..0.0617, so
+      ~4.1 / ~4.6 products are expected by chance against 7 and 4 observed:
+      about half of dev's flagged products, and all four of test's, are what a 5%
+      per-test null predicts. Counting rows instead of products gives 14.4 and
+      15.8 expected against 28 and 16 — the same statement with each product
+      counted four times.
+
+      Correcting for multiplicity was measured, not assumed: with m = the 72 / 79
+      products carrying a t, Bonferroni needs |t| >= 3.868 (df 25) .. 4.043
+      (df 19) on dev and 3.904 .. 4.177 on test, and Benjamini-Hochberg at
+      q = 0.05 finds 0 discoveries — against maxima of 3.4807 and 2.8521, so not
+      one flagged product on either slot survives. A corrected threshold would
+      make the column constant false, and it would be a property of the build's
+      product set rather than of the row: a product could lose its flag because
+      an unrelated SKU entered the run. That is why the cut stays at 2 and this
+      rate is published instead. For a decision that needs error control, compute
+      the p-value from `promo_lift_t` and the residual df —
+      `greatest(off_ad_days + on_ad_days - 3, 1)`, i.e. the two published day
+      counts less the two fixed effects and the dummy — and apply your own
+      multiplicity rule. The cut is also df-blind: 1 of dev's 7 flagged products
+      (t = 2.0545, df 21) sits below its own 5% critical value of 2.080.
+      Read it as "the estimate is about two standard errors from zero", never as
+      "validated".
+
+      Not a substitute for `ad_pricing_era`: a pre-deploy row's lift measures a
+      price move that never reached the till, which is a fact about the source's
+      history and is deliberately kept in its own column.
   - name: promo_lift_naive_pct
     description: >
       The pre-t_75b61c1a definition, kept verbatim so the re-baseline is

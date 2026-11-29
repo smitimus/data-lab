@@ -413,6 +413,60 @@ jobs:
           echo "fixture harness went RED on both flag constants and named the boundary row"
           rm -rf "$MUT"
 
+      # BLOCKING. The promotion mart's flag arms, exercised against a FIXED
+      # fixture instead of whatever the live EDW happens to hold (t_af72c6c5).
+      #
+      # `mart_promotion_effectiveness.is_reliable` is the same unadjusted
+      # |t| >= 2 cut the elasticity mart carries, and the measurement said the
+      # same thing: keep it, publish the rate. What this step protects is the
+      # constant and the arms. The threshold is the `promotion_reliability_t`
+      # var, read by BOTH the mart and `assert_promo_lift_is_measurable`, and the
+      # harness pins it to (1.9999, 2.0000] from both sides (aaaa0021 /
+      # aaaa0022) so moving it is a deliberate edit rather than a silent one.
+      #
+      # aaaa0025 is the shape the old arm got WRONG: a product with only 2
+      # off-ad days carries a t but no published lift, so is_reliable = false is
+      # correct; an arm written as `is_reliable <> (abs(t) >= 2)` reports that row
+      # as a model failure. The fixture requires the arm to stay quiet.
+      #
+      # The negative controls are part of the step, on a THROWAWAY copy: moving
+      # the constant DOWN (1.5) must redden aaaa0021 and moving it UP (2.0001)
+      # must redden aaaa0022, or the boundary rows pin nothing.
+      - name: Promotion gate fixture harness + negative control (blocking)
+        run: |
+          PSQL_CMD="psql -h $PGHOST -U $PGUSER -d $PGDATABASE"
+          python ci/tests/test_promotion_gate.py --psql-cmd "$PSQL_CMD"
+
+          SRC=airflow/dbt/grocery/tests/assert_promo_lift_is_measurable.sql
+          grep -q "var('promotion_reliability_t', 2.0)" "$SRC" || {
+            echo "::error title=negative control drifted::the flag threshold is no" \
+                 "longer written as 'var('promotion_reliability_t', 2.0)' — update" \
+                 "the mutation in this step, do not delete it"
+            exit 1
+          }
+          MUT="$(mktemp -d)"
+          for PERTURB in 1.5:aaaa0021 2.0001:aaaa0022; do
+            BAD_T="${PERTURB%%:*}"
+            NAMED="${PERTURB##*:}"
+            sed "s/var('promotion_reliability_t', 2.0)/var('promotion_reliability_t', $BAD_T)/" \
+              "$SRC" > "$MUT/flag.sql"
+            if python ci/tests/test_promotion_gate.py --psql-cmd "$PSQL_CMD" \
+                 --file "$MUT/flag.sql" > "$MUT/flag-$BAD_T.txt" 2>&1; then
+              echo "::error title=fixture harness did not bite::it passed with the" \
+                   "promotion flag constant at $BAD_T, so the boundary rows pin nothing"
+              cat "$MUT/flag-$BAD_T.txt"
+              exit 1
+            fi
+            grep -q "$NAMED" "$MUT/flag-$BAD_T.txt" || {
+              echo "::error title=fixture harness failed for the wrong reason::the" \
+                   "constant $BAD_T went non-zero without naming $NAMED"
+              cat "$MUT/flag-$BAD_T.txt"
+              exit 1
+            }
+          done
+          echo "promotion fixture harness went RED on both flag constants and named the boundary row"
+          rm -rf "$MUT"
+
       # Always tear the database down: a service container persists for the rest
       # of the job, and leaving staging/mart relations behind would let a later
       # step read a stale build instead of a failure.
@@ -420,5 +474,5 @@ jobs:
         if: always()
         run: |
           psql -h "$PGHOST" -U "$PGUSER" -d "$PGDATABASE" -c \
-            'drop schema if exists zz_elasticity_gate_tmp cascade; drop schema if exists mart cascade; drop schema if exists intermediate cascade; drop schema if exists staging cascade;' \
+            'drop schema if exists zz_elasticity_gate_tmp cascade; drop schema if exists zz_promotion_gate_tmp cascade; drop schema if exists mart cascade; drop schema if exists intermediate cascade; drop schema if exists staging cascade;' \
             || true

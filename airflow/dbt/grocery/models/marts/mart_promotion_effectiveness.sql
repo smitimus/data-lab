@@ -66,6 +66,58 @@
 -- what must hold structurally: the lift is NULL (not 0) when a product has too
 -- few off-ad days to compare against, and `is_reliable` is false until the
 -- coefficient clears a stated t threshold.
+--
+-- WHAT `is_reliable` IS, AND WHAT IT IS NOT (t_af72c6c5)
+-- -----------------------------------------------------
+-- It is the per-row predicate `abs(promo_lift_t) >= promotion_reliability_t`
+-- (dbt_project.yml, 2.0) AND the product having at least `min_off_ad_days` off-ad
+-- days. It is NOT a family-wise or false-discovery-controlled statement, and the
+-- column name overstates it.
+--
+-- THE SUBTLETY THIS MART HAS AND THE ELASTICITY MART DOES NOT: `promo_lift_t` is
+-- a PER-PRODUCT coefficient (one per product, from that product's own daily
+-- panel), carried unchanged onto each of the product's four ad-week rows. So the
+-- predicate is applied per ROW but the tests are per PRODUCT — measured
+-- 2026-11-29, both slots:
+--
+--   slot      mart rows  products  rows with a t  products with a t
+--   dev/106     1980        495         288               72
+--   test/107    1980        495         316               79
+--
+--   slot      flagged rows  flagged products  expected by chance  max |t|
+--   dev/106        28              7           3.6 products (14.4 rows)  3.4807
+--   test/107       16              4           3.95 products (15.8 rows) 2.8521
+--
+-- Every product's t appears on exactly 4 rows (rows_per_product = 4, 0 products
+-- mixing flagged and unflagged rows), so counting rows multiplies one test by
+-- four. Read against the INDEPENDENT count, about half of dev's 7 flagged
+-- products and all four of test's are what a 5% per-test null predicts: at these
+-- dfs (17..25) the two-sided tail at |t| = 2 is 0.0565..0.0617, so ~4.1 / ~4.6
+-- products are expected, against 7 and 4 observed.
+--
+-- CORRECTING FOR MULTIPLICITY WAS MEASURED AND REJECTED. With m = the 72 / 79
+-- products carrying a t, the Bonferroni cut is |t| >= 3.868 (df 25) .. 4.043
+-- (df 19) on dev and 3.904 (df 25) .. 4.177 (df 17) on test; the largest |t| on
+-- either slot is 3.4807, so 0 of the 7 / 4 flagged products survive. Benjamini-
+-- Hochberg at q = 0.05 finds 0 discoveries as well (smallest p 0.00185 dev /
+-- 0.00859 test, against a rank-1 cut of 0.000694 / 0.000633). A corrected
+-- threshold would not make this column precise, it would make it constant false,
+-- and it would be a property of the build's product set rather than of the row:
+-- a product could lose its flag because an unrelated SKU entered the run. So the
+-- cut stays at 2 and the RATE is what gets published, here and in marts.yml.
+-- A consumer that needs error control should compute a p-value and apply its own
+-- multiplicity rule. The mart publishes `off_ad_days` and `on_ad_days`, and the
+-- residual df is `greatest(off_ad_days + on_ad_days - 3, 1)` — the two effects
+-- and the dummy taken out of the day count (that is the `df_units` the
+-- elasticity mart publishes as a column; here it is derived from two, so the
+-- p-value is formable on a row with a t).
+-- Note the cut is df-blind in the same way: 1 of dev's 7 flagged products
+-- (t = 2.0545, df 21) sits BELOW its own 5% critical value of 2.080.
+--
+-- The `ad_pricing_era` caveat above is a SEPARATE fact and is deliberately not
+-- folded into this flag: "the estimate is about two standard errors from zero"
+-- and "the advertised price reached the till" are different questions, one about
+-- this row's arithmetic and one about the source's history.
 
 {{
     config(
@@ -76,7 +128,12 @@
 -- Minimum off-ad days a product needs before its ad weeks can be compared to
 -- anything. Below this the lift is not published rather than published as 0.
 {% set min_off_ad_days = 3 %}
-{% set reliability_t_threshold = 2.0 %}
+{# -- The |t| cut is a VAR, not a local set: the singular test
+   -- `assert_promo_lift_is_measurable` asserts `is_reliable` tracks this same
+   -- number, and hardcoding 2.0 in both files was two places to drift from one
+   -- another (t_af72c6c5). See dbt_project.yml for why it stays 2.0 and what is
+   -- published about its false-discovery rate instead. #}
+{% set reliability_t_threshold = var('promotion_reliability_t', 2.0) %}
 
 {# -- The date verisim's `price_of_record` shipped (62d16c6 / t_08deeddf,
    -- 2026-09-30 23:16Z). Before it, the generator priced every line at the live
