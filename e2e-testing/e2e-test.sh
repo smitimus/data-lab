@@ -5,6 +5,15 @@ trap cleanup EXIT
 # E2E Test Orchestrator for Verisim Analytics Stack
 
 # Environment with sensible defaults (overridable by env or .env)
+#
+# AIRFLOW_PASS / SUPERSET_PASS come from this slot's e2e-testing/.env
+# (`.env.example` ships REPLACE_ME; source_env() reads the filled copy). The
+# `admin` fallback is the published pre-t_8bfb10c8 value: it only applies when no
+# .env is present at all, i.e. a host with no test config. On a rotated stack the
+# defaults no longer authenticate — t_4c96a817's window is what keeps this file's
+# copy current (comment 1243 names AIRFLOW_PASS / SUPERSET_PASS among the four
+# values it must update). full-cycle.sh, the current cycle, reads the generated
+# name straight from airflow/.env instead of trusting these defaults.
 IP="${IP:-127.0.0.1}"
 AIRFLOW_PORT="${AIRFLOW_PORT:-8080}"
 AIRFLOW_USER="${AIRFLOW_USER:-admin}"
