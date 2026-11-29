@@ -17,7 +17,16 @@
 #          started an older image that could not run against the data dir it then
 #          bootstrapped (t_66647bbd). The healthcheck stops being `pg_isready` for
 #          the same reason: it read `healthy` through that crash-loop. See the
-#          notes on `image:` and `healthcheck:` below.
+#          notes on `image:` and on the (now deleted, deliberately) `healthcheck:`
+#          block below — the probe is the image's from 261129 on.
+# 261129 - THE STACK DEPLOYS THE IMAGE'S HEALTH PROBE, NOT ITS OWN. Verisim's
+#          images now carry a three-step HEALTHCHECK (postgres, a recent
+#          `control.generation_stats` row, supervisor not FATAL/BACKOFF) for
+#          grocery, gas-station and support alike, and a compose `healthcheck:`
+#          REPLACES it rather than extending it. The block here asked only step 2,
+#          so it read `healthy` while the generator was FATAL. Deleted (t_14321053);
+#          `scripts/check-health-probe.sh` now fails a boot whose probe in force is
+#          not the image's own. See the notes at the head of the grocery service.
 # 261116 - THE FALLBACK PIN WAS ONE RELEASE SHORT OF THE VENDOR LAYER.
 #          verisim's vendor block (t_57b1a1ab) was never on main until t_bed5eab3
 #          merged it (b047608 + b5c822e), so the six inventory vendor routes —
@@ -195,8 +204,10 @@ services:
     # clone with no `.env` pin runs, so a fresh slot still comes up on real,
     # pullable bytes instead of failing at `compose config`. It is also what a
     # slot silently falls back to if its `.env` is lost — which is why `start.sh`
-    # now runs `schema-gate.sh` after this stack comes up, and why the healthcheck
-    # below is not `pg_isready`. The fallback cannot serve the six vendor ingest
+    # now runs `schema-gate.sh` and `scripts/check-health-probe.sh` after this stack
+    # comes up. 1.3.6 predates the image-side health probe (verisim t_59aff4a9):
+    # pin it and the gate says so at boot instead of leaving the container with no
+    # health status to read. The fallback cannot serve the six vendor ingest
     # tasks unless it carries the vendor merge; 1.3.6 does, and it serves every
     # one of the 41 TABLE_CONFIGS routes, so this is the first fallback where
     # that trap is not the thing to check first.
@@ -217,63 +228,51 @@ services:
       TZ: ${TZ}
     # ── THE HEALTH OF THIS STACK IS ITS DATA FLOW, NOT ITS LISTENING SOCKET ───
     #
-    # This was `pg_isready` until 2026-10-25, and that check lied for ~40 minutes:
-    # the generator crash-looped every 4 s (`psycopg2.errors.UndefinedColumn:
+    # There is deliberately NO `healthcheck:` block here, and that is the fix, not
+    # an omission (t_14321053).
+    #
+    # History: this was `pg_isready` until 2026-10-25, and that check lied for ~40
+    # minutes: the generator crash-looped every 4 s (`psycopg2.errors.UndefinedColumn:
     # column "supplier_id" of relation "products" does not exist`, from `seed_all`
     # -> `suppliers.seed_supplier_assignments`) while `docker ps` reported
-    # `up (healthy)` the whole time — postgres answers `accepting connections`
-    # whether or not the process that writes to it is alive. Same class as
-    # t_f963eeb1 ("one FK violation bricked the loop while docker ps stayed green").
+    # `up (healthy)` — postgres answers `accepting connections` whether or not the
+    # process that writes to it is alive. Same class as t_f963eeb1 ("one FK
+    # violation bricked the loop while docker ps stayed green"). The block that
+    # replaced it asked for a `control.generation_stats` row inside a 5-minute
+    # window, which closed most of the gap.
     #
-    # So the probe asks the question a deploy actually cares about: has the
-    # generator recorded a tick recently? `control.generation_stats` gets a row per
-    # tick in BOTH modes — realtime writes one per `tick_interval_seconds`, the
-    # backfill writes one per simulated hour — so a backfilling generator is
-    # healthy, and a generator that is dead (crash-loop, hung, or a seed path that
-    # cannot start) has no row inside the window and the container goes
-    # `unhealthy`.
+    # 261129: the PROBE NOW LIVES IN THE IMAGE (verisim t_59aff4a9 for grocery,
+    # PR #58 / 100c2bd for gas-station and support) and asks three questions in the
+    # order that makes the answer diagnostic — postgres reachable, a stats row
+    # inside `VERISIM_HEALTH_MAX_STALE_SECONDS` (300 s), and supervisord not
+    # reporting the generator FATAL/BACKOFF. The step-3 half is the one the block
+    # that used to sit here could not ask, so for a generator that went FATAL
+    # seconds after its last tick this stack still read `healthy` for up to the
+    # whole 5-minute window — the same lie, smaller. And a compose `healthcheck:`
+    # does not extend the image's probe, it REPLACES it, so keeping a copy here also
+    # pins the window in two places that can drift.
     #
-    # 5 minutes, measured rather than guessed: with `tick_interval_seconds: 30`
-    # (config.yaml), the largest gap between consecutive stats rows on a HEALTHY
-    # generator is 30.4s at p99 (CT107, 2026-10-25, 800 gaps over 40 minutes). The
-    # only outlier in that sample — 5m06s — is the dead period this card is about
-    # (the generator was down 18:25:14→18:30:55), so it is evidence FOR the probe,
-    # not against it. 5 minutes is 10 ticks of margin; a generator that stops
-    # producing data therefore reads unhealthy in ~5 minutes plus the retry window
-    # (~2 min), where a 10-minute window — the first value here, inherited from the
-    # card — doubled that blind spot for no measured benefit.
+    # So the image is the one definition of healthy for this stack. What keeps that
+    # honest is `scripts/check-health-probe.sh`, which start.sh runs right after
+    # this stack comes up: it reads the probe IN FORCE back from docker and fails
+    # the boot when (a) the pinned image carries no probe — the tracked fallback
+    # 1.3.6 predates t_59aff4a9, and a pin without a probe would leave the
+    # container with no health status at all, which is silence rather than a lie —
+    # or (b) a `healthcheck:` block has reappeared in this file and is overriding
+    # the image's. The remedy for (a) is a re-pin (`pin-image.sh`) to a build from
+    # verisim >= 100c2bd; the remedy for (b) is deleting the block.
     #
-    # If `tick_interval_seconds` is ever raised, raise this window with it: it must
-    # stay several ticks wide or a slow-but-alive generator flaps.
-    #
-    # start_period is 3 minutes, not the 10 I first wrote: measured on CT107
-    # (2026-10-25) a FRESH data dir writes its first stats row 17 s after container
-    # start — initdb, schema.sql, seed_all and the first tick — so 180 s is ~10x the
-    # observed need on this hardware, while a 10-minute grace would have been a
-    # 10-minute blind spot for exactly the crash-loop this probe exists to catch.
-    # Nothing restarts on `unhealthy`; the cost of being early is a false alarm, the
-    # cost of being late is this incident again.
+    # The 300 s window is 10 ticks at the shipped `tick_interval_seconds: 30`
+    # (measured 2026-10-25: p99 gap between consecutive stats rows on a healthy
+    # generator is 30.4 s). If `tick_interval_seconds` is ever raised, raise
+    # `VERISIM_HEALTH_MAX_STALE_SECONDS` IN THE IMAGE: it must stay several ticks
+    # wide or a slow-but-alive generator flaps.
     #
     # A deliberately stopped generator (`control.generator_state.mode='stopped'`)
-    # therefore reads unhealthy. That is intended: for this stack "healthy" means
-    # "the data is flowing", and a green light on a stopped generator is exactly
-    # the signal that hid this incident.
-    #
-    # `$$` is a compose escape for a literal `$`, so the variables are expanded by
-    # the shell INSIDE the container (POSTGRES_USER/POSTGRES_DB are in its env),
-    # not by compose on the host.
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - >-
-          psql -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -tAc
-          "select 1 from control.generation_stats
-          where recorded_at > now() - interval '5 minutes' limit 1"
-          | grep -qx 1
-      interval: 30s
-      timeout: 10s
-      retries: 4
-      start_period: 180s
+    # reads unhealthy. That is intended: for this stack "healthy" means "the data is
+    # flowing", and a green light on a stopped generator is exactly the signal that
+    # hid this incident. Nothing restarts on `unhealthy`; the cost of an early
+    # alarm is a false alarm, the cost of a late one is this incident again.
     volumes:
       - ${CONF}/verisim-grocery:/var/lib/postgresql/data
     restart: unless-stopped

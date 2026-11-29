@@ -277,6 +277,38 @@ fi
 #    the generator dies. The gate asks the same question out loud, after the stack is
 #    up, and fails the boot instead of leaving a slot that reads healthy.
 start_or_fail verisim-grocery
+# 4b. Is the health probe in force the image's own? (t_14321053)
+#
+#    A compose `healthcheck:` REPLACES the image's HEALTHCHECK — it does not add a
+#    second opinion. This stack used to declare a stats-row probe of its own, which
+#    is why a generator that went FATAL seconds after its last tick read `healthy`
+#    for the rest of a 5-minute window: the image's probe asks that question AND
+#    asks supervisord for its verdict, and the stack's copy could not. The block is
+#    gone; this asserts the deployed result, because "we deleted the block" is a
+#    statement about the tree, not about the container.
+#
+#    Both halves fail a boot on purpose. A pin that predates the probe (the tracked
+#    fallback is one) leaves the container with NO health status — `docker ps` says
+#    `Up`, nothing says healthy, and that silence is the original incident in its
+#    most expensive form. Same failure policy as schema-gate.sh below: fail_stack,
+#    so --continue-on-error counts it instead of hiding it.
+if [ -x "$STACKS/scripts/check-health-probe.sh" ]; then
+    echo ""
+    echo "--- verisim-grocery: is the health probe the image's own? ---"
+    PROBE_RC=0
+    bash "$STACKS/scripts/check-health-probe.sh" --container verisim-grocery || PROBE_RC=$?
+    if [ "$PROBE_RC" != 0 ]; then
+        echo "WARNING: the health probe on verisim-grocery is not the image's own." >&2
+        echo "         A stack that answers a weaker question than its image reports" >&2
+        echo "         healthy while the generator is dead — the defect t_14321053" >&2
+        echo "         closed. See the two fixes named above (re-pin, or delete the" >&2
+        echo "         'healthcheck:' block from verisim-grocery/compose.yaml)." >&2
+        fail_stack "verisim-grocery health probe" "$PROBE_RC"
+    fi
+else
+    echo "  note: scripts/check-health-probe.sh is not in this tree — the health"
+    echo "        probe in force was NOT compared to the image's (t_14321053)."
+fi
 if [ -x "$STACKS/verisim-grocery/schema-gate.sh" ]; then
     echo ""
     echo "--- verisim-grocery: data dir vs this image's schema.sql ---"
