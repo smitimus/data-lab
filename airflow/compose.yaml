@@ -172,10 +172,12 @@ x-airflow-common:
     # the container: `environment:` is the only way in. airflow/dags/export_exec_report.py
     # logs in to Superset and reporting/schedule_exec_report.py logs in to Superset
     # AND Airflow, and the latter is documented as run inside this worker
-    # (reporting/README.md:69). Neither could see its generated value until these
-    # two lines existed — so both kept authenticating with the published `admin`,
-    # and t_4c96a817's rotation would have broken the daily exec report and turned
-    # the readiness check into a false FAIL on a healthy pipeline.
+    # (reporting/README.md, the "Status" subsection of "Scheduled reports" — cited
+    # by name, not by line: this pointer has already drifted once). Neither could
+    # see its generated value until these two lines existed — so both kept
+    # authenticating with the published `admin`, and t_4c96a817's rotation would
+    # have broken the daily exec report and turned the readiness check into a
+    # false FAIL on a healthy pipeline.
     #
     # `:?` and not a fallback: app-layer.sh runs "secrets + global-env-sync" (which
     # writes global.env into every service .env) BEFORE "start stacks", so the keys

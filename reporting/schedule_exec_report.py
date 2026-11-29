@@ -74,7 +74,8 @@ AIRFLOW_USER = os.environ.get("AIRFLOW_USER", "admin")
 # Console credentials. Generated per host since t_8bfb10c8:
 # global.env -> global-env-sync.py -> <service>/.env -> airflow/compose.yaml's
 # shared `environment:` block -> the container this script is documented to run
-# in (reporting/README.md:69 — inside airflow-worker).
+# in — `airflow-worker`, per the "Status" subsection of "Scheduled reports" in
+# `reporting/README.md` (cited by heading, not by line: line numbers drift).
 #
 # The legacy names (SUPERSET_PASS / AIRFLOW_PASS) are still read when the
 # generated key is absent, because a slot that has not had the deploy has no
