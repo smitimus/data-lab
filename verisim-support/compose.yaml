@@ -26,6 +26,11 @@
 # fails — and it must not be started by init.sh in that state, which is why
 # start.sh is NOT modified by this card either.
 #
+# Take a build from verisim >= 100c2bd: that is the line of commits whose images
+# carry the generator-aware HEALTHCHECK (t_14321053). This stack declares no
+# `healthcheck:` of its own — see the note at the service — so an older build
+# would run with no health probe at all.
+#
 # Ports differ from grocery so both industries can run side by side on one slot:
 #   grocery  postgres 5499, api 8010, ui 8501
 #   support  postgres 5501, api 8013, ui 8503
@@ -49,15 +54,34 @@ services:
       POSTGRES_PASSWORD: ${VERISIM_POSTGRES_PASSWORD:-verisim}
       POSTGRES_DB: ${VERISIM_SUPPORT_DB:-support}
       TZ: ${TZ}
-    healthcheck:
-      # The support source's own database, so a healthcheck that passes means the
-      # seven support schemas exist — which is the condition support_ingest_api's
-      # tasks actually depend on.
-      test: ["CMD", "pg_isready", "-U", "${VERISIM_POSTGRES_USER:-verisim}", "-d", "${VERISIM_SUPPORT_DB:-support}"]
-      interval: 15s
-      timeout: 5s
-      retries: 10
-      start_period: 30s
+    # NO `healthcheck:` BLOCK HERE — deliberately (t_14321053).
+    #
+    # This used to be `pg_isready -U … -d support`, with a comment claiming that a
+    # pass meant "the seven support schemas exist". It did not: pg_isready only
+    # proves the socket answers, and postgres answers `accepting connections`
+    # whether or not the process writing to it is alive. That is the same lie
+    # data-lab/verisim-grocery/compose.yaml paid ~40 minutes for on 2026-10-25
+    # (t_66647bbd), and a `pg_isready` here would have hidden a support generator
+    # crash-loop identically.
+    #
+    # `smiti/verisim-support` now ships the generator-aware HEALTHCHECK (verisim
+    # PR #58 / 100c2bd): postgres reachable, a `control.generation_stats` row
+    # inside `VERISIM_HEALTH_MAX_STALE_SECONDS` (300 s), and supervisord not
+    # reporting the generator FATAL/BACKOFF. A compose `healthcheck:` does not add
+    # to that — it REPLACES it — so declaring one here would be a second, weaker
+    # definition of healthy that the image could never correct.
+    #
+    # Two consequences of this deletion, both load-bearing:
+    #   * the image MUST be built from verisim >= 100c2bd. An older build carries
+    #     no probe, and this stack would then read `Up` with no health status at
+    #     all — silence, not health. When the publish card (t_a77de3ce) reports a
+    #     digest, take one from that line of commits.
+    #   * when this stack is wired into start.sh (it is not yet — the image is a
+    #     placeholder), it must also run
+    #     `scripts/check-health-probe.sh --container verisim-support`, exactly as
+    #     the grocery step does, so a pin without a probe fails the boot instead of
+    #     going unmonitored. That is the gate verisim-grocery already uses
+    #     (t_14321053); it is stack-agnostic on purpose.
     volumes:
       - ${CONF}/verisim-support:/var/lib/postgresql/data
     restart: unless-stopped
