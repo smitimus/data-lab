@@ -97,9 +97,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-# The EDW connection is resolved from dbt's own profiles.yml — one place for the
-# credential and one place for the TLS policy (the reasoning is in
-# record_source_freshness.load_profile_dsn, which this reuses rather than forks).
+# The EDW connection is resolved by `tools/edw.py`, the ONE owner of the EDW
+# credential (t_e80cce98): it yaml-loads dbt's own profiles.yml, renders the
+# `env_var(...)` password and refuses an empty credential. This imports it rather
+# than forking it, so a rotation cannot reach this consumer and miss another.
 #
 # Imported defensively so this module stays importable WITHOUT the runtime stack:
 # the registry and the SQL it builds are pure, and
@@ -107,16 +108,16 @@ if HERE not in sys.path:
 # psycopg2/pyyaml at all. A missing driver must fail at connect() time with a
 # sentence, not at import time with a traceback.
 try:
-    from record_source_freshness import PROFILES_DIR, PROFILE_NAME, connect  # noqa: E402
+    from edw import PROFILES_DIR, PROFILE_NAME, connect  # noqa: E402
 except Exception:  # pragma: no cover - the static-check path
     PROFILES_DIR = os.environ.get("DBT_PROFILES_DIR", "/opt/airflow/dbt")
     PROFILE_NAME = "grocery"
 
     def connect(*_args, **_kwargs):
         raise RuntimeError(
-            "psycopg2 is not importable here — retention runs inside the airflow "
-            "worker image (`docker exec airflow-worker python "
-            "/opt/airflow/dags/tools/apply_retention.py …`)")
+            "the EDW credential owner (`tools/edw.py`) is not importable here — "
+            "retention runs inside the airflow worker image (`docker exec "
+            "airflow-worker python /opt/airflow/dags/tools/apply_retention.py …`)")
 
 
 DEFAULT_RAW_DAYS = 32
@@ -1325,20 +1326,16 @@ METADATA_DB_DEFAULT = "airflow"
 
 def metadata_conn(profiles_dir: str | None = None, profile_name: str = PROFILE_NAME):
     """Open the Airflow metadata db as a sibling of the EDW (see above)."""
-    import psycopg2
-
-    from record_source_freshness import load_profile_dsn
-
-    params = load_profile_dsn(profiles_dir or PROFILES_DIR, profile_name)
-    params["dbname"] = os.environ.get(METADATA_DB_ENV, METADATA_DB_DEFAULT)
-    params = {k: v for k, v in params.items() if v is not None}
+    dbname = os.environ.get(METADATA_DB_ENV, METADATA_DB_DEFAULT)
     try:
-        return psycopg2.connect(**params)
+        # The same credential and TLS policy as the EDW, with only the database
+        # name swapped — resolved by edw.py, never copied here.
+        return connect(profiles_dir=profiles_dir, profile_name=profile_name,
+                       dbname=dbname)
     except Exception as exc:                              # noqa: BLE001 - loud
         raise RuntimeError(
-            f"cannot read the Airflow metadata db at {params.get('host')}:"
-            f"{params.get('port')}/{params.get('dbname')} "
-            f"({type(exc).__name__}: {exc}). The retention gate cannot tell "
+            f"cannot read the Airflow metadata db {dbname!r} as a sibling of the "
+            f"EDW ({type(exc).__name__}: {exc}). The retention gate cannot tell "
             "whether a load is in flight, and deleting blind is worse than "
             "waiting — set " + METADATA_DB_ENV + " if the metadata db is not a "
             "sibling of the EDW on that server."

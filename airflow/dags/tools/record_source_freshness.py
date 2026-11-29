@@ -82,11 +82,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 from datetime import datetime, timezone
 
-import psycopg2
 
 # dbt's freshness status vocabulary, from
 # dbt/artifacts/schemas/results.py :: FreshnessStatus, which aliases
@@ -110,9 +108,8 @@ DEFAULT_SCHEMA = "ops"
 DEFAULT_TABLE = "source_freshness_history"
 
 # Where dbt's own credentials live inside the airflow-worker container. Read,
-# never copied: see load_profile_dsn().
-PROFILES_DIR = os.environ.get("DBT_PROFILES_DIR", "/opt/airflow/dbt")
-PROFILE_NAME = "grocery"
+# never copied — and resolved only by `edw.py` (imported at the end of this
+# module's definitions, below). `PROFILES_DIR` is re-exported from there.
 
 # One recorded run, stamped from dbt's own report metadata so the timestamp is
 # the check's, not the loader's. Falls back to now() only if dbt gave us none.
@@ -315,120 +312,25 @@ def append_rows(cur, rows, schema, table):
     return inserted
 
 
-# The ONLY Jinja form a postgres profile's `password` may use. profiles.yml is read
-# by dbt (which renders it) AND by the loaders here (which do not), so a template
-# handed straight to libpq authenticates with the literal template text.
-# Measured on test/107 (t_f4bd4e9b): after profiles.yml moved to
-# `password: "{{ env_var('POSTGRES_PASSWORD', '') }}"` (t_521f96b2), the retention
-# at-rest sensor died with
-#   `password authentication failed for user "postgres"`
-# and took the whole cycle's phase 6 with it — the string it sent as the password
-# was the Jinja expression itself. Anything more elaborate than this pattern is a
-# hard error rather than a guess: a loader that silently sends a template is worse
-# than one that refuses.
-_ENV_VAR_TEMPLATE = re.compile(
-    r"^\s*\{\{\s*env_var\(\s*['\"](?P<name>[A-Za-z_][A-Za-z0-9_]*)['\"]"
-    r"\s*(?:,\s*['\"](?P<default>[^'\"]*)['\"]\s*)?\)\s*\}\}\s*$"
+# The EDW credential has ONE owner: `tools/edw.py` (t_e80cce98). The renderer,
+# the profile loader and the connector used to live in this file, which is how a
+# rotation touched this file and missed the four other python consumers. They now
+# live in edw.py and are re-exported here because callers (`apply_retention`,
+# `semantic_serve`, `export_exec_report`, `record_volume_history`, the guard
+# suite) import the names from this module. Nothing credential-shaped is added
+# here; if a consumer needs the credential it calls edw.py.
+from edw import (  # noqa: E402,F401  (tools/ is on sys.path for every entry point)
+    PROFILES_DIR,
+    PROFILE_NAME,
+    EdwCredentialError,
+    connect,
+    dsn,
+    profile_params,
+    resolve_profile_value,
 )
 
-
-def resolve_profile_value(value, where="profiles.yml"):
-    """Render the one Jinja form dbt allows in a profile: `{{ env_var('X', 'd') }}`.
-
-    A plain value is returned unchanged. A template that is not exactly this form
-    raises, because guessing would authenticate with garbage.
-    """
-    if not isinstance(value, str) or "{{" not in value:
-        return value
-    match = _ENV_VAR_TEMPLATE.match(value)
-    if not match:
-        raise ValueError(
-            f"{where} uses a Jinja expression this loader cannot render: {value!r}"
-            f" (only {{{{ env_var('NAME'[, 'default']) }}}} is supported)")
-    name, default = match.group("name"), match.group("default")
-    if name in os.environ:
-        return os.environ[name]
-    if default is None:
-        raise RuntimeError(
-            f"{where} reads env_var({name!r}) with no default and {name} is not"
-            " set in this process — refusing to connect with an empty credential")
-    return default
-
-
-def load_profile_dsn(profiles_dir, profile_name="grocery", target=None):
-    """Build a libpq DSN from dbt's OWN profiles.yml.
-
-    Why not a bare psycopg2.connect(): the airflow-worker container sets no
-    PG* environment variables at all (verified: the only DB-ish var present is
-    DBT_PROFILES_DIR), so the libpq defaults would look for a local socket as
-    root and fail. And why not hardcode host/password here: profiles.yml is the
-    committed single source of truth for the EDW connection — host, port, user,
-    password, dbname, and the sslmode/sslrootcert pair that t_2cecee9b made
-    load-bearing. Copying those values into a second file would be a second
-    place for a credential to live and a second place for the TLS policy to
-    drift from the one dbt enforces, so this reads the same file dbt reads.
-
-    The keys read here are the ones profiles.yml actually uses; dbt hands the
-    rest (`sslmode`, `sslrootcert`, `connect_timeout`) straight to libpq, which
-    also accepts them as keyword args, so they are passed through as kwargs
-    rather than assembled into a URI (a URI would drop or mangle them, and a
-    password with URL-unsafe characters would need escaping for no gain).
-    """
-    import yaml
-
-    path = os.path.join(profiles_dir, "profiles.yml")
-    if not os.path.exists(path):
-        raise FileNotFoundError(
-            f"dbt profiles.yml not found at {path} — cannot resolve the EDW "
-            f"connection without duplicating credentials"
-        )
-    with open(path) as fh:
-        profiles = yaml.safe_load(fh) or {}
-
-    profile = profiles.get(profile_name)
-    if not profile:
-        raise KeyError(
-            f"profile {profile_name!r} is not defined in {path} "
-            f"(found: {sorted(profiles)})"
-        )
-    target = target or profile.get("target")
-    outputs = profile.get("outputs") or {}
-    if target not in outputs:
-        raise KeyError(
-            f"target {target!r} is not defined for profile {profile_name!r} "
-            f"in {path} (found: {sorted(outputs)})"
-        )
-    out = outputs[target]
-
-    if out.get("type") != "postgres":
-        raise ValueError(
-            f"profile {profile_name!r} target {target!r} is type "
-            f"{out.get('type')!r}, not 'postgres' — this loader writes with "
-            f"psycopg2 and cannot speak anything else"
-        )
-
-    return {
-        "host": out.get("host"),
-        "port": out.get("port"),
-        "user": out.get("user"),
-        "password": resolve_profile_value(out.get("password"),
-                                          f"{path} {profile_name}/{target}"),
-        "dbname": out.get("dbname"),
-        "sslmode": out.get("sslmode"),
-        "sslrootcert": out.get("sslrootcert"),
-        "connect_timeout": out.get("connect_timeout"),
-    }
-
-
-def connect(profiles_dir=None, dsn=None, profile_name="grocery", target=None):
-    """Open the EDW connection, from an explicit DSN or from profiles.yml."""
-    if dsn:
-        return psycopg2.connect(dsn)
-    params = load_profile_dsn(profiles_dir or PROFILES_DIR, profile_name, target)
-    # Drop keys dbt profiles.yml may carry that are None here, so libpq falls
-    # back to its own defaults instead of receiving an explicit null.
-    params = {k: v for k, v in params.items() if v is not None}
-    return psycopg2.connect(**params)
+# Back-compat name: `load_profile_dsn` was this module's name for profile_params.
+load_profile_dsn = profile_params
 
 
 def record(project_dir, schema=DEFAULT_SCHEMA, table=DEFAULT_TABLE,

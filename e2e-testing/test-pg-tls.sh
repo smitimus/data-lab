@@ -50,7 +50,9 @@ declare -A EXPECT=(
   ["postgres/pg_hba.conf"]="hostssl"
   ["airflow/compose.yaml"]="sslmode=verify-full"
   ["airflow/dbt/profiles.yml"]="sslmode: verify-full"
-  ["airflow/dags/grocery_ingest_api.py"]="verify-full"
+  # `airflow/dags/grocery_ingest_api.py` is NOT listed: since t_e80cce98 it builds
+  # no connection of its own — it asks tools/edw.py, which reads the profile
+  # asserted two lines above. A string in that file would now prove nothing.
   ["superset/compose.yaml"]="ca.crt"
   ["superset/superset_config.py"]="sslmode=verify-full"
   ["superset/setup.py"]="sslmode=verify-full"

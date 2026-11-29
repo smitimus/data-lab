@@ -92,6 +92,27 @@ bash test-harness-quoting.sh    # the static guard for single-quoted `bash -c '�
                                 # positive and a body inside "$( … )"). Offline: no
                                 # docker, no network, no slot.
 
+bash test-edw-python-credential.sh # the static guard for a python consumer that
+                                # carries or re-resolves the EDW credential
+                                # (t_e80cce98, the class behind t_f4bd4e9b): after
+                                # t_521f96b2 rotated POSTGRES_PASSWORD off the
+                                # published literal, four python consumers still
+                                # resolved it their own way and a full cycle found
+                                # each one at a different layer. The module
+                                # airflow/dags/tools/edw.py is now the one owner;
+                                # the engine `lib/audit_python_credentials.py`
+                                # AST-scans EVERY *.py under airflow/ and superset/
+                                # and fails on a hard-coded password key, a
+                                # published-literal fallback, an EDW URL with a
+                                # literal password, a PGPASSWORD= value, an
+                                # unrendered env_var() template reaching psycopg2,
+                                # and (under airflow/) any direct
+                                # POSTGRES_PASSWORD read outside the owner. It
+                                # NAMES file:line. The self-check proves it both
+                                # ways on throwaway copies — the clean tree passes,
+                                # and the pre-fix shape re-introduced in a copy
+                                # fails. Offline: no docker, no database.
+
 bash test-start-postgres-gate.sh # offline tests for start.sh's postgres readiness gate
                                 # (t_e348e37c): that it returns immediately when postgres
                                 # is already up instead of sitting out a fixed sleep, and

@@ -28,11 +28,10 @@ relations and touches nothing else in the warehouse. The five test sources are
 read from `TESTS_DIR`, which defaults to the dbt `tests/` directory relative to
 this file — so run it from the repo, or override `TESTS_DIR`.
 """
+import importlib.util
 import os
 import pathlib
 import sys
-
-import psycopg2
 
 # The five test sources, found relative to this file rather than hard-coded to a
 # scratch path, so the control runs from the repo as committed. Overridable
@@ -40,13 +39,37 @@ import psycopg2
 TESTS_DIR = pathlib.Path(os.environ.get("TESTS_DIR", "")) if os.environ.get(
     "TESTS_DIR") else pathlib.Path(__file__).resolve().parents[1] / "tests"
 
-EDW = dict(host="postgres", port=5432, user="postgres",
-           # t_521f96b2 rotated the published `postgres` password off the repo.
-           # This control runs inside airflow-worker, so read the same env var
-           # dbt's profiles.yml reads; empty means nobody supplied it, and
-           # main() refuses rather than authenticating with a published literal.
-           password=os.environ.get("POSTGRES_PASSWORD", ""),
-           dbname="grocery")
+# The EDW credential has ONE owner: `airflow/dags/tools/edw.py` (t_e80cce98). This
+# control used to build a fourth connection dict of its own — host/port/user plus
+# `os.environ.get("POSTGRES_PASSWORD", "")` — which is how t_521f96b2's rotation
+# reached three consumers and missed this one. It is run as a COPY at /tmp/ inside
+# airflow-worker (see the docstring), so the owner is found by layout first, then
+# at the container's dags mount. Never by copying the credential here.
+EDW_TOOLS_CANDIDATES = (
+    # repo layout: airflow/dbt/grocery/tools/this_file -> airflow/dags/tools
+    pathlib.Path(__file__).resolve().parents[3] / "dags" / "tools",
+    pathlib.Path(os.environ.get("EDW_TOOLS_DIR") or "/opt/airflow/dags/tools"),
+)
+
+
+def load_edw():
+    """Import `tools/edw.py` from the first candidate that has it.
+
+    Returns ``(module, reason)``: the module, or ``None`` and why it could not be
+    found. A missing owner is a refusal, not a fallback to a local credential.
+    """
+    for tools_dir in EDW_TOOLS_CANDIDATES:
+        path = tools_dir / "edw.py"
+        if not path.is_file():
+            continue
+        spec = importlib.util.spec_from_file_location("edw", path)
+        if spec is None or spec.loader is None:
+            return None, f"{path} is not an importable python file"
+        module = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault("edw", module)
+        spec.loader.exec_module(module)
+        return module, str(path)
+    return None, "no edw.py under " + ", ".join(str(p) for p in EDW_TOOLS_CANDIDATES)
 
 TESTS = {
     # test name -> (source staging columns it selects, seed rows for the defect)
@@ -227,11 +250,19 @@ def main() -> int:
         print(f"FAIL TESTS_DIR does not exist: {TESTS_DIR} — set it to the dbt "
               f"tests/ directory")
         return 1
-    if not EDW["password"]:
-        print("FAIL POSTGRES_PASSWORD is not set — run this inside airflow-worker "
-              "with the container env, or export the EDW credential first")
+    edw, where = load_edw()
+    if edw is None:
+        print(f"FAIL the EDW credential owner is not reachable: {where}. Run this "
+              f"inside airflow-worker (where dags/tools is mounted), or point "
+              f"EDW_TOOLS_DIR at the tools/ directory — there is no local "
+              f"credential fallback.")
         return 1
-    conn = psycopg2.connect(**EDW)
+    try:
+        conn = edw.connect()
+    except edw.EdwCredentialError as exc:
+        print(f"FAIL {exc}")
+        return 1
+    print(f"EDW connection resolved by {where}")
     try:
         for name, what in TESTS.items():
             defect = {

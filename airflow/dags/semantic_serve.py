@@ -160,16 +160,22 @@ DBT_PROFILES = "/opt/airflow/dbt"
 _TOOLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools")
 
 
-def _render_profile_password(value, where):
-    """Resolve a `{{ env_var('X'[, 'default']) }}` profile password, or raise."""
+def _edw_module():
+    """The ONE owner of the EDW credential — `tools/edw.py` (t_e80cce98).
+
+    This module used to carry its own copy of the profile loader and its own
+    renderer for `{{ env_var(...) }}`, which is how a credential rotation reached
+    one consumer and missed this one. The loader and the renderer now live in
+    `tools/edw.py`; this is only the import.
+    """
     if _TOOLS_DIR not in sys.path:
         sys.path.insert(0, _TOOLS_DIR)
     try:
-        from record_source_freshness import resolve_profile_value
+        import edw
     except ImportError as exc:                      # noqa: BLE001 - loud
         raise ServeError(
-            f"cannot resolve the profile password in {where}: {exc}") from exc
-    return resolve_profile_value(value, where)
+            f"cannot import the EDW credential owner (tools/edw.py): {exc}") from exc
+    return edw
 
 # Postgres truncates identifiers at 63 bytes; a longer name would be silently
 # cut and collide with a sibling.
@@ -406,12 +412,6 @@ def compile_sql(serving: Serving, project: str = DBT_PROJECT,
 # Connection — from the dbt profile, so there is one source of truth
 # ---------------------------------------------------------------------------
 
-# Keys psycopg2.connect accepts straight from a dbt postgres profile. Anything
-# else in the profile (threads, schema, type) is dbt's business, not libpq's.
-_LIBPQ_KEYS = ("host", "port", "user", "password", "dbname", "sslmode",
-               "sslrootcert", "connect_timeout")
-
-
 def profile_connection_kwargs(profiles_dir: str = DBT_PROFILES,
                               profile: str = "grocery",
                               target: str = "dev") -> dict:
@@ -420,30 +420,25 @@ def profile_connection_kwargs(profiles_dir: str = DBT_PROFILES,
     Reusing the profile is the point: the serve step connects exactly as dbt
     does, so TLS (`sslmode=verify-full` + the CA path, t_2cecee9b) and the
     superuser credential cannot drift between the transform and the serve.
-    """
-    import yaml
 
+    The password is NOT read here: `tools/edw.py` (t_e80cce98) owns that, renders
+    the profile's `{{ env_var('POSTGRES_PASSWORD', '') }}` and refuses an empty
+    credential. This function is the local name for `edw.profile_params()`, kept
+    because the serve tests and the prune path call it.
+    """
+    edw = _edw_module()
     path = os.path.join(profiles_dir, "profiles.yml")
     try:
-        with open(path) as handle:
-            doc = yaml.safe_load(handle) or {}
-    except OSError as exc:
-        raise ServeError(f"cannot read the dbt profile at {path}: {exc}") from exc
-    try:
-        output = doc[profile]["outputs"][target]
-    except (KeyError, TypeError) as exc:
-        raise ServeError(f"{path} has no {profile}/{target} output") from exc
-    kwargs = {k: output[k] for k in _LIBPQ_KEYS if output.get(k) is not None}
-    missing = [k for k in ("host", "user", "dbname") if k not in kwargs]
+        params = edw.profile_params(profiles_dir, profile, target)
+    except ServeError:
+        raise
+    except Exception as exc:                        # noqa: BLE001 - ServeError contract
+        raise ServeError(f"cannot read the EDW connection from {path}: {exc}") from exc
+    kwargs = {k: v for k, v in params.items() if v is not None}
+    missing = [k for k in ("host", "user", "dbname") if not kwargs.get(k)]
     if missing:
         raise ServeError(f"{path} {profile}/{target} is missing {missing}")
-    if "password" in kwargs:
-        # profiles.yml is rendered by dbt, not by yaml.safe_load, so
-        # `password: "{{ env_var('POSTGRES_PASSWORD', '') }}"` arrives here as the
-        # template text. Sending that to libpq authenticates with the expression
-        # itself (measured on test/107, t_f4bd4e9b). Reuse the ONE renderer the
-        # other profile consumers use, so this cannot drift from them.
-        kwargs["password"] = _render_profile_password(kwargs["password"], path)
+    edw.require_credential(kwargs, f"{path} {profile}/{target}")
     return kwargs
 
 

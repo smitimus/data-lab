@@ -1,5 +1,25 @@
 import os
 
+
+def _required_password() -> str:
+    """The EDW password from the environment — or a refusal, never a fallback.
+
+    This used to default to the published literal `postgres`, which
+    t_521f96b2 rotated off the repo (t_e80cce98): on a container built without
+    the variable that default WAS the credential, and it is a value anyone
+    reading this repository knows. global.env declares it; global-env-sync.py
+    puts it in this container's environment (see superset/compose.yaml's env).
+    """
+    value = os.environ.get("POSTGRES_PASSWORD")
+    if not value:
+        raise RuntimeError(
+            "POSTGRES_PASSWORD is not set, so Superset has no metadata-database "
+            "credential. A published default here would authenticate with a value "
+            "the repo publishes; the credential comes from global.env through "
+            "global-env-sync.py.")
+    return value
+
+
 # Secret key — override via env var in production
 SECRET_KEY = os.environ.get("SUPERSET_SECRET_KEY", "change-me-in-env")
 
@@ -31,7 +51,7 @@ SECRET_KEY = os.environ.get("SUPERSET_SECRET_KEY", "change-me-in-env")
 # not the enforcement point.
 SQLALCHEMY_DATABASE_URI = (
     f"postgresql://{os.environ.get('POSTGRES_USER', 'postgres')}"
-    f":{os.environ.get('POSTGRES_PASSWORD', 'postgres')}"
+    f":{_required_password()}"
     f"@postgres:5432/superset"
     f"?sslmode=verify-full&sslrootcert=/etc/pg/tls/ca.crt"
 )

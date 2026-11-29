@@ -81,7 +81,7 @@ def check(name, cond, detail=""):
 
 
 def psql(sql, fetch=False, params=None):
-    conn = psycopg2.connect(**gia.EDW_CONN)
+    conn = gia._edw_conn()
     conn.autocommit = True
     try:
         with conn.cursor() as cur:
@@ -816,7 +816,7 @@ def main():
         receipt_rows = cur.fetchall()
     src_conn.close()
     import psycopg2.extras as _extras
-    conn = psycopg2.connect(**gia.EDW_CONN)
+    conn = gia._edw_conn()
     conn.autocommit = True
     with conn.cursor() as cur:
         _extras.execute_values(

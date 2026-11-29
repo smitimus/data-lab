@@ -28,6 +28,15 @@ catch-up run ended failed".
 
 So: one renderer (`resolve_profile_value`), used by every consumer, refusing
 anything it cannot render rather than sending a template to libpq.
+
+t_e80cce98 made that literal: the renderer, the profile loader and the connector
+all live in `airflow/dags/tools/edw.py`, which is now the ONE owner of the EDW
+credential. `record_source_freshness` re-exports them for its callers, and this
+file pins the identity (`load_profile_dsn IS edw.profile_params`) plus the owner's
+own contract: `dsn()` URL-quotes, and both `dsn()` and `connect()` refuse an empty
+credential before a socket. The static rule that keeps a new consumer from
+resolving the credential its own way is
+`e2e-testing/test-edw-python-credential.sh`.
 """
 from __future__ import annotations
 
@@ -170,6 +179,35 @@ def main() -> int:
         kwargs = module.profile_connection_kwargs(serve_dir, target="dev")
         ok("the serve connection carries the RENDERED password",
            kwargs.get("password") == "s3cret-xyz", f"got {kwargs.get('password')!r}")
+
+    print("== tools/edw.py — the ONE owner (t_e80cce98) ==")
+    sys.path.insert(0, str(TOOLS_DIR))
+    import edw  # noqa: E402  (path set above)
+
+    # The defect this card fixes was four consumers resolving the credential four
+    # ways. These two identities are the regression: no consumer may carry a
+    # second copy of the loader or the connector.
+    ok("the freshness loader IS edw.profile_params (not a second copy)",
+       rsf.load_profile_dsn is edw.profile_params)
+    ok("record_source_freshness re-exports the owner's connect",
+       rsf.connect is edw.connect)
+    with tempfile.TemporaryDirectory() as tmp, env(PW_TEST="p@ss/word"):
+        edw_dir = write_profile(tmp, "{{ env_var('PW_TEST', '') }}")
+        url = edw.dsn(edw_dir, target="dev")
+        ok("edw.dsn() URL-quotes the password (an unquoted @ would move the host)",
+           "p%40ss%2Fword" in url, url)
+        ok("edw.dsn() keeps the profile's TLS policy",
+           "sslmode=verify-full" in url and "sslrootcert=" in url, url)
+        ok("edw.dsn() takes host/port/dbname from the profile",
+           "@postgres:5432/grocery" in url, url)
+    with tempfile.TemporaryDirectory() as tmp, env(PW_TEST=None):
+        edw_dir = write_profile(tmp, "{{ env_var('PW_TEST', '') }}")
+        # An empty credential is refused BEFORE a socket (and before the driver is
+        # imported), so this runs on a box with no psycopg2.
+        expect_raises("edw.dsn() refuses an empty credential, naming the variable",
+                      edw.EdwCredentialError, lambda: edw.dsn(edw_dir))
+        expect_raises("edw.connect() refuses before opening a socket",
+                      edw.EdwCredentialError, lambda: edw.connect(edw_dir))
 
     print(f"\nall {CASES} cases passed")
     return 0

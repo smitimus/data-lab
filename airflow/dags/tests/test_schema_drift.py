@@ -25,8 +25,6 @@ import logging
 import sys
 import types
 
-import psycopg2
-
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
 DAG_PATH = "/opt/airflow/dags/grocery_ingest_api.py"
@@ -37,7 +35,6 @@ spec.loader.exec_module(gia)
 # Retry backoff would slow tests down; keep attempt count but zero the sleeps.
 gia.FETCH_RETRY_BACKOFF = 0.001
 
-CONN = dict(gia.EDW_CONN)
 SCHEMA = "raw_drift_test"
 
 
@@ -74,7 +71,7 @@ def install_api(routes):
 
 
 def psql(sql):
-    conn = psycopg2.connect(**CONN)
+    conn = gia._edw_conn()
     conn.autocommit = True
     with conn.cursor() as cur:
         cur.execute(sql)
@@ -104,7 +101,7 @@ def setup_table(raw_table, cols, rows_sql=None):
 
 
 def cols_of(raw_table):
-    conn = psycopg2.connect(**CONN)
+    conn = gia._edw_conn()
     out = gia._raw_columns(conn, SCHEMA, raw_table)
     conn.close()
     return out

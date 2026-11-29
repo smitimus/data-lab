@@ -19,29 +19,55 @@ BASE = "http://superset:8088"
 USERNAME = os.environ.get("SUPERSET_ADMIN_USERNAME", "admin")
 PASSWORD = os.environ.get("SUPERSET_ADMIN_PASSWORD", "admin")
 
-GROCERY_URI = (
-    f"postgresql+psycopg2://"
-    f"{os.environ.get('POSTGRES_USER', 'postgres')}:"
-    f"{os.environ.get('POSTGRES_PASSWORD', 'postgres')}"
-    f"@postgres:5432/grocery"
-    # sslmode=verify-full (t_2cecee9b). This URI is stored in Superset as the
-    # "Grocery — EDW" database connection and is the superuser credential, so
-    # every chart and SQL Lab query on this instance authenticates with it.
-    # Without an explicit sslmode, libpq takes whatever the server offers and
-    # continues in cleartext when it offers nothing.
-    #
-    # verify-full also checks the server's NAME against the certificate, which
-    # is what makes this a tripwire rather than decoration: if this EDW ever
-    # moves to a remote host, an unexpected or self-signed certificate fails
-    # the connection instead of quietly opening a plaintext session.
-    #
-    # The CA must exist at this path inside whichever container runs this
-    # script (superset-setup) — mounted in superset/compose.yaml. setup.py is
-    # idempotent and re-runs on every stack start, so if it ever fails to
-    # connect, the dashboards stop being updated rather than silently querying
-    # the database unauthenticated.
-    f"?sslmode=verify-full&sslrootcert=/etc/pg/tls/ca.crt"
-)
+
+def required_env(name: str) -> str:
+    """A credential from the environment, or a refusal — never a fallback.
+
+    t_521f96b2 rotated the EDW password off the published literal `postgres`. A
+    `postgres` DEFAULT here would have kept authenticating with the value the repo
+    publishes on any container built without the variable — the same defect the
+    airflow consumers had (t_e80cce98). `global.env` is the declaration and
+    global-env-sync.py puts it in this container's environment.
+    """
+    value = os.environ.get(name)
+    if not value:
+        raise SystemExit(
+            f"{name} is not set, so this URI cannot be built. A published default "
+            f"here would authenticate with a value the repo publishes; the "
+            f"credential comes from global.env through global-env-sync.py.")
+    return value
+
+
+def grocery_uri() -> str:
+    """The EDW SQLAlchemy URI — built when a connection is actually created.
+
+    Deliberately a function: the credential is required at USE, not at import, so
+    the offline guards can import this module without a database environment.
+    """
+    return (
+        f"postgresql+psycopg2://"
+        f"{os.environ.get('POSTGRES_USER', 'postgres')}:"
+        f"{required_env('POSTGRES_PASSWORD')}"
+        f"@postgres:5432/grocery"
+        # sslmode=verify-full (t_2cecee9b). This URI is stored in Superset as the
+        # "Grocery — EDW" database connection and is the superuser credential, so
+        # every chart and SQL Lab query on this instance authenticates with it.
+        # Without an explicit sslmode, libpq takes whatever the server offers and
+        # continues in cleartext when it offers nothing.
+        #
+        # verify-full also checks the server's NAME against the certificate, which
+        # is what makes this a tripwire rather than decoration: if this EDW ever
+        # moves to a remote host, an unexpected or self-signed certificate fails
+        # the connection instead of quietly opening a plaintext session.
+        #
+        # The CA must exist at this path inside whichever container runs this
+        # script (superset-setup) — mounted in superset/compose.yaml. setup.py is
+        # idempotent and re-runs on every stack start, so if it ever fails to
+        # connect, the dashboards stop being updated rather than silently querying
+        # the database unauthenticated.
+        f"?sslmode=verify-full&sslrootcert=/etc/pg/tls/ca.crt"
+    )
+
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
@@ -365,7 +391,7 @@ def heal_grocery_connection(token, db_id):
     print(f"  ⚠ Grocery connection failed its test — re-asserting sqlalchemy_uri "
           f"from this container's env")
     r = requests.put(f"{BASE}/api/v1/database/{db_id}", headers=h(token),
-                     json={"sqlalchemy_uri": GROCERY_URI})
+                     json={"sqlalchemy_uri": grocery_uri()})
     if r.status_code != 200:
         detail = r.text[:300]
         print(f"  ✗ Could not re-assert the URI: {r.status_code} {detail}")
@@ -410,7 +436,7 @@ def get_or_create_grocery_database(token):
 
     r = requests.post(f"{BASE}/api/v1/database/", headers=h(token), json={
         "database_name": "Grocery",
-        "sqlalchemy_uri": GROCERY_URI,
+        "sqlalchemy_uri": grocery_uri(),
         "expose_in_sqllab": True,
         "allow_run_async": False,
         "allow_ctas": True,

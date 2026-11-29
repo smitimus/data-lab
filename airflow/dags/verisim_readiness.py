@@ -409,14 +409,16 @@ def _raw_table_inventory() -> tuple[set[str] | None, str | None]:
     deadlock this module has a rule against (see the module docstring).
     """
     try:
-        import psycopg2  # imported here so the module loads without a DB driver
-
-        from grocery_ingest_api import EDW_CONN
+        # The ingest DAG re-exports the one EDW connector (`tools/edw.py`,
+        # t_e80cce98), so this gate does not build a second connection dict. It is
+        # imported here, not at module load, so the module still imports without a
+        # DB driver.
+        from grocery_ingest_api import edw_connect
     except Exception as exc:  # noqa: BLE001 — any import failure means "unknown"
         return None, f"{type(exc).__name__}: {exc}"
 
     try:
-        conn = psycopg2.connect(**EDW_CONN)
+        conn = edw_connect()
         try:
             with conn.cursor() as cur:
                 cur.execute(
