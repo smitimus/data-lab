@@ -17,6 +17,24 @@ _backups/
 # and is never a data-lab repo file
 /global-env.template
 
+# Agent/dbt scratch trees on a slot: infra's harvest KEEP_RE (harvest-slot-wip.sh:100)
+# already treats `_base_`, `_parse_`, `_staging_` and `_t_<8hex>` as runtime output,
+# so git has to agree — `airflow/dbt/_base_t_<task>/` is a copy of the dbt tree
+# including the credential-bearing airflow/dbt/profiles.yml (404 paths on dev/106,
+# another 404 under _parse_t_*). Directory-only, so no tracked file can be swallowed;
+# `_t_<8hex>` is spelled one class per digit because .gitignore has no `{8}` repetition.
+_base_*/
+_parse_*/
+_staging_*/
+_t_[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*/
+
+# Deliberately NOT ignored: a stack's compose.override.yaml. It is hand-authored
+# site-local config (dev/106 pins a locally built Verisim image; its own header says
+# it is not a repo file), not runtime output — infra's KEEP_RE does not list it, so
+# the harvest must keep carrying it. Ignoring it would drop it out of `git status`,
+# hence out of that archive, and a --force slot refresh would discard the only copy.
+# It carries no credentials. Land it with `git add -f` only if the pin is for every slot.
+
 # dbt artifacts
 airflow/dbt/**/logs/
 airflow/dbt/**/target/
