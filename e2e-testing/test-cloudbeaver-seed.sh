@@ -248,7 +248,7 @@ PY
 else
   # A git archive has no .git, and `git ls-files` there would print nothing and
   # make this assertion vacuously green. Say so instead.
-  echo "  skip no tracked executable file... — $TREE is not a git work tree"
+  echo "  skip no tracked shipping file... — $TREE is not a git work tree"
 fi
 
 echo
