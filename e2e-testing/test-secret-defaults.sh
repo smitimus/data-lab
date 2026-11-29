@@ -85,6 +85,20 @@
 #           decision: setup.sh takes DOCKHAND_USERNAME/DOCKHAND_PASSWORD from the
 #           environment so a host with auth enabled is not driven onto the
 #           published pair, and nothing prints it as a credential.
+#   part 11: no tracked *.md states a published credential as a live one
+#           (t_6f79312b). Prose has no compile step: when a credential stops
+#           being a shipped default — the EDW superuser and MinIO root at
+#           t_521f96b2, the console/source passwords at t_8bfb10c8 — every
+#           README that still told a fresh-install reader to use it kept reading
+#           as true. Three cards in a row each fixed a handful of lines and the
+#           next sweep found more, so the sweep itself is an assertion now:
+#           every tracked *.md is scanned for the four literals this tree
+#           published, and a hit fails with its file:line unless the line
+#           documents it as the *published default* it was (a `KEY=value`
+#           assignment, the shape `e2e-testing/README.md` describes for
+#           `--no-wipe` phase 3) rather than as a credential pair to log in
+#           with. A red control carries the pre-fix shape of all five lines and
+#           a same-file pair-shaped decoy, so a per-file skip cannot pass it.
 #
 # Nothing here WRITES to the tree it asserts: the whole test runs on copies in a
 # temp dir, so it is safe to run in place on a live slot.
@@ -1450,6 +1464,126 @@ mkdir -p "$WORK/red10c"
 sed 's|DH_PASS="${DOCKHAND_PASSWORD:-admin}"|DH_PASS="admin"|' "$ROOT/setup.sh" > "$WORK/red10c/setup.sh"
 check_eq "the red control catches the hardcoded Dockhand pair" \
   "$(dockhand_literal_pairs "$WORK/red10c/setup.sh")" 1
+echo
+
+# --- part 11: no tracked *.md states a published credential as a live one -----
+# See the header. The sweep has to exclude what never ships (an untracked draft,
+# a rendered _conf/ copy, a logs/ fixture — the same lesson part 2's .env.example
+# walk learned) and has to announce what it covered, or a filter that collapsed
+# to nothing would read as PASS.
+echo "part 11 — no tracked *.md states a published credential as a live one"
+
+DOC_CRED_RE='adminadmin|postgres/postgres|verisim/verisim|admin ?/ ?admin'
+# <path>|<extended regex the HIT LINE must itself match>. The marker keeps the
+# exception narrow: the one line that names BOTH S3 variable names on its own line
+# is the `--no-wipe` mechanism table explaining what phase 3 rotates, i.e. prose
+# about which variables carry the credential. A line that hands the reader a
+# credential PAIR names no variables at all, so it can never match — and because
+# the test is per line, the same README still fails the moment it grows a pair.
+DOC_ALLOW='e2e-testing/README.md|S3_ACCESS_KEY.*S3_SECRET_KEY'
+
+md_is_git() {   # <root> — 0 when <root> is itself the top of a work tree
+  local top
+  top="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || return 1
+  [ "$(cd "$top" 2>/dev/null && pwd)" = "$1" ]
+}
+md_files() {   # <root> -> one scanned *.md per line, relative to <root>
+  if md_is_git "$1"; then
+    git -C "$1" ls-files -- '*.md'
+  else
+    ( cd "$1" && find . -name '*.md' \
+        -not -path './.git/*' -not -path '*/logs/*' \
+        -not -path '*/_backups/*' -not -path '*/_conf/*' \
+      | sed 's|^\./||' | sort )
+  fi
+}
+doc_cred_hits() {   # <root> -> "path:line:text" for every hit, allowlisted or not
+  local root="$1" rel
+  while IFS= read -r rel; do
+    [ -f "$root/$rel" ] || continue
+    grep -nE "$DOC_CRED_RE" "$root/$rel" 2>/dev/null | sed "s|^|$rel:|"
+  done < <(md_files "$root")
+}
+doc_cred_allowed() {   # <root> -> the hits a DOC_ALLOW marker covers
+  local root="$1" hit rel rest text entry path marker
+  while IFS= read -r hit; do
+    [ -n "$hit" ] || continue
+    rel="${hit%%:*}"; rest="${hit#*:}"; text="${rest#*:}"   # drop "line:"
+    while IFS= read -r entry; do
+      [ -n "$entry" ] || continue
+      path="${entry%%|*}"; marker="${entry#*|}"
+      [ "$rel" = "$path" ] || continue
+      printf '%s' "$text" | grep -Eq -- "$marker" || continue
+      printf '%s\n' "$hit"
+      continue 2
+    done <<< "$DOC_ALLOW"
+  done < <(doc_cred_hits "$root")
+}
+doc_cred_offenders() {   # <root> -> the hits no DOC_ALLOW marker covers
+  local allowed hit
+  allowed="$(doc_cred_allowed "$1")"
+  while IFS= read -r hit; do
+    [ -n "$hit" ] || continue
+    printf '%s\n' "$allowed" | grep -qxF -- "$hit" || printf '%s\n' "$hit"
+  done < <(doc_cred_hits "$1")
+}
+
+# A malformed entry (no '|', or an empty marker) would excuse a whole file, so it
+# is a failure rather than a silent no-op.
+DOC_ALLOW_OK=1
+while IFS= read -r entry; do
+  case "$entry" in
+    ''|*'||'*) DOC_ALLOW_OK=0 ;;      # empty marker
+    *'|'*) ;;                          # ok: path|marker
+    *) DOC_ALLOW_OK=0 ;;               # no marker at all
+  esac
+done <<< "$DOC_ALLOW"
+check "every DOC_ALLOW entry is path|marker" "$([ "$DOC_ALLOW_OK" = 1 ] && echo 0 || echo 1)"
+
+if md_is_git "$ROOT"; then MD_MODE="git ls-files"; else MD_MODE="find (no git at the root)"; fi
+MD_LIST="$(md_files "$ROOT")"
+echo "       COVERS $(printf '%s\n' "$MD_LIST" | grep -c .) tracked *.md via $MD_MODE"
+# Scope, asserted: the docs this class is about have to be inside the scan, or a
+# filter that silently dropped a directory would report a clean tree.
+check_eq "the prose scan covers the docs this class touches" \
+  "$(for d in README.md cloudbeaver/README.md minio/README.md reporting/README.md \
+            docs/metadata-db-retention.md docs/edw-credential.md e2e-testing/README.md; do
+       printf '%s\n' "$MD_LIST" | grep -qxF -- "$d" || printf '%s ' "$d"
+     done)" ""
+
+check_eq "no tracked *.md states a published credential as a live one" \
+  "$(doc_cred_offenders "$ROOT" | tr '\n' ' ')" ""
+# ...and the allowlist is not a blanket file skip: it has to be covering the
+# documented-default line it was written for. If that passage is ever deleted,
+# this fails and names the entry to remove instead of excusing the file forever.
+check "the allowlist still covers a real documented default (not a blanket skip)" \
+  "$([ -n "$(doc_cred_allowed "$ROOT")" ] && echo 0 || echo 1)"
+
+# Red control: the pre-fix shape of all five lines the card fixed, plus a decoy in
+# the SAME allowlisted file. The decoy is the point — if the allowlist ever
+# widened from "this line documents a published default" to "this file is fine",
+# the decoy stops being named and this assertion goes red.
+read -r RC_PG RC_USER RC_SEC <<< "$PUBLISHED_DEFAULTS"
+RC_VER="verisim"
+mkdir -p "$WORK/red11/cloudbeaver" "$WORK/red11/minio" "$WORK/red11/reporting" \
+         "$WORK/red11/docs" "$WORK/red11/e2e-testing"
+printf '# CloudBeaver\n- **Verisim Grocery** - `verisim-base-postgres:5432/grocery` (%s/%s)\n' \
+  "$RC_VER" "$RC_VER" > "$WORK/red11/cloudbeaver/README.md"
+printf '# MinIO\n(`%s` / `%s`).\n' \
+  "$RC_USER" "$RC_SEC" > "$WORK/red11/minio/README.md"
+printf '# Reporting\nMinIO is provisioned in `minio/compose.yaml` (bucket `reports`, creds `%s`/`%s`).\n' \
+  "$RC_USER" "$RC_SEC" > "$WORK/red11/reporting/README.md"
+printf '# Retention\n  `%s/%s` from a task-like process returns rows.\n' \
+  "$RC_PG" "$RC_PG" > "$WORK/red11/docs/metadata-db-retention.md"
+printf '# E2E\n| phase 3 secrets | rotates the three published defaults |\nWhy the distinction: a published default (S3_ACCESS_KEY / S3_SECRET_KEY in `global.env`, the secret being the %s literal) is not merely a file value.\nThe console is exposed at `%s` / `%s`.\n' \
+  "$RC_SEC" "$RC_USER" "$RC_SEC" > "$WORK/red11/e2e-testing/README.md"
+
+check_eq "the red control names every pre-fix line, and only those" \
+  "$(doc_cred_offenders "$WORK/red11" | awk -F: '{print $1":"$2}' | sort | tr '\n' ' ')" \
+  "cloudbeaver/README.md:2 docs/metadata-db-retention.md:2 e2e-testing/README.md:4 minio/README.md:2 reporting/README.md:2 "
+check_eq "only the documented-default line is excused, not the file it sits in" \
+  "$(doc_cred_allowed "$WORK/red11" | awk -F: '{print $1":"$2}' | sort | tr '\n' ' ')" \
+  "e2e-testing/README.md:3 "
 echo
 
 if [ "$FAILS" = 0 ]; then

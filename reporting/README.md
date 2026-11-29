@@ -56,7 +56,8 @@ daily exec digest exports each of the exec dashboard's 8 KPI charts as a CSV (pl
 export runs from the Airflow DAG **`exec_report_s3_export`**
 (`airflow/dags/exec_report_s3_export_dag.py`, `airflow/dags/export_exec_report.py`),
 scheduled `0 6 * * *`. MinIO is provisioned in `minio/compose.yaml` (bucket
-`reports`, creds `admin`/`adminadmin`). The dashboard is resolved **by title**
+`reports`; the root credential is `S3_ACCESS_KEY`/`S3_SECRET_KEY` from `global.env`,
+generated per host — see `minio/README.md`). The dashboard is resolved **by title**
 ("Store — Executive Performance Overview"), never by id — ids drift across reseeds
 (13 when this section was first written, 10 after the 2026-08 reseed, 11 on the
 rebuilt dev/106 of 2026-11-16), which is why a hardcoded id here would be a time bomb.

@@ -2,8 +2,9 @@
 
 Standalone service, started by `start.sh` as `start_or_fail minio` and stopped first by
 `stop.sh`. It joins the external `postgres_postgres_network` so `airflow-worker` reaches it at
-`http://minio:9000` by service name. The web console is exposed on the host at `${IP}:9001`
-(`admin` / `adminadmin`).
+`http://minio:9000` by service name. The web console is exposed on the host at `${IP}:9001`;
+log in as `S3_ACCESS_KEY` with the password `S3_SECRET_KEY` from `global.env` (both are
+generated per host by `generate-secrets.sh` — there is no published root credential, t_521f96b2).
 
 It exists to be the exec report's export target (data-lab#35 / #36): the
 `exec_report_s3_export` DAG writes the 8 charts of the "Store — Executive Performance
@@ -196,14 +197,23 @@ docker exec airflow-worker python3 -c "import sys; sys.path.insert(0,'/opt/airfl
 ## Config
 
 Credentials and bucket come from `global.env` (`S3_ACCESS_KEY`, `S3_SECRET_KEY`,
-`S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`) via `minio/.env`. The dev defaults are
-`admin` / `adminadmin` — MinIO enforces an 8-character minimum on the root password, which
-is why the literal `admin` cannot be used. `init.sh` creates `${CONF}/minio` world-writable
-so the container user can write `/data`.
+`S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`) via `minio/.env`; the key pair is generated per
+host by `generate-secrets.sh` (t_521f96b2), so no published value opens this console.
+MinIO enforces an 8-character minimum on the root password, and that floor is why the
+tree's *historical* default was the `admin` literal doubled rather than the bare
+four-character one — a shorter password leaves MinIO unable to start at all
+(`MINIO_MIN_SECRET_LEN` in `install.sh`, the same floor in `generate-secrets.sh`).
+`init.sh` creates `${CONF}/minio` world-writable so the container user can write `/data`.
 
-`airflow/dags/export_exec_report.py` re-declares these same defaults as module constants
-and only honours `S3_*` env overrides when run as a script, not as a DAG task. Keep the
-two in sync if you change a bucket name.
+`airflow/dags/export_exec_report.py` still declares those published values as
+module-constant fallbacks, and `reporting/schedule_exec_report.py` mirrors them. That is
+deliberate, not drift: the fallback is the last resort that keeps the module importable on
+a slot that predates the deploy, and the reason is written down in the module. It can
+never win on a live stack either — `airflow/compose.yaml` passes `S3_ACCESS_KEY` /
+`S3_SECRET_KEY` as `:?` guards, so the container environment always carries the generated
+pair. The e2e fixtures build the pre-rotation shape from those same published values
+(`e2e-testing/test-full-cycle-no-wipe.sh`). Keep the two files in sync if you change a
+bucket name.
 
 ## Related
 

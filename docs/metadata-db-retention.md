@@ -152,12 +152,17 @@ Two choices worth stating, because both have a cheaper-looking alternative:
   carries a variable *name*; the value lives in the container environment.
 * **`AIRFLOW_METADATA_DSN` is not a new hole.** Airflow calls its own guard
   best-effort ("as best as possible … if it is not blocked at the network
-  level"), and this stack's DAG code already carries a `postgres` superuser
-  credential for the EDW (`grocery_ingest_api.EDW_CONN`, same server, db
-  `airflow` reachable) — measured: `select count(*) from dag_version` as
-  `postgres/postgres` from a task-like process returns rows. Keeping the name
-  does not reduce what a task can reach; it only stops the one legitimate
-  maintenance job from failing daily.
+  level"), and this stack's DAG code already carries an EDW superuser
+  credential — `airflow/dags/tools/edw.py` resolves `POSTGRES_USER` +
+  `POSTGRES_PASSWORD` from `global.env` for every loader, same server, db
+  `airflow` reachable. Measured, back when that credential was still the
+  shipped default: `select count(*) from dag_version` as the superuser, from a
+  task-like process, returns rows. The literal in that measurement is
+  historical — the password has been generated per host since `t_521f96b2`, so
+  it no longer authenticates — but the finding does not depend on which
+  password it was: a DAG task already reads the metadata DB as superuser.
+  Keeping the name does not reduce what a task can reach; it only stops the one
+  legitimate maintenance job from failing daily.
 
 **Proof — a scheduler-produced success, with a real delete.** On dev/106, two
 real never-run `grocery_dbt` duplicate serializations (`version_number` 4 and 11,

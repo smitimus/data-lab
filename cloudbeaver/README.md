@@ -23,13 +23,13 @@ If it says `GENERATE_ME_SECRET`, the host has never run the generator:
 ## What It Does
 Web-based database IDE (DBeaver in a browser). Pre-configured with connections to all databases in the stack:
 - **Grocery — EDW** — `postgres:5432/grocery`, superuser `POSTGRES_USER` + `POSTGRES_PASSWORD` from `global.env`
-- **Verisim Grocery** — `verisim-base-postgres:5432/grocery` (verisim/verisim)
+- **Verisim Grocery** — `verisim-base-postgres:5432/grocery`, user `VERISIM_POSTGRES_USER` + `VERISIM_POSTGRES_PASSWORD` from `global.env`
 - **Airflow metadata** — `postgres:5432/airflow`, the same superuser and password
 
 **No database password is committed to this repository.** The tracked seed
 (`cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json`) carries the
-connections and user names only; `init.sh` renders this host's
-`POSTGRES_PASSWORD` into the workspace copy at seed time and installs it mode
+connections and user names only; `init.sh` renders this host's `POSTGRES_*` and
+`VERISIM_POSTGRES_*` values into the workspace copy at seed time and installs it mode
 **600**, with `save-password: false`. That matters on a fresh install: `install.sh`
 rotates the EDW superuser password *before* it seeds, so a copy of the published
 literal would fail to authenticate from the first login (t_5377b572 / audit M4).
