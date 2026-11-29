@@ -77,7 +77,18 @@ the outstanding follow-up.
 2. Run `bash e2e-testing/test-accepted-sockets.sh`. It resolves each
    `compose.yaml` through `docker compose config` (so YAML anchors and merge keys
    are expanded exactly as the daemon sees them) and fails on any socket mount or
-   `group_add` outside the table above.
-3. If you add an accepted service, say what it needs the socket for *and* what its
+   `group_add` outside the table above. It needs the docker CLI but **not** a
+   running daemon, and it works on a bare checkout with no rendered `_conf/`: the
+   five variables two stacks guard with `:?` (`POSTGRES_PASSWORD`,
+   `S3_ACCESS_KEY`, `S3_SECRET_KEY` for airflow; `CB_ADMIN_NAME`,
+   `CB_ADMIN_PASSWORD` for cloudbeaver) are filled with interpolation-only
+   placeholders when unset, so what is audited is the *resolved set*, never a
+   partial one.
+3. A stack the resolver cannot read is **refused** (exit 2, named) rather than
+   skipped: a skipped stack used to be compared as if it held nothing, and on a
+   bare checkout that made the accepted-set check run on 7 of 9 stacks and report
+   `ok` (`t_be4787ed`). If you see the refusal, fix the interpolation input — do
+   not widen the accepted set to match a truncated resolution.
+4. If you add an accepted service, say what it needs the socket for *and* what its
    residual root-equivalent risk is. "It seemed convenient" is not a rationale;
    both of the survivors are justified by a mechanism that stops working without it.

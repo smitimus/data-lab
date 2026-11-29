@@ -461,10 +461,18 @@ bash test-accepted-sockets.sh    # the accepted /var/run/docker.sock set (audit 
                                 # holders were ever missed — and asserts the set of
                                 # socket/group_add holders equals the two documented
                                 # in docs/accepted-docker-sockets.md. Needs the
-                                # docker CLI but NOT a running daemon. A red control
-                                # re-adds the socket to airflow-scheduler in a temp
-                                # copy and asserts the check REJECTS it, so a pass
-                                # is not vacuous (t_35b04ad9 shape).
+                                # docker CLI but NOT a running daemon. Every stack in
+                                # the list must resolve or the run refuses with
+                                # exit 2 naming it (t_be4787ed: a stack dropped by a
+                                # resolver error made the check run on 7 of 9 stacks
+                                # and report ok); the five `:?` variables are filled
+                                # with interpolation-only placeholders when unset so
+                                # a bare checkout with no rendered `_conf/` resolves
+                                # all of them. A red control re-adds the socket to
+                                # airflow-scheduler in a temp copy, proves the
+                                # mutation landed (2 lines added, 0 removed), and
+                                # asserts the check REJECTS it, so a pass is not
+                                # vacuous (t_35b04ad9 shape).
 
 bash test-superset-csrf.sh     # proves superset/superset_config.py really ENFORCES
                                 # CSRF (audit C4, t_fe20cb78). Builds the real app from

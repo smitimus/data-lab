@@ -31,12 +31,27 @@
 # in ONE place (compose_files) that both resolvers share, and the scope is asserted
 # below so a prune that swallowed a real stack cannot pass.
 #
+# A RESOLVER THAT SKIPS A STACK IS NOT A PASS
+# -------------------------------------------
+# Two stacks in the list guard a variable with `:?`, so `docker compose config`
+# cannot interpolate them on a checkout with no rendered `_conf/`: airflow needs
+# POSTGRES_PASSWORD / S3_ACCESS_KEY / S3_SECRET_KEY, cloudbeaver needs
+# CB_ADMIN_NAME / CB_ADMIN_PASSWORD. Until t_be4787ed the resolver below dropped
+# each of them with `|| continue`, so the accepted-set comparison ran on 7 of 9
+# stacks and printed `ok` — a truncated set reported as a complete one. Two fixes,
+# both enforced below: the five `:?` variables are filled with interpolation-only
+# placeholders when (and only when) they are unset, and resolution is strict —
+# every stack in the list must resolve or the run refuses with exit 2, naming what
+# it could not read.
+#
 # usage: bash e2e-testing/test-accepted-sockets.sh [path/to/data-lab]
 #        bash e2e-testing/test-accepted-sockets.sh [path/to/data-lab] --list-stacks
 #          --list-stacks prints the pruned stack list and exits 0 without touching
-#          docker. It is how the list is shown to be the record on a bare host,
-#          where the resolver checks below still refuse for the documented reason
-#          (docker compose config needs a rendered env) — this mode does not.
+#          docker — the cheap way to diff a clean tree against a contaminated one,
+#          and it works where the docker CLI is absent. The resolver checks below
+#          need the docker CLI but NOT a running daemon, and they supply the
+#          placeholders above, so a bare checkout resolves every stack
+#          (docker compose config is never needed by --list-stacks).
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -54,9 +69,9 @@ ROOT="${ROOT:-$(cd "$HERE/.." && pwd)}"
 ROOT="$(cd "$ROOT" 2>/dev/null && pwd)" || { echo "test-accepted-sockets: bad tree '$ROOT'" >&2; exit 2; }
 
 # --- the stack list: the RECORD, not test output ---------------------------
-# ONE owner for the traversal, consumed by both resolvers below. `logs` is output
-# (see the header): pruning it here is the whole isolation fix, and -type f keeps a
-# directory named compose.yaml out of `docker compose -f`.
+# ONE owner for the traversal, consumed by the socket pass and the group_add pass
+# below. `logs` is output (see the header): pruning it here is the whole isolation
+# fix, and -type f keeps a directory named compose.yaml out of `docker compose -f`.
 compose_files() {  # compose_files <root>
   find "$1" -name compose.yaml -type f \
     -not -path '*/.git/*' -not -path '*/logs/*' 2>/dev/null | sort
@@ -131,6 +146,30 @@ LOGS_HITS="$(printf '%s\n' "$STACK_RELS" | grep -cE '(^|/)logs/' || true)"
 check "the stack list carries no test output (nothing under logs/)" \
   "$([ "${LOGS_HITS:-0}" = 0 ] && echo 0 || echo 1)"
 
+# --- 0c. interpolation values for the resolver -----------------------------
+# The audit asks WHICH services resolve to a socket, not what the credentials are,
+# so a placeholder is enough to get `docker compose config` past a `:?` guard. Fill
+# ONLY variables that are unset in this shell, so a caller that exports a real value
+# is untouched. A variable that exists only in a stack's gitignored `.env` is masked
+# by the placeholder — harmless here, because only `volumes` and `group_add` are
+# judged and neither is derived from a credential. The placeholder is deliberately
+# not credential-shaped: nothing here is, or came from, a real secret.
+INTERP_VALUE="socket-audit-interpolation-only"
+INTERP_VARS="POSTGRES_PASSWORD S3_ACCESS_KEY S3_SECRET_KEY CB_ADMIN_NAME CB_ADMIN_PASSWORD"
+INTERP_FILLED=""
+for _v in $INTERP_VARS; do
+  if [ -z "${!_v:-}" ]; then
+    declare -gx "$_v=$INTERP_VALUE"
+    INTERP_FILLED="${INTERP_FILLED} ${_v}"
+  fi
+done
+unset _v
+if [ -n "$INTERP_FILLED" ]; then
+  check "resolver interpolation env: filled unset placeholders (${INTERP_FILLED# })" 0
+else
+  check "resolver interpolation env: every :? variable already set (0 filled)" 0
+fi
+
 # --- 1. every resolved service is either accepted, or holds no socket -------
 # Runs on a temp copy so nothing in the tree is written, and so the red control
 # below cannot leave a mutated compose file behind.
@@ -138,54 +177,83 @@ WORK="$(mktemp -d)"
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
 
-# Resolve each stack's socket-holding services as "<relfile>|<service>" lines.
+# Resolve one stack list into "<relfile>|<service>" lines for the requested mode.
 # Only the RESOLVED model is consulted: `docker compose config` expands the
 # `x-airflow-common` / `<<: *a1` merge exactly as the daemon would, which is the
 # whole point — grepping the file would have missed 6 of the 8 holders.
 # --format json keeps parsing independent of PyYAML (absent on a stock slot).
-stack_sockets() {  # stack_sockets <root>
-  local root="$1"
-  local f json svc rel
-  while IFS= read -r f; do
-    [ -f "$f" ] || continue
-    json="$(docker compose -f "$f" config --format json 2>/dev/null)" || continue
-    rel="${f#"$root"/}"
-    while IFS= read -r svc; do
-      [ -n "$svc" ] && printf '%s|%s\n' "$rel" "$svc"
-    done < <(printf '%s' "$json" | python3 -c '
+#
+# STRICT: a stack the resolver cannot read is written to stderr and makes the
+# function return 1. The old `|| continue` turned an unresolvable stack into
+# "no sockets here" and the accepted-set comparison then ran on a subset and
+# called it complete (t_be4787ed). Callers refuse on a non-zero return.
+RESOLVE_PY='
 import json,sys
-try: d=json.load(sys.stdin)
-except Exception: sys.exit(0)
+mode=sys.argv[1] if len(sys.argv)>1 else "socket"
+try:
+    d=json.load(sys.stdin)
+except Exception as exc:
+    print("PARSE-ERROR %s" % exc, file=sys.stderr)
+    sys.exit(3)
 for svc,body in (d.get("services") or {}).items():
     vols=[v for v in (body.get("volumes") or []) if "docker.sock" in (v.get("source") or "")]
-    if vols or body.get("group_add"): print(svc)
-')
-  done < <(compose_files "$root")
-}
-
-# Same resolution, narrowed to group_add-only holders. Needed separately because
-# a group_add can hand a container docker-group access with no socket mount in
-# that service's own volumes — the privilege can arrive via an inherited anchor.
-stack_sockets_groupadd() {  # stack_sockets_groupadd <root>
-  local root="$1"
-  local f json svc rel
+    if mode=="groupadd":
+        if body.get("group_add"): print(svc)
+    elif vols or body.get("group_add"):
+        print(svc)
+'
+resolve_stack() {  # resolve_stack <root> <socket|groupadd>
+  local root="$1" mode="$2"
+  local f json rel holders unresolved=0
   while IFS= read -r f; do
-    [ -f "$f" ] || continue
-    json="$(docker compose -f "$f" config --format json 2>/dev/null)" || continue
+    [ -n "$f" ] && [ -f "$f" ] || continue
     rel="${f#"$root"/}"
+    if ! json="$(docker compose -f "$f" config --format json 2>"$WORK/resolve.err")"; then
+      unresolved=$((unresolved + 1))
+      printf '  unresolved stack: %s\n' "$rel" >&2
+      grep -v 'level=warning' "$WORK/resolve.err" 2>/dev/null | sed -n '1,2p' | sed 's/^/    /' >&2
+      continue
+    fi
+    if ! holders="$(printf '%s' "$json" | python3 -c "$RESOLVE_PY" "$mode" 2>&1)"; then
+      unresolved=$((unresolved + 1))
+      printf '  unresolved stack: %s (resolved model did not parse)\n' "$rel" >&2
+      printf '%s\n' "$holders" | sed 's/^/    /' >&2
+      continue
+    fi
     while IFS= read -r svc; do
       [ -n "$svc" ] && printf '%s|%s\n' "$rel" "$svc"
-    done < <(printf '%s' "$json" | python3 -c '
-import json,sys
-try: d=json.load(sys.stdin)
-except Exception: sys.exit(0)
-for svc,body in (d.get("services") or {}).items():
-    if body.get("group_add"): print(svc)
-')
+    done <<< "$holders"
   done < <(compose_files "$root")
+  [ "$unresolved" -eq 0 ]
 }
 
-ACTUAL="$(stack_sockets "$ROOT")"
+# Print the refusal and exit 2: comparing a truncated stack set against the
+# accepted set is the failure this guard exists to prevent, so it is not a
+# failure count — the run is void.
+refuse_truncated() {  # refuse_truncated <log> <what>
+  local log="$1" what="$2" names n resolved
+  names="$(sed -n 's/^  unresolved stack: //p' "$log" | sed 's/ (resolved model did not parse)$//' | tr '\n' ' ')"
+  n="$(sed -n 's/^  unresolved stack: //p' "$log" | grep -c . || true)"
+  n="${n:-0}"
+  resolved=$((STACK_COUNT - n))
+  check "every stack in the list resolved ($resolved of $STACK_COUNT)" 1
+  sed 's/^/       /' "$log"
+  echo
+  echo "checks: $CHECKS   failures: $FAILS"
+  echo "REFUSING (exit 2): $what could not be resolved — ${names% }"
+  echo "  a stack the resolver skips is compared as if it held nothing, which is how"
+  echo "  a truncated set reported ok on 7 of 9 stacks (t_be4787ed). Fix the"
+  echo "  interpolation env above rather than letting this pass."
+  exit 2
+}
+
+RESOLVE_LOG="$WORK/resolve.log"
+ACTUAL="$(resolve_stack "$ROOT" socket 2>"$RESOLVE_LOG")"
+RESOLVE_RC=$?
+if [ "$RESOLVE_RC" -ne 0 ]; then
+  refuse_truncated "$RESOLVE_LOG" "this tree's stacks"
+fi
+check "every stack in the list resolved ($STACK_COUNT of $STACK_COUNT)" 0
 
 echo
 echo "--- resolved socket holders ---"
@@ -216,7 +284,12 @@ fi
 # because it is the *other* way to get at the socket, and because the two accepted
 # services must not acquire it by accident. Checked on the resolved model too —
 # grepping for the literal would match the comments documenting its removal.
-GA="$(stack_sockets_groupadd "$ROOT")"
+GA_LOG="$WORK/resolve-ga.log"
+GA="$(resolve_stack "$ROOT" groupadd 2>"$GA_LOG")"
+GA_RC=$?
+if [ "$GA_RC" -ne 0 ]; then
+  refuse_truncated "$GA_LOG" "this tree's stacks (group_add pass)"
+fi
 if [ -z "$GA" ]; then
   check "no compose declares group_add" 0
 else
@@ -227,11 +300,40 @@ fi
 # --- 4. red control: the guard must actually fail --------------------------
 # Re-add the socket to one airflow service in a COPY of the tree and assert this
 # logic rejects it. Without this, a pass proves nothing (t_35b04ad9 shape).
+#
+# The mutation is VERIFIED before the control is judged (repo rule, t_be4787ed): a
+# replace() that no longer matches the file leaves the copy untouched, the resolver
+# correctly reports no socket, and an unchecked control reports "the guard is blind"
+# when in fact nothing was ever mutated. Assert the injected line is in the copy,
+# is absent from the original, and that the diff is exactly two added lines.
 echo
 echo "--- red control (re-add socket to airflow-scheduler in a copy) ---"
-cp -r "$ROOT" "$WORK/tree" 2>/dev/null
-RC_TARGET="$WORK/tree/airflow/compose.yaml"
-if [ -f "$RC_TARGET" ]; then
+RC_SRC="$ROOT/airflow/compose.yaml"
+# The copy carries only the STACK FILES the resolver reads, at their relative
+# paths — one owner, `compose_files`, so the copy mirrors the list. Copying the
+# whole tree (as this did before t_be4787ed) walks a slot's rendered `_conf/`,
+# volumes and `.git` — ~4 GB on test/107 — and drops live secrets into /tmp for a
+# control that only needs the compose declarations. `docker compose config` never
+# touches the daemon and never needs a build context to exist.
+RC_TREE="$WORK/tree"
+RC_COPIED=0
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  RC_REL="${f#"$ROOT"/}"
+  mkdir -p "$RC_TREE/$(dirname "$RC_REL")" || continue
+  if cp "$f" "$RC_TREE/$RC_REL" 2>/dev/null; then RC_COPIED=$((RC_COPIED + 1)); fi
+done < <(compose_files "$ROOT")
+RC_TARGET="$RC_TREE/airflow/compose.yaml"
+RC_INJECT='      - /var/run/docker.sock:/var/run/docker.sock'
+if [ "$RC_COPIED" != "$STACK_COUNT" ]; then
+  check "red control: the copy mirrors the stack list ($RC_COPIED of $STACK_COUNT)" 1
+  echo "       a copy that lost a stack cannot be a controlled experiment"
+elif [ ! -f "$RC_TARGET" ]; then
+  echo "  --   skipped (no airflow/compose.yaml in the tree)"
+elif [ ! -f "$RC_SRC" ]; then
+  check "red control: the mutation landed in the copy" 1
+  echo "       original airflow/compose.yaml unreadable — refusing to judge an unmade mutation"
+else
   python3 - "$RC_TARGET" <<'PY'
 import re,sys
 p=sys.argv[1]
@@ -240,21 +342,42 @@ s=s.replace("  airflow-scheduler:\n    <<: *a1\n",
             "  airflow-scheduler:\n    <<: *a1\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n",1)
 open(p,"w").write(s)
 PY
-  RC_ACTUAL="$(stack_sockets "$WORK/tree")"
-  if printf '%s\n' "$RC_ACTUAL" | grep -q 'airflow/compose.yaml|airflow-scheduler'; then
-    # Resolver picked the mount up — now assert the accepted-set comparison rejects it.
-    if [ "$RC_ACTUAL" = "$ACCEPTED" ]; then
-      check "red control is REJECTED by the accepted-set check" 1
-    else
-      check "red control is REJECTED by the accepted-set check" 0
-    fi
-    echo "       (resolver saw the re-added mount AND the set comparison rejected it)"
+  RC_ADDED="$(diff "$RC_SRC" "$RC_TARGET" | grep -c '^> ' || true)"
+  RC_REMOVED="$(diff "$RC_SRC" "$RC_TARGET" | grep -c '^< ' || true)"
+  RC_ADDED="${RC_ADDED:-0}"
+  RC_REMOVED="${RC_REMOVED:-0}"
+  if ! grep -qxF "$RC_INJECT" "$RC_TARGET"; then
+    check "red control: the mutation landed in the copy" 1
+    echo "       inject line absent — the copy carries no re-added socket, so a"
+    echo "       'resolver did not see it' verdict would be a broken control, not a caught mutant"
+  elif grep -qxF "$RC_INJECT" "$RC_SRC"; then
+    check "red control: the mutation landed in the copy" 1
+    echo "       the original already mounts the socket — the copy is not a controlled experiment"
+  elif [ "$RC_ADDED" != 2 ] || [ "$RC_REMOVED" != 0 ]; then
+    check "red control: the mutation landed in the copy" 1
+    echo "       expected exactly 2 added / 0 removed lines, got ${RC_ADDED}/${RC_REMOVED}"
   else
-    check "red control reaches the resolver" 1
-    echo "       resolver did not see the re-added mount — the guard is blind to anchors/volumes"
+    check "red control: the mutation landed in the copy (2 added, 0 removed)" 0
+    RC_LOG="$WORK/rc-resolve.log"
+    RC_ACTUAL="$(resolve_stack "$WORK/tree" socket 2>"$RC_LOG")"
+    RC_RESOLVE_RC=$?
+    if [ "$RC_RESOLVE_RC" -ne 0 ]; then
+      check "red control: the copy's stacks resolve" 1
+      sed 's/^/       /' "$RC_LOG"
+      echo "       a control whose resolver cannot read the mutated stack proves nothing"
+    elif printf '%s\n' "$RC_ACTUAL" | grep -q 'airflow/compose.yaml|airflow-scheduler'; then
+      # Resolver picked the mount up — now assert the accepted-set comparison rejects it.
+      if [ "$RC_ACTUAL" = "$ACCEPTED" ]; then
+        check "red control is REJECTED by the accepted-set check" 1
+      else
+        check "red control is REJECTED by the accepted-set check" 0
+      fi
+      echo "       (resolver saw the re-added mount AND the set comparison rejected it)"
+    else
+      check "red control reaches the resolver" 1
+      echo "       resolver did not see the re-added mount — the guard is blind to anchors/volumes"
+    fi
   fi
-else
-  echo "  --   skipped (no airflow/compose.yaml in the tree)"
 fi
 
 # --- summary ---------------------------------------------------------------
