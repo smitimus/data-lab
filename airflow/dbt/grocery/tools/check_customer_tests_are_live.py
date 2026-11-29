@@ -45,10 +45,27 @@ TESTS_DIR = pathlib.Path(os.environ.get("TESTS_DIR", "")) if os.environ.get(
 # reached three consumers and missed this one. It is run as a COPY at /tmp/ inside
 # airflow-worker (see the docstring), so the owner is found by layout first, then
 # at the container's dags mount. Never by copying the credential here.
-EDW_TOOLS_CANDIDATES = (
-    # repo layout: airflow/dbt/grocery/tools/this_file -> airflow/dags/tools
-    pathlib.Path(__file__).resolve().parents[3] / "dags" / "tools",
-    pathlib.Path(os.environ.get("EDW_TOOLS_DIR") or "/opt/airflow/dags/tools"),
+#
+# The layout candidate is computed lazily: a copy at `/tmp/check_…py` (the
+# documented invocation, see the docstring and README) has no repo above it, so
+# `parents[3]` would raise IndexError at IMPORT time — before `load_edw()` could
+# fall back to the dags mount. Measured on the dev slot: the documented
+# `docker cp … /tmp/` + `docker exec … python3 /tmp/…` failed with
+# `IndexError: 3`, so the control was not runnable standalone at all.
+def _layout_tools():
+    """`airflow/dags/tools` when this file sits at its in-repo depth, else None."""
+    here = pathlib.Path(__file__).resolve()
+    if len(here.parents) <= 3:          # /tmp/x.py and shallower: no repo above
+        return None
+    return here.parents[3] / "dags" / "tools"
+
+
+EDW_TOOLS_CANDIDATES = tuple(
+    candidate for candidate in (
+        # repo layout: airflow/dbt/grocery/tools/this_file -> airflow/dags/tools
+        _layout_tools(),
+        pathlib.Path(os.environ.get("EDW_TOOLS_DIR") or "/opt/airflow/dags/tools"),
+    ) if candidate is not None
 )
 
 
