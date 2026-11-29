@@ -88,7 +88,7 @@ services:
       - homepage.name=MinIO
       - homepage.icon=minio.png
       - homepage.href=http://${IP}:${MINIO_CONSOLE_PORT:-9001}/
-      - homepage.description=S3 object storage — admin/adminadmin
+      - homepage.description=S3 object storage — generated (global.env)
     networks:
       - postgres_network
 
