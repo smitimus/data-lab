@@ -52,21 +52,26 @@
 -- TriggerDagRunOperator after `transform`. Measured to decide gate-vs-estimate:
 --
 --   fitted slope, published rows, dev/106        262 rows, max |e| 20.89, p99 18.35
+--     (before this rebuild; after it 260 rows, max 20.36, p99 18.55)
 --   fitted slope, published rows, test/107       252 rows, max |e| 13.53, p99 10.74
---   fitted slope, ALL 990 product-months dev     max |e| 60.90 (gate-refused rows included)
---   Cauchy-Schwarz reach |beta| <= sqrt(syy/sxx) p95 43.32, max 67.20 on published rows
+--   Cauchy-Schwarz reach |beta| <= sqrt(syy/sxx) of a PUBLISHED row — the bound
+--     the estimator cannot exceed on a row the gate let through: p95 43.32,
+--     max 66.38 (dev) and 52.94 (test/107)
 --   the defect, re-measured on today's dev data  466 month pairs, mean +131.94,
 --     (%Δunits / %Δprice, realised price)        sd 8,323.65, p25 |e| 147.84,
 --                                                median 294.62, 387/466 (83%) > 100
 --
--- So 20 sat BELOW the estimator's own reach (p95 Cauchy 43.32) and 4.5% above
--- the largest slope either slot had produced: it could not tell the two
--- distributions apart, and it fired on a legitimate fit. 100 sits in the empty
--- band — above every slope this estimator has produced on either slot, including
--- the 60.90 the gate itself refused, and below the defect's 25th percentile
--- (147.84), where 83% of the defect's rows still trip it. The assertion is
--- `> 100` (strict), and the value lives in ONE place, the `ceiling` CTE, so the
--- predicate and the detail text cannot drift apart.
+-- So 20 sat BELOW the reach a published row can have (p95 Cauchy 43.32) and only
+-- 4.5% above the largest slope either slot had published: it could not tell the
+-- two distributions apart, and it fired on a legitimate fit. 100 sits in the gap
+-- — above the largest algebraic reach of any PUBLISHED row on either slot (66.38
+-- on dev, 52.94 on test/107) and below the defect's 25th percentile (147.84),
+-- where 83% of the defect's rows still trip it. A gate-REFUSED month can carry a
+-- much larger raw slope (145.8 on dev, 5,913.9 on 107: tiny sxx against a big
+-- sxy) — the ceiling never sees those, because the gate nulls them, which is why
+-- the bound above is the published set and not "every slope the estimator ever
+-- computed". The assertion is `> 100` (strict), and the value lives in ONE place,
+-- the `ceiling` CTE, so the predicate and the detail text cannot drift apart.
 --
 -- The disputed estimate was NOT the defect either: leave-one-day-out over its 26
 -- November days moves it only between -24.21 and -13.53, so no single day
