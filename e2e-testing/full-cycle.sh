@@ -35,7 +35,11 @@
 #              it rewrites POSTGRES_PASSWORD / S3_* in the file while the role
 #              keeps the old value, and phase 4 then fails its own EDW assertion
 #              (t_4a1a8fe2, measured on dev/106). Phase 3 therefore asks for
-#              --no-rotate. The deciding fact is whether anything LIVE exists: a
+#              --no-rotate: absent keys are filled, published defaults are kept.
+#              The MinIO root pair is one credential: a wholly absent pair is
+#              filled, a present pair is kept whole, and a HALF-present pair is
+#              refused (exit 4) rather than invented. The deciding fact is
+#              whether anything LIVE exists: a
 #              --no-wipe run over a missing or EMPTY _conf/ has no credential to
 #              preserve, so it takes the ordinary path and generates fresh
 #              secrets — "start over without deleting the databases" still works.
@@ -643,7 +647,8 @@ phase_reseed() {
       return
     fi
     echo "  live _conf/ present (--no-wipe): generate-secrets.sh --no-rotate"
-    echo "  (fills absent keys only — a published default is kept, not rotated)"
+    echo "  (fills absent keys only — a published default is kept, not rotated;"
+    echo "   a half-present MinIO root pair is refused, exit 4, nothing written)"
   else
     echo "  no live _conf/ to preserve: generate-secrets.sh (fresh secrets)"
   fi

@@ -253,6 +253,58 @@ eq "exit code" "$RC" 0
   || fail "--no-rotate left the S3 sentinel in place"
 
 echo
+echo "== B4b. a HALF-present MinIO pair is REFUSED, and nothing is written"
+# Round 1 found this: needs_rotation() was per key, but the S3 branch ORed the
+# pair and regenerated BOTH members, so --no-rotate replaced a published default
+# when its partner was absent — and then printed "KEPT" over the rewritten line.
+# The pair is ONE MinIO root credential, and half of it cannot be reconstructed
+# from global.env, so the run stops before any write and names the recovery.
+MIX1=$(make_fixture "$WORK/mixed1" postgres admin "$SENT_S3")
+M1BEFORE=$(keys_sha "$MIX1/global.env")
+OUT=$( (cd "$MIX1" && bash generate-secrets.sh --no-rotate) 2>&1 ); RC=$?
+eq "published+absent: exit code" "$RC" 4
+eq "published+absent: three key lines byte-identical (nothing written)" \
+   "$(keys_sha "$MIX1/global.env")" "$M1BEFORE"
+eq "published+absent: S3_ACCESS_KEY kept the published default" \
+   "$(val "$MIX1/global.env" S3_ACCESS_KEY)" admin
+eq "published+absent: S3_SECRET_KEY kept the sentinel (not invented)" \
+   "$(val "$MIX1/global.env" S3_SECRET_KEY)" "$SENT_S3"
+eq "published+absent: POSTGRES_PASSWORD untouched too" \
+   "$(val "$MIX1/global.env" POSTGRES_PASSWORD)" postgres
+has "published+absent: refusal names the access-key state" "$OUT" "S3_ACCESS_KEY: published default"
+has "published+absent: refusal names the secret state" "$OUT" "S3_SECRET_KEY: absent"
+has "published+absent: refusal says nothing was written" "$OUT" "Nothing was written."
+has "published+absent: refusal names the live-pair recovery" "$OUT" \
+    "docker exec minio printenv MINIO_ROOT_USER MINIO_ROOT_PASSWORD"
+hasnt "published+absent: no rotation is claimed" "$OUT" "rotating them"
+
+MIX2=$(make_fixture "$WORK/mixed2" postgres "$SENT_S3" adminadmin)
+M2BEFORE=$(keys_sha "$MIX2/global.env")
+OUT=$( (cd "$MIX2" && bash generate-secrets.sh --no-rotate) 2>&1 ); RC=$?
+eq "absent+published: exit code" "$RC" 4
+eq "absent+published: three key lines byte-identical (nothing written)" \
+   "$(keys_sha "$MIX2/global.env")" "$M2BEFORE"
+eq "absent+published: S3_ACCESS_KEY kept the sentinel (not invented)" \
+   "$(val "$MIX2/global.env" S3_ACCESS_KEY)" "$SENT_S3"
+eq "absent+published: S3_SECRET_KEY kept the published default" \
+   "$(val "$MIX2/global.env" S3_SECRET_KEY)" adminadmin
+has "absent+published: refusal names the access-key state" "$OUT" "S3_ACCESS_KEY: absent"
+has "absent+published: refusal names the secret state" "$OUT" "S3_SECRET_KEY: published default"
+
+# The SAME half-present bytes WITHOUT the flag still rotate the pair together:
+# the refusal belongs to --no-rotate, not to the pair — a half-rotated MinIO
+# root credential is not a usable login, so the rotating path replaces both.
+CTRLM=$(make_fixture "$WORK/mixed-control" postgres admin "$SENT_S3")
+OUT=$( (cd "$CTRLM" && bash generate-secrets.sh) 2>&1 ); RC=$?
+eq "half-present control: exit code" "$RC" 0
+[ "$(val "$CTRLM/global.env" S3_ACCESS_KEY)" != admin ] \
+  && pass "half-present control rotated the published S3_ACCESS_KEY" \
+  || fail "half-present control kept the published S3_ACCESS_KEY"
+[ "$(val "$CTRLM/global.env" S3_SECRET_KEY)" != "$SENT_S3" ] \
+  && pass "half-present control filled the absent S3_SECRET_KEY" \
+  || fail "half-present control left the S3 sentinel in place"
+
+echo
 echo "== B5. argument handling: an unknown flag stops the run, --help explains it"
 (cd "$LIVE" && bash generate-secrets.sh --no-rotat >/dev/null 2>&1); RC=$?
 eq "unknown argument exits 2" "$RC" 2

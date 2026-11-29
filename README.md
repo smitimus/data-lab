@@ -123,6 +123,11 @@ done
 # which fills absent keys only and keeps a published default in place. Rotate
 # those deliberately (ALTER USER, then the file, then recreate the consumers) —
 # see "Secrets" in global.env and docs/edw-credential.md.
+# S3_ACCESS_KEY/S3_SECRET_KEY are one MinIO root credential: --no-rotate fills
+# an entirely absent pair and keeps a present one whole, but REFUSES a
+# half-present pair (exit 4, nothing written) — read the live pair from the
+# running MinIO (`docker exec minio printenv MINIO_ROOT_USER MINIO_ROOT_PASSWORD`)
+# instead of inventing the missing half.
 bash generate-secrets.sh
 ```
 

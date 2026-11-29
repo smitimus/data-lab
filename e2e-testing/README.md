@@ -35,7 +35,7 @@ phase 3 must not reseed over a running platform (t_4a1a8fe2):
 | | full cycle | `--no-wipe`, `_conf/` non-empty | `--no-wipe`, `_conf/` missing/empty |
 |---|---|---|---|
 | phase 2 WIPE | removes `_conf/` | skipped | skipped |
-| phase 3 secrets | `generate-secrets.sh` — fills absent keys **and rotates** the three published defaults | `generate-secrets.sh --no-rotate` — fills absent keys, **keeps** a published default | `generate-secrets.sh` (nothing live to preserve: fresh secrets) |
+| phase 3 secrets | `generate-secrets.sh` — fills absent keys **and rotates** the three published defaults | `generate-secrets.sh --no-rotate` — fills absent keys, **keeps** a published default; a half-present MinIO pair is **refused** (exit 4) | `generate-secrets.sh` (nothing live to preserve: fresh secrets) |
 | phase 3 `init.sh` | seeds `_conf/` | re-seeds the tree's copies, keeps the databases (`init.sh` refuses a non-interactive wipe) | seeds `_conf/` |
 
 Why the distinction: a published default (`POSTGRES_PASSWORD=postgres`,
@@ -53,6 +53,15 @@ is live can use it (`bash generate-secrets.sh --no-rotate`). The deploy path
 (`infra/scripts/app-layer.sh` step 5) calls the script with no flag on every
 deploy, so it still takes the rotating path on a live slot — tracked separately
 for Infra Dev, not silently changed here.
+
+`S3_ACCESS_KEY` / `S3_SECRET_KEY` are **one** MinIO root credential, so
+`--no-rotate` handles them as a pair: both absent → both are generated (a
+consistent fresh pair); both present → neither is touched, published defaults
+included; **exactly one absent → the run refuses, exit 4, before any write**.
+The missing half cannot be reconstructed from `global.env`, and inventing it
+would write a pair no process holds — the same file/service divergence the mode
+exists to stop. Recover the live pair instead:
+`docker exec minio printenv MINIO_ROOT_USER MINIO_ROOT_PASSWORD`.
 
 
 ## The reset cycle — fresh SOURCE data on an already-built slot (t_48de0c91)
@@ -126,7 +135,11 @@ bash test-full-cycle-no-wipe.sh  # offline tests for `--no-wipe` phase 3 (t_4a1a
                                 # trailing comments) and the three key lines must stay
                                 # byte-identical (sha256). The no-flag control on the
                                 # same bytes must still rotate, so the flag has teeth.
-                                # Offline: no docker, no database, no slot.
+                                # A half-present MinIO pair (one published default, one
+                                # sentinel) must be REFUSED with exit 4 and no write in
+                                # both directions, while the no-flag control on the same
+                                # bytes still rotates the pair together. Offline: no
+                                # docker, no database, no slot.
 
 bash test-harness-quoting.sh    # the static guard for single-quoted `bash -c '…'`
                                 # bodies (t_8ab9152f, the class behind t_f4bd4e9b): an

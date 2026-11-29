@@ -40,6 +40,22 @@
 # e2e `--no-wipe` run, a deploy onto a populated slot — asks for --no-rotate and
 # gets the absent-key filling without the rotation.
 #
+# The MinIO root credential is ONE credential made of TWO lines, so --no-rotate
+# handles it as a pair rather than key by key:
+#   both absent/sentinel  -> both are generated (a consistent fresh pair)
+#   both present          -> neither is touched, published defaults included
+#   exactly one absent    -> REFUSED (exit 4), nothing written. The missing half
+#                            cannot be reconstructed from global.env, and
+#                            inventing it would write a pair no process holds —
+#                            the same file/service divergence this mode exists to
+#                            stop. The recovery is to read the live pair out of
+#                            the running container (`docker exec minio printenv
+#                            MINIO_ROOT_USER MINIO_ROOT_PASSWORD`) and write it
+#                            back, or to rotate the pair deliberately.
+# Under the default (rotating) mode the pair still moves TOGETHER: if either
+# member is absent or a published default, both are regenerated, because a
+# half-rotated root credential is not a usable MinIO login.
+#
 # Secrets managed:
 #   AIRFLOW_SECRET_KEY      – Airflow webserver session signing (shared)
 #   AIRFLOW_JWT_SECRET      – Airflow API JWT signing (shared)
@@ -98,6 +114,10 @@
 #     relying on, so it still happens — a live slot that lost a key is repaired,
 #     not left broken. Rotating a published default stays the DEFAULT because a
 #     host that has never been started on it must not keep it.
+#     The MinIO pair is the one place "fill what is absent" is not enough: the
+#     access key and the secret are one root credential, so a half-present pair
+#     is refused before any write (see the pre-flight below) rather than filled
+#     into a state where the file and the running MinIO disagree.
 # =============================================================================
 
 set -euo pipefail
@@ -317,6 +337,19 @@ needs_rotation() {
     fi
 }
 
+# describe_credential VALUE
+# One word for what VALUE is, for operator-facing messages that must name the
+# state of a credential without printing it: absent / published default / set.
+describe_credential() {
+    if is_missing "$1"; then
+        printf 'absent'
+    elif is_shipped_credential "$1"; then
+        printf 'published default'
+    else
+        printf 'set'
+    fi
+}
+
 # is_shipped_default_key VALUE
 # Returns 0 (true) if VALUE is one of the two key-shaped shipped defaults that
 # global.env carries (AIRFLOW_FERNET_KEY, ENCRYPTION_KEY).
@@ -380,7 +413,12 @@ usage: bash generate-secrets.sh [--no-rotate]
   --no-rotate   fill ONLY absent keys; keep a published default as it is. For a
                 LIVE host: its Postgres role and MinIO root user hold that
                 value, and rewriting global.env does not rotate them — it only
-                makes the file disagree with the running service
+                makes the file disagree with the running service.
+                S3_ACCESS_KEY/S3_SECRET_KEY are ONE MinIO root credential: an
+                entirely absent pair is filled, a pair that is present is kept
+                whole, and a HALF-present pair is refused (exit 4, nothing
+                written) — read the live pair out of the running container
+                instead of inventing the missing half
   -h, --help    this text
 USAGE
             exit 0 ;;
@@ -398,6 +436,44 @@ log "Generate Secrets — idempotent secret generator for data-lab clones"
 if [[ ! -f "$GLOBAL_ENV" ]]; then
     err "global.env not found at $GLOBAL_ENV"
     exit 1
+fi
+
+# --- --no-rotate pre-flight: the MinIO root pair is one credential -----------
+# Everything below this line that writes can be undone by a re-run EXCEPT a
+# half-written MinIO root credential, which no re-run can reconstruct. So the
+# pair is judged here, before the first write, and a half-present pair stops the
+# run with nothing touched.
+#
+# Why refuse instead of filling the absent half: MinIO holds its root credential
+# in the process, not in the file. If global.env has 'admin' (a published
+# default that must be kept under --no-rotate) and no secret, the running MinIO
+# has SOME secret that this file no longer records. Generating a fresh one writes
+# a pair that no process holds and that the next `docker compose up` would adopt —
+# exactly the file/service divergence this mode exists to stop, just with a
+# newer value. The missing half is recoverable only from the live container, or
+# by rotating the pair deliberately.
+if [[ "$NO_ROTATE" == true ]]; then
+    S3A_PRE=$(get_env "$GLOBAL_ENV" "S3_ACCESS_KEY")
+    S3S_PRE=$(get_env "$GLOBAL_ENV" "S3_SECRET_KEY")
+    S3A_PRE_MISSING=false
+    is_missing "$S3A_PRE" && S3A_PRE_MISSING=true
+    S3S_PRE_MISSING=false
+    is_missing "$S3S_PRE" && S3S_PRE_MISSING=true
+    if [[ "$S3A_PRE_MISSING" != "$S3S_PRE_MISSING" ]]; then
+        err "REFUSING: the MinIO root pair is half-present in global.env."
+        err "  S3_ACCESS_KEY: $(describe_credential "$S3A_PRE")" \
+            "— S3_SECRET_KEY: $(describe_credential "$S3S_PRE")"
+        err "  These two lines are ONE credential. A running MinIO holds both in"
+        err "  its process, and this file records only half of them, so the run"
+        err "  cannot repair the pair without inventing a value the service does"
+        err "  not have. Nothing was written."
+        err "  Recover the live pair, then write the missing line back:"
+        err "    docker exec minio printenv MINIO_ROOT_USER MINIO_ROOT_PASSWORD"
+        err "  Or rotate the pair deliberately: set BOTH in global.env (keeping the"
+        err "  published default you meant to keep is not an option on this path),"
+        err "  run global-env-sync.py, then recreate minio + minio-init."
+        exit 4
+    fi
 fi
 
 if ! command -v openssl &>/dev/null; then
@@ -652,9 +728,19 @@ fi
 # just the minio + minio-init containers, which read it at start.
 S3A_EXISTING=$(get_env "$GLOBAL_ENV" "S3_ACCESS_KEY")
 S3S_EXISTING=$(get_env "$GLOBAL_ENV" "S3_SECRET_KEY")
+S3A_SHIPPED=false
+is_shipped_credential "$S3A_EXISTING" && S3A_SHIPPED=true
+S3S_SHIPPED=false
+is_shipped_credential "$S3S_EXISTING" && S3S_SHIPPED=true
+S3_GENERATED_HERE=false
+# The pair is judged as a pair (see the --no-rotate pre-flight above, which has
+# already refused a half-present one). Under --no-rotate this branch therefore
+# sees either two present values (nothing to do) or two absent ones (fill both).
 if needs_rotation "$S3A_EXISTING" || needs_rotation "$S3S_EXISTING"; then
-    if [[ -n "$S3A_EXISTING" ]] || [[ -n "$S3S_EXISTING" ]]; then
+    if [[ "$S3A_SHIPPED" == true || "$S3S_SHIPPED" == true ]]; then
         warn "S3_ACCESS_KEY/S3_SECRET_KEY held a published default — rotating them"
+    else
+        info "Generating the absent MinIO root pair"
     fi
     S3_ACCESS_KEY=$(generate_s3_access_key)
     S3_SECRET_KEY=$(generate_password)
@@ -677,6 +763,7 @@ if needs_rotation "$S3A_EXISTING" || needs_rotation "$S3S_EXISTING"; then
     success "Set S3_ACCESS_KEY (${#S3_ACCESS_KEY} chars)"
     success "Set S3_SECRET_KEY (${#S3_SECRET_KEY} chars, MinIO floor ${MINIO_MIN_SECRET_LEN})"
     GENERATED=$((GENERATED + 2))
+    S3_GENERATED_HERE=true
 else
     info "S3_ACCESS_KEY already set — skip"
     info "S3_SECRET_KEY already set — skip"
@@ -690,13 +777,18 @@ else
     fi
 fi
 
-# --- --no-rotate: name what was deliberately left alone ----------------------
+# --- --no-rotate: report the state the file is actually in --------------------
 # A silent keep would be the same class of defect in the other direction: the
 # slot still runs a published superuser password and nothing in the log says so.
-# Print it once, with the reason (the file and the running service must agree)
-# and the deliberate rotation that actually applies the change.
+# Read the values BACK OUT of global.env rather than reusing the pre-run ones —
+# the first version of this block decided from what it read before the run and
+# then announced "KEPT" about lines the run had just rewritten. A message about
+# the end state has to come from the end state.
 if [[ "$NO_ROTATE" == true ]]; then
-    if is_shipped_credential "$PG_EXISTING"; then
+    PG_NOW=$(get_env "$GLOBAL_ENV" "POSTGRES_PASSWORD")
+    S3A_NOW=$(get_env "$GLOBAL_ENV" "S3_ACCESS_KEY")
+    S3S_NOW=$(get_env "$GLOBAL_ENV" "S3_SECRET_KEY")
+    if is_shipped_credential "$PG_NOW"; then
         warn "--no-rotate: POSTGRES_PASSWORD is still the published default — KEPT, not rotated."
         warn "  The running Postgres role holds it, and the role does not follow"
         warn "  global.env. Rewriting the file here would leave every consumer that"
@@ -706,11 +798,20 @@ if [[ "$NO_ROTATE" == true ]]; then
         warn "    then set POSTGRES_PASSWORD in global.env, run global-env-sync.py and"
         warn "    recreate the airflow/superset/dbt-docs/cloudbeaver containers."
     fi
-    if is_shipped_credential "$S3A_EXISTING" || is_shipped_credential "$S3S_EXISTING"; then
-        warn "--no-rotate: S3_ACCESS_KEY/S3_SECRET_KEY still carry a published default — KEPT."
-        warn "  A running MinIO bootstrapped its root user from them at start; changing"
-        warn "  the file alone would leave MinIO on the old pair. Rotate deliberately:"
-        warn "  change both in global.env, sync, then recreate minio + minio-init."
+    if is_shipped_credential "$S3A_NOW" || is_shipped_credential "$S3S_NOW"; then
+        warn "--no-rotate: S3_ACCESS_KEY/S3_SECRET_KEY still carry a published default — KEPT whole."
+        warn "  A running MinIO bootstrapped its root user from those values at start;"
+        warn "  changing the file alone would leave MinIO on the old pair. Rotate"
+        warn "  deliberately (change BOTH lines), then:"
+        warn "    python3 global-env-sync.py && docker compose -f minio/compose.yaml up -d --force-recreate"
+        warn "  (minio + minio-init are the only consumers that read the pair at boot)."
+    fi
+    if [[ "$S3_GENERATED_HERE" == true ]]; then
+        warn "--no-rotate filled an entirely absent MinIO root pair (S3_ACCESS_KEY/S3_SECRET_KEY)."
+        warn "  A MinIO that is already running still holds the pair it bootstrapped"
+        warn "  with; recreate minio + minio-init to adopt the values written here. If"
+        warn "  this host's MinIO was already serving, the live pair is authoritative:"
+        warn "    docker exec minio printenv MINIO_ROOT_USER MINIO_ROOT_PASSWORD"
     fi
 fi
 
