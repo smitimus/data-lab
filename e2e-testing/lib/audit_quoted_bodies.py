@@ -361,23 +361,34 @@ def iter_shell_files(root: str):
 
 
 def default_root() -> str:
-    """The repo this engine lives in: climb to the directory holding .git."""
-    d = os.path.dirname(os.path.abspath(__file__))
-    while True:
-        if os.path.exists(os.path.join(d, ".git")):
-            return d
-        parent = os.path.dirname(d)
-        if parent == d:
-            # no .git anywhere above (a copied tree): two levels up from lib/.
-            return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        d = parent
+    """The repo this engine lives in: `<repo>/e2e-testing/lib/this-file` -> `<repo>`.
+
+    Layout-based on purpose. Climbing to the nearest `.git` wanders into an
+    enclosing repo whenever a checkout sits inside one — a kanban workspace
+    under ~/.hermes resolved to ~/.hermes and scanned 2,363 unrelated scripts.
+    """
+    return os.path.dirname(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    )
 
 
 def main(argv: list[str]) -> int:
-    root = argv[1] if len(argv) > 1 else default_root()
+    explicit = len(argv) > 1
+    root = os.path.abspath(argv[1]) if explicit else default_root()
     if not os.path.isdir(root):
         print(f"audit_quoted_bodies: not a directory: {root}", file=sys.stderr)
         return 2
+    if not explicit:
+        # Refuse to scan a guessed root that is not this file's own repo: a
+        # silent scan of the wrong tree is the failure this guard exists for.
+        probe = os.path.join(root, "e2e-testing", "lib", os.path.basename(__file__))
+        if os.path.abspath(probe) != os.path.abspath(__file__):
+            print(
+                f"audit_quoted_bodies: {root} does not look like this engine's "
+                f"repo (expected {probe}); pass ROOT explicitly",
+                file=sys.stderr,
+            )
+            return 2
 
     findings: list[str] = []
     scanned = 0
@@ -394,7 +405,10 @@ def main(argv: list[str]) -> int:
 
     for f in findings:
         print(f)
-    print(f"quoted-body audit: {scanned} shell files scanned, {len(findings)} finding(s)")
+    print(
+        f"quoted-body audit: {scanned} shell files scanned in {root}, "
+        f"{len(findings)} finding(s)"
+    )
     return 1 if findings else 0
 
 
