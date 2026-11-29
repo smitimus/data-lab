@@ -671,6 +671,10 @@ phase_pipeline() {
   # while the phase reported nothing worse than `line 711: ambiguous redirect`, and
   # the umbrella pipeline would then block on a `serve` task whose DAG could never
   # run. Keep possessives out of this block (rephrase, or write "the X of Y").
+  # `e2e-testing/test-harness-quoting.sh` enforces that rule offline: it scans
+  # every *.sh in the repo and fails on a possessive inside a single-quoted
+  # `bash -c` body, or on prose after the closing quote, so a re-introduced one
+  # cannot reach a slot.
   docker exec airflow-apiserver bash -c '
     airflow dags unpause -y grocery_complete_pipeline >/dev/null 2>&1
     airflow dags unpause -y grocery_dbt >/dev/null 2>&1

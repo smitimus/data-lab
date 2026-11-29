@@ -79,6 +79,19 @@ bash test-full-cycle-drain.sh    # offline tests for phase 6's slot drain: the d
                                 # drain functions are extracted from the script, so
                                 # this measures the shipped bytes; no state touched)
 
+bash test-harness-quoting.sh    # the static guard for single-quoted `bash -c '…'`
+                                # bodies (t_8ab9152f, the class behind t_f4bd4e9b): an
+                                # apostrophe inside one ends the string early, and
+                                # bash silently takes the rest of the program as
+                                # argv — `bash -n` passes, the later commands never
+                                # run. Scans EVERY *.sh in the tree and fails on a
+                                # possessive inside the body or on prose after the
+                                # closing quote, naming the opener's line; its
+                                # self-check proves both directions on throwaway
+                                # copies (including the err "… sh -c '…'" false
+                                # positive and a body inside "$( … )"). Offline: no
+                                # docker, no network, no slot.
+
 bash test-start-postgres-gate.sh # offline tests for start.sh's postgres readiness gate
                                 # (t_e348e37c): that it returns immediately when postgres
                                 # is already up instead of sitting out a fixed sleep, and
