@@ -4,8 +4,10 @@ Profile password rendering (t_f4bd4e9b)
 ========================================
     docker exec airflow-worker python /opt/airflow/dags/tests/test_profile_env_var.py
 
-Plain asserts, exit 0 = pass. Needs no database (psycopg2 is imported by the
-loader's module, so run it where psycopg2 is installed — the worker).
+Plain asserts, exit 0 = pass. Needs no database, but it DOES need psycopg2: the
+`connect()` refusal case only means something where the driver is importable (see
+t_c35090b5 below), so the suite asserts the driver is present and names the
+container command when it is not. Run it inside the airflow image.
 
 WHY THIS EXISTS
 ---------------
@@ -37,6 +39,16 @@ own contract: `dsn()` URL-quotes, and both `dsn()` and `connect()` refuse an emp
 credential before a socket. The static rule that keeps a new consumer from
 resolving the credential its own way is
 `e2e-testing/test-edw-python-credential.sh`.
+
+t_c35090b5 — the accidental green this file had: `connect()`'s signature is
+`connect(dsn=None, profiles_dir=None, …)`, and the guard called
+`connect(<profiles dir>)` positionally, so the directory became the DSN. In the
+container (psycopg2 present) libpq raised `invalid dsn: missing "="` and reddened
+full-cycle phase 8a-vii; on a host with no psycopg2 the same line raised
+`EdwCredentialError` ("needs psycopg2") and the type-only assertion went green.
+The call now passes `profiles_dir=`, and the assertion also requires the message
+to name `edw.CREDENTIAL_ENV` — a type-only match can no longer stand in for the
+right reason.
 """
 from __future__ import annotations
 
@@ -106,11 +118,21 @@ def write_profile(directory: str, password: str) -> str:
     return directory
 
 
-def expect_raises(name: str, exc_type, fn) -> None:
+def expect_raises(name: str, exc_type, fn, *, mentions: str | None = None) -> None:
     try:
         fn()
     except exc_type as exc:
-        ok(name, True, f"({type(exc).__name__}: {str(exc)[:60]}…)")
+        message = str(exc)
+        if mentions is not None and mentions not in message:
+            # Same exception type, wrong reason: `connect()` with no driver raises
+            # EdwCredentialError too ("needs psycopg2"), so a type-only assertion
+            # goes green on a box that never reached the credential check. Refuse
+            # that green by name (t_c35090b5).
+            raise AssertionError(
+                f"{name}: raised {type(exc).__name__}, but not for the expected "
+                f"reason — {mentions!r} is absent from the message: "
+                f"{message[:160]}") from None
+        ok(name, True, f"({type(exc).__name__}: {message[:60]}…)")
         return
     raise AssertionError(f"{name}: expected {exc_type.__name__}, none raised")
 
@@ -202,14 +224,28 @@ def main() -> int:
            "@postgres:5432/grocery" in url, url)
     with tempfile.TemporaryDirectory() as tmp, env(PW_TEST=None):
         edw_dir = write_profile(tmp, "{{ env_var('PW_TEST', '') }}")
-        # An empty credential is refused BEFORE a socket (and before the driver is
-        # imported), so this runs on a box with no psycopg2.
+        # The refusal below happens BEFORE a socket AND before the driver import,
+        # so it must be observable on a box with no psycopg2. But that is exactly
+        # what hid t_c35090b5: with no driver, `connect()` raised EdwCredentialError
+        # from `_libpq()` ("needs psycopg2") whatever it was passed, so a positional
+        # `connect(<profiles dir>)` — read as a `dsn`, red inside the container with
+        # `invalid dsn: missing "="` — looked green here. Two teeth, both cheap:
+        # say out loud that the driver must be present, and require the refusal to
+        # name the credential variable (the driver error does not).
+        ok("psycopg2 is importable, so the connect() refusal below is a real one",
+           importlib.util.find_spec("psycopg2") is not None,
+           "no driver in this interpreter: run this suite inside the airflow image — "
+           "docker exec -e PYTHONPATH=/opt/airflow/dags airflow-worker python "
+           "/opt/airflow/dags/tests/test_profile_env_var.py")
         expect_raises("edw.dsn() refuses an empty credential, naming the variable",
-                      edw.EdwCredentialError, lambda: edw.dsn(edw_dir))
+                      edw.EdwCredentialError, lambda: edw.dsn(edw_dir),
+                      mentions=edw.CREDENTIAL_ENV)
         expect_raises("edw.connect() refuses before opening a socket",
-                      edw.EdwCredentialError, lambda: edw.connect(edw_dir))
+                      edw.EdwCredentialError,
+                      lambda: edw.connect(profiles_dir=edw_dir),
+                      mentions=edw.CREDENTIAL_ENV)
 
-    print(f"\nall {CASES} cases passed")
+    print(f"\nAll {CASES} cases passed.")
     return 0
 
 
