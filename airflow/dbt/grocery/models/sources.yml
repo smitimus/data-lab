@@ -342,6 +342,12 @@ sources:
     loaded_at_field: "_sdc_extracted_at::timestamp"
     tables:
       - name: products
+        # DELIBERATELY NOT LANDED: inv.products also carries `updated_at` and
+        # `supplier_assigned_at` (SEMA-14's vendor-assignment seam, verisim
+        # t_b6a60132). The landzone shape is the API projection, not the source
+        # table — /grocery/inventory/products names its columns explicitly — so
+        # neither column exists on raw_inv.products and no model here may read it
+        # (t_20c07362, verified against the post-d9945f2 image).
         columns:
           - name: inv_product_id
             tests: [unique, not_null]
