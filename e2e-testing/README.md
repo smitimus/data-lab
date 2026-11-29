@@ -129,9 +129,9 @@ bash test-pg-tls.sh             # Postgres TLS invariants (audit H8, t_2cecee9b)
                                 # — `sslmode=verify-full` is an EDW invariant, the
                                 # Verisim source has ssl=off in its own image, so
                                 # the EDW is the host named `postgres` and any
-                                # other host is out of scope here. Four red
-                                # controls run on throwaway copies: a verbatim
-                                # copy passes; removing sslmode from
+                                # other host is out of scope here. Four controls
+                                # run on throwaway copies: a verbatim copy passes
+                                # (baseline); removing sslmode from
                                 # airflow/dbt/profiles.yml fails and NAMES the
                                 # file; a literal EDW URL without sslmode fails
                                 # and is named; and the three skipped shapes under
