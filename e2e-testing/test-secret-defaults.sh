@@ -1528,17 +1528,28 @@ doc_cred_offenders() {   # <root> -> the hits no DOC_ALLOW marker covers
   done < <(doc_cred_hits "$1")
 }
 
-# A malformed entry (no '|', or an empty marker) would excuse a whole file, so it
-# is a failure rather than a silent no-op.
-DOC_ALLOW_OK=1
-while IFS= read -r entry; do
-  case "$entry" in
-    ''|*'||'*) DOC_ALLOW_OK=0 ;;      # empty marker
-    *'|'*) ;;                          # ok: path|marker
-    *) DOC_ALLOW_OK=0 ;;               # no marker at all
-  esac
-done <<< "$DOC_ALLOW"
-check "every DOC_ALLOW entry is path|marker" "$([ "$DOC_ALLOW_OK" = 1 ] && echo 0 || echo 1)"
+# A malformed entry would excuse a whole file — a missing '|' names a marker that
+# is really the path, and an EMPTY marker makes `grep -E ""` match every line — so
+# both are a failure rather than a silent no-op. Extracted so the two red controls
+# below can prove the validator refuses them. (An earlier cut tested for the
+# literal '||' rather than an empty `${entry#*|}`, which let `path|` through.)
+doc_allow_wellformed() {   # [entries, newline-separated] — default is DOC_ALLOW
+  local entry
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || return 1
+    case "$entry" in
+      *'|'*) [ -n "${entry#*|}" ] || return 1 ;;
+      *) return 1 ;;
+    esac
+  done <<< "${1-$DOC_ALLOW}"
+  return 0
+}
+check "every DOC_ALLOW entry is path|marker with a non-empty marker" \
+  "$(doc_allow_wellformed && echo 0 || echo 1)"
+check "the allowlist validator refuses an empty marker (red control)" \
+  "$(doc_allow_wellformed 'probe/README.md|' && echo 1 || echo 0)"
+check "the allowlist validator refuses an entry with no marker (red control)" \
+  "$(doc_allow_wellformed 'probe/README.md' && echo 1 || echo 0)"
 
 if md_is_git "$ROOT"; then MD_MODE="git ls-files"; else MD_MODE="find (no git at the root)"; fi
 MD_LIST="$(md_files "$ROOT")"
@@ -1561,8 +1572,8 @@ check "the allowlist still covers a real documented default (not a blanket skip)
 
 # Red control: the pre-fix shape of all five lines the card fixed, plus a decoy in
 # the SAME allowlisted file. The decoy is the point — if the allowlist ever
-# widened from "this line documents a published default" to "this file is fine",
-# the decoy stops being named and this assertion goes red.
+# widened from "this LINE names both S3 variables" to "this FILE is fine", the
+# decoy stops being named and this assertion goes red.
 read -r RC_PG RC_USER RC_SEC <<< "$PUBLISHED_DEFAULTS"
 RC_VER="verisim"
 mkdir -p "$WORK/red11/cloudbeaver" "$WORK/red11/minio" "$WORK/red11/reporting" \
