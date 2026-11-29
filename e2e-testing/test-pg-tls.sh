@@ -344,8 +344,8 @@ echo "--- red controls: a real EDW connection with no sslmode must be caught ---
 if [[ "${H8_CONTROL:-0}" == "1" ]]; then
     echo "  (nested control run — red controls skipped)"
 else
-    ctrl_tree() {
-        local d="$1"
+    ctrl_tree() { # ctrl_tree <dest> <source-tree>
+        local d="$1" src="$2"
         mkdir -p "$d/postgres" "$d/airflow/dbt" "$d/airflow/dags" \
                  "$d/superset" "$d/dbt-docs" "$d/cloudbeaver/seed/GlobalConfiguration/.dbeaver" \
                  "$d/e2e-testing/lib"
@@ -357,15 +357,20 @@ else
                    cloudbeaver/compose.yaml \
                    cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json \
                    e2e-testing/lib/api_helpers.py; do
-            [[ -f "$ROOT/$rel" ]] && cp "$ROOT/$rel" "$d/$rel"
+            [[ -f "$src/$rel" ]] && cp "$src/$rel" "$d/$rel"
         done
     }
     ctrl_run() { H8_CONTROL=1 bash "$HERE/test-pg-tls.sh" "$1" 2>&1; }
+    # EVERY control copies the tree that SHIPS this script, not a tree passed as
+    # $1: the controls exist to prove the scan's RULES still bite, so a defect in
+    # the tree under test must not make them fail (or pass) for the wrong reason.
+    # The outer run above is what diagnoses $1.
+    SHIPPED="$(cd "$HERE/.." && pwd)"
 
     # A. BASELINE. The same minimal tree, copied verbatim, must PASS — otherwise
     #    the three red controls below could be red for a reason of their own and
     #    would prove nothing about the sslmode rule.
-    A=$(mktemp -d); ctrl_tree "$A"
+    A=$(mktemp -d); ctrl_tree "$A" "$SHIPPED"
     if ctrl_out=$(ctrl_run "$A"); then
         ok "control A (baseline): the copied shipped tree passes"
     else
@@ -376,7 +381,7 @@ else
 
     # B. The original finding, unchanged: remove the sslmode key from the dbt
     #    profile. Must FAIL and must NAME the file.
-    B=$(mktemp -d); ctrl_tree "$B"
+    B=$(mktemp -d); ctrl_tree "$B" "$SHIPPED"
     sed -i '/sslmode:/d' "$B/airflow/dbt/profiles.yml" 2>/dev/null
     if ctrl_out=$(ctrl_run "$B"); then
         bad "RED CONTROL B FAILED — no sslmode in airflow/dbt/profiles.yml still passes"
@@ -392,7 +397,7 @@ else
     #    Spelled from parts so the tracked tree carries no connection-shaped
     #    literal of its own. This is the control the line scan must still bite
     #    on now that it skips source DSNs and string assertions.
-    C=$(mktemp -d); ctrl_tree "$C"
+    C=$(mktemp -d); ctrl_tree "$C" "$SHIPPED"
     URI_SCHEME="postgresql"; URI_HOST="postgres"
     printf 'EDW_URL = "%s://app@%s:5432/grocery"\n' "$URI_SCHEME" "$URI_HOST" \
         > "$C/airflow/dags/edw_url_fixture.py"
@@ -410,7 +415,7 @@ else
     #    covered by the RULE, not by a file:line list. The same three SHAPES,
     #    under filenames that exist only here, must stay green — and the run
     #    must print the rule that covered each one, so the skip is auditable.
-    D=$(mktemp -d); ctrl_tree "$D"; mkdir -p "$D/airflow/dags/tests"
+    D=$(mktemp -d); ctrl_tree "$D" "$SHIPPED"; mkdir -p "$D/airflow/dags/tests"
     {
         printf 'prefix_only = dsn.startswith("%s+psycopg2://")\n' "$URI_SCHEME"
         printf 'SOURCE = "%s://u:***@elsewhere:5555/other"\n' "$URI_SCHEME"
