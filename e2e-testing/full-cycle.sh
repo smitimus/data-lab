@@ -603,6 +603,24 @@ phase_reseed() {
 
 phase_start() {
   echo "=== Phase 4: START ==="
+  # A slot whose global.env still carries the committed `registry.invalid` sentinel
+  # cannot pull the minio images, and this used to be reported as "start (some
+  # stacks)" — the same verdict as a stack that is genuinely down (t_4188a74d). The
+  # two are not the same thing: one is missing configuration, the other is a
+  # platform defect. Name the configuration gap instead, before anything starts.
+  local sentinel
+  sentinel="$(cd "$DATALAB" && docker compose -f minio/compose.yaml config --images 2>/dev/null \
+              | grep -E '(^|/)registry\.invalid/' || true)"
+  if [ -n "$sentinel" ]; then
+    fail "start (MINIO_REGISTRY is the committed sentinel — this slot's global.env is not configured)"
+    printf '%s\n' "$sentinel" | sed 's/^/      /'
+    echo "      The images are not missing: the registry HOST is unset on this slot."
+    echo "      Set it, sync it, then re-run the cycle:"
+    echo "          sed -i 's|^MINIO_REGISTRY=.*|MINIO_REGISTRY=<registry-host>|' $DATALAB/global.env"
+    echo "          (cd $DATALAB && python3 global-env-sync.py)"
+    echo "      See minio/README.md, 'MINIO_REGISTRY — the one thing a fresh slot must set'."
+    return
+  fi
   (cd "$DATALAB" && bash start.sh --continue-on-error) || fail "start (some stacks)"
   # start.sh now gates on postgres readiness itself (t_e348e37c), so by the time
   # it returns postgres is accepting connections with its databases present.

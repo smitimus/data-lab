@@ -65,6 +65,25 @@ fail_stack() {
 #
 # Exits immediately on failure unless --continue-on-error is set, in which
 # case it logs a warning, increments the failure counter, and returns.
+#
+# THE REGISTRY SENTINEL IS NAMED HERE, BEFORE THE PULL (t_4188a74d)
+#
+# minio/compose.yaml writes its image refs as
+# `${MINIO_REGISTRY:-registry.invalid}/admin/{minio,mc}@sha256:…`. `registry.invalid`
+# is an RFC 2606 name that can never resolve, and global.env ships exactly that
+# value on purpose (the public mirror must not name the estate's registry) — so a
+# slot whose global.env was never given the real host renders the sentinel, and
+# `docker pull` used to fail with
+#     failed to resolve reference "registry.invalid/admin/minio@sha256:…"
+# which names neither the variable nor the file, and made a *configuration gap*
+# read as an image problem (measured on CT107, then CT106, t_4188a74d). The
+# images are not missing: the HOST is unset. Say so here, before the pull, and
+# never let a sentinel stack be reported as merely "failed to start".
+sentinel_refs() { # DIR — the rendered image refs whose registry host is reserved
+    docker compose -f "$1/compose.yaml" config --images 2>/dev/null \
+        | grep -E '(^|/)registry\.invalid/' || true
+}
+
 start_or_fail() {
     local name=$1
     local build=${2:-}
@@ -76,8 +95,27 @@ start_or_fail() {
     else
         # Pull images via `docker pull` (not `docker compose pull`) — compose pull
         # deadlocks silently on fresh machines, while docker pull is reliable.
-        docker compose -f "$dir/compose.yaml" config --images 2>/dev/null \
-            | xargs -r -n1 docker pull
+        local refs sentinel
+        refs="$(docker compose -f "$dir/compose.yaml" config --images 2>/dev/null)"
+        sentinel="$(sentinel_refs "$dir")"
+        if [ -n "$sentinel" ]; then
+            echo "ERROR: $name renders the reserved sentinel registry host 'registry.invalid':" >&2
+            printf '%s\n' "$sentinel" | sed 's/^/         /' >&2
+            echo "       The images are not missing — the registry HOST is unset on this slot." >&2
+            echo "       global.env ships 'MINIO_REGISTRY=registry.invalid' as a committed" >&2
+            echo "       sentinel (it must not name the estate's registry in the public mirror)," >&2
+            echo "       so a slot has to replace it once. Nothing will be pulled or started" >&2
+            echo "       for $name until it does." >&2
+            echo "       Set it, sync it, then re-run start.sh:" >&2
+            echo "           sed -i 's|^MINIO_REGISTRY=.*|MINIO_REGISTRY=<registry-host>|' $STACKS/global.env" >&2
+            echo "           python3 $STACKS/global-env-sync.py     # into $name/.env" >&2
+            echo "       install.sh asks for the host as INTERNAL_REGISTRY; the deploy path" >&2
+            echo "       (infra/scripts/app-layer.sh) sets it for a slot it provisions." >&2
+            echo "       See minio/README.md, 'MINIO_REGISTRY — the one thing a fresh slot must set'." >&2
+            fail_stack "$name (registry sentinel)" 1
+            return 0
+        fi
+        printf '%s\n' "$refs" | xargs -r -n1 docker pull
     fi
     if docker compose -f "$dir/compose.yaml" up -d; then
         return 0

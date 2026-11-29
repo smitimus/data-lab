@@ -160,6 +160,20 @@ bash test-start-postgres-gate.sh # offline tests for start.sh's postgres readine
                                 # extracted from start.sh, so this measures the shipped
                                 # bytes; nothing is started or stopped)
 
+bash test-start-registry-sentinel.sh # offline tests for start.sh's registry-sentinel
+                                # guard (t_4188a74d): minio's pins render
+                                # ${MINIO_REGISTRY:-registry.invalid}, and a slot whose
+                                # global.env still carried the committed sentinel failed
+                                # phase 4 with "failed to resolve reference
+                                # registry.invalid/admin/minio@sha256:…" — which names
+                                # neither the variable nor the file. Asserts a sentinel
+                                # stack is refused BEFORE any pull/up, that the message
+                                # names MINIO_REGISTRY + global.env + the sync step, that
+                                # --continue-on-error counts it and moves on, and that a
+                                # real host still pulls and starts exactly as before
+                                # (stub docker; start_or_fail is extracted from the
+                                # shipped start.sh; nothing is pulled or started)
+
 bash test-mart-probe.sh         # the mart row probe against a real EDW: adds one empty
                                 # mart relation and asserts the probe NAMES it instead of
                                 # dying (t_0675c2ca). Needs the stack up; creates and drops

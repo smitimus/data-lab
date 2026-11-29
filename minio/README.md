@@ -46,6 +46,25 @@ registry in the public mirror), `install.sh` prompts for the real host and
 substitutes `YOUR_INTERNAL_REGISTRY`, and `global-env-sync.py` pushes it into
 `minio/.env`, which is the file Compose reads.
 
+Two paths set it without a human in the loop, because a slot that never had the
+prompt answered kept the sentinel for months and only failed once a cycle reached
+phase 4 (kanban `t_4188a74d`, measured on CT107 then CT106 — the images were on both
+hosts; only the host name was unset):
+
+- **the deploy path** — `infra/scripts/app-layer.sh` step 4 sets it authoritatively
+  beside `IP`/`CONF`/`STACKS`, from `MINIO_REGISTRY`, `INTERNAL_REGISTRY`, or the
+  estate's registry (`ESTATE_REGISTRY`, default `gitea.afastbox.com`), and step 5's
+  `global-env-sync.py --force` pushes it into `minio/.env`;
+- **the failure itself** — `start.sh` refuses a stack whose rendered refs still name
+  `registry.invalid`, *before* pulling, and names `MINIO_REGISTRY`, `global.env` and
+  the sync command. `full-cycle.sh` reports the same condition as
+  `start (MINIO_REGISTRY is the committed sentinel …)` instead of the old
+  `start (some stacks)`, so a configuration gap is not read as a stack that is down.
+
+`pull_policy: missing` still means a slot that already holds the images never
+contacts a registry, so the sentinel only bites when a container is recreated — which
+is exactly what a full cycle does, and why the gap could stay invisible for weeks.
+
 ## Why these images are only in our own registry (261001, t_03f13a8f)
 
 **MinIO retired these community images, and no reachable registry served them

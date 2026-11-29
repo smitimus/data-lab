@@ -71,7 +71,10 @@ matches a running slot is reported as **divergence**, not silently accepted.
 An `image:` line may name its registry host or its digest through compose
 interpolation — `${MINIO_REGISTRY:-registry.invalid}/admin/minio@sha256:…`,
 `…/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:…}`. A slot supplies the real value
-in its `.env`; the default is what a clone with no `.env` gets.
+in its `.env` (for `MINIO_REGISTRY`, the deploy path does it: `infra/scripts/app-layer.sh`
+step 4 sets it beside `IP`, and `start.sh` refuses a sentinel stack by name rather than
+letting the pull fail opaquely — see `minio/README.md`); the default is what a clone
+with no `.env` gets.
 
 `verify-image-pins.sh` therefore reduces every `${VAR:-default}` group to `default`
 on **both** sides — the compose `image:` line and the lock key — before it classifies
