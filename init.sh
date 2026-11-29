@@ -326,12 +326,17 @@ seed_service_header() {
 # would be correct in the file and broken at runtime.
 render_cloudbeaver_datasources() {
     local src=$1 dest=$2
-    local pg_user="" pg_pw="" verisim_user verisim_pw rc
+    local pg_user="" pg_pw="" verisim_user="" verisim_pw="" rc
 
-    # Read both values out of global.env rather than trusting the caller's
+    # Read all four values out of global.env rather than trusting the caller's
     # environment: init.sh runs from a shell where they are usually unset, and
     # shipping an empty password would look identical to success right up until
     # someone tried to connect.
+    #
+    # The two verisim values joined them in t_8bfb10c8: the source password is
+    # generated per host now, so a hardcoded `verisim` in this renderer would
+    # seed every CloudBeaver connection with a credential the database has not
+    # accepted since the install.
     #
     # Parsed in python, not `sed | tr`. The obvious shell form is wrong in a way
     # that is silent and reads like a renderer bug: `tr -d '[:space:]'` DELETES
@@ -340,18 +345,20 @@ render_cloudbeaver_datasources() {
     # Trailing whitespace and an inline comment are trimmed and nothing else, so
     # a password containing a space, colon, quote or backslash survives intact.
     if [ -f "$STACKS/global.env" ]; then
-        { IFS=$'\t' read -r pg_user pg_pw; } < <(STACKS="$STACKS" python3 <<'PY'
+        { IFS=$'\t' read -r pg_user pg_pw verisim_user verisim_pw; } < <(STACKS="$STACKS" python3 <<'PY'
 import os, re
 path = os.path.join(os.environ["STACKS"], "global.env")
-vals = {"POSTGRES_USER": "", "POSTGRES_PASSWORD": ""}
+vals = {"POSTGRES_USER": "", "POSTGRES_PASSWORD": "",
+        "VERISIM_POSTGRES_USER": "", "VERISIM_POSTGRES_PASSWORD": ""}
 try:
     for line in open(path, errors="replace"):
-        m = re.match(r"^(POSTGRES_USER|POSTGRES_PASSWORD)=(.*)$", line.rstrip("\n"))
+        m = re.match(r"^(POSTGRES_USER|POSTGRES_PASSWORD|VERISIM_POSTGRES_USER|VERISIM_POSTGRES_PASSWORD)=(.*)$", line.rstrip("\n"))
         if m and not vals[m.group(1)]:
             vals[m.group(1)] = m.group(2).split("#")[0].strip()
 except OSError:
     pass
-print("%s\t%s" % (vals["POSTGRES_USER"], vals["POSTGRES_PASSWORD"]))
+print("%s\t%s\t%s\t%s" % (vals["POSTGRES_USER"], vals["POSTGRES_PASSWORD"],
+                          vals["VERISIM_POSTGRES_USER"], vals["VERISIM_POSTGRES_PASSWORD"]))
 PY
         )
     fi
@@ -372,10 +379,22 @@ PY
     esac
     [ -n "$pg_user" ] || pg_user="postgres"
 
-    # Verisim ships its own credentials inside its own container (verisim/verisim),
-    # so that value is a constant of the source service, not a data-lab secret.
-    verisim_user="${VERISIM_DB_USER:-verisim}"
-    verisim_pw="${VERISIM_DB_PASSWORD:-verisim}"
+    # The verisim source credential (t_8bfb10c8). global.env is the declaration;
+    # the ambient environment only wins when the file has nothing usable — the
+    # precedence the EDW pair above already uses. A slot that predates this key
+    # has no VERISIM_POSTGRES_* line in global.env at all and its source DB still
+    # holds `verisim`, which is why that literal survives as the last resort: it
+    # is the live value there, not a new default. Where global.env carries the
+    # generated password (every fresh install, every deployed slot), that wins.
+    verisim_user="${VERISIM_DB_USER:-${verisim_user:-verisim}}"
+    verisim_pw="${VERISIM_DB_PASSWORD:-${verisim_pw:-verisim}}"
+    case "$verisim_pw" in
+        ""|GENERATE_ME_*|YOUR_*)
+            echo "  WARNING: VERISIM_POSTGRES_PASSWORD is unset or still a placeholder." >&2
+            echo "  The source connection will be seeded with an unusable password;" >&2
+            echo "  run bash generate-secrets.sh (or install.sh) and re-run this step." >&2
+            ;;
+    esac
 
     case "$pg_pw" in
         ""|GENERATE_ME_SECRET|YOUR_*)

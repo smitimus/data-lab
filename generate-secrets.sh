@@ -67,6 +67,15 @@
 #   ENCRYPTION_KEY          – Dockhand credential encryption at rest
 #   CB_ADMIN_NAME           – CloudBeaver console username
 #   CB_ADMIN_PASSWORD       – CloudBeaver console password
+#   AIRFLOW_WWW_USER_PASSWORD – Airflow web console admin (t_8bfb10c8)
+#   SUPERSET_ADMIN_PASSWORD – Superset admin login (t_8bfb10c8)
+#   VERISIM_POSTGRES_PASSWORD – source database password (t_8bfb10c8)
+#
+# The last three follow a different rule from everything above: they are APPLIED
+# ONCE by their service (first init), so this script FILLS them and never
+# rewrites a concrete value — see the block before POSTGRES_PASSWORD. On a host
+# that already runs them it adopts what the service .env holds and warns when
+# that value is still the published default.
 #
 # Key design:
 #   - Secrets go into global.env (not directly into service .env files), so
@@ -686,6 +695,132 @@ if is_missing "$CB_PASS_EXISTING"; then
     warn "  script does for you. See cloudbeaver/README.md."
 else
     info "CB_ADMIN_PASSWORD already set — skip"
+fi
+
+# --- Service console + source-database credentials (t_8bfb10c8) -------------
+# AIRFLOW_WWW_USER_PASSWORD / SUPERSET_ADMIN_PASSWORD / VERISIM_POSTGRES_PASSWORD
+# were CONCRETE in the service .env.example templates (`admin`, `admin`,
+# `verisim`) until t_8bfb10c8: fill_env copied them verbatim into the service
+# .env on every install, and all three authenticated on both slots and in the
+# public GitHub mirror.
+#
+# They are NOT rotated the way POSTGRES_PASSWORD and the MinIO pair are, and the
+# difference is not stylistic. Those two are read afresh on every start, so
+# rewriting global.env moves the live credential with it once the deliberate
+# ALTER USER / container recreate has run. These three are applied ONCE, at
+# first initialization:
+#   * Airflow creates the www user in `airflow-init` (_AIRFLOW_WWW_USER_CREATE),
+#     and the metadata-DB row is what authenticates afterwards;
+#   * Superset's `superset fab create-admin` sets the admin row on its first-run
+#     container, and superset/setup.py logs in with the same env value — so a
+#     stale value does not merely fail a login, it fails the dashboard seed;
+#   * the verisim container's Postgres role is bootstrapped from
+#     POSTGRES_USER/POSTGRES_PASSWORD by initdb in its data directory.
+# Rewriting the FILE on a live host therefore rotates nothing. It makes the file
+# disagree with the running service, and the symptom appears later and somewhere
+# else (setup.py 401s, or a restarted verisim cannot open its own database).
+#
+# So the rule for these three is FILL, NEVER REWRITE:
+#   * sentinel/empty in global.env -> take the value the owning service .env
+#     already holds (a host that predates this key: that file is what its
+#     container is running), and only generate when there is nothing to adopt
+#     (a genuinely fresh clone, where nothing has initialized yet);
+#   * concrete in global.env -> leave it, and say so when it is a published
+#     default. Moving a live host off that default means changing the service
+#     too, which is the operator window (t_4c96a817), not a file write.
+# The one exception is the direction that cannot lose a rotation: if global.env
+# still holds a published default while the service .env holds a rotated value,
+# the service's value is adopted, because the sync at the end of this script
+# would otherwise push the published default over it.
+#
+# VERISIM_POSTGRES_USER is a ROLE NAME, not a secret (POSTGRES_USER's rule), so
+# it is never generated — only its presence is repaired.
+is_published_console_default() {  # is_published_console_default KEY VALUE
+    case "$1" in
+        AIRFLOW_WWW_USER_PASSWORD|SUPERSET_ADMIN_PASSWORD) [ "$2" = "admin" ] ;;
+        VERISIM_POSTGRES_PASSWORD)                         [ "$2" = "verisim" ] ;;
+        *) return 1 ;;
+    esac
+}
+
+console_service_env() {  # console_service_env KEY -> the .env that owns the live value
+    case "$1" in
+        AIRFLOW_WWW_USER_PASSWORD) printf '%s/airflow/.env' "$SCRIPT_DIR" ;;
+        SUPERSET_ADMIN_PASSWORD)   printf '%s/superset/.env' "$SCRIPT_DIR" ;;
+        VERISIM_POSTGRES_*)        printf '%s/verisim-grocery/.env' "$SCRIPT_DIR" ;;
+    esac
+}
+
+warn_console_rotation() {  # warn_console_rotation KEY
+    warn "  It is a PUBLISHED DEFAULT, and it is live until the service itself changes:"
+    case "$1" in
+        AIRFLOW_WWW_USER_PASSWORD)
+            warn "    Airflow — recreate the www user with the new password (the metadata"
+            warn "    DB holds the hash; recreating the container does not change it)." ;;
+        SUPERSET_ADMIN_PASSWORD)
+            warn "    Superset — 'superset fab reset-password' (or recreate the admin user)"
+            warn "    with the new value, then update this file and re-run the sync." ;;
+        VERISIM_POSTGRES_PASSWORD)
+            warn "    verisim — ALTER ROLE <user> WITH PASSWORD '<new>' in the grocery DB,"
+            warn "    then update this file and re-run the sync." ;;
+    esac
+    warn "  Until then leave the file matching what runs; the rotation window is"
+    warn "  kanban t_4c96a817."
+}
+
+CONSOLE_KEYS="AIRFLOW_WWW_USER_PASSWORD SUPERSET_ADMIN_PASSWORD VERISIM_POSTGRES_PASSWORD"
+for console_key in $CONSOLE_KEYS; do
+    console_current=$(get_env "$GLOBAL_ENV" "$console_key")
+    console_env_file="$(console_service_env "$console_key")"
+    console_live=""
+    [ -f "$console_env_file" ] && console_live=$(get_env "$console_env_file" "$console_key")
+    console_env_rel="${console_env_file#"$SCRIPT_DIR"/}"
+
+    if is_missing "$console_current"; then
+        if [ -n "$console_live" ] && ! is_missing "$console_live"; then
+            # The host predates this key: its service .env is the credential the
+            # container is running on, so global.env adopts it instead of
+            # inventing one the service would not accept.
+            set_env_var "$GLOBAL_ENV" "$console_key" "$console_live"
+            if is_published_console_default "$console_key" "$console_live"; then
+                warn "$console_key: adopted the value already in ${console_env_rel}."
+                warn_console_rotation "$console_key"
+            else
+                success "Adopted $console_key from ${console_env_rel} (file and service agree)"
+            fi
+        else
+            set_env_var "$GLOBAL_ENV" "$console_key" "$(generate_password)"
+            success "Set $console_key"
+            GENERATED=$((GENERATED + 1))
+        fi
+    elif is_published_console_default "$console_key" "$console_current"; then
+        if [ -n "$console_live" ] && ! is_missing "$console_live" \
+           && ! is_published_console_default "$console_key" "$console_live"; then
+            # The file still names the published default but the service has
+            # already been rotated: adopt the service's value so the sync below
+            # cannot push the default over a working credential.
+            set_env_var "$GLOBAL_ENV" "$console_key" "$console_live"
+            warn "$console_key: global.env named the published default while"
+            warn "  ${console_env_rel} holds a rotated value — adopted the service's value."
+        else
+            warn "$console_key still holds the published default — KEPT, not rewritten."
+            warn_console_rotation "$console_key"
+        fi
+    else
+        info "$console_key already set — skip"
+        if [ -n "$console_live" ] && [ "$console_live" != "$console_current" ]; then
+            warn "$console_key: global.env and ${console_env_rel} disagree — global.env"
+            warn "  is the declaration; the sync below makes the service follow it."
+        fi
+    fi
+done
+
+# VERISIM_POSTGRES_USER — a role NAME, not a credential. Only presence is
+# repaired (a name has to be something, and `verisim` is what every consumer and
+# every pre-existing data directory already uses).
+if is_missing "$(get_env "$GLOBAL_ENV" VERISIM_POSTGRES_USER)"; then
+    set_env_var "$GLOBAL_ENV" VERISIM_POSTGRES_USER "verisim"
+    success "Set VERISIM_POSTGRES_USER (role name)"
 fi
 
 # POSTGRES_PASSWORD (EDW superuser — unique)

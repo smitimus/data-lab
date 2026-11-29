@@ -372,6 +372,6 @@ processes (plus a red control that reproduces the duplicate without it).
   ```
 - **The stale-metadata gate:** `bash superset/verify_dataset_metadata.sh` compares every `mart` dataset's columns against the EDW and exits non-zero when they disagree (0 clean, 1 stale, 2 unreadable). It runs from `verify_seed.sh`, from `full-cycle.sh --verify` (phase 8) and from `install.sh`'s `verify_superset`, and it needs only the postgres container. Its logic is asserted offline by `bash e2e-testing/test-dataset-metadata-gate.sh`.
 - **Adding a database connection:** Settings → Database Connections → + Database → PostgreSQL
-  - Host: `postgres`, Port: `5432`, Database: `edw`, User: `postgres`, Password: `postgres`
-- **First login:** admin / admin → prompted to change password (optional, skip for lab use)
+  - Host: `postgres`, Port: `5432`, Database: `edw`, User: `postgres`, Password: the generated EDW password (`POSTGRES_PASSWORD` in `global.env`)
+- **First login:** `admin`, with the password generated at install time (`SUPERSET_ADMIN_PASSWORD` in `global.env` — the installer and `generate-secrets.sh` write it, and the install banner names where it lives). It is no longer the literal `admin` (t_8bfb10c8), and Superset applies it on first init only, so rotating it later means changing the admin user as well.
 - Data refreshes automatically as the Airflow DAG runs every 15 minutes

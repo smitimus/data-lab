@@ -209,8 +209,12 @@ fi
 # by the placeholder — harmless here, because only `volumes` and `group_add` are
 # judged and neither is derived from a credential. The placeholder is deliberately
 # not credential-shaped: nothing here is, or came from, a real secret.
+# t_8bfb10c8 added the four service console/source keys to the ``:?`` set, so they
+# belong here too: without a value the airflow/superset/verisim stacks do not
+# resolve at all, and a resolver that cannot read a stack must not be mistaken
+# for one with no socket (t_be4787ed).
 INTERP_VALUE="socket-audit-interpolation-only"
-INTERP_VARS="POSTGRES_PASSWORD S3_ACCESS_KEY S3_SECRET_KEY CB_ADMIN_NAME CB_ADMIN_PASSWORD"
+INTERP_VARS="POSTGRES_PASSWORD S3_ACCESS_KEY S3_SECRET_KEY CB_ADMIN_NAME CB_ADMIN_PASSWORD AIRFLOW_WWW_USER_PASSWORD SUPERSET_ADMIN_PASSWORD VERISIM_POSTGRES_USER VERISIM_POSTGRES_PASSWORD"
 INTERP_FILLED=""
 for _v in $INTERP_VARS; do
   if [ -z "${!_v:-}" ]; then

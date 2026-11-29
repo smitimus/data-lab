@@ -32,15 +32,15 @@ Verisim Grocery          →  API DAG (Airflow)      →  PostgreSQL EDW
 | Service | URL | Credentials | Purpose |
 |---------|-----|-------------|---------|
 | Homepage | http://SERVER_IP:80 | no auth | Service dashboard |
-| Airflow | http://SERVER_IP:8080 | admin / admin | Pipeline orchestration |
-| Superset | http://SERVER_IP:8088 | admin / admin | BI dashboards |
+| Airflow | http://SERVER_IP:8080 | admin / generated (see `global.env`) | Pipeline orchestration |
+| Superset | http://SERVER_IP:8088 | admin / generated (see `global.env`) | BI dashboards |
 | CloudBeaver | http://SERVER_IP:8978 | set on first login | Database IDE |
 | dbt Docs | http://SERVER_IP:8082 | no auth | Data catalog |
 | Dockhand | http://SERVER_IP:3000 | admin / admin | Docker management |
 | Verisim UI | http://SERVER_IP:8501 | no auth | Generator control |
 | Verisim API | http://SERVER_IP:8010/docs | no auth | REST API |
 | PostgreSQL EDW | SERVER_IP:5432 | postgres / generated (see `global.env`) | Analytics database |
-| Verisim DB | SERVER_IP:5499 | verisim / verisim | Source database |
+| Verisim DB | SERVER_IP:5499 | verisim / generated (see `global.env`) | Source database |
 
 ---
 

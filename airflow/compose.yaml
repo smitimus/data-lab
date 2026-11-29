@@ -149,6 +149,23 @@ x-airflow-common:
     # keeps that file current from global.env.
     POSTGRES_USER: ${POSTGRES_USER:-postgres}
     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set — run generate-secrets.sh}
+    # The source (verisim) database credential, for the ingest + retention DAGs
+    # (t_8bfb10c8). grocery_ingest_api.py, record_volume_history.py and
+    # apply_retention.py read VERISIM_DB_USER / VERISIM_DB_PASSWORD from the
+    # environment, with `verisim` as their code default — which was correct only
+    # while the published template shipped that same literal. The password is
+    # generated per host now (global.env -> global-env-sync.py -> airflow/.env),
+    # so it has to reach the containers or every source read would fall back to
+    # the old value and stop authenticating.
+    #
+    # The `:-verisim` fallback is a TRANSITION, not a default: a slot that has
+    # not had this change's deploy yet has no VERISIM_POSTGRES_PASSWORD in its
+    # airflow/.env, and `verisim` is exactly what its running source DB holds.
+    # Once the deploy writes the key the fallback is unreachable, and a fresh
+    # install always has it before start. `:?` here would make a pre-deploy
+    # restart fail for a reason that is not an error.
+    VERISIM_DB_USER: ${VERISIM_POSTGRES_USER:-verisim}
+    VERISIM_DB_PASSWORD: ${VERISIM_POSTGRES_PASSWORD:-verisim}
     # MinIO root credentials, same reasoning (t_521f96b2): airflow/dags/export_exec_report.py
     # reads S3_ACCESS_KEY / S3_SECRET_KEY from the environment at import time, and
     # the exec_report_s3_export_dag DAG runs here. No default on purpose — a blank
@@ -256,7 +273,7 @@ services:
       - homepage.name=Airflow
       - homepage.icon=airflow.png
       - homepage.href=http://${IP}:${AIRFLOW_PORT:-8080}/
-      - homepage.description=Workflow orchestration — admin/admin
+      - homepage.description=Workflow orchestration — admin / generated
     networks:
       - airflow_network
       - postgres_network
@@ -460,7 +477,7 @@ services:
       _AIRFLOW_DB_MIGRATE: "true"
       _AIRFLOW_WWW_USER_CREATE: "true"
       _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_WWW_USER_USERNAME:-admin}
-      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_WWW_USER_PASSWORD:-admin}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_WWW_USER_PASSWORD:?AIRFLOW_WWW_USER_PASSWORD is not set — run install.sh (fresh host) or generate-secrets.sh, and check global.env}
       _PIP_ADDITIONAL_REQUIREMENTS: ""
       # 261001 - audit M3 (t_2948bd3a): the entrypoint branches on ${AIRFLOW_UID}
       # to chown /opt/airflow, but the value was never passed into the container

@@ -202,9 +202,19 @@ fail() { echo "FAIL  $*"; FAILED="$FAILED $1"; }
 # --- helpers ---------------------------------------------------------------
 
 airflow_token() {
+  # The Airflow www password is generated per host since t_8bfb10c8 and lives in
+  # airflow/.env (global.env -> global-env-sync.py). The `admin` fallback is the
+  # pre-deploy value, which is what a slot that has not taken this change still
+  # runs — the e2e suite must keep working there. Read from the file, never from
+  # this script's own environment, so a stale shell export cannot mask a wrong
+  # .env.
+  local pw body
+  pw="$(sed -n 's|^AIRFLOW_WWW_USER_PASSWORD=||p' "$DATALAB/airflow/.env" 2>/dev/null | head -1 | sed 's/[[:space:]]*#.*$//')"
+  [ -n "$pw" ] || pw="admin"
+  body="$(AF_PW="$pw" python3 -c 'import json,os; print(json.dumps({"username":"admin","password":os.environ["AF_PW"]}))')"
   curl -s -X POST "http://localhost:8080/auth/token" \
     -H "Content-Type: application/json" \
-    -d '{"username":"admin","password":"admin"}' |
+    -d "$body" |
     python3 -c 'import sys,json; print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null
 }
 

@@ -76,6 +76,20 @@ if ! docker compose version >/dev/null 2>&1; then
 fi
 ok "resolver available: $(docker compose version 2>/dev/null | head -1)"
 
+# Interpolation values for the resolver (t_8bfb10c8). airflow/compose.yaml now
+# fails closed on the console/source credentials it no longer defaults, and
+# `docker compose config` needs a value for each `${VAR:?}` to render at all —
+# on a slot the gitignored .env supplies them, on a clean checkout nothing does.
+# Fill ONLY unset variables, with a deliberately non-credential placeholder:
+# this guard judges a `command:` string, which no credential participates in.
+_interp="dbt-perms-interpolation-only"
+for _v in POSTGRES_PASSWORD AIRFLOW_WWW_USER_PASSWORD SUPERSET_ADMIN_PASSWORD \
+          VERISIM_POSTGRES_USER VERISIM_POSTGRES_PASSWORD \
+          S3_ACCESS_KEY S3_SECRET_KEY; do
+  [ -n "${!_v:-}" ] || export "$_v=$_interp"
+done
+unset _v _interp
+
 # Pull every shell command line the RESOLVED airflow-init will actually run.
 # Resolved (not raw) because the entrypoint lives in `command:` on a service that
 # inherits from *a1 — the raw file is not what the daemon executes.

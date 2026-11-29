@@ -11,7 +11,8 @@ set -euo pipefail
 #   3.  Clone smitimus/data-lab to /opt/data-lab
 #   4.  Auto-detect server IP and Docker GID
 #   5.  Generate secrets (Fernet, JWT, Superset key, Dockhand key, CloudBeaver
-#       console login, EDW superuser password, MinIO root key pair)
+#       console login, EDW superuser password, MinIO root key pair, and the
+#       Airflow / Superset / verisim console+source passwords — t_8bfb10c8)
 #   6.  Generate all .env files from .env.example templates
 #   7.  Run global-env-sync.py to propagate globals
 #   8.  Run init.sh (seed _conf/ dirs)
@@ -269,6 +270,42 @@ patch_global_secret() {
 }
 
 # ------------------------------------------------------------
+# patch_global_secret_if_missing KEY VALUE
+#
+# Writes VALUE into global.env for KEY only while the key is ABSENT or still a
+# placeholder (empty / GENERATE_ME_* / YOUR_*). A CONCRETE value — including a
+# published default such as `admin` — is never replaced.
+#
+# Why this exists beside patch_global_secret (t_8bfb10c8): the three console /
+# source passwords it is used for are applied ONCE by their service. Airflow's
+# www user and Superset's admin row live in their metadata DBs, and the verisim
+# role lives in its data directory, so rewriting global.env on a host that is
+# already running does not rotate the credential — it desynchronises the file
+# from the service (superset/setup.py then 401s on the next superset-setup run,
+# and a restarted verisim cannot open its own database). A fresh install finds
+# sentinels here, which this replaces. A live host finds its concrete value
+# (possibly still the published default), which this leaves alone;
+# generate-secrets.sh records the deliberate rotation instead.
+# ------------------------------------------------------------
+patch_global_secret_if_missing() {
+  local key="$1" value="$2" current
+  current="$(sed -n "s|^${key}=||p" global.env | head -1 | sed 's/[[:space:]]*#.*$//')"
+  case "$current" in
+    ""|GENERATE_ME_*|YOUR_*)
+      if grep -q "^${key}=" global.env; then
+        sed -i "s|^${key}=.*|${key}=${value}|" global.env
+      else
+        printf '%s=%s\n' "${key}" "${value}" >> global.env
+      fi
+      log "Set ${key} in global.env"
+      ;;
+    *)
+      log "Kept ${key} in global.env (already per-host)"
+      ;;
+  esac
+}
+
+# ------------------------------------------------------------
 # fill_env EXAMPLE TARGET IP TZ INSTALL_DIR
 #           FERNET_KEY SHARED_SECRET ENC_KEY CONF_DIR
 #
@@ -292,6 +329,14 @@ patch_global_secret() {
 #   GENERATE_ME_FERNET_KEY  → Airflow Fernet key
 #   GENERATE_ME_SECRET      → shared session signing key
 #   GENERATE_ME_ENCRYPTION_KEY → Dockhand encryption key
+#   YOUR_AIRFLOW_ADMIN_PASSWORD  → Airflow www user password (t_8bfb10c8)
+#   YOUR_SUPERSET_ADMIN_PASSWORD → Superset admin password (t_8bfb10c8)
+#   YOUR_VERISIM_PASSWORD        → verisim source DB password (t_8bfb10c8)
+#
+# The three console/source passwords get their own tokens rather than reusing
+# GENERATE_ME_SECRET: that token is substituted with ONE value (the shared
+# session signing key), and making an admin password equal to a signing key is a
+# single leak away from a login.
 #
 # 261001: the DOCKER_GID / DETECT_ME_DOCKER_GID token was removed (audit C3,
 # t_e059c85d). It existed only so an airflow container could open the docker
@@ -303,6 +348,7 @@ fill_env() {
   local example="$1" target="$2"
   local ip="$3" tz="$4" install_dir="$5"
   local fernet_key="$6" shared_secret="$7" enc_key="$8" conf_dir="${9}"
+  local af_admin_pw="${10}" superset_admin_pw="${11}" verisim_pw="${12}"
   local host_short registry="${INTERNAL_REGISTRY:-}"
   host_short="$(hostname -s 2>/dev/null)" || host_short="localhost"
 
@@ -333,6 +379,9 @@ fill_env() {
     -e "s|GENERATE_ME_FERNET_KEY|${fernet_key}|g" \
     -e "s|GENERATE_ME_SECRET|${shared_secret}|g" \
     -e "s|GENERATE_ME_ENCRYPTION_KEY|${enc_key}|g" \
+    -e "s|YOUR_AIRFLOW_ADMIN_PASSWORD|${af_admin_pw}|g" \
+    -e "s|YOUR_SUPERSET_ADMIN_PASSWORD|${superset_admin_pw}|g" \
+    -e "s|YOUR_VERISIM_PASSWORD|${verisim_pw}|g" \
     "$example" > "$target"
 }
 
@@ -538,14 +587,40 @@ else:
 }
 
 # ------------------------------------------------------------
+# console_password KEY — the admin password this host is actually running.
+#
+# The console/source passwords are generated per host (t_8bfb10c8), so the
+# installer can no longer present the literal `admin` to Superset's API. Read
+# the value from the file the service itself reads — superset/.env — then from
+# global.env (the declaration it is synced from). Only when NEITHER carries one
+# does this return the published `admin`: that is a slot which has not had the
+# t_8bfb10c8 deploy yet, where `admin` is exactly what Superset's admin row
+# still holds. Anywhere the key exists, the generated value is used.
+# ------------------------------------------------------------
+console_password() {
+  local key="$1" f v
+  for f in superset/.env global.env; do
+    [ -f "$f" ] || continue
+    v="$(sed -n "s|^${key}=||p" "$f" | head -1 | sed 's/[[:space:]]*#.*$//')"
+    [ -n "$v" ] && { printf '%s' "$v"; return 0; }
+  done
+  warn "  ${key} is not in superset/.env or global.env — falling back to the"
+  warn "  pre-t_8bfb10c8 published value; run the next deploy to generate it."
+  printf 'admin'
+}
+
+# ------------------------------------------------------------
 # superset_token — an admin JWT from Superset's own login endpoint, or "" on any
 # failure. Shared by the import and the retire step so both authenticate the
 # same way and the credentials live in one place.
 # ------------------------------------------------------------
 superset_token() {
+  local pw body
+  pw="$(console_password SUPERSET_ADMIN_PASSWORD)"
+  body="$(SUPERSET_PW="$pw" python3 -c 'import json,os; print(json.dumps({"username":"admin","password":os.environ["SUPERSET_PW"],"provider":"db"}))' 2>/dev/null)"
   curl -s --max-time 15 -X POST "$SUP_URL/api/v1/security/login" \
       -H 'Content-Type: application/json' \
-      -d '{"username":"admin","password":"admin","provider":"db"}' \
+      --data-binary "$body" \
       | python3 -c 'import json,sys;print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null || true
 }
 
@@ -557,7 +632,7 @@ import_dashboards() {
   local tok zip pw_json code body rc=0
   tok="$(superset_token)"
   if [[ -z "$tok" ]]; then
-    warn "could not authenticate to Superset (admin/admin) — dashboards NOT imported"
+    warn "could not authenticate to Superset (admin + the password in global.env) — dashboards NOT imported"
     warn "  re-run once Superset is healthy: bash ${INSTALL_DIR}/install.sh --dashboards-only"
     return 1
   fi
@@ -633,7 +708,7 @@ retire_dashboards() { # LIST
   [[ -n "$list" && -f "$list" ]] || return 0
   tok="$(superset_token)"
   if [[ -z "$tok" ]]; then
-    warn "could not authenticate to Superset (admin/admin) — retired dashboards NOT removed"
+    warn "could not authenticate to Superset (admin + the password in global.env) — retired dashboards NOT removed"
     return 1
   fi
   body="$(mktemp)"
@@ -877,7 +952,7 @@ select s.id || '|' || s.slice_name
   fi
   tok="$(superset_token)"
   if [[ -z "$tok" ]]; then
-    warn "could not authenticate to Superset (admin/admin) — superseded charts NOT pruned"
+    warn "could not authenticate to Superset (admin + the password in global.env) — superseded charts NOT pruned"
     return 1
   fi
   body="$(mktemp)"
@@ -1034,8 +1109,8 @@ print_services() {
   printf "%-20s %-38s %-20s\n" "SERVICE" "URL" "CREDENTIALS"
   printf "%-20s %-38s %-20s\n" "-------" "---" "-----------"
   printf "%-20s %-38s %-20s\n" "Homepage"       "http://${ip}:80"         "no auth"
-  printf "%-20s %-38s %-20s\n" "Airflow"        "http://${ip}:8080"       "admin / admin"
-  printf "%-20s %-38s %-20s\n" "Superset"       "http://${ip}:8088"       "admin / admin"
+  printf "%-20s %-38s %-20s\n" "Airflow"        "http://${ip}:8080"       "admin / generated: global.env"
+  printf "%-20s %-38s %-20s\n" "Superset"       "http://${ip}:8088"       "admin / generated: global.env"
   printf "%-20s %-38s %-20s\n" "CloudBeaver"    "http://${ip}:8978"       "set on first login"
   printf "%-20s %-38s %-20s\n" "dbt Docs"       "http://${ip}:8082"       "no auth"
   printf "%-20s %-38s %-20s\n" "Dockhand"       "http://${ip}:3000"       "admin / admin"
@@ -1046,7 +1121,7 @@ print_services() {
   # value here would put a live credential in the operator's scrollback, so name
   # where it lives instead — the table's other rows still show their defaults.
   printf "%-20s %-38s %-20s\n" "PostgreSQL EDW" "${ip}:5432/edw"          "postgres / generated: global.env"
-  printf "%-20s %-38s %-20s\n" "Verisim DB"     "${ip}:5499/grocery"      "verisim / verisim"
+  printf "%-20s %-38s %-20s\n" "Verisim DB"     "${ip}:5499/grocery"      "verisim / generated: global.env"
   echo ""
   echo "Next steps:"
   echo "  1. Trigger the first Airflow DAG: Airflow UI → DAGs → grocery_pipeline → ▶"
@@ -1158,6 +1233,11 @@ main() {
   #                  it on the password the tracked global.env published.
   #   S3_ACCESS_KEY / S3_SECRET_KEY: MinIO's root user, which likewise reads them
   #                  at first start (t_521f96b2).
+  #   AIRFLOW_ADMIN_PW / SUPERSET_ADMIN_PW / VERISIM_DB_PW: the console and source
+  #                  database passwords (t_8bfb10c8). Their services apply them at
+  #                  FIRST INIT only, which is why fill_env carries them into the
+  #                  .env now and patch_global_secret_if_missing (below) never
+  #                  overwrites a concrete value on a re-run.
   # They are written into .env files and never leave this machine.
   log "Generating secrets..."
   FERNET_KEY=$(generate_fernet_key)
@@ -1166,6 +1246,11 @@ main() {
   PG_PASSWORD=$(generate_password)
   S3_ACCESS_KEY=$(generate_s3_access_key)
   S3_SECRET_KEY=$(generate_password)
+  # Service console + source-database credentials (t_8bfb10c8). Distinct values,
+  # never the shared session secret: see fill_env's token list.
+  AIRFLOW_ADMIN_PW=$(generate_password)
+  SUPERSET_ADMIN_PW=$(generate_password)
+  VERISIM_DB_PW=$(generate_password)
   # Both floors are asserted, not assumed: they are the same ones
   # generate-secrets.sh enforces, and a value below either one leaves a host
   # that cannot boot the service (MinIO refuses < 8-char root secrets outright).
@@ -1229,7 +1314,8 @@ main() {
     fi
     fill_env "$example" "$target" \
       "$IP" "$TZ_VAL" "$INSTALL_DIR" \
-      "$FERNET_KEY" "$SHARED_SECRET" "$DOCKHAND_KEY" "$CONF_DIR"
+      "$FERNET_KEY" "$SHARED_SECRET" "$DOCKHAND_KEY" "$CONF_DIR" \
+      "$AIRFLOW_ADMIN_PW" "$SUPERSET_ADMIN_PW" "$VERISIM_DB_PW"
     chmod 600 "$target"
     log "Generated ${target}"
   done < <(find . -name '.env.example' -print0)
@@ -1311,6 +1397,13 @@ main() {
   patch_global_secret POSTGRES_PASSWORD    "$PG_PASSWORD"
   patch_global_secret S3_ACCESS_KEY        "$S3_ACCESS_KEY"
   patch_global_secret S3_SECRET_KEY        "$S3_SECRET_KEY"
+  # The console / source passwords (t_8bfb10c8) take the OTHER patcher: a fresh
+  # install's template carries a sentinel and this writes the generated value,
+  # while a re-run against a live host keeps whatever concrete value is already
+  # there — the published default included. See patch_global_secret_if_missing.
+  patch_global_secret_if_missing AIRFLOW_WWW_USER_PASSWORD "$AIRFLOW_ADMIN_PW"
+  patch_global_secret_if_missing SUPERSET_ADMIN_PASSWORD   "$SUPERSET_ADMIN_PW"
+  patch_global_secret_if_missing VERISIM_POSTGRES_PASSWORD "$VERISIM_DB_PW"
   # Writing global.env is NOT the rotation, for this one credential
   # (t_521f96b2). POSTGRES_PASSWORD is the password of a live Postgres ROLE: on
   # a fresh host nothing is running yet and the container bootstraps the role

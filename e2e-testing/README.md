@@ -747,7 +747,8 @@ skip is exactly the false pass this script exists to prevent.
 
 Requirements: node >= 22 (global `WebSocket`) and a Chromium binary on the box
 that runs it. Env knobs: `SUPERSET_PORT` (8088), `SUPERSET_USER`/`SUPERSET_PASSWORD`
-(admin/admin, the seed chain's documented default — the session cookie is injected
+(the admin login; `admin` plus the password generated into `global.env` since
+t_8bfb10c8 — the session cookie is injected
 with `Network.setCookie`, no credential is ever typed into a page),
 `CHROMIUM_BIN`, `CDP_PORT` (auto: a free port is chosen, so parallel scans cannot
 collide), `DOM_SCAN_OUT`, `DOM_SCAN_HOST`, `LOG_DIR`.

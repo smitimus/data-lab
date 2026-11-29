@@ -30,8 +30,14 @@
 #           ships as a default, and a per-host value as per-host. Those two
 #           are extracted and RUN here, because a comment saying "keep in
 #           step" is not a guarantee;
-#   part 2: no committed .env.example carries a concrete value for any of the
-#           eight (the scanner's blind spot, asserted directly);
+#   part 2: no committed .env.example carries a concrete value for any key the
+#           generator owns — the listed keys AND, since t_8bfb10c8, every key
+#           whose NAME says it holds a credential (*PASSWORD, *PASSWD, *_PASS,
+#           *_PWD, *SECRET*, *TOKEN*, *_KEY). The name sweep is what closes the
+#           audit's blind spot: a filter of PASSWORD|PASSWD|SECRET|TOKEN|_KEY
+#           never matched a key called *_PASS, and a list-only assertion goes
+#           stale every time a key is added. A red control runs the same sweep
+#           against the pre-t_8bfb10c8 templates and requires it to fail;
 #   part 3: the two key-shaped dummies are format-valid — a Fernet key and
 #           Dockhand's key must decode to 32 bytes or their container refuses
 #           to start, which is exactly why those two cannot be a sentinel;
@@ -57,6 +63,14 @@
 #           tree published (postgres / admin / adminadmin) — the shape every
 #           clone and every pre-t_521f96b2 host has. Afterwards neither
 #           global.env nor any service .env may hold one of them (t_521f96b2).
+#   part 9: the live-host rule for the console/source credentials (t_8bfb10c8).
+#           A sentinel in global.env with a CONCRETE value already in the owning
+#           service .env must ADOPT that value, not generate a new one: those
+#           three credentials are applied once, at first init, so a rewrite
+#           desynchronises the file from the running service. The second half is
+#           the mirror case — a rotated service value is not replaced by a
+#           published default in global.env — and the negative control proves
+#           the adoption branch is reached rather than the generation branch.
 #
 # Nothing here WRITES to the tree it asserts: the whole test runs on copies in a
 # temp dir, so it is safe to run in place on a live slot.
@@ -170,12 +184,34 @@ KEYS_CLOUDBEAVER="CB_ADMIN_NAME CB_ADMIN_PASSWORD"
 # recognise those three literals, not just a sentinel (part 1 / part 8).
 KEYS_CRED="POSTGRES_PASSWORD S3_ACCESS_KEY S3_SECRET_KEY"
 PUBLISHED_DEFAULTS="postgres admin adminadmin"
+# The console/source credentials converted by t_8bfb10c8. They were CONCRETE in
+# the service templates — `admin` for Airflow and Superset, `verisim` for the
+# source DB — and every one of them authenticated on both slots and in the public
+# mirror. They are sentinels now. Unlike KEYS_CRED they are FILLED, never
+# rewritten once concrete: each service applies its value once, at first init
+# (Airflow's www user and Superset's admin row live in their metadata DBs; the
+# verisim role lives in its data directory), so a rewrite would desynchronise
+# the file from the running service. Part 9 pins that rule.
+KEYS_CONSOLE="AIRFLOW_WWW_USER_PASSWORD SUPERSET_ADMIN_PASSWORD VERISIM_POSTGRES_PASSWORD"
+# Every key NAME that carries a credential, for the part 2 sweep. Written as a
+# case pattern in the function below; this is the shape it matches, kept here so
+# the intent is readable next to the lists.
+#   *PASSWORD  *PASSWD  *_PASS  *_PWD  *SECRET*  *TOKEN*  *_KEY
+# Placeholders a template may legitimately carry: the generator's sentinels, the
+# per-host tokens fill_env substitutes, and the e2e-testing client's REPLACE_ME.
+PLACEHOLDER_RE='^(GENERATE_ME_[A-Za-z0-9_]*|YOUR_[A-Za-z0-9_]*|REPLACE_ME)$'
 # Every key either install path is allowed to rewrite in global.env. The
 # footprint assertions in part 6 are stated against this set, so adding a
 # secret means adding it here — never re-deriving a count into an assertion's
 # own name, which is what made two branches' expectations contradict each other
 # (t_eee5f92c).
 KEYS_GENERATED="$KEYS_STRING $KEYS_SHAPED $KEYS_CRED $KEYS_CLOUDBEAVER"
+# Everything install.sh patches into global.env, by either rule: the keys whose
+# concrete value may be replaced (KEYS_GENERATED) and the console/source
+# passwords that are only ever filled (KEYS_CONSOLE). Part 6's footprint
+# assertion is a SET against this, so a new secret cannot land without teaching
+# the assertion about it.
+KEYS_PATCHED="$KEYS_GENERATED $KEYS_CONSOLE"
 
 env_value() {   # env_value <file> <key>   (strips an inline comment)
   sed -n "s/^$2=//p" "$1" | head -1 | sed 's/[[:space:]]*#.*$//'
@@ -351,22 +387,109 @@ for v in postgres1 administrator adminadmin2 Postgres ADMIN 'postgres '; do
     || NEAR="$NEAR $(redact "$v")"
 done
 check_eq "neither classifier treats a near-miss as a published default" "$NEAR" ""
+
+# --- the console/source credentials (t_8bfb10c8) ----------------------------
+# Three of the four keys this card converted are PASSWORDS and must ship as
+# sentinels. The fourth, VERISIM_POSTGRES_USER, is a ROLE NAME and ships as the
+# documented `verisim`, exactly as POSTGRES_USER ships `postgres` — the card's
+# evidence listed it because the literal was the same string as the password.
+# The classifier the generator uses for them is extracted and RUN for the same
+# reason as the two above: a comment saying "keep in step" is not a guarantee.
+{
+  sed -n '/^is_published_console_default() {/,/^}/p' "$GEN"
+} > "$WORK/classify-console.sh"
+check "the console classifier was extracted from generate-secrets.sh" \
+  "$(grep -q '^is_published_console_default() {' "$WORK/classify-console.sh" && echo 0 || echo 1)"
+
+classify_console() {  # classify_console <key> <value> -> published | host
+  ( . "$WORK/classify-console.sh"; is_published_console_default "$1" "$2" ) >/dev/null 2>&1 \
+    && printf 'published' || printf 'host'
+}
+for k in $KEYS_CONSOLE; do
+  check_eq "global.env $k is a YOUR_* per-host sentinel" \
+    "$(printf '%s' "$(env_value "$GLOBAL" "$k")" | grep -qE '^YOUR_' && echo sentinel || echo concrete)" \
+    sentinel
+done
+check_eq "the Airflow template value is the published default to the generator" \
+  "$(classify_console AIRFLOW_WWW_USER_PASSWORD admin)" published
+check_eq "the Superset template value is the published default to the generator" \
+  "$(classify_console SUPERSET_ADMIN_PASSWORD admin)" published
+check_eq "the verisim template value is the published default to the generator" \
+  "$(classify_console VERISIM_POSTGRES_PASSWORD verisim)" published
+# EXACT, not a pattern: a near-miss must never be rewritten out from under a host.
+CONSOLE_NEAR=""
+for probe in "AIRFLOW_WWW_USER_PASSWORD administrator" "AIRFLOW_WWW_USER_PASSWORD Admin" \
+             "SUPERSET_ADMIN_PASSWORD adminadmin" "VERISIM_POSTGRES_PASSWORD verisim1" \
+             "VERISIM_POSTGRES_PASSWORD Verisim"; do
+  # shellcheck disable=SC2086
+  set -- $probe
+  [ "$(classify_console "$1" "$2")" = host ] || CONSOLE_NEAR="$CONSOLE_NEAR $2"
+done
+check_eq "the console classifier treats a near-miss as per-host" "$CONSOLE_NEAR" ""
+check_eq "VERISIM_POSTGRES_USER ships as the documented role name, not a sentinel" \
+  "$(env_value "$GLOBAL" VERISIM_POSTGRES_USER)" verisim
 echo
 
 # --- part 2: no committed template carries a concrete value -----------------
 echo "part 2 — no committed .env.example carries a concrete value"
-BAD=""
-while IFS= read -r f; do
-  for k in $KEYS_STRING $KEYS_SHAPED $KEYS_CRED; do
-    v="$(env_value "$f" "$k")"
-    [ -z "$v" ] && continue
-    case "$v" in
-      GENERATE_ME_*|YOUR_*|"") continue ;;
-    esac
-    BAD="$BAD ${f#$ROOT/}:$k"
-  done
-done < <(find "$ROOT" -name '.env.example' -not -path '*/.git/*' | sort)
-check_eq "every template value for a generated secret is a placeholder" "$BAD" ""
+
+# One function, called on the real tree (must be silent) and on a red-control
+# copy of the pre-fix templates (must name exactly the three literals). The
+# LIST is what the generator owns; the NAME sweep is what makes the assertion
+# survive the next key. Both feed the same output so a key cannot be excused by
+# being absent from a list.
+template_secret_offenders() {   # <root> -> "path:KEY" per offending line
+  local root="$1" f k v line
+  while IFS= read -r f; do
+    for k in $KEYS_STRING $KEYS_SHAPED $KEYS_CRED $KEYS_CONSOLE; do
+      v="$(env_value "$f" "$k")"
+      [ -n "$v" ] || continue
+      printf '%s' "$v" | grep -qE "$PLACEHOLDER_RE" && continue
+      printf '%s:%s\n' "${f#"$root"/}" "$k"
+    done
+    while IFS= read -r line; do
+      k="${line%%=*}"
+      case "$k" in ''|'#'*) continue ;; esac
+      case "$k" in *PASSWORD*|*PASSWD*|*_PASS|*_PWD|*SECRET*|*TOKEN*|*_KEY) ;; *) continue ;; esac
+      v="$(env_value "$f" "$k")"
+      [ -n "$v" ] || continue
+      printf '%s' "$v" | grep -qE "$PLACEHOLDER_RE" && continue
+      printf '%s:%s\n' "${f#"$root"/}" "$k"
+    done < "$f"
+  # `logs/` is OUTPUT, never a template: several e2e tests render throwaway trees
+  # there (test-secret-defaults-slot-aware.sh writes nine per variant) and an
+  # unfiltered walk asserts them instead of the record — the same isolation
+  # defect test-accepted-sockets.sh fixed in t_7b25545b.
+  done < <(find "$root" -name '.env.example' -not -path '*/.git/*' -not -path '*/logs/*' | sort)
+}
+
+check_eq "every template credential is a placeholder (listed keys + name sweep)" \
+  "$(template_secret_offenders "$ROOT" | sort -u)" ""
+
+# The red control: the three templates as t_8bfb10c8 found them. If this comes
+# back empty the assertion above is vacuous — it would pass on a tree that
+# carries every literal the card names.
+mkdir -p "$WORK/red/airflow" "$WORK/red/superset" "$WORK/red/verisim-grocery"
+cp "$ROOT/airflow/.env.example"         "$WORK/red/airflow/.env.example"
+cp "$ROOT/superset/.env.example"        "$WORK/red/superset/.env.example"
+cp "$ROOT/verisim-grocery/.env.example" "$WORK/red/verisim-grocery/.env.example"
+sed -i "s|^AIRFLOW_WWW_USER_PASSWORD=.*|AIRFLOW_WWW_USER_PASSWORD=admin|" \
+       "$WORK/red/airflow/.env.example"
+sed -i "s|^SUPERSET_ADMIN_PASSWORD=.*|SUPERSET_ADMIN_PASSWORD=admin|" \
+       "$WORK/red/superset/.env.example"
+sed -i "s|^VERISIM_POSTGRES_PASSWORD=.*|VERISIM_POSTGRES_PASSWORD=verisim|" \
+       "$WORK/red/verisim-grocery/.env.example"
+check_eq "the red control names the three pre-fix literals" \
+  "$(template_secret_offenders "$WORK/red" | sort -u | tr '\n' ' ')" \
+  "airflow/.env.example:AIRFLOW_WWW_USER_PASSWORD superset/.env.example:SUPERSET_ADMIN_PASSWORD verisim-grocery/.env.example:VERISIM_POSTGRES_PASSWORD "
+# ...and the NAME sweep on its own must see a key no list names, which is the
+# DH_PASS-shaped hole the audit filter left: a key named SOME_COMPONENT_PASS with
+# a concrete value has to be caught by its name alone.
+mkdir -p "$WORK/red2/probe"
+printf 'SOME_COMPONENT_PASS=concrete\nOTHER_SETTING=ok\n' > "$WORK/red2/probe/.env.example"
+check_eq "the name sweep catches a *_PASS key no list names" \
+  "$(template_secret_offenders "$WORK/red2" | sort -u)" \
+  "probe/.env.example:SOME_COMPONENT_PASS"
 echo
 
 # --- part 3: the two key-shaped defaults are format-valid -------------------
@@ -451,9 +574,49 @@ check "the CloudBeaver password reached cloudbeaver/.env" \
   "$([ "$(env_value "$WORK/cloudbeaver/.env" CB_ADMIN_PASSWORD)" = "$CB_PASS" ] && echo 0 || echo 1)"
 check "generate-secrets.sh warns that CB_ADMIN_* only apply on first init" \
   "$(grep -q 'first workspace init' "$WORK/generate.log" && echo 0 || echo 1)"
-SUM_BEFORE="$(sed -n 's/^\(AIRFLOW_[A-Z_]*\|SUPERSET_SECRET_KEY\|ENCRYPTION_KEY\)=.*/&/p' "$WORK/global.env" | md5sum)"
+
+# --- the console/source credentials (t_8bfb10c8) ----------------------------
+# Fixture state: airflow/.env is the template (sentinel), and the superset /
+# verisim-grocery directories do not exist at all — a genuinely fresh clone. Each
+# key must therefore be GENERATED, must not reproduce the published literal, and
+# must not be the shared session secret (a password equal to a signing key turns
+# one leak into a login). The sync then carries each value into airflow/.env,
+# which is the file the fixture's sync reaches.
+for k in $KEYS_CONSOLE; do
+  check "the log reports it generated $k" \
+    "$(grep -q "Set $k" "$WORK/generate.log" && echo 0 || echo 1)"
+  check "the generated $k is not a placeholder" \
+    "$(printf '%s' "$(env_value "$WORK/global.env" "$k")" | grep -qE '^GENERATE_ME_' && echo 1 || echo 0)"
+  check "the generated $k reached airflow/.env (the sync)" \
+    "$([ "$(env_value "$WORK/airflow/.env" "$k")" = "$(env_value "$WORK/global.env" "$k")" ] && echo 0 || echo 1)"
+done
+PUB=""
+for k in $KEYS_CONSOLE; do
+  v="$(env_value "$WORK/global.env" "$k")"
+  case "$k" in
+    VERISIM_POSTGRES_PASSWORD) [ "$v" = verisim ] && PUB="$PUB $k" ;;
+    *)                         [ "$v" = admin ]   && PUB="$PUB $k" ;;
+  esac
+done
+check_eq "generation did not reproduce a published default" "$PUB" ""
+DUP=""
+for k in $KEYS_CONSOLE; do
+  v="$(env_value "$WORK/global.env" "$k")"
+  [ "$v" = "$SHARED" ] && DUP="$DUP $k=shared-secret"
+done
+check_eq "no console password equals the shared session secret" "$DUP" ""
+DUP=""
+for k in $KEYS_CONSOLE; do
+  for j in $KEYS_CONSOLE; do
+    [ "$k" = "$j" ] && continue
+    [ "$(env_value "$WORK/global.env" "$k")" = "$(env_value "$WORK/global.env" "$j")" ] && DUP="$DUP $k=$j"
+  done
+done
+check_eq "the three console passwords are distinct from each other" "$DUP" ""
+
+SUM_BEFORE="$(sed -n 's/^\(AIRFLOW_[A-Z_]*\|SUPERSET_SECRET_KEY\|ENCRYPTION_KEY\|SUPERSET_ADMIN_PASSWORD\|VERISIM_POSTGRES_[A-Z]*\)=.*/&/p' "$WORK/global.env" | md5sum)"
 ( cd "$WORK" && bash generate-secrets.sh ) > /dev/null 2>&1
-SUM_AFTER="$(sed -n 's/^\(AIRFLOW_[A-Z_]*\|SUPERSET_SECRET_KEY\|ENCRYPTION_KEY\)=.*/&/p' "$WORK/global.env" | md5sum)"
+SUM_AFTER="$(sed -n 's/^\(AIRFLOW_[A-Z_]*\|SUPERSET_SECRET_KEY\|ENCRYPTION_KEY\|SUPERSET_ADMIN_PASSWORD\|VERISIM_POSTGRES_[A-Z]*\)=.*/&/p' "$WORK/global.env" | md5sum)"
 check_eq "a second run regenerates nothing (idempotent)" "$SUM_AFTER" "$SUM_BEFORE"
 echo
 
@@ -513,13 +676,23 @@ echo "part 6 — install.sh patches the generated secrets into global.env"
 {
   sed -n '/^is_shipped_default() {/,/^}/p' "$ROOT/install.sh"
   sed -n '/^patch_global_secret() {/,/^}/p' "$ROOT/install.sh"
+  sed -n '/^patch_global_secret_if_missing() {/,/^}/p' "$ROOT/install.sh"
 } > "$WORK/patch-fns.sh"
 check "install.sh still defines is_shipped_default()" \
   "$(grep -q '^is_shipped_default() {' "$WORK/patch-fns.sh" && echo 0 || echo 1)"
 check "install.sh still defines patch_global_secret()" \
   "$(grep -q '^patch_global_secret() {' "$WORK/patch-fns.sh" && echo 0 || echo 1)"
+check "install.sh still defines patch_global_secret_if_missing()" \
+  "$(grep -q '^patch_global_secret_if_missing() {' "$WORK/patch-fns.sh" && echo 0 || echo 1)"
 check "install.sh still calls patch_global_secret for every generated secret" \
   "$(for k in $KEYS_GENERATED; do grep -q "^  patch_global_secret $k " "$ROOT/install.sh" || echo miss; done | grep -q miss && echo 1 || echo 0)"
+# The console/source passwords take the OTHER rule, and the call has to be there
+# for the same reason the CloudBeaver one had to be (t_29683062): compose now
+# refuses to start on an empty/missing value, so a fresh install that generated
+# these but never patched them into global.env would sync the SENTINEL into every
+# service .env and the stack would not come up.
+check "install.sh calls patch_global_secret_if_missing for each console credential" \
+  "$(for k in $KEYS_CONSOLE; do grep -q "^  patch_global_secret_if_missing $k " "$ROOT/install.sh" || echo miss; done | grep -q miss && echo 1 || echo 0)"
 # That assertion is not belt-and-braces for the CloudBeaver pair (t_29683062):
 # when compose.yaml's :? guard landed while install.sh did NOT patch CB_ADMIN_*,
 # a fresh install shipped GENERATE_ME_SECRET straight into cloudbeaver/.env and
@@ -540,6 +713,11 @@ P_CBPASS="Pr0beGeneratedPw99"
 P_PG="SYNTHETIC-edw-password-0001"
 P_S3A="SYNTHETIC-s3-access-01"
 P_S3S="SYNTHETIC-s3-secret-01"
+# ...and for the three console/source passwords (t_8bfb10c8), which are filled
+# by patch_global_secret_if_missing instead of replaced by patch_global_secret.
+P_AFP="SYNTHETIC-airflow-admin-pw-01"
+P_SSP="SYNTHETIC-superset-admin-pw-01"
+P_VPW="SYNTHETIC-verisim-db-pw-01"
 # install.sh's logger, stubbed: the extracted functions log what they did
 log() { :; }
 # the patch writes `global.env` in its cwd, so give it one
@@ -559,6 +737,9 @@ cp "$GLOBAL" "$WORK/patchdir/global.env"
   patch_global_secret POSTGRES_PASSWORD   "$P_PG"
   patch_global_secret S3_ACCESS_KEY       "$P_S3A"
   patch_global_secret S3_SECRET_KEY       "$P_S3S"
+  patch_global_secret_if_missing AIRFLOW_WWW_USER_PASSWORD "$P_AFP"
+  patch_global_secret_if_missing SUPERSET_ADMIN_PASSWORD   "$P_SSP"
+  patch_global_secret_if_missing VERISIM_POSTGRES_PASSWORD "$P_VPW"
 ) > "$WORK/patch.log" 2>&1
 check "the extracted patch functions run" $?
 for k in $KEYS_STRING; do
@@ -579,11 +760,28 @@ check_eq_secret "install.sh writes S3_ACCESS_KEY into global.env" \
   "$(env_value "$WORK/patchdir/global.env" S3_ACCESS_KEY)" "$P_S3A"
 check_eq_secret "install.sh writes S3_SECRET_KEY into global.env" \
   "$(env_value "$WORK/patchdir/global.env" S3_SECRET_KEY)" "$P_S3S"
+check_eq_secret "install.sh writes AIRFLOW_WWW_USER_PASSWORD into global.env" \
+  "$(env_value "$WORK/patchdir/global.env" AIRFLOW_WWW_USER_PASSWORD)" "$P_AFP"
+check_eq_secret "install.sh writes SUPERSET_ADMIN_PASSWORD into global.env" \
+  "$(env_value "$WORK/patchdir/global.env" SUPERSET_ADMIN_PASSWORD)" "$P_SSP"
+check_eq_secret "install.sh writes VERISIM_POSTGRES_PASSWORD into global.env" \
+  "$(env_value "$WORK/patchdir/global.env" VERISIM_POSTGRES_PASSWORD)" "$P_VPW"
 # Scoped to a KEY=<sentinel> line, not the bare word: global.env's prose may name
 # the sentinel vocabulary, and a bare grep would then fail on a file that had in
 # fact been fully patched (t_521f96b2).
 check "no sentinel left after the patch" \
   "$(grep -qE "^[A-Za-z_][A-Za-z_0-9]*=$SENTINEL([[:space:]]|$)" "$WORK/patchdir/global.env" && echo 1 || echo 0)"
+# The console keys ship as YOUR_* tokens (the `YOUR_` family fill_env substitutes,
+# and the only sentinel shape the mirror scanner's placeholder allowlist accepts
+# for a PASSWORD-shaped key), so the SENTINEL grep above cannot see them. Assert
+# their own tokens are gone from the patched file.
+P6_SENT=""
+for k in $KEYS_CONSOLE; do
+  case "$(env_value "$WORK/patchdir/global.env" "$k")" in
+    GENERATE_ME_*|YOUR_*) P6_SENT="$P6_SENT $k" ;;
+  esac
+done
+check_eq "no console sentinel survives the patch" "$P6_SENT" ""
 check "the shipped-default comments survive the patch" \
   "$(grep -qc '^# Shipped default' "$WORK/patchdir/global.env" && echo 0 || echo 1)"
 # the patch's footprint must be exactly the generated secrets — nothing else may
@@ -596,8 +794,8 @@ cp "$GLOBAL" "$WORK/before.rest"
 cp "$WORK/patchdir/global.env" "$WORK/after.rest"
 CHANGED="$(diff "$WORK/before.rest" "$WORK/after.rest" \
   | sed -n 's/^[<>] \([A-Za-z_][A-Za-z_0-9]*\)=.*/\1/p' | sort -u | tr '\n' ' ')"
-check_eq "the patch changes only the generated secrets (app keys + CB_ADMIN_* + EDW/MinIO)" \
-  "$CHANGED" "$(for k in $KEYS_GENERATED; do printf '%s\n' "$k"; done | sort | tr '\n' ' ')"
+check_eq "the patch changes only the generated secrets (app keys + CB_ADMIN_* + EDW/MinIO + console)" \
+  "$CHANGED" "$(for k in $KEYS_PATCHED; do printf '%s\n' "$k"; done | sort | tr '\n' ' ')"
 # the re-run promise: a value this host already owns must survive untouched
 (
   cd "$WORK/patchdir" || exit 1
@@ -613,6 +811,9 @@ check_eq "the patch changes only the generated secrets (app keys + CB_ADMIN_* + 
   patch_global_secret POSTGRES_PASSWORD   "ANOTHER-edw-password-9999"
   patch_global_secret S3_ACCESS_KEY       "ANOTHER-s3-access-99"
   patch_global_secret S3_SECRET_KEY       "ANOTHER-s3-secret-99"
+  patch_global_secret_if_missing AIRFLOW_WWW_USER_PASSWORD "ANOTHER-airflow-admin-pw"
+  patch_global_secret_if_missing SUPERSET_ADMIN_PASSWORD   "ANOTHER-superset-admin-pw"
+  patch_global_secret_if_missing VERISIM_POSTGRES_PASSWORD "ANOTHER-verisim-db-pw"
 ) > /dev/null 2>&1
 for k in $KEYS_STRING; do
   check_eq_secret "a re-run keeps the per-host $k" \
@@ -636,6 +837,28 @@ check_eq_secret "a re-run keeps the per-host S3_ACCESS_KEY" \
   "$(env_value "$WORK/patchdir/global.env" S3_ACCESS_KEY)" "$P_S3A"
 check_eq_secret "a re-run keeps the per-host S3_SECRET_KEY" \
   "$(env_value "$WORK/patchdir/global.env" S3_SECRET_KEY)" "$P_S3S"
+# ...and the console/source passwords, with a stronger property than the three
+# above: patch_global_secret_if_missing must keep ANY concrete value, published
+# default included, because these three are never rotated by a file write.
+check_eq_secret "a re-run keeps the per-host AIRFLOW_WWW_USER_PASSWORD" \
+  "$(env_value "$WORK/patchdir/global.env" AIRFLOW_WWW_USER_PASSWORD)" "$P_AFP"
+check_eq_secret "a re-run keeps the per-host SUPERSET_ADMIN_PASSWORD" \
+  "$(env_value "$WORK/patchdir/global.env" SUPERSET_ADMIN_PASSWORD)" "$P_SSP"
+check_eq_secret "a re-run keeps the per-host VERISIM_POSTGRES_PASSWORD" \
+  "$(env_value "$WORK/patchdir/global.env" VERISIM_POSTGRES_PASSWORD)" "$P_VPW"
+# Negative control on the same rule: a PUBLISHED DEFAULT is also not replaced —
+# that is what makes a live host safe (its value is what the service applied),
+# and it is the one point where this function deliberately differs from
+# patch_global_secret.
+(
+  cd "$WORK/patchdir" || exit 1
+  # shellcheck disable=SC1090
+  . "$WORK/patch-fns.sh"
+  sed -i "s|^SUPERSET_ADMIN_PASSWORD=.*|SUPERSET_ADMIN_PASSWORD=admin|" global.env
+  patch_global_secret_if_missing SUPERSET_ADMIN_PASSWORD "a-fresh-generation"
+) > /dev/null 2>&1
+check_eq_secret "the fill-only patch keeps a published default on a live host" \
+  "$(env_value "$WORK/patchdir/global.env" SUPERSET_ADMIN_PASSWORD)" "admin"
 echo
 
 # --- part 7: install.sh writes its own .env files 0600 ----------------------
@@ -666,6 +889,7 @@ check "the .env-generation block was extracted from install.sh" \
   umask 022                      # the slot's umask; the block must not move it
   IP=127.0.0.1 TZ_VAL=UTC INSTALL_DIR=/opt/data-lab CONF_DIR=/opt/data-lab/_conf
   FERNET_KEY=fx-fernet SHARED_SECRET=fx-shared DOCKHAND_KEY=fx-dock
+  AIRFLOW_ADMIN_PW=fx-af SUPERSET_ADMIN_PW=fx-ss VERISIM_DB_PW=fx-vd
   fill_env() { cp "$1" "$2"; }   # stubbed: the mode is what is under test here
   log() { :; }
   # shellcheck disable=SC1090
@@ -693,6 +917,7 @@ chmod 644 "$WORK/gen/host/alpha/.env"
   umask 022
   IP=127.0.0.1 TZ_VAL=UTC INSTALL_DIR=/opt/data-lab CONF_DIR=/opt/data-lab/_conf
   FERNET_KEY=fx-fernet SHARED_SECRET=fx-shared DOCKHAND_KEY=fx-dock
+  AIRFLOW_ADMIN_PW=fx-af SUPERSET_ADMIN_PW=fx-ss VERISIM_DB_PW=fx-vd
   fill_env() { cp "$1" "$2"; }
   log() { :; }
   # shellcheck disable=SC1090
@@ -725,7 +950,9 @@ chmod 755 "$WORK/gp/global.env"          # what a fresh clone has (tracked 10075
   # the function that consumes them is a no-op, and a longer one in this shape is
   # a `secret-assignment` finding in the mirror scan.
   PG_PASSWORD=fx-pg S3_ACCESS_KEY=fx-s3a S3_SECRET_KEY=fx-s3s
+  AIRFLOW_ADMIN_PW=fx-af SUPERSET_ADMIN_PW=fx-ss VERISIM_DB_PW=fx-vd
   patch_global_secret() { :; }           # part 6 owns what that function writes
+  patch_global_secret_if_missing() { :; }
   generate_cb_admin_name() { echo cb-fixture-user; }
   generate_cb_admin_password() { echo CbFixturePw99; }
   log() { :; }
@@ -831,6 +1058,15 @@ for k in $KEYS_CRED; do
   check_eq "install.sh replaced the published $k" \
     "$(if is_published "$(env_value "$I8/global.env" "$k")"; then echo still-published; else echo rotated; fi)" rotated
 done
+# The console/source passwords (t_8bfb10c8) start as SENTINELS in this fixture —
+# a fresh clone's template — and must come out generated, not left for the sync
+# to carry a sentinel into every .env.
+for k in $KEYS_CONSOLE; do
+  v="$(env_value "$I8/global.env" "$k")"
+  check_eq "install.sh filled the $k sentinel" \
+    "$(if [ "$(classify_console "$k" "$v")" = published ] || printf '%s' "$v" | grep -qE '^(GENERATE_ME_|YOUR_)'; \
+        then echo still-default; else echo generated; fi)" generated
+done
 I8_PG="$(env_value "$I8/global.env" POSTGRES_PASSWORD)"
 I8_S3A="$(env_value "$I8/global.env" S3_ACCESS_KEY)"
 I8_S3S="$(env_value "$I8/global.env" S3_SECRET_KEY)"
@@ -872,6 +1108,20 @@ for f in "$I8/global.env" "$I8"/*/.env; do
 done
 check_eq "no published EDW/MinIO credential is left in global.env or any service .env" \
   "$I8_LEFT" ""
+# ...and the console/source keys must not be left as sentinels after the sync:
+# compose refuses an empty value, and a sentinel would be a *published* password.
+I8_SENT=""
+for f in "$I8/global.env" "$I8"/*/.env; do
+  for k in $KEYS_CONSOLE; do
+    printf '%s' "$(env_value "$f" "$k")" | grep -qE '^GENERATE_ME_' \
+      && I8_SENT="$I8_SENT ${f#$I8/}:$k"
+  done
+done
+check_eq "no console sentinel survives install's generate + patch + sync" "$I8_SENT" ""
+for k in $KEYS_CONSOLE; do
+  check_eq_secret "airflow/.env $k follows global.env" \
+    "$(env_value "$I8/airflow/.env" "$k")" "$(env_value "$I8/global.env" "$k")"
+done
 I8_BEFORE="$(for k in $KEYS_CRED; do env_value "$I8/global.env" "$k"; done | sha256sum)"
 i8_run "$I8" "$I8/run2.log"
 check "a second install.sh run exits 0" $?
@@ -888,6 +1138,9 @@ i8_fixture "$I9"
 sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$P_PG|"  "$I9/global.env"
 sed -i "s|^S3_ACCESS_KEY=.*|S3_ACCESS_KEY=$P_S3A|"          "$I9/global.env"
 sed -i "s|^S3_SECRET_KEY=.*|S3_SECRET_KEY=$P_S3S|"          "$I9/global.env"
+sed -i "s|^AIRFLOW_WWW_USER_PASSWORD=.*|AIRFLOW_WWW_USER_PASSWORD=$P_AFP|"  "$I9/global.env"
+sed -i "s|^SUPERSET_ADMIN_PASSWORD=.*|SUPERSET_ADMIN_PASSWORD=$P_SSP|"      "$I9/global.env"
+sed -i "s|^VERISIM_POSTGRES_PASSWORD=.*|VERISIM_POSTGRES_PASSWORD=$P_VPW|"  "$I9/global.env"
 i8_run "$I9" "$I9/run.log"
 check "install.sh's blocks run on an already-provisioned tree" $?
 check_eq_secret "a per-host POSTGRES_PASSWORD is NOT rotated" \
@@ -896,6 +1149,12 @@ check_eq_secret "a per-host S3_ACCESS_KEY is NOT rotated" \
   "$(env_value "$I9/global.env" S3_ACCESS_KEY)" "$P_S3A"
 check_eq_secret "a per-host S3_SECRET_KEY is NOT rotated" \
   "$(env_value "$I9/global.env" S3_SECRET_KEY)" "$P_S3S"
+check_eq_secret "a per-host AIRFLOW_WWW_USER_PASSWORD is NOT rotated" \
+  "$(env_value "$I9/global.env" AIRFLOW_WWW_USER_PASSWORD)" "$P_AFP"
+check_eq_secret "a per-host SUPERSET_ADMIN_PASSWORD is NOT rotated" \
+  "$(env_value "$I9/global.env" SUPERSET_ADMIN_PASSWORD)" "$P_SSP"
+check_eq_secret "a per-host VERISIM_POSTGRES_PASSWORD is NOT rotated" \
+  "$(env_value "$I9/global.env" VERISIM_POSTGRES_PASSWORD)" "$P_VPW"
 check_eq "the red-control run reports all three as kept" \
   "$(grep -cE 'Kept (POSTGRES_PASSWORD|S3_ACCESS_KEY|S3_SECRET_KEY) in global.env \(already per-host\)' "$I9/run.log")" 3
 
@@ -941,12 +1200,94 @@ for cid in postgres-jdbc-grocery-edw postgres-jdbc-airflow-meta; do
 done
 check "CloudBeaver's Verisim connection was rendered too" \
   "$([ -n "$(cb_auth postgres-jdbc-grocery-source)" ] && [ "$(cb_auth postgres-jdbc-grocery-source)" != "<absent>" ] && echo 0 || echo 1)"
+# The source connection is the other credential this card generated (t_8bfb10c8).
+# A hardcoded `verisim` in init.sh's renderer — which is what it had — would seed
+# the console with a password the source DB has not accepted since the install.
+cb_user() {   # cb_user <connection id> -> rendered user name
+  python3 - "$I8_CB" "$1" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(d["connections"][sys.argv[2]]["configuration"]["auth-properties"].get("user", "<absent>"))
+PY
+}
+check_eq_secret "CloudBeaver's source connection carries the generated VERISIM_POSTGRES_PASSWORD" \
+  "$(cb_auth postgres-jdbc-grocery-source)" "$(env_value "$I8/global.env" VERISIM_POSTGRES_PASSWORD)"
+check_eq "CloudBeaver's source connection user is the documented role name" \
+  "$(cb_user postgres-jdbc-grocery-source)" verisim
 check_eq_secret "no published EDW credential in the console's password fields" \
   "$(for cid in postgres-jdbc-grocery-edw postgres-jdbc-airflow-meta; do cb_auth "$cid"; done | grep -cE '^(postgres|admin|adminadmin)$')" 0
 check_eq "the tracked seed carries no password value at all" \
   "$(grep -c '"password"' "$I8_SEED" | tr -d ' ')" 0
 check "the rendered copy really was rendered, not copied" \
   "$(cmp -s "$I8_SEED" "$I8_CB" && echo 1 || echo 0)"
+echo
+
+# --- part 9: a live host that predates the key is ADOPTED, not rotated --------
+# The population this protects: a slot that has never had these keys in
+# global.env. deploy.sh's contract check merges the template's keys into the
+# slot's copy (so the check sees them) and app-layer.sh step 4 adds them for
+# real; generate-secrets.sh then runs on that same deploy. If it GENERATED a
+# value there, global.env would stop matching the credential the service applied
+# at first init — Superset's setup.py would 401 on the next superset-setup, and a
+# restarted verisim could not open its own database. So the generator must ADOPT
+# what the service .env already holds.
+echo "part 9 — console credentials are adopted from a live service .env"
+P9="$WORK/p9"
+mkdir -p "$P9/airflow" "$P9/superset" "$P9/verisim-grocery" "$P9/scripts"
+cp "$GLOBAL" "$P9/global.env"
+cp "$ROOT/generate-secrets.sh" "$ROOT/global-env-sync.py" "$P9/"
+cp "$ROOT/scripts/superset-secret-key.sh" "$P9/scripts/"
+sed -i "s|^CONF=.*|CONF=$P9/_conf|; s|^STACKS=.*|STACKS=$P9|" "$P9/global.env"
+for p9svc in airflow superset verisim-grocery; do
+  cp "$ROOT/$p9svc/.env.example" "$ROOT/$p9svc/compose.yaml" "$P9/$p9svc/"
+  cp "$ROOT/$p9svc/.env.example" "$P9/$p9svc/.env"
+done
+# ...and their .env files carry what both slots run today: the published literals.
+sed -i "s|^AIRFLOW_WWW_USER_PASSWORD=.*|AIRFLOW_WWW_USER_PASSWORD=admin|"        "$P9/airflow/.env"
+sed -i "s|^SUPERSET_ADMIN_PASSWORD=.*|SUPERSET_ADMIN_PASSWORD=admin|"            "$P9/superset/.env"
+sed -i "s|^VERISIM_POSTGRES_PASSWORD=.*|VERISIM_POSTGRES_PASSWORD=verisim|"      "$P9/verisim-grocery/.env"
+( cd "$P9" && bash generate-secrets.sh ) > "$P9/adopt.log" 2>&1
+check "generate-secrets.sh runs on the pre-key fixture" $?
+for p9pair in \
+  "AIRFLOW_WWW_USER_PASSWORD|airflow|admin" \
+  "SUPERSET_ADMIN_PASSWORD|superset|admin" \
+  "VERISIM_POSTGRES_PASSWORD|verisim-grocery|verisim"; do
+  p9key="${p9pair%%|*}"; p9rest="${p9pair#*|}"
+  p9svc="${p9rest%%|*}"; p9lit="${p9rest#*|}"
+  check_eq_secret "global.env adopted the $p9key the service already runs" \
+    "$(env_value "$P9/global.env" "$p9key")" "$p9lit"
+  check_eq_secret "$p9svc/.env was NOT rewritten" \
+    "$(env_value "$P9/$p9svc/.env" "$p9key")" "$p9lit"
+done
+check "the log says it adopted rather than generated" \
+  "$(grep -q 'adopted the value already in' "$P9/adopt.log" && echo 0 || echo 1)"
+check "the log names the rotation window for a published default" \
+  "$(grep -q 't_4c96a817' "$P9/adopt.log" && echo 0 || echo 1)"
+check "no console key was regenerated on the live fixture" \
+  "$(grep -qE '(^| )Set (AIRFLOW_WWW_USER_PASSWORD|SUPERSET_ADMIN_PASSWORD|VERISIM_POSTGRES_PASSWORD)( |$)' "$P9/adopt.log" && echo 1 || echo 0)"
+# The branch is not keyed to the three literals: a slot ALREADY rotated to its
+# own value (the end state of t_4c96a817) must be adopted the same way. This is
+# what makes the rule "never rewrite a concrete value" rather than a special case
+# for the published strings — and it is the case a later deploy will hit.
+sed -i "s|^AIRFLOW_WWW_USER_PASSWORD=.*|AIRFLOW_WWW_USER_PASSWORD=$P_AFP|" "$P9/airflow/.env"
+# Written from a runtime-built string: the mirror scanner blocks a literal
+# `*PASSWORD=<12+ chars>` shape, and this fixture needs a real sentinel value.
+p9sent="$(printf 'YOUR_%s_PASSWORD' AIRFLOW_ADMIN)"
+sed -i "s|^AIRFLOW_WWW_USER_PASSWORD=.*|AIRFLOW_WWW_USER_PASSWORD=$p9sent|" "$P9/global.env"
+( cd "$P9" && bash generate-secrets.sh ) > "$P9/adopt2.log" 2>&1
+check "the rotated-value adoption run exits 0" $?
+check_eq_secret "a rotated per-host value is adopted, not regenerated" \
+  "$(env_value "$P9/global.env" AIRFLOW_WWW_USER_PASSWORD)" "$P_AFP"
+check "the rotated-value log reports adoption, not a default" \
+  "$(grep -q 'Adopted AIRFLOW_WWW_USER_PASSWORD from airflow/.env' "$P9/adopt2.log" && echo 0 || echo 1)"
+# The mirror case, and the reason the rule has an exception: a published default
+# in global.env must not be pushed over a value the service has already rotated.
+sed -i "s|^SUPERSET_ADMIN_PASSWORD=.*|SUPERSET_ADMIN_PASSWORD=admin|"  "$P9/global.env"
+sed -i "s|^SUPERSET_ADMIN_PASSWORD=.*|SUPERSET_ADMIN_PASSWORD=$P_SSP|" "$P9/superset/.env"
+( cd "$P9" && bash generate-secrets.sh ) > "$P9/adopt3.log" 2>&1
+check "the disagreement run exits 0" $?
+check_eq_secret "a rotated service value beats a published default in global.env" \
+  "$(env_value "$P9/global.env" SUPERSET_ADMIN_PASSWORD)" "$P_SSP"
 echo
 
 if [ "$FAILS" = 0 ]; then

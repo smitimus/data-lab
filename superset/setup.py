@@ -17,7 +17,30 @@ import requests
 
 BASE = "http://superset:8088"
 USERNAME = os.environ.get("SUPERSET_ADMIN_USERNAME", "admin")
-PASSWORD = os.environ.get("SUPERSET_ADMIN_PASSWORD", "admin")
+
+
+def admin_password() -> str:
+    """The Superset admin password, from the environment, or a refusal.
+
+    It is generated per host now (t_8bfb10c8): install.sh / generate-secrets.sh
+    write it into global.env, global-env-sync.py carries it into superset/.env,
+    and compose passes it here. The `admin` default that used to sit at module
+    scope was the value the published template shipped, so a container built
+    without the variable authenticated with a credential every reader of the
+    repo has — and the login below is not cosmetic: it is how this script
+    creates the EDW connection, the datasets and every dashboard.
+
+    Resolved at USE rather than import, like `required_env` below: the offline
+    guards import this module without a stack to read a password from.
+    """
+    value = os.environ.get("SUPERSET_ADMIN_PASSWORD")
+    if not value:
+        raise SystemExit(
+            "SUPERSET_ADMIN_PASSWORD is not set, so the Superset API cannot be "
+            "called. It comes from global.env through global-env-sync.py; a "
+            "published default here would authenticate with a value the repo "
+            "publishes (t_8bfb10c8).")
+    return value
 
 
 def required_env(name: str) -> str:
@@ -74,7 +97,7 @@ def grocery_uri() -> str:
 def login():
     r = requests.post(f"{BASE}/api/v1/security/login", json={
         "username": USERNAME,
-        "password": PASSWORD,
+        "password": admin_password(),
         "provider": "db",
         "refresh": True,
     })

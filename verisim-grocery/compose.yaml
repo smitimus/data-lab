@@ -222,8 +222,8 @@ services:
       - "${VERISIM_API_PORT:-8010}:8000"
       - "${VERISIM_UI_PORT:-8501}:8501"
     environment:
-      POSTGRES_USER: ${VERISIM_POSTGRES_USER:-verisim}
-      POSTGRES_PASSWORD: ${VERISIM_POSTGRES_PASSWORD:-verisim}
+      POSTGRES_USER: ${VERISIM_POSTGRES_USER:?VERISIM_POSTGRES_USER is not set — run install.sh or generate-secrets.sh and check global.env}
+      POSTGRES_PASSWORD: ${VERISIM_POSTGRES_PASSWORD:?VERISIM_POSTGRES_PASSWORD is not set — run install.sh or generate-secrets.sh and check global.env}
       POSTGRES_DB: ${VERISIM_GROCERY_DB:-grocery}
       TZ: ${TZ}
     # ── THE HEALTH OF THIS STACK IS ITS DATA FLOW, NOT ITS LISTENING SOCKET ───

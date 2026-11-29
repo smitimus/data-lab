@@ -72,7 +72,7 @@ services:
         superset fab create-admin \
           --username admin --firstname Admin --lastname User \
           --email admin@example.com \
-          --password "${SUPERSET_ADMIN_PASSWORD:-admin}" 2>&1 | grep -v "already exists" || true
+          --password "${SUPERSET_ADMIN_PASSWORD:?SUPERSET_ADMIN_PASSWORD is not set — run install.sh or generate-secrets.sh and check global.env}" 2>&1 | grep -v "already exists" || true
         echo "Running superset init (this can take 20+ minutes on first run)..."
         superset init
         echo "superset-init complete."
@@ -113,7 +113,7 @@ services:
       - homepage.name=Superset
       - homepage.icon=superset.png
       - homepage.href=http://${IP}:${SUPERSET_PORT:-8088}/
-      - homepage.description=BI dashboards — admin/admin
+      - homepage.description=BI dashboards — admin / generated
     networks:
       - superset_network
       - postgres_network
@@ -124,7 +124,7 @@ services:
     environment:
       <<: *superset-env
       SUPERSET_ADMIN_USERNAME: admin
-      SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:-admin}
+      SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:?SUPERSET_ADMIN_PASSWORD is not set — run install.sh or generate-secrets.sh and check global.env}
     volumes:
       - ${CONF}/superset:/app/superset_home
       # Trust anchor for the EDW's TLS (t_2cecee9b). Required by the
