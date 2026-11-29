@@ -186,3 +186,31 @@ curl -s http://<slot>:9187/metrics | grep '^pg_up'
 
 `pg_up 1` on `:9187` and `:9188` is the end-to-end proof: it means the credential in
 the environment, read literally, authenticated to the EDW.
+
+## Python consumers: one module, and a guard that says so
+
+Every python consumer of this credential asks `airflow/dags/tools/edw.py`. It
+yaml-loads the same `airflow/dbt/profiles.yml`, renders the one `env_var(...)` form,
+refuses an empty credential before opening a socket, and exposes `connect()` /
+`dsn()` / `profile_params()`. Retention, the freshness recorder, the ingest,
+`semantic_serve`, `verisim_readiness` and the dbt customer-test control import it;
+nothing else resolves the credential. (The two superset scripts are the documented
+exception — that container has no dbt profile, so they read `POSTGRES_PASSWORD`
+with no fallback.)
+
+So a rotation still touches **no python file**. The rule that keeps it that way is
+offline, and it has teeth in both directions:
+
+```bash
+bash e2e-testing/test-edw-python-credential.sh
+```
+
+It AST-scans every `*.py` under `airflow/` and `superset/` and fails with
+`file:line` on a hard-coded password, a `postgres` fallback for
+`POSTGRES_PASSWORD`, an EDW URL carrying a literal password, a `PGPASSWORD=`
+value, an unrendered `env_var()` template reaching `psycopg2`, or — under
+`airflow/` — any direct `POSTGRES_PASSWORD` read outside `tools/edw.py`. Why it
+exists: `t_521f96b2`'s rotation left four python consumers on the published
+literal, and a full cycle found each one at a different layer (`t_f4bd4e9b`,
+`t_e80cce98`).
+
