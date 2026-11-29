@@ -222,6 +222,44 @@ def main() -> int:
            "sslmode=verify-full" in url and "sslrootcert=" in url, url)
         ok("edw.dsn() takes host/port/dbname from the profile",
            "@postgres:5432/grocery" in url, url)
+        kwargs = edw.connection_kwargs(edw_dir, target="dev")
+        ok("edw.connection_kwargs() renders the password and keeps psycopg2's dbname",
+           kwargs.get("password") == "p@ss/word"
+           and kwargs.get("dbname") == "grocery"
+           and kwargs.get("host") == "postgres"
+           and kwargs.get("port") == 5432, str(kwargs))
+        # t_28ea6943: connect()/dsn() must be built FROM the contract dict, not
+        # from a second resolution. Swap the resolver for a sentinel and watch the
+        # DSN follow it. (The sentinel is the rendered profile dict with its
+        # host/port/dbname changed — no credential is written down here, which the
+        # static guard would rightly flag.)
+        sentinel = dict(kwargs, host="sentinel-host", port=1, dbname="d")
+        real = edw.connection_kwargs
+        edw.connection_kwargs = lambda *a, **k: dict(sentinel)
+        try:
+            sentinel_url = edw.dsn(edw_dir)
+            ok("edw.dsn() is built from connection_kwargs() (one resolution path)",
+               "@sentinel-host:1/d" in sentinel_url, sentinel_url)
+        finally:
+            edw.connection_kwargs = real
+
+    print("== airflow/dags/edw.py — the loader shim (t_28ea6943) ==")
+    ok("import edw from airflow/dags IS tools/edw.py (one module object)",
+       Path(edw.__file__).resolve() == (TOOLS_DIR / "edw.py").resolve(),
+       f"edw.__file__={edw.__file__}")
+    shim_spec = importlib.util.spec_from_file_location("edw_dags_shim",
+                                                       DAGS_DIR / "edw.py")
+    assert shim_spec is not None and shim_spec.loader is not None, \
+        "cannot load airflow/dags/edw.py"
+    shim = importlib.util.module_from_spec(shim_spec)
+    sys.modules[shim_spec.name] = shim
+    shim_spec.loader.exec_module(shim)
+    ok("the dags/ shim binds the owner's own objects (one owner, not a copy)",
+       shim.connect is edw.connect
+       and shim.connection_kwargs is edw.connection_kwargs
+       and shim.profile_params is edw.profile_params
+       and shim.dsn is edw.dsn
+       and shim.EdwCredentialError is edw.EdwCredentialError)
     with tempfile.TemporaryDirectory() as tmp, env(PW_TEST=None):
         edw_dir = write_profile(tmp, "{{ env_var('PW_TEST', '') }}")
         # The refusal below happens BEFORE a socket AND before the driver import,
@@ -244,6 +282,21 @@ def main() -> int:
                       edw.EdwCredentialError,
                       lambda: edw.connect(profiles_dir=edw_dir),
                       mentions=edw.CREDENTIAL_ENV)
+        expect_raises("edw.connection_kwargs() refuses at resolution, naming the variable",
+                      edw.EdwCredentialError,
+                      lambda: edw.connection_kwargs(edw_dir),
+                      mentions=edw.CREDENTIAL_ENV)
+        # The refusal has to be attributable: a bare "no credential" from
+        # somewhere in a stack of loaders is what made the original defect slow to
+        # find. Name the owner module as well as the variable.
+        try:
+            edw.connection_kwargs(edw_dir)
+        except edw.EdwCredentialError as exc:
+            text = str(exc)
+            ok("the refusal names the owner module as well as the variable",
+               "edw.py" in text and edw.CREDENTIAL_ENV in text, text[:160])
+        else:  # pragma: no cover - the expect_raises above already failed
+            raise AssertionError("edw.connection_kwargs() accepted an empty credential")
 
     print(f"\nAll {CASES} cases passed.")
     return 0

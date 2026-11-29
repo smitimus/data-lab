@@ -79,7 +79,12 @@ LIBRARY_MODULES = {"pipeline_dag", "pipeline_alerts", "verisim_readiness",
                     # origin/main at 3c3faaf with no local changes to the file;
                     # fixed in the same commit only because this set is the line
                     # already being edited.
-                    "layer_verdict"}
+                    "layer_verdict",
+                    # edw.py (t_28ea6943) is the re-export shim for the EDW
+                    # credential owner `tools/edw.py`: it builds no DAG by design,
+                    # and import-checking it is the point (it proves `import edw`
+                    # resolves with only dags/ on sys.path, the DagBag's case).
+                    "edw"}
 
 # Modules whose import cannot be stubbed, with the reason stated rather than
 # papered over. Each is still compile-checked and static-wired-checked.

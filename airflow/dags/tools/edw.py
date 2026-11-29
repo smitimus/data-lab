@@ -31,7 +31,8 @@ is why the guard distinguishes a published default from a literal.
 
 That is why t_521f96b2's rotation touched one place and missed the others: there
 was no one place to touch. This module is that place. Every airflow consumer above
-now imports `connect()` / `profile_params()` / `dsn()` from here, and a rotation is:
+now imports `connect()` / `connection_kwargs()` / `profile_params()` / `dsn()` from
+here, and a rotation is:
 
     ALTER USER postgres WITH PASSWORD '<new>'   -- the database decides
     global.env (bare token)                     -- the declaration
@@ -52,6 +53,32 @@ password, a published-literal fallback, an EDW URL carrying a literal password, 
 this file. That is the guard whose absence let the rotation of t_521f96b2 miss
 four consumers.
 
+IMPORTING IT (from `airflow/dags` and from `airflow/dbt/grocery`)
+---------------------------------------------------------------
+This file is the module; `edw` is the name every consumer imports, and it is found
+by putting the directory that holds this file on `sys.path`:
+
+* a tool run as `python .../dags/tools/<tool>.py` gets it for free — python puts
+  the script's own directory first;
+* a DAG file under `airflow/dags` inserts the tools directory (the DagBag puts
+  `dags` on `sys.path`, not `dags/tools`), as `grocery_ingest_api.py` and
+  `semantic_serve.py` do:
+      sys.path.insert(0, "/opt/airflow/dags/tools"); import edw
+* `airflow/dags/edw.py` is a **loader shim**, not a copy: with only
+  `airflow/dags` on `sys.path` (the DagBag, and `cd airflow/dags && python -c
+  "import edw"`) `import edw` lands on the shim, which executes THIS file as the
+  module named `edw` and replaces itself in `sys.modules`. One module object per
+  process (`edw.__file__` is this file), one owner, one resolution path; if this
+  file was already imported as `edw` the shim reuses it instead of re-executing;
+* `airflow/dbt/grocery` is a dbt project, not a python package, and has neither
+  directory on its path. A script run there inserts the tools dir explicitly:
+      sys.path.insert(0, "<repo>/airflow/dags/tools")   # or /opt/airflow/dags/tools
+      import edw
+  The one control under that tree (`tools/check_customer_tests_are_live.py`)
+  already does the equivalent: `load_edw()` locates this file by repo layout or
+  at `/opt/airflow/dags/tools` (the `/tmp` copy the container runs) and refuses
+  when it cannot, rather than carrying a credential of its own.
+
 WHERE THE VALUE COMES FROM
 --------------------------
 `airflow/dbt/profiles.yml`, which is mounted into the airflow containers and is
@@ -71,10 +98,11 @@ this module cannot render is a hard error — never a guess.
 EMPTY IS A REFUSAL, NOT A CREDENTIAL
 ------------------------------------
 If `POSTGRES_PASSWORD` is unset the profile's default (`''`) renders to an empty
-string. `connect()` raises `EdwCredentialError` before opening a socket, naming
-the variable and the files that supply it. An auth failure 40 tasks into the
-ingest (measured, t_f4bd4e9b) is a much worse diagnostic than a refusal at the
-call.
+string. `connect()` / `dsn()` / `connection_kwargs()` raise `EdwCredentialError`
+before opening a socket, with a message that names this module and the variable
+(`POSTGRES_PASSWORD`), and the files that supply it. An auth failure 40 tasks into
+the ingest (measured, t_f4bd4e9b) is a much worse diagnostic than a refusal at the
+call, and a fallback to the published literal would have been a silent one.
 """
 from __future__ import annotations
 
@@ -136,8 +164,9 @@ def resolve_profile_value(value, where="profiles.yml"):
         return os.environ[name]
     if default is None:
         raise EdwCredentialError(
-            f"{where} reads env_var({name!r}) with no default and {name} is not"
-            " set in this process — refusing to connect with an empty credential")
+            f"edw.py refuses the EDW connection: {where} reads env_var({name!r}) "
+            f"with no default and {name} is not set in this process — refusing to "
+            "connect with an empty credential")
     return default
 
 
@@ -202,13 +231,30 @@ def profile_params(profiles_dir=None, profile_name=PROFILE_NAME, target=None):
     }
 
 
+def connection_kwargs(profiles_dir=None, profile_name=PROFILE_NAME, target=None):
+    """psycopg2 kwargs for the EDW — the dict `connect()` and `dsn()` build from.
+
+    Same keys `profile_params()` returns (`dbname` is psycopg2's `db`; the
+    `sslmode`/`sslrootcert` pair rides along so the TLS policy stays the one dbt
+    enforces), and the password is already rendered. This is the contract entry
+    point (t_28ea6943); unlike the raw loader it refuses an empty credential *here*,
+    with `EdwCredentialError` naming this module and `POSTGRES_PASSWORD`, rather
+    than letting libpq answer `password authentication failed for user "postgres"`
+    40 tasks into a run (t_f4bd4e9b). It never falls back to the published literal.
+    """
+    params = profile_params(profiles_dir, profile_name, target)
+    path = os.path.join(profiles_dir or PROFILES_DIR, "profiles.yml")
+    require_credential(params, f"{path} {profile_name}/{target or 'default'}")
+    return params
+
+
 def require_credential(params, where):
     """An empty password is a configuration gap with a paper trail, not a login."""
     if params.get("password"):
         return
     raise EdwCredentialError(
-        f"{CREDENTIAL_ENV} is not set in this container, so the EDW connection "
-        f"resolved from {where} has no credential. It is generated by "
+        f"edw.py refuses the EDW connection: {CREDENTIAL_ENV} is not set, so the "
+        f"params resolved from {where} have no credential. It is generated by "
         "generate-secrets.sh and propagated by global-env-sync.py; the airflow "
         "containers read it from airflow/.env (t_521f96b2, and see t_f4bd4e9b "
         "for why a literal here was worse than a refusal).")
@@ -219,8 +265,9 @@ def _libpq():
 
     Deliberately lazy: this module is imported by DAG files, tools and the offline
     guards, and only `connect()` needs a driver. Importing it here keeps every
-    resolver (`profile_params`, `dsn`, `resolve_profile_value`) usable from a
-    plain python with no `psycopg2` installed — which is where the guards run.
+    resolver (`profile_params`, `connection_kwargs`, `dsn`,
+    `resolve_profile_value`) usable from a plain python with no `psycopg2`
+    installed — which is where the guards run.
     """
     try:
         import psycopg2
@@ -244,7 +291,7 @@ def connect(dsn=None, profiles_dir=None, profile_name=PROFILE_NAME, target=None,
     if dsn:
         return _libpq().connect(dsn)
     path = os.path.join(profiles_dir or PROFILES_DIR, "profiles.yml")
-    params = profile_params(profiles_dir, profile_name, target)
+    params = connection_kwargs(profiles_dir, profile_name, target)
     params.update({k: v for k, v in overrides.items() if v is not None})
     params = {k: v for k, v in params.items() if v is not None}
     require_credential(params, f"{path} {profile_name}/{target or 'default'}")
@@ -261,7 +308,7 @@ def dsn(profiles_dir=None, profile_name=PROFILE_NAME, target=None, **overrides):
     `e2e-testing/test-edw-python-credential.sh` fails a hand-built URL that
     carries a literal password.
     """
-    params = profile_params(profiles_dir, profile_name, target)
+    params = connection_kwargs(profiles_dir, profile_name, target)
     params.update({k: v for k, v in overrides.items() if v is not None})
     where = os.path.join(profiles_dir or PROFILES_DIR, "profiles.yml")
     require_credential(params, where)

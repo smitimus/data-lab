@@ -192,11 +192,24 @@ the environment, read literally, authenticated to the EDW.
 Every python consumer of this credential asks `airflow/dags/tools/edw.py`. It
 yaml-loads the same `airflow/dbt/profiles.yml`, renders the one `env_var(...)` form,
 refuses an empty credential before opening a socket, and exposes `connect()` /
-`dsn()` / `profile_params()`. Retention, the freshness recorder, the ingest,
+`connection_kwargs()` / `dsn()` (plus `profile_params()`, the same dict under the
+name the first consumers imported). Retention, the freshness recorder, the ingest,
 `semantic_serve`, `verisim_readiness` and the dbt customer-test control import it;
 nothing else resolves the credential. (The two superset scripts are the documented
 exception — that container has no dbt profile, so they read `POSTGRES_PASSWORD`
 with no fallback.)
+
+`import edw` resolves with `airflow/dags/tools` on `sys.path` — which a tool run
+as `python .../dags/tools/<tool>.py` gets for free, and a DAG file gets by
+inserting the tools dir before importing. `airflow/dags/edw.py` is a loader shim
+(it defines nothing; it executes `tools/edw.py` *as* the module `edw` and replaces
+itself in `sys.modules`, so `edw.__file__` is `tools/edw.py` and there is one
+module object per process), which makes the same `import edw` work with only
+`airflow/dags` on `sys.path` — the DagBag, and
+`cd airflow/dags && python -c "import edw; print(edw.dsn())"`. A script under
+`airflow/dbt/grocery` (a dbt project, not a python package) inserts the tools dir
+explicitly, or uses that control's `load_edw()`, which finds the owner by layout
+and refuses when it cannot.
 
 So a rotation still touches **no python file**. The rule that keeps it that way is
 offline, and it has teeth in both directions:
