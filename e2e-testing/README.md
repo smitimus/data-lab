@@ -124,6 +124,23 @@ bash test-full-cycle-drain.sh    # offline tests for phase 6's slot drain: the d
                                 # drain functions are extracted from the script, so
                                 # this measures the shipped bytes; no state touched)
 
+bash test-armed-dags.sh          # offline guard for the cycle's ARMED DAG set (t_dee9a636):
+                                # a wipe recreates every `dag` row PAUSED, and this
+                                # harness used to unpause six of the nine DAGs infra's
+                                # app-layer.sh calls ARMED_DAGS — so a cycle that passed
+                                # its own gates handed back a slot `deploy.sh --inspect`
+                                # calls `provisioned=no` (t_e8bf6977's symptom). Static:
+                                # ARMED_DAGS == the recorded contract == infra's file when
+                                # infra is on the host, every phase-6 unpause names a
+                                # member, ARM_ONLY_DAGS is a disjoint subset, and the two
+                                # arm paths cover the list exactly (three mutants prove
+                                # each rule, in throwaway copies). Dynamic: phase_arm()
+                                # extracted from full-cycle.sh against a stubbed `docker`
+                                # — nine unpauses in list order, then the read-back judged
+                                # (paused / missing / unreadable) and the scheduled-only
+                                # DAGs' catch-up runs judged by OUTCOME. Offline: no
+                                # docker, no Airflow, no slot.
+
 bash test-full-cycle-no-wipe.sh  # offline tests for `--no-wipe` phase 3 (t_4a1a8fe2):
                                 # phase_reseed() is extracted from full-cycle.sh and
                                 # driven with stubbed generate-secrets.sh / init.sh,
@@ -778,6 +795,45 @@ So phase 6 waits for the slot to come to rest **before** triggering its own run:
   catch-up-created latency), `DRAIN_MAX_MIN` (20).
 
 `bash test-full-cycle-drain.sh` covers all of the above offline.
+
+### Phase 9 — the arm (a cycle must leave the slot provisioned)
+
+Phase 6 arms the six DAGs the pipeline needs. Phase 9 arms the rest of
+`ARMED_DAGS` — `grocery_freshness`, `airflow_metadata_maintenance`,
+`exec_report_s3_export` — and reads the whole set back from Airflow's `dag`
+table:
+
+```
+=== Phase 9: ARM (a cycle must leave the slot provisioned) ===
+PASS  armed DAG set (9/9 unpaused — the reading deploy.sh --inspect makes)
+  arm run: exec_report_s3_export scheduled__… success
+PASS  arm catch-up run(s) green
+```
+
+Why it exists: `install.sh` leaves every DAG paused and a wiped metadata db
+recreates them paused, so a cycle that armed six of nine left the slot with
+`provisioned=no` on `deploy.sh <vmid> --inspect` (t_dee9a636, measured on
+test/107: six `cli_dag_unpause` rows at 23:29, the other three still
+`is_paused=t`). Why it is phase 9 and not part of the phase-6 unpause block: the
+three are on their own schedules, so unpausing them marks their catch-up run
+due immediately — at the top of a wiped cycle that run lands before the marts
+exist and before Superset is seeded (`exec_report_s3_export` resolves the exec
+dashboard through Superset), i.e. the red-run-at-birth class t_010b12d5 fixed
+for `grocery_retention`. Phase 9 waits for those runs and asserts their outcome;
+absence is a `NOTE` (whether the scheduler mints one is Airflow's business),
+and the arm is unaffected.
+
+The arm is gated on a successful pipeline run: a cycle that never built its data
+layer leaves the slot unprovisioned on purpose (that is what `--inspect` should
+say), rather than arming consumers over an empty EDW. Knobs: `ARM_POLL_S` (10),
+`ARM_GRACE_S` (60 — must exceed unpause → catch-up-created latency) and
+`ARM_MAX_MIN` (10).
+
+The list itself is a cross-repo contract: `e2e-testing/test-armed-dags.sh`
+asserts `ARMED_DAGS` against the recorded contract and against
+`infra/scripts/app-layer.sh` when infra is on the host, and asserts that the
+phase-6 six plus `ARM_ONLY_DAGS` cover it exactly. A DAG added to infra's list
+turns that guard red until the harness arms it too.
 
 ## Which slot to run this on
 

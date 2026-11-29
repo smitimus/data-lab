@@ -89,6 +89,43 @@ TRACKED_DAGS="${TRACKED_DAGS:-grocery_complete_pipeline grocery_dbt grocery_inge
 # raw layer, and empty marts behind a *successful* load are a real data verdict
 # (the transform did not run), not a rebuild window.
 LOAD_DAGS="${LOAD_DAGS:-grocery_ingest_api grocery_complete_pipeline}"
+# The DAG set a PROVISIONED slot runs by itself — infra/scripts/app-layer.sh's
+# ARMED_DAGS, which its step 8 arms and its step 9 `provisioned` claim reads back
+# (infra/slots.md § Armed DAGs). This harness has to leave the slot in the same
+# state, because a cycle over a wiped metadata db recreates every `dag` row
+# PAUSED (install.sh leaves them paused on purpose): whatever the cycle does not
+# unpause stays unarmed, and `deploy.sh <vmid> --inspect` then reports
+# `provisioned=no` on a slot that has just passed a full e2e cycle. Measured on
+# test/107, 2026-11-28 23:29 ET — the rebuilt metadata db came back with six
+# armed and grocery_freshness / airflow_metadata_maintenance /
+# exec_report_s3_export still paused (t_dee9a636, the symptom of t_e8bf6977).
+#
+# The six the PIPELINE needs are armed at the top of phase 6, before the umbrella
+# run is triggered. The other three are armed by phase 9, after the data exists,
+# on purpose:
+#   * grocery_freshness            — `dbt source freshness` every 6 hours plus the
+#     ops.source_freshness_history writer (reads the SOURCE, records into the EDW)
+#   * airflow_metadata_maintenance — 14-day bounded retention for the metadata
+#     db's dag_version/serialized_dag tables (docs/metadata-db-retention.md)
+#   * exec_report_s3_export        — the daily exec-dashboard CSV export to
+#     s3://reports/exec-report/<date>/; it resolves the exec dashboard through
+#     SUPERSET and reads the mart tables directly from the EDW
+# Unpausing any of those at the TOP of phase 6 would mint its scheduler catch-up
+# run against a wiped slot — no marts yet, and (before phase 7) no Superset
+# dashboards — which is the red-run-at-birth class t_010b12d5 fixed for
+# grocery_retention. Armed after phase 8 they run against a populated slot.
+#
+# Keep this list equal to infra's ARMED_DAGS: `e2e-testing/test-armed-dags.sh`
+# asserts it against the recorded contract AND against infra's file when infra is
+# on the host, and asserts that the phase-6 six plus ARM_ONLY_DAGS cover it
+# exactly — so a DAG added on one side cannot go missing from the other quietly.
+ARMED_DAGS="${ARMED_DAGS:-grocery_complete_pipeline grocery_dbt grocery_freshness \
+grocery_ingest_api grocery_semantic_serve grocery_ops_volume grocery_retention \
+airflow_metadata_maintenance exec_report_s3_export}"
+# The subset phase 9 arms — the three on their own schedules, which phase 6 does
+# NOT arm (see above). Phase 9 waits for their catch-up runs and asserts the
+# outcome, the way phase 6 does for grocery_retention.
+ARM_ONLY_DAGS="${ARM_ONLY_DAGS:-grocery_freshness airflow_metadata_maintenance exec_report_s3_export}"
 # Printed when the guard refuses because a layer is empty and not being rebuilt:
 # point at the repair, not just at the symptom. One fresh full run rebuilds
 # raw → staging → marts from the source (airflow/README.md, "Source Addressing").
@@ -154,6 +191,11 @@ mkdir -p "$LOG_DIR"
 exec > >(tee -a "$LOG_FILE") 2>&1
 
 FAILED=""
+# Set by phase_pipeline once the umbrella run ends `success`. Phase 9 (the arm)
+# is gated on it: arming a slot whose data layer never got built would mint the
+# scheduled-only DAGs' catch-up runs against empty marts and then report
+# provisioned=yes over a failed cycle.
+PIPELINE_OK=0
 pass() { echo "PASS  $*"; }
 fail() { echo "FAIL  $*"; FAILED="$FAILED $1"; }
 
@@ -741,6 +783,11 @@ phase_pipeline() {
   tok=$(airflow_token)
   [ -z "$tok" ] && { fail "airflow auth"; return; }
   # Unpause + trigger full pipeline on the empty EDW → full backfill pull
+  # These six are the pipeline chain and the housekeeping DAGs the cycle drives.
+  # The REST of ARMED_DAGS (grocery_freshness, airflow_metadata_maintenance,
+  # exec_report_s3_export) is deliberately NOT armed here: their catch-up runs
+  # would fire against a wiped slot — no marts, no Superset dashboards. Phase 9
+  # arms them once the data exists, and reads the whole nine back. (t_dee9a636)
   # ⚠ This body is ONE single-quoted argument. An apostrophe inside it ends the
   # string early: bash then passes the remaining lines as extra argv to `bash -c`
   # instead of executing them, silently. That is not theoretical — t_f4bd4e9b
@@ -840,6 +887,7 @@ phase_pipeline() {
   grep -q '"queued"\|"running"' "$LOG_DIR/trigger.json" || { fail "pipeline trigger"; return; }
   if wait_dag_run grocery_complete_pipeline "$RUN_TAG" 40; then
     pass "pipeline"
+    PIPELINE_OK=1
   else
     # Fallback: run_marts may be the only failure — surface it clearly, still FAIL
     echo "  last dbt log tail:"
@@ -1159,6 +1207,122 @@ phase_verify() {
   echo "        2 and 3 certify NOTHING. See e2e-testing/README.md, skill e2e-testing."
 }
 
+# --- phase 9: arm the slot's full DAG set ----------------------------------
+# Phase 6 arms the six DAGs the PIPELINE needs. The rest of ARMED_DAGS — the
+# three on their own schedules (grocery_freshness, airflow_metadata_maintenance,
+# exec_report_s3_export) — is armed HERE, after phases 6-8 have built the data
+# and seeded Superset, so their scheduler catch-up runs land on a populated slot
+# instead of dying at birth against empty marts or an unseeded Superset (the
+# class t_010b12d5 fixed for grocery_retention; see the ARMED_DAGS comment above).
+#
+# Why this phase exists at all (t_dee9a636): `install.sh` leaves every DAG paused
+# and a wiped metadata db recreates them paused, so a cycle that armed six of
+# nine handed back a slot that `deploy.sh <vmid> --inspect` calls
+# `provisioned=no` — the exact symptom of t_e8bf6977, on a slot that had just
+# passed a full e2e cycle. The arm is a property of the SLOT, not a data verdict,
+# so it is measured against the metadata db directly (the same read infra's
+# step 8 does): the unpause command exits 0 even for a dag_id the instance does
+# not have, so its exit code is not evidence — the read-back is.
+ARM_MAX_MIN="${ARM_MAX_MIN:-10}"      # give up waiting for the catch-up runs
+ARM_POLL_S="${ARM_POLL_S:-10}"        # poll interval, seconds
+ARM_GRACE_S="${ARM_GRACE_S:-60}"      # how long to wait for a run to be minted
+# (the scheduler creates a catch-up run seconds after the unpause, so a single
+# empty reading immediately after it proves nothing — same reasoning as the
+# phase-6 drain's DRAIN_SETTLE_S)
+
+armed_dag_sql() {  # -> 'a','b',… for ARMED_DAGS (word-split on purpose)
+  local dag out=""
+  for dag in $ARMED_DAGS; do out="${out:+$out,}'$dag'"; done
+  printf '%s' "$out"
+}
+
+arm_only_dag_sql() {  # -> 'a','b',… for ARM_ONLY_DAGS
+  local dag out=""
+  for dag in $ARM_ONLY_DAGS; do out="${out:+$out,}'$dag'"; done
+  printf '%s' "$out"
+}
+
+arm_slot() {  # unpause ARMED_DAGS; print "<dag_id>|<is_paused>" rows
+  # rc 2 = the dag table could not be read (the arm is then UNVERIFIED, which is
+  # not the same as armed — the at-rest guard treats an unreadable state store
+  # the same way).
+  local dag
+  for dag in $ARMED_DAGS; do
+    # `airflow dags unpause` filters on PAUSED rows: for a name this instance
+    # does not have it prints "No paused DAGs were found" and exits 0, so the
+    # read-back below is what proves the set, never this exit code.
+    docker exec airflow-apiserver bash -c "airflow dags unpause -y $dag" >/dev/null 2>&1 || true
+  done
+  docker exec postgres psql -U postgres -d airflow -tAc \
+    "select dag_id || '|' || is_paused from dag where dag_id in ($(armed_dag_sql))" 2>/dev/null
+}
+
+phase_arm() {
+  echo "=== Phase 9: ARM (a cycle must leave the slot provisioned) ==="
+  local rows rc=0 dag state unpaused=0 paused="" missing=""
+  local before after new_runs inflight elapsed=0
+
+  # The run set BEFORE the unpause, so "the runs this phase created" is a diff
+  # and not a guess at a timestamp (dag_run.start_date is null while queued).
+  before=$(docker exec postgres psql -U postgres -d airflow -tAc \
+    "select run_id from dag_run where dag_id in ($(arm_only_dag_sql))" 2>/dev/null) || before=""
+
+  rows=$(arm_slot) || rc=$?
+  if [ "$rc" != 0 ]; then
+    fail "arm DAGs (dag table unreadable — the armed set is UNVERIFIED)"
+    return
+  fi
+  for dag in $ARMED_DAGS; do
+    state=$(printf '%s\n' "$rows" | awk -F'|' -v d="$dag" '$1 == d { print $2; exit }')
+    case "$state" in
+      f) unpaused=$((unpaused + 1)) ;;
+      t) paused="$paused $dag" ;;
+      *) missing="$missing $dag" ;;
+    esac
+  done
+  [ -n "$paused" ]  && echo "  PAUSED$paused — the row exists but is_paused is still true"
+  [ -n "$missing" ] && echo "  MISSING$missing — not a DAG in this instance (the unpause cannot see that)"
+  if [ -z "$paused" ] && [ -z "$missing" ]; then
+    pass "armed DAG set ($unpaused/$unpaused unpaused — the reading deploy.sh --inspect makes)"
+  else
+    fail "arm DAGs (paused:${paused:-none}; missing:${missing:-none})"
+  fi
+
+  # The scheduled-only DAGs were paused until this phase, so unpausing them mints
+  # their catch-up runs. Wait for those and assert the OUTCOME — a run left red at
+  # birth is a defect in the code under test, not a scheduling detail (the rule
+  # phase 6 applies to grocery_retention). Absence is a NOTE: whether the
+  # scheduler mints one is Airflow's business, and the arm above still stands.
+  while [ "$elapsed" -lt $((ARM_MAX_MIN * 60)) ]; do
+    after=$(docker exec postgres psql -U postgres -d airflow -tAc \
+      "select dag_id || ' ' || run_id || ' ' || state from dag_run where dag_id in ($(arm_only_dag_sql))" 2>/dev/null) || after=""
+    new_runs=$(printf '%s\n' "$after" | awk -v before=" $(printf '%s ' $before)" \
+      'NF && index(before, " " $2 " ") == 0')
+    inflight=$(printf '%s\n' "$new_runs" | awk '$3 ~ /^(running|queued)$/')
+    if [ -z "$inflight" ]; then
+      [ -n "$new_runs" ] && break
+      [ "$elapsed" -ge "$ARM_GRACE_S" ] && break
+    else
+      echo "  ARM: waiting on $(printf '%s' "$inflight" | tr '\n' ';') (${elapsed}s)"
+    fi
+    sleep "$ARM_POLL_S"; elapsed=$((elapsed + ARM_POLL_S))
+  done
+  if [ -z "$new_runs" ]; then
+    echo "  NOTE: no catch-up run was minted for the scheduled-only DAGs —"
+    echo "        the scheduler creates one on unpause, so this cycle did not"
+    echo "        exercise them; the arm itself is unaffected"
+    return
+  fi
+  printf '%s\n' "$new_runs" | sed 's/^/  arm run: /'
+  if printf '%s\n' "$new_runs" | awk '$3 == "failed" { f=1 } END { exit !f }'; then
+    fail "arm catch-up run(s) ended failed"
+  elif printf '%s\n' "$new_runs" | awk '$3 ~ /^(running|queued)$/ { f=1 } END { exit !f }'; then
+    fail "arm catch-up run(s) still in flight after ${ARM_MAX_MIN}m"
+  else
+    pass "arm catch-up run(s) green"
+  fi
+}
+
 # --- main -----------------------------------------------------------------
 
 echo "full-cycle.sh | tag=$RUN_TAG wipe=$WIPE log=$LOG_FILE"
@@ -1173,6 +1337,20 @@ else
   phase_pipeline
   phase_seed_superset
   phase_verify
+  # Arming is a property of the SLOT, not a data verdict: it runs last so the
+  # scheduled-only DAGs' catch-up runs land on a populated slot, and only when
+  # the pipeline produced a data layer — arming exec_report_s3_export over a
+  # failed/empty cycle would mint a red run and then dress the failure up as
+  # `provisioned=yes`. A failed cycle leaves the slot unprovisioned, which is
+  # what `deploy.sh --inspect` should say (infra/slots.md § Armed DAGs).
+  if [ "$PIPELINE_OK" = 1 ]; then
+    phase_arm
+  else
+    echo "=== Phase 9: ARM (skipped: the pipeline did not complete) ==="
+    echo "  NOTE: the armed DAG set was NOT applied. The slot is not provisioned"
+    echo "        (correctly — the data layer was never built); a provisioning"
+    echo "        deploy, or a clean cycle, is the repair."
+  fi
 fi
 
 echo
