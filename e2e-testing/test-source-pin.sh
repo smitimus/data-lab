@@ -20,6 +20,17 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="${1:-$(cd "$HERE/.." && pwd)}"
+# Normalise the tree once, before any path is built or compared (t_02273d01).
+# An operator types the shape `ls` printed — `bash test-source-pin.sh /opt/data-lab/`
+# — and a raw trailing slash makes RECORD "$ROOT/verisim-grocery/compose.yaml" a
+# DOUBLE-slash path while `find "$ROOT"` prints single-slash ones: the file still
+# opens (so the `exists` check passed), but the dupes loop's `[ "$f" != "$RECORD" ]`
+# never excluded the record and reported it as a duplicate of itself — a clean tree
+# scoring 1 of 6. Same guard as test-accepted-sockets.sh / verify-image-pins.sh,
+# except the message names the path as TYPED (the `ROOT="$(…)" ||` form blanks it
+# first, so those two report "bad tree ''" and name nothing).
+CANON="$(cd "$ROOT" 2>/dev/null && pwd)" || { echo "test-source-pin: bad tree '$ROOT'" >&2; exit 2; }
+ROOT="$CANON"
 RECORD="$ROOT/verisim-grocery/compose.yaml"
 SOURCE_SERVICE="verisim-grocery"
 
