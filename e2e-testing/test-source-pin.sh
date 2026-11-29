@@ -94,15 +94,55 @@ fi
 # test-secret-defaults-slot-aware.sh alone renders nine of them plus archives.
 # An unfiltered scan therefore saw five extra claims on container_name:
 # verisim-grocery from trees no `compose up` will ever read: this test was green
-# alone and red after its neighbours in the suite sweep (t_938bd61e). A
-# directory named `logs` holds output, never a stack, so it is pruned here and
-# the counts below keep the prune from swallowing the tree.
-STACKS="$(find "$ROOT" -name 'compose.yaml' -type f -not -path '*/logs/*' | sort)"
+# alone and red after its neighbours in the suite sweep (t_938bd61e).
+#
+# `_backups` is the same class, one step further from the repo (t_d4393d2d): a
+# credential rotation copies whole stacks aside ON THE SLOT
+# (`_backups/cred-rotation-<tag>/compose.yaml`) — untracked output, slot-only, and
+# invisible to a bare checkout, so a clean worktree could not reproduce what a slot
+# showed. The walk read 10 stacks against the 9 stack directories on disk and the
+# `FOUND == ONDISK` assertion below went red for output being audited as a stack.
+# OUTPUT_DIRS is the ONE list of output directories: the prune and the message
+# below both read it, so a new output directory is one word here. What the prune
+# drops is PRINTED BY NAME — a silent exclusion is how a scan comes to read the
+# wrong set without anyone noticing.
+#
+# The equality is still `FOUND == ONDISK`, deliberately: the top-level
+# `*/compose.yaml` count is the number of stacks on disk, so an over-wide prune
+# fails here instead of quietly shrinking the scan (a prune of a real stack would
+# print "got '8', want '9'"). Do not relax it to a subset comparison.
+OUTPUT_DIRS=(logs _backups)
+compose_files() {  # compose_files <root> -> the RECORD only, output dirs pruned
+  local root="$1" d prune=()
+  for d in "${OUTPUT_DIRS[@]}"; do prune+=(-not -path "*/$d/*"); done
+  find "$root" -name 'compose.yaml' -type f -not -path '*/.git/*' "${prune[@]}" 2>/dev/null | sort
+}
+pruned_files() {  # pruned_files <root> -> compose.yaml on disk that compose_files dropped
+  local root="$1" f listed
+  listed="$(compose_files "$root")"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    grep -qxF "$f" <<< "$listed" || printf '%s\n' "$f"
+  done < <(find "$root" -name 'compose.yaml' -type f -not -path '*/.git/*' 2>/dev/null | sort)
+}
+STACKS="$(compose_files "$ROOT")"
 ONDISK="$(cd "$ROOT" && ls -d */compose.yaml 2>/dev/null | wc -l | tr -d ' ')"
 FOUND="$(printf '%s\n' "$STACKS" | grep -c . )"
+PRUNED="$(pruned_files "$ROOT")"
+PRUNED_COUNT="$(printf '%s\n' "$PRUNED" | grep -c . || true)"
+if [ "${PRUNED_COUNT:-0}" = 0 ]; then
+  echo "  excluded as output, not a stack: 0 compose.yaml (nothing under ${OUTPUT_DIRS[*]})"
+else
+  echo "  excluded as output, not a stack: ${PRUNED_COUNT} compose.yaml under ${OUTPUT_DIRS[*]}"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    printf '    %s\n' "${f#"$ROOT"/}"
+  done <<< "$PRUNED"
+fi
 check "the tree carries stacks at all ($ONDISK stack directories on disk)" \
   "$([ "${ONDISK:-0}" -ge 1 ] && echo 0 || echo 1)"
-check_eq "the scan sees every stack on disk (logs/ pruned, nothing else)" "$FOUND" "$ONDISK"
+check_eq "the scan sees every stack on disk (output pruned: ${OUTPUT_DIRS[*]}; nothing else)" \
+  "$FOUND" "$ONDISK"
 DUPES=""
 while IFS= read -r f; do
   [ -n "$f" ] && [ "$f" != "$RECORD" ] || continue

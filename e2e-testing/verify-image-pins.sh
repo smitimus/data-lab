@@ -70,6 +70,15 @@
 # (.gitignore ignores `logs/`), so it is pruned and the scope is asserted below
 # rather than assumed — a prune that swallowed a real stack must not pass.
 #
+# `_backups` is the same class, one step further from the repo (t_d4393d2d): a
+# credential rotation copies whole stacks aside ON THE SLOT
+# (`_backups/cred-rotation-<tag>/compose.yaml`), untracked and invisible to a bare
+# checkout. Here it was a WARN rather than a red, because the coverage assertion is
+# subset-based: the run still read the backup as a stack (`12 compose file(s)
+# scanned, 9 stack directories`) and warned about its floating redis tag. Output is
+# not a claim about the record, so both directories are declared in ONE list
+# (OUTPUT_DIRS) that the prune, the scope assertion and the count below all read.
+#
 # WHY DIGEST AND NOT A VERSION TAG
 # -------------------------------
 # A version tag is only immutable while its publisher is honest. A re-push under
@@ -273,13 +282,41 @@ is_sentinel_host() {
 # Both forms are kept: the raw one is what the operator must see in a message (it
 # is the text in their file), the reduced one is what every check compares.
 COLLECT="$(mktemp)"; trap 'rm -f "$COLLECT"' EXIT
-# The file set is the RECORD, not test output: `logs` is pruned here (see "WHY TEST
-# OUTPUT IS NOT SCANNED") and the SAME list feeds every check below, so no check can
-# drift back to walking output. -type f so a directory named compose.yaml cannot be
-# handed to grep as a file.
-COMPOSE_FILES="$(find "$ROOT" \( -name 'compose.yaml' -o -name 'docker-compose*.yml' \
+# The file set is the RECORD, not test output: the output directories are pruned
+# here (see "WHY TEST OUTPUT IS NOT SCANNED") and the SAME OUTPUT_DIRS list feeds
+# every check below, so no check can drift back to walking output. -type f so a
+# directory named compose.yaml cannot be handed to grep as a file.
+#
+# `_backups` joined the list with `logs` (t_d4393d2d): a credential rotation copies
+# whole stacks aside ON THE SLOT (`_backups/cred-rotation-<tag>/compose.yaml`) —
+# untracked output that a bare checkout cannot even see. It was not a red here,
+# because the coverage assertion below is subset-based, but the backup was still
+# scanned and reported as a stack ("12 compose file(s) scanned, 9 stack
+# directories", then a warn on the backup's floating redis tag). Output is not a
+# claim about the record, so it is pruned on the same one list.
+OUTPUT_DIRS=(logs _backups)
+_output_re() {  # _output_re -> logs|_backups, for grep -E
+  local re
+  re="$(printf '%s|' "${OUTPUT_DIRS[@]}")"
+  printf '%s\n' "${re%|}"
+}
+compose_files() {  # compose_files <root> -> every compose file on the record, output pruned
+  local root="$1" d prune=()
+  for d in "${OUTPUT_DIRS[@]}"; do prune+=(-not -path "*/$d/*"); done
+  find "$root" \( -name 'compose.yaml' -o -name 'docker-compose*.yml' \
                    -o -name 'docker-compose*.yaml' \) -type f \
-                 -not -path '*/.git/*' -not -path '*/logs/*' 2>/dev/null | sort)"
+                 -not -path '*/.git/*' "${prune[@]}" 2>/dev/null | sort
+}
+pruned_files() {  # pruned_files <root> -> compose files on disk that compose_files dropped
+  local root="$1" f listed
+  listed="$(compose_files "$root")"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    grep -qxF "$f" <<< "$listed" || printf '%s\n' "$f"
+  done < <(find "$root" \( -name 'compose.yaml' -o -name 'docker-compose*.yml' \
+                -o -name 'docker-compose*.yaml' \) -type f -not -path '*/.git/*' 2>/dev/null | sort)
+}
+COMPOSE_FILES="$(compose_files "$ROOT")"
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   while IFS= read -r hit; do
@@ -315,18 +352,31 @@ while IFS= read -r rel; do
   [ -n "$rel" ] || continue
   grep -qxF "$ROOT/$rel" <<< "$COMPOSE_FILES" || MISSING_STACKS="${MISSING_STACKS} ${rel}"
 done <<< "$STACK_DIRS"
+# Say how much output the prune took, split by directory: the count is what answers
+# "why is this 12 and not 9" without a second find, and an output directory that
+# silently stopped matching still shows up as a 0.
+PRUNED_FILES="$(pruned_files "$ROOT")"
+PRUNED_COUNT="$(printf '%s\n' "$PRUNED_FILES" | grep -c . || true)"
+PRUNED_DETAIL=""
+for _d in "${OUTPUT_DIRS[@]}"; do
+  _n="$(printf '%s\n' "$PRUNED_FILES" | grep -cE "(^|/)$_d/" || true)"
+  PRUNED_DETAIL="${PRUNED_DETAIL}${PRUNED_DETAIL:+, }${_n:-0} under $_d"
+done
+unset _d _n
+say "  excluded as output, not a stack: ${PRUNED_COUNT:-0} compose file(s) (${PRUNED_DETAIL})"
 if [ "${STACK_DIR_COUNT:-0}" = 0 ]; then
   bad "no top-level */compose.yaml stack directories under $ROOT — cannot prove the scan covers the tree"
 elif [ -n "$MISSING_STACKS" ]; then
-  bad "stack scan swallowed stack(s) on disk:${MISSING_STACKS} — the logs/ prune is too wide"
+  bad "stack scan swallowed stack(s) on disk:${MISSING_STACKS} — the output-dir prune is too wide"
 else
-  ok "stack scan covers every stack on disk ($FOUND_FILES compose file(s) scanned, $STACK_DIR_COUNT stack directories; logs/ pruned)"
+  ok "stack scan covers every stack on disk ($FOUND_FILES compose file(s) scanned, $STACK_DIR_COUNT stack directories; output pruned: ${OUTPUT_DIRS[*]})"
 fi
-LOGS_HITS="$(printf '%s\n' "$COMPOSE_FILES" | grep -cE '(^|/)logs/' || true)"
-if [ "${LOGS_HITS:-0}" = 0 ]; then
-  ok "stack scan reads the record only (no compose file under logs/)"
+OUTPUT_RE="$(_output_re)"
+OUTPUT_HITS="$(printf '%s\n' "$COMPOSE_FILES" | grep -cE "(^|/)(${OUTPUT_RE})/" || true)"
+if [ "${OUTPUT_HITS:-0}" = 0 ]; then
+  ok "stack scan reads the record only (no compose file under ${OUTPUT_DIRS[*]})"
 else
-  bad "stack scan still reads test output: $LOGS_HITS compose file(s) under logs/"
+  bad "stack scan still reads output: $OUTPUT_HITS compose file(s) under ${OUTPUT_DIRS[*]}"
 fi
 
 FLOATING_RE='^[^[:space:]]+:(latest|stable|main|master|edge|dev|nightly|rolling)$'
