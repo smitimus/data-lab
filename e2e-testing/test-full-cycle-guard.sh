@@ -2,13 +2,20 @@
 # Offline tests for the full-cycle.sh "at-rest" guard and its mart measurement.
 #
 # The guard's own docker calls (its two dag_run queries and the superset-setup
-# inspect) are stubbed, and so are — in the empty-* and marts-* cases — the two
-# EDW measurements that decide what the mart layer holds, so the recovery
-# verdicts and the mart verdicts can be exercised without a running stack and
-# without touching a real platform. Every other docker call falls through to the
-# real binary, so the script's real control flow is exercised and the at-rest
-# control case measures the live instance. No Airflow state is written: the stub
-# is the only thing that lies about it.
+# inspect) are stubbed, and so are the two EDW measurements that decide what the
+# raw and mart layers hold — in EVERY case, the at-rest control included. Each
+# case therefore STATES the platform it tests (at rest and loaded, mid-rebuild,
+# empty, one stray empty mart, a partial mart set, an unreadable mart schema)
+# instead of inheriting whatever EDW the host happens to have. That matters: the
+# control used to fall through to the real binary for both measurements, so it
+# read whatever the runner's EDW held and, on a host with no stack, refused with
+# "no load has succeeded yet" — 4 of 36 assertions red on a clean origin/main
+# worktree (t_fdab5032). A canned healthy layer makes the test deterministic and
+# keeps a verdict from flipping with ambient data. Measuring a REAL EDW is
+# test-mart-probe.sh's job; this file measures the script's control flow. Every
+# other docker call falls through to the real binary, so that control flow is
+# genuinely exercised. No Airflow state is written: the stub is the only thing
+# that lies about it.
 #
 # usage: bash test-full-cycle-guard.sh [path/to/full-cycle.sh]
 set -uo pipefail
@@ -44,14 +51,16 @@ cat > "$STUB/docker" <<'EOS'
 #
 # The guard asks the Airflow metadata db two different questions; they are told
 # apart by the state filter the guard uses — the in-flight query asks for
-# ('running','queued'), the "last load" one for ('success','failed'). The empty-*
-# modes also answer the two EDW measurements (raw n_live_tup sum, mart row
-# probe), so an empty-layer verdict can be exercised with no stack running and
-# without touching a real platform. The marts-* modes answer the same two
-# measurements differently, to pin the mart verdict itself: one stray empty mart
-# relation (marts-empty-rel), a partially built set (marts-partial), and a probe
-# that read nothing at all (marts-unreadable). Every other call falls through to
-# the real docker binary.
+# ('running','queued'), the "last load" one for ('success','failed'). EVERY mode
+# answers the two EDW measurements (raw n_live_tup sum, mart row probe) instead
+# of deferring to the host's docker: `atrest` is a LOADED, healthy platform
+# (1.18M raw rows, every mart relation populated, last load succeeded) — the only
+# state in which the control may reach "at-rest check: ok"; the empty-* modes
+# answer an empty raw layer with the last load's outcome varied; and the marts-*
+# modes answer the same two measurements differently, to pin the mart verdict
+# itself: one stray empty mart relation (marts-empty-rel), a partially built set
+# (marts-partial), and a probe that read nothing at all (marts-unreadable). Every
+# other call falls through to the real docker binary.
 MODE="${FC_TEST_MODE:-atrest}"
 case "$1" in
   exec)
@@ -64,8 +73,8 @@ case "$1" in
           *"'success','failed'"*)   # last ended load-dag run
             case "$MODE" in
               empty-failed-load) printf '%s\n' "grocery_ingest_api t7c88f2f9-verify2 failed" ;;
-              empty-load-ok)     printf '%s\n' "grocery_ingest_api manual__2026-09-21T04:09:46.161775+00:00 success" ;;
-              marts-*)           printf '%s\n' "grocery_ingest_api manual__2026-09-21T04:09:46.161775+00:00 success" ;;
+              atrest|empty-load-ok|marts-*)
+                                 printf '%s\n' "grocery_ingest_api manual__2026-09-21T04:09:46.161775+00:00 success" ;;
               *)                 printf '%s\n' "" ;;
             esac ;;
           *)                        # in-flight runs
@@ -77,9 +86,14 @@ case "$1" in
         esac
         exit 0 ;;
       *n_live_tup*)     # raw layer row estimate
+        # Every mode states its own raw layer; an unstubbed mode exits 2 rather
+        # than falling through to the runner's docker, so a mode added without a
+        # fixture shows up as an unreadable measurement (a red case) instead of
+        # inheriting whatever EDW the host happens to hold.
         case "$MODE" in
-          empty-*) echo "0";       exit 0 ;;
-          marts-*) echo "1180000"; exit 0 ;;
+          atrest|marts-*) echo "1180000"; exit 0 ;;
+          empty-*)        echo "0";       exit 0 ;;
+          *) echo "stub: no raw-layer fixture for FC_TEST_MODE=$MODE" >&2; exit 2 ;;
         esac ;;
       *query_to_xml*)   # mart row probe
         # The counts are derived from the gate's floor ($FC_MART_MIN), not baked
@@ -87,10 +101,12 @@ case "$1" in
         # bar is, or these cases stop testing the partially-built state.
         MIN="${FC_MART_MIN:-42}"
         case "$MODE" in
+          atrest)          echo "$((MIN + 1))|$((MIN + 1))|(none)"; exit 0 ;;
           empty-*)         echo "0|0|(none)"; exit 0 ;;
           marts-empty-rel) echo "$((MIN + 1))|$MIN|zz_probe_empty_tmp"; exit 0 ;;
           marts-partial)   echo "$((MIN + 1))|$((MIN - 1))|zz_a zz_b"; exit 0 ;;
           marts-unreadable) echo "psql: error: permission denied for schema mart" >&2; exit 2 ;;
+          *) echo "stub: no mart-probe fixture for FC_TEST_MODE=$MODE" >&2; exit 2 ;;
         esac ;;
     esac ;;
   inspect)
@@ -145,27 +161,36 @@ run_case "dbt-in-flight" inflight-dbt 3 "grocery_dbt scheduled__2026-09-21T00:00
 run_case "superset-seed-in-flight" seeding 3 "superset re-seed in flight — cannot verify" "FAIL"
 # 4. state store unreadable -> unknown is not "at rest"
 run_case "state-unknown" nodb 3 "pipeline status unknown — cannot verify" "FAIL"
-# 5. control: at rest -> guard steps aside and the real gates run (any verdict but 3)
+# 5. control: at rest -> guard steps aside and the real gates run (any verdict
+#    but 3). The platform is a canned LOADED one (FC_TEST_MODE=atrest: 1.18M raw
+#    rows, every mart relation populated, last load succeeded), so the case
+#    states the platform it claims instead of reading the runner's EDW — on a
+#    host with no stack that read as "no load has succeeded yet" and refused.
+#    The real gates still run after the guard, hence "any verdict but 3".
 run_case "at-rest-control" atrest not3 "at-rest check: ok" "REFUSED"
 
 # 5b. the mart gate must measure rows, not pg_stat estimates (CTAS-built marts
 #     report n_live_tup=0 forever, which produced the bogus "0 populated marts")
 #
 #     This used to assert the literal "42 marts populated (42/42 …)" and went
-#     red the moment a mart was added: full-cycle.sh measures the mart layer
-#     LIVE and prints whatever it finds, so the total is a property of the EDW,
-#     not a constant. The regression this guards is the stats-based bogus
-#     "only 0 populated marts" verdict — not the count. So assert the SHAPE of
-#     the verdict instead: a real row measurement whose numerator is at least
-#     the gate's floor and whose denominator is at least that many relations,
-#     read with the SAME probe full-cycle.sh uses so the two cannot disagree
-#     about what the mart layer holds. Any mart count satisfies this; a mart
-#     added later needs no edit here.
-mart_relations() {  # -> "<total>|<populated>" from the EDW, "" when unreadable
+#     red the moment a mart was added: full-cycle.sh measures the mart layer and
+#     prints whatever it finds, so the total is a property of the platform (here:
+#     of the fixture), not a constant. The regression this guards is the
+#     stats-based bogus "only 0 populated marts" verdict — not the count. So
+#     assert the SHAPE of the verdict instead: a real row measurement whose
+#     numerator is at least the gate's floor and whose denominator is at least
+#     that many relations, read with the SAME probe full-cycle.sh uses so the two
+#     cannot disagree about what the mart layer holds. Any mart count satisfies
+#     this; a mart added later needs no edit here.
+mart_relations() {  # -> "<total>|<populated>" from the case's EDW, "" when unreadable
   # The SHIPPED probe, extracted from the script under test and called here —
   # the same idiom test-mart-probe.sh uses — so the independent check measures
   # with the very query full-cycle.sh measured with and the two cannot drift
-  # apart. Prints the two counts only; the empty-relation names are not needed.
+  # apart. The caller runs it under the SAME stub and mode the control case ran
+  # under (FC_TEST_MODE=atrest), so it reads the same canned EDW the gate read:
+  # fixture in, fixture out, and any disagreement is the gate's parsing, not a
+  # difference between two machines. Prints the two counts only; the
+  # empty-relation names are not needed.
   local out
   out=$(marts_populated 2>/dev/null | tr -d '\r' | head -1)
   [ -n "$out" ] || return 0
@@ -190,8 +215,9 @@ if [ -n "$CTRL_LOG" ]; then
   echo
   echo "=========== mart-gate measurement (log: $CTRL_LOG)"
   # Same measurement the gate made, reconstructed from the log: "<pop>/<total>".
-  # Bailing out (not asserting) when the log has no such verdict keeps a change
-  # in the gate's wording from masquerading as a data failure.
+  # A change in the gate's PASS wording fails this check loudly rather than
+  # silently — the control's whole point is that the at-rest path reached the
+  # mart gate and measured, so "no verdict found" must not read as "fine".
   CTRL_MEASURE=$(grep -oE "$MART_MIN marts populated \(([0-9]+)/([0-9]+) mart relations hold rows" \
                  "$CTRL_LOG" | head -1 | grep -oE '\(([0-9]+)/([0-9]+)' | tr -d '(' )
   if [ -z "$CTRL_MEASURE" ]; then
@@ -204,17 +230,21 @@ if [ -n "$CTRL_LOG" ]; then
     # be zero, and it clears the bar the gate itself applies.
     check "the mart gate's populated count is a real measurement (>= $MART_MIN)" \
           "$([ "$CTRL_POP" -ge "$MART_MIN" ] && echo 0 || echo 1)"
-    # And it is not invented: the same probe on the same EDW must agree.
-    LIVE=$(mart_relations)
+    # And it is not invented: the SHIPPED probe, extracted above and called here
+    # independently under the same fixture, must agree with the counts the gate
+    # reported. (A healthy layer has pop == total, so this file pins a swapped
+    # numerator/denominator in marts-one-empty-relation (43/44) and
+    # marts-partial-set (41/43) instead, where the two differ.)
+    LIVE=$(FC_TEST_MODE=atrest PATH="$STUB:$PATH" mart_relations)
     if [ -z "$LIVE" ]; then
-      check "the mart schema is readable from this host (probe returned nothing)" 1
+      check "the shipped mart probe answers for the at-rest fixture (probe returned nothing)" 1
     else
-      echo "  live probe: $LIVE (total|populated)"
+      echo "  probe (FC_TEST_MODE=atrest): $LIVE (total|populated)"
       LIVE_TOTAL=$(printf '%s' "$LIVE" | cut -d'|' -f1)
       LIVE_POP=$(printf '%s' "$LIVE" | cut -d'|' -f2)
-      check "the verdict's numerator matches the live mart probe ($LIVE_POP)" \
+      check "the verdict's numerator matches the shipped mart probe ($LIVE_POP)" \
             "$([ "$LIVE_POP" = "$CTRL_POP" ] && echo 0 || echo 1)"
-      check "the verdict's denominator matches the live mart probe ($LIVE_TOTAL)" \
+      check "the verdict's denominator matches the shipped mart probe ($LIVE_TOTAL)" \
             "$([ "$LIVE_TOTAL" = "$CTRL_TOTAL" ] && echo 0 || echo 1)"
       # The relation count cannot fall below the populated count, and a HEALTHY
       # layer has none of them empty: the verdict must carry no "empty:" names.

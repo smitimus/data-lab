@@ -94,12 +94,18 @@ Exit codes: `0` clean · `1` a phase failed · `2` bad usage · `3` image not ca
 stubs `docker` and asserts the destructive phases cannot run ungated.
 
 bash test-full-cycle-guard.sh  # offline tests for the at-rest guard, the raw-layer
-                                # recovery window and the mart verdict (stub docker for
-                                # the guard + the EDW measurements; the control case
-                                # measures the live instance). The mart assertions
-                                # derive the bar from full-cycle.sh's MART_RELS_MIN
-                                # and the counts from the EDW, so adding a mart model
-                                # needs no edit here (t_edf6010d)
+                                # recovery window and the mart verdict. `docker` is
+                                # stubbed for the guard's metadata reads AND for both
+                                # EDW measurements in every case, so the at-rest control
+                                # states the platform it tests (loaded, every mart
+                                # populated, last load succeeded) instead of reading
+                                # whatever EDW the runner has. Green on a host with no
+                                # stack — where it used to refuse ("no load has
+                                # succeeded yet") and go 4-red (t_fdab5032); measuring a
+                                # REAL EDW is test-mart-probe.sh's job. The mart
+                                # assertions derive the bar from full-cycle.sh's
+                                # MART_RELS_MIN and the counts from the same stub, so
+                                # adding a mart model needs no edit here (t_edf6010d)
 
 bash test-full-cycle-drain.sh    # offline tests for phase 6's slot drain: the drain of
                                 # a scheduler-created catch-up run, the confirmation
