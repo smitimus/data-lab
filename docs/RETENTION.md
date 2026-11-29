@@ -283,16 +283,30 @@ window:
 ```sql
 -- in the verisim source DB, written by the running generator on boot and whenever
 -- the values change (the floor moves at midnight)
-SELECT contract_key, contract_value, detail, updated_at
+SELECT contract_key, contract_value
   FROM control.generator_contract ORDER BY contract_key;
 
-       contract_key        | contract_value |          updated_at           |  detail
----------------------------+----------------+-------------------------------+---------
- backfill_floor_date       | 2026-10-30     | 2026-11-29 03:24:30.63776+00  | today - window
- backfill_window_days      | 30             | 2026-11-29 03:24:30.63776+00  | oldest day a backfill creates
- contract_version          | 1              | 2026-11-29 03:24:30.63776+00  | shape of the table
- min_source_retention_days | 31             | 2026-11-29 03:24:30.63776+00  | window + 1
+       contract_key        | contract_value
+---------------------------+----------------
+ backfill_floor_date       | 2026-10-30
+ backfill_window_days      | 30
+ contract_version          | 1
+ min_source_retention_days | 31
 ```
+
+That block is one real run against the shipped image (`smiti/verisim-grocery:e49a7ea…`,
+fresh PGDATA, 2026-11-29) and is the query `read_source_contract()` issues. The table
+also carries two columns this job does not read, **after** `contract_value` —
+`detail` (a sentence per key, for a human) and `updated_at` (the publish instant, the
+same on all four rows of one publish) — so the full row shape is
+`contract_key, contract_value, detail, updated_at`. The `detail` cells, verbatim:
+
+| contract_key | detail |
+|---|---|
+| `contract_version` | `shape of this table; bump on a meaning change` |
+| `backfill_window_days` | `oldest day a backfill will create = today - this (generator.backfill_window_days / VERISIM_BACKFILL_WINDOW_DAYS)` |
+| `backfill_floor_date` | `computed at publish time; moves forward every day` |
+| `min_source_retention_days` | `minimum retention --days for the source DB: a smaller window deletes a day this generator may still write` |
 
 **The table is key/value ROWS, not one row of three columns.** `read_source_contract()`
 selects `contract_key, contract_value` and turns them into a dict; the pivot that a
@@ -307,8 +321,6 @@ SELECT max(contract_value) FILTER (WHERE contract_key = 'backfill_window_days') 
        max(contract_value) FILTER (WHERE contract_key = 'contract_version')          AS contract_version
   FROM control.generator_contract;
 ```
-
-`detail` is a sentence per key for a human reading the table; nothing here reads it.
 
 The same numbers answer over HTTP — `GET /{industry}/generator/contract` is served by
 all three images and grocery is the one that publishes (`published: false` from
