@@ -72,9 +72,9 @@
 -- On both slots 0 of the 288 dev / 316 test rows carrying a `promo_lift_t` have
 -- fewer than 3 off-ad days, and 0 disagree with either predicate shape — the
 -- published `(lift is not null and |t| >= promotion_reliability_t)` or the older
--- `|t| >= 2` alone. So
--- correcting the arm's shape changed no published flag; it removes a false red
--- that would appear the first time a product has a t with its lift suppressed.
+-- `|t| >= 2` alone — so folding the precondition into that arm changed no
+-- published flag. It only removes a false red that would appear the first time a
+-- product has a t with its lift suppressed.
 --
 -- WHY THREE VALUES AND NOT A BOOLEAN
 -- The deploy is not on an ad-week boundary. Ad weeks are Mon..Sun and 2026-09-30
