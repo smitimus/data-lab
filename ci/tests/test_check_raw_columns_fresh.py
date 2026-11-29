@@ -121,6 +121,22 @@ def main() -> int:
         ("exactly in sync",
          {"raw_pos.combo_deals": deal_all},
          {"raw_pos.combo_deals": set(deal_all)}, 0),
+        # SCOPE. The guard compares the schemas models/sources.yml declares, not
+        # every schema matching `raw%`: a slot that also hosts another domain's
+        # landzone must not read as permanent drift (measured 2026-11-29, dev 106
+        # carries raw_support/raw_chat/raw_voice/... beside the grocery schemas).
+        # The first case is what would be RED under the old wholesale rule; the
+        # second is the other direction -- a snapshot dumped from such a slot
+        # would build another domain's tables into the grocery fixture, so it
+        # must not be certified either.
+        ("an undeclared schema on the EDW is out of scope, not drift",
+         {"raw_pos.combo_deals": deal_all},
+         {"raw_pos.combo_deals": set(deal_all),
+          "raw_support.tickets": {"ticket_id"}}, 0),
+        ("a snapshot holding an undeclared schema is rejected",
+         {"raw_pos.combo_deals": deal_all, "raw_support.tickets": ["ticket_id"]},
+         {"raw_pos.combo_deals": set(deal_all),
+          "raw_support.tickets": {"ticket_id"}}, 1),
     ]
     for name, tables, live_map, want_rc in cases:
         snap_path = write_snapshot(tmp, tables)

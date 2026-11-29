@@ -11,9 +11,11 @@ CI needs is not a static artefact anywhere in the repo.
 
 So the fixture is generated here, from the CONTRACT rather than from a dump:
 
-  * the table/column set is read from `models/sources.yml` at run time, so a
-    source change that CI must catch shows up as a mismatch here rather than as
-    a mysterious "relation does not exist" deep inside a dbt model;
+  * the table/column set is read from `ci/raw_columns.py`, the snapshot of the
+    live raw landzone (see that file's header: `models/sources.yml` documents
+    only the columns that carry tests), so a source change that CI must catch
+    shows up as a mismatch here rather than as a mysterious "relation does not
+    exist" deep inside a dbt model;
   * every column lands as `text`, because that is what the landzone really
     holds (verified against the live EDW on 2026-10-01: all 401 columns of all
     32 raw tables are `text`). Casting is each staging model's job;
@@ -84,8 +86,6 @@ import math
 import random
 import sys
 from pathlib import Path
-
-import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from raw_columns import RAW_COLUMNS  # noqa: E402  (needs the sys.path above)
@@ -188,6 +188,47 @@ N_ADS = 6
 ADS_PERIOD_DAYS = 7
 
 SDC_NOW = "2026-09-30 12:00:00"
+
+# Vendors (verisim t_57b1a1ab). `inv.products.supplier_id` is a real FK to
+# `inv.suppliers` and `supplier_name` is that vendor's own name copied into the
+# product row in the same write, so the fixture has to derive BOTH from here.
+# `tests/assert_inv_product_supplier_name_matches.sql` compares the two after the
+# join and fails on a product that names a vendor the supplier table does not
+# have — inventing an id and a name independently (what this file did when the
+# column first entered the contract) reds the gate on an artefact of the fixture.
+#
+# Every vendor is `warehouse`: `tests/assert_store_orders_exclude_dsd_vendor_skus`
+# is error-severity and fails when a store order carries a SKU from an ACTIVE dsd
+# vendor, and this fixture's order book legitimately covers the whole catalogue.
+# The DSD tables are created empty by emit_missing(), so nothing here claims a
+# direct-delivery channel the store orders would contradict.
+VENDORS = [
+    {"supplier_id": "SUP01", "supplier_name": "Acme", "supplier_code": "ACM",
+     "lead_time_mean_days": "5.0", "lead_time_stddev_days": "1.0",
+     "short_ship_rate": "0.05", "credit_eligible": "true",
+     "credit_window_days": "45", "credit_settle_mean_days": "30",
+     "credit_settle_stddev_days": "5"},
+    {"supplier_id": "SUP02", "supplier_name": "Northwind", "supplier_code": "NWD",
+     "lead_time_mean_days": "7.0", "lead_time_stddev_days": "2.0",
+     "short_ship_rate": "0.08", "credit_eligible": "true",
+     "credit_window_days": "30", "credit_settle_mean_days": "21",
+     "credit_settle_stddev_days": "4"},
+    {"supplier_id": "SUP03", "supplier_name": "Contoso", "supplier_code": "CTS",
+     "lead_time_mean_days": "4.0", "lead_time_stddev_days": "0.5",
+     "short_ship_rate": "0.02", "credit_eligible": "false",
+     "credit_window_days": "14", "credit_settle_mean_days": "14",
+     "credit_settle_stddev_days": "2"},
+    {"supplier_id": "SUP04", "supplier_name": "Fabrikam", "supplier_code": "FBK",
+     "lead_time_mean_days": "9.0", "lead_time_stddev_days": "3.0",
+     "short_ship_rate": "0.10", "credit_eligible": "true",
+     "credit_window_days": "60", "credit_settle_mean_days": "40",
+     "credit_settle_stddev_days": "6"},
+    {"supplier_id": "SUP05", "supplier_name": "Initech", "supplier_code": "INT",
+     "lead_time_mean_days": "6.0", "lead_time_stddev_days": "1.5",
+     "short_ship_rate": "0.04", "credit_eligible": "true",
+     "credit_window_days": "30", "credit_settle_mean_days": "25",
+     "credit_settle_stddev_days": "3"},
+]
 
 
 def parse_args() -> argparse.Namespace:
@@ -537,12 +578,35 @@ def build(fx: Fixture) -> None:
     fx.write("raw_pricing", "weekly_ads", ads)
     fx.write("raw_pricing", "ad_items", ad_items)
 
-    # ---- inv.products ---------------------------------------------------
+    # ---- inv.suppliers + inv.products -----------------------------------
+    # The vendor row is the source of BOTH sides of the product's vendor
+    # reference, because the source itself writes id and display name in one
+    # statement (verisim SEMA-27) and tests/assert_inv_product_supplier_name_matches
+    # compares them after the staging join. Products are dealt round-robin across
+    # VENDORS so mart_vendor_performance gets several vendors with different
+    # promises rather than one vendor with the whole catalogue.
+    product_vendor = [VENDORS[i % len(VENDORS)] for i in range(len(prod_ids))]
+    per_vendor: dict[str, int] = {}
+    for v in product_vendor:
+        per_vendor[v["supplier_id"]] = per_vendor.get(v["supplier_id"], 0) + 1
+    fx.write("raw_inv", "suppliers", [
+        {**v,
+         "fulfillment_model": "warehouse",
+         "is_active": "true",
+         # The route's request-time tally, NOT the mart's count (that one is
+         # derived from stg_inv_products). Carried at its true value so the two
+         # read the same on the fixture and a difference is a model defect.
+         "product_count": str(per_vendor.get(v["supplier_id"], 0)),
+         "short_ship_count": "0"}
+        for v in VENDORS
+    ])
     fx.write("raw_inv", "products", [
         {"inv_product_id": f"IP{i:04d}", "product_id": pid, "product_name": f"Product {i:04d}",
          "category": f"Cat{i % 8}", "sku": f"SKU{i:05d}", "reorder_point": "20",
-         "reorder_qty": "50", "unit_of_measure": "each", "supplier_name": "Acme",
-         "lead_time_days": "5"}
+         "reorder_qty": "50", "unit_of_measure": "each",
+         "supplier_id": product_vendor[i]["supplier_id"],
+         "supplier_name": product_vendor[i]["supplier_name"],
+         "lead_time_days": str(int(float(product_vendor[i]["lead_time_mean_days"])))}
         for i, pid in enumerate(prod_ids)
     ])
 

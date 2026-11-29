@@ -50,6 +50,23 @@ USAGE
 
 Read-only: information_schema SELECTs only. Never writes to the EDW.
 
+SCOPE: THE PROJECT'S OWN SCHEMAS, NOT "EVERYTHING THAT STARTS WITH raw_"
+-------------------------------------------------------------------------
+Both sides are scoped to the schemas declared in
+`airflow/dbt/grocery/models/sources.yml` (via `ci/raw_schema_scope.py`), because
+a slot can host another domain's landzone in the same database. Measured
+2026-11-29: dev 106's `grocery` database carries the nine grocery schemas PLUS 31
+tables / 431 columns in raw_chat, raw_support, raw_survey, raw_training and
+raw_voice (the support stack's ingest and its postgres-FDW verification
+artefacts), while test 107 carries only the grocery schemas. Comparing
+wholesale therefore reports another project's tables as drift forever, and the
+fixture this snapshot feeds is a GROCERY fixture — those tables would never be
+built. The comparison is table-for-table within the declared schemas, so a new
+table or column in a schema the project reads is still caught; a schema nobody
+declares is named in a `note:` line rather than silently ignored.
+`--all-schemas` restores the wholesale comparison, `--schemas a,b` overrides the
+scope.
+
 Offline default: with no reachable EDW it exits 0 and says it was skipped, so a
 developer can run it anywhere. Pass --require to make an unreachable EDW a
 failure instead — that is the form for CI, where skipping would reintroduce
@@ -61,6 +78,9 @@ import argparse
 import importlib.util
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from raw_schema_scope import declared_schemas, schema_of  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SNAPSHOT = REPO_ROOT / "ci" / "raw_columns.py"
@@ -118,13 +138,31 @@ def main() -> int:
     ap.add_argument("--snapshot", default=str(DEFAULT_SNAPSHOT))
     ap.add_argument("--require", action="store_true",
                     help="treat an unreachable EDW as a failure (use in CI)")
+    ap.add_argument("--schemas",
+                    help="comma-separated schema list to compare "
+                         "(default: the schemas declared in models/sources.yml)")
+    ap.add_argument("--all-schemas", action="store_true",
+                    help="compare every schema matching raw%% (the old wholesale behaviour)")
     args = ap.parse_args()
+
+    if args.all_schemas:
+        scope: list[str] | None = None
+    elif args.schemas:
+        scope = [s.strip() for s in args.schemas.split(",") if s.strip()]
+    else:
+        scope = declared_schemas()
 
     snap, meta = load_snapshot(Path(args.snapshot))
     snap_tables = sum(len(c) for c in snap.values())
 
     print(f"snapshot : {len(snap)} tables / {snap_tables} columns "
           f"(dumped {meta['SNAPSHOT_DUMPED_ON']})")
+    if scope is None:
+        print("scope    : every schema matching raw%% (--all-schemas)")
+    else:
+        print(f"scope    : {len(scope)} schema(s) declared in models/sources.yml: "
+              f"{', '.join(scope)}")
+
     # The emitted counters must agree with the dict they describe, or the
     # freshness reading is meaningless: a hand-edited counter would let a stale
     # snapshot pass by asserting a fresh number.
@@ -145,6 +183,20 @@ def main() -> int:
     live_cols = sum(len(c) for c in live.values())
     print(f"live EDW : {len(live)} tables / {live_cols} columns")
 
+    if scope is not None:
+        outside: dict[str, int] = {}
+        for t in live:
+            s = schema_of(t)
+            if s not in scope:
+                outside[s] = outside.get(s, 0) + 1
+        if outside:
+            print("note     : " + f"{sum(outside.values())} table(s) on this EDW belong to "
+                  "schema(s) this project declares no source for and are not compared: "
+                  + ", ".join(f"{s} ({n})" for s, n in sorted(outside.items())))
+        live = {t: c for t, c in live.items() if schema_of(t) in scope}
+        live_cols = sum(len(c) for c in live.values())
+        print(f"live EDW : {len(live)} tables / {live_cols} columns in scope")
+
     missing = {t: sorted(live[t] - snap.get(t, set()))
                for t in live if live[t] - snap.get(t, set())}
     extra = {t: sorted(snap.get(t, set()) - live.get(t, set()))
@@ -152,7 +204,23 @@ def main() -> int:
     new_tbl = sorted(set(live) - set(snap))
     gone_tbl = sorted(set(snap) - set(live))
 
+    snap_outside: dict[str, int] = {}
+    if scope is not None:
+        for t in snap:
+            s = schema_of(t)
+            if s not in scope:
+                snap_outside[s] = snap_outside.get(s, 0) + 1
+
     ok = True
+    if snap_outside:
+        ok = False
+        print(f"\nFAIL: the snapshot holds {sum(snap_outside.values())} table(s) in schema(s) "
+              "this project declares no source for -- a dump taken from a slot that hosts "
+              "another domain's landzone would build those tables into the GROCERY fixture:")
+        for s, n in sorted(snap_outside.items()):
+            print(f"    {s}: {n} table(s)")
+        print("  Re-dump with ci/dump_raw_columns.py, which drops out-of-scope schemas "
+              "by default.")
     if missing:
         ok = False
         print(f"\nFAIL: {sum(len(v) for v in missing.values())} column(s) the EDW has "
@@ -166,6 +234,8 @@ def main() -> int:
               "information_schema.columns where table_schema like 'raw%' order "
               "by 1,2,3\" > raw_ddl.tsv")
         print("             python3 ci/dump_raw_columns.py raw_ddl.tsv ci/raw_columns.py")
+        print("  (dump_raw_columns.py drops schemas this project declares no source for "
+              "in models/sources.yml)")
     if extra:
         ok = False
         print(f"\nFAIL: {sum(len(v) for v in extra.values())} column(s) the snapshot has "

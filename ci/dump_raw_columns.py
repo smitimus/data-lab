@@ -23,15 +23,49 @@ So the generated header counts its own tables and columns instead of
 hand-writing them, and `ci/check_raw_columns_fresh.py` compares those counts
 against the live EDW. That is what keeps the drift visible.
 
-Usage: dump_raw_columns.py <raw_ddl.tsv> <out.py>
+SCOPE: THIS IS A GROCERY CONTRACT, NOT "EVERYTHING THAT STARTS WITH raw_"
+-----------------------------------------------------------------------
+`ci/raw_schema_scope.py` scopes both sides to the schemas declared in
+`airflow/dbt/grocery/models/sources.yml` (nine of them). A slot can host another
+domain's landzone in the same database — measured 2026-11-29, dev 106's `grocery`
+database also carries raw_chat / raw_support / raw_survey / raw_training /
+raw_voice (31 tables, 431 columns) from the support stack's ingest and its
+postgres-FDW verification artefacts. Dumping those into this file would build
+tables this project never reads into the CI fixture, so rows outside the
+declared scope are dropped, with a note. `--all-schemas` keeps everything (for
+inspecting a dump, never for the committed snapshot); `--schemas a,b` overrides
+the scope explicitly.
+
+Usage: dump_raw_columns.py <raw_ddl.tsv> <out.py> [--schemas a,b | --all-schemas]
 """
+import argparse
 import sys
 from datetime import date
 from pathlib import Path
 
-tsv = Path(sys.argv[1]).read_text().splitlines()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from raw_schema_scope import declared_schemas, schema_of  # noqa: E402
+
+ap = argparse.ArgumentParser(description="Emit the raw-landzone column contract.")
+ap.add_argument("tsv", help="information_schema dump: schema|table|pos|column|type|...")
+ap.add_argument("out", help="python file to write")
+ap.add_argument("--schemas", help="comma-separated schema list (default: models/sources.yml)")
+ap.add_argument("--all-schemas", action="store_true",
+                help="keep every schema matching raw%% (never for the committed snapshot)")
+args = ap.parse_args()
+
+if args.all_schemas:
+    scope: list[str] | None = None
+elif args.schemas:
+    scope = [s.strip() for s in args.schemas.split(",") if s.strip()]
+else:
+    scope = declared_schemas()
+
+tsv = Path(args.tsv).read_text().splitlines()
 qualified: dict[str, list[str]] = {}
 types: dict[str, set[str]] = {}
+skipped: dict[str, int] = {}
+skipped_cols = 0
 for line in tsv:
     # The dump is piped out of psql, so tolerate the banner and trailer lines the
     # pipeline adds (`--- dump ---`, `rc=0`) instead of raising on a short split.
@@ -41,6 +75,10 @@ for line in tsv:
     if len(parts) < 7:
         continue
     schema, table, _pos, col, dtype = parts[0], parts[1], parts[2], parts[3], parts[4]
+    if scope is not None and schema not in scope:
+        skipped[f"{schema}.{table}"] = skipped.get(f"{schema}.{table}", 0) + 1
+        skipped_cols += 1
+        continue
     key = f"{schema}.{table}"
     qualified.setdefault(key, []).append(col)
     types.setdefault(key, set()).add(dtype)
@@ -86,5 +124,10 @@ out.append(f"SNAPSHOT_TABLE_COUNT = {n_tables}")
 out.append(f"SNAPSHOT_COLUMN_COUNT = {n_cols}")
 out.append(f'SNAPSHOT_DUMPED_ON = "{date.today().isoformat()}"')
 
-Path(sys.argv[2]).write_text("\n".join(out) + "\n")
-print(f"wrote {sys.argv[2]}: {n_tables} tables, {n_cols} columns, types {all_types}")
+Path(args.out).write_text("\n".join(out) + "\n")
+scope_claim = "every raw% schema" if scope is None else f"{len(scope)} declared schema(s)"
+print(f"wrote {args.out}: {n_tables} tables, {n_cols} columns, types {all_types} ({scope_claim})")
+if skipped:
+    schemas = sorted({schema_of(k) for k in skipped})
+    print(f"skipped {len(skipped)} table(s) / {skipped_cols} column(s) outside the scope "
+          f"({', '.join(schemas)}): this project declares no source there")

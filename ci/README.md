@@ -445,6 +445,12 @@ psql -h <host> -U postgres -d grocery -tAF'|' -c "
 python3 ci/dump_raw_columns.py raw_ddl.tsv ci/raw_columns.py
 ```
 
+`dump_raw_columns.py` keeps only the schemas `models/sources.yml` declares and
+prints what it dropped, so the same command is safe on a slot that hosts more
+than one domain's landzone (see the scope note below). `--all-schemas` keeps
+everything, for inspecting a dump rather than committing one.
+
+
 Verify it actually describes the EDW you just dumped:
 
 ```bash
@@ -500,6 +506,27 @@ a named one that prints the offending columns.
 check reports the EDW's shape and the snapshot's shape as different in the
 direction "EDW has a column the snapshot lacks" — which is what it is, and
 re-dumping is the fix.
+
+### Scope: the project's own schemas, not everything starting with `raw` (t_c5f1f8a3)
+
+Both the dump and the guard are scoped to the schemas
+`airflow/dbt/grocery/models/sources.yml` declares (nine), via
+`ci/raw_schema_scope.py`. A slot can host another domain's landzone in the same
+database: measured 2026-11-29, **dev 106**'s `grocery` database carried the nine
+grocery schemas **plus 31 tables / 431 columns** in `raw_chat`, `raw_support`,
+`raw_survey`, `raw_training` and `raw_voice` — the support stack's ingest and its
+postgres-FDW verification artefacts (`*__verify_fdw`, `*_partial_ingest`) —
+while **test 107** carried only the grocery schemas (41 tables / 570 columns on
+both slots once the grocery schemas alone are counted).
+
+A wholesale comparison reported all of that as drift on dev and could never go
+green there; a wholesale dump would have built another project's tables into the
+GROCERY fixture. Scoping is table-for-table *within* the declared schemas, so a
+new table or column in a schema the project reads is still caught, and an
+undeclared schema on the EDW is printed in a `note:` line rather than silently
+ignored. If the snapshot itself ever holds an undeclared schema, the guard FAILS
+— that is the signature of a dump taken on a shared slot.
+
 
 ## Known limits, stated rather than hidden
 
