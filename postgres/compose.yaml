@@ -101,7 +101,7 @@ services:
       - homepage.name=PostgreSQL
       - homepage.icon=postgresql.png
       - homepage.href=http://${IP}:${POSTGRES_PORT:-5432}/
-      - homepage.description=Shared EDW — postgres/postgres (port 5432)
+      - homepage.description=Shared EDW — postgres / generated (port 5432)
     volumes:
       - ${CONF}/postgres/data:/var/lib/postgresql
       - ./init:/docker-entrypoint-initdb.d

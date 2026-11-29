@@ -168,9 +168,10 @@ Stated plainly rather than left for the next audit to rediscover:
   throttle knob exists in its conf, and no `CB_*` env var exposes one.
 * **dbt-docs (8082), minio (9000/9001), verisim (8010/8501), dockhand (3000) and
   homepage (80) are unthrottled** and mostly cheap, so the practical risk is low.
-  MinIO is the exception worth noting: 9000/9001 are published with the
-  `admin`/`adminadmin` credentials, and the console is an object-store
-  admin surface.
+  MinIO is the exception worth noting: 9000/9001 publish the object-store admin
+  console, and its root credential is generated per host into `global.env`
+  (`S3_ACCESS_KEY`/`S3_SECRET_KEY`) instead of shipping as a default, so the
+  console is a real admin surface behind a per-install secret.
 * **No edge means no defence in depth.** Every limit here is per-service and
   dies with its container. A proxy in front would be strictly better and would
   also let the residual gaps above be closed in one place.
