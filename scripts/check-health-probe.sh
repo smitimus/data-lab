@@ -78,8 +78,14 @@ fi
 # The container's own config carries the MERGED answer: when compose declares a
 # `healthcheck:`, docker writes that over the image's value here. Reading both is
 # the whole point — one is the claim, the other is what runs.
-IMAGE_PROBE="$(docker image inspect "$IMAGE_ID" --format '{{json .Config.Healthcheck}}' 2>/dev/null)"
-CONTAINER_PROBE="$(docker inspect "$CONTAINER" --format '{{json .Config.Healthcheck}}' 2>/dev/null)"
+if ! IMAGE_PROBE="$(docker image inspect "$IMAGE_ID" --format '{{json .Config.Healthcheck}}' 2>/dev/null)"; then
+    echo "check-health-probe: cannot read image $IMAGE_ID on this host — nothing to ask" >&2
+    exit 2
+fi
+if ! CONTAINER_PROBE="$(docker inspect "$CONTAINER" --format '{{json .Config.Healthcheck}}' 2>/dev/null)"; then
+    echo "check-health-probe: cannot read $CONTAINER's health config — nothing to ask" >&2
+    exit 2
+fi
 
 probe_test() { # PROBE_JSON — the Test array, for a message a human can act on
     printf '%s' "$1" | sed -e 's/^.*"Test":\(\[[^]]*\]\).*$/\1/' -e 's/^null$/(none)/'

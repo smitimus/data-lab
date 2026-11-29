@@ -44,6 +44,7 @@ bash -n "$GATE" && check "the gate parses (bash -n)" 0 || check "the gate parses
 #   override   compose re-declares a weaker probe (the pre-fix stats query)
 #   drift      same command, different interval — the silent-copy case
 #   missing    no such container
+#   noimage    the container exists but its image cannot be read
 mkdir -p "$WORK/stub"
 cat > "$WORK/stub/docker" <<'EOS'
 #!/usr/bin/env bash
@@ -53,6 +54,7 @@ WEAK='{"Test":["CMD-SHELL","psql -U verisim -d grocery -tAc \"select 1 from cont
 case "$*" in
   *"image inspect"*)
     # docker image inspect <id> --format '{{json .Config.Healthcheck}}'
+    if [ "$MODE" = noimage ]; then exit 1; fi
     if [ "$MODE" = oldpin ]; then echo null; else echo "$IMG"; fi
     exit 0 ;;
   *"--format {{.Image}}"*)
@@ -116,6 +118,11 @@ check "same command, different interval: FAILS (drift is an override too)" \
 # --- 5. nothing to ask ------------------------------------------------------
 run_gate missing --container verisim-grocery
 check "no such container: exit 2, not a health verdict" "$([ "$RC" = 2 ] && echo 0 || echo 1)"
+
+# A container whose image cannot be read is also "cannot ask": reporting it as
+# "no probe" would send an operator to re-pin an image that is simply absent.
+run_gate noimage --container verisim-grocery
+check "unreadable image: exit 2, not 'the image has no probe'" "$([ "$RC" = 2 ] && echo 0 || echo 1)"
 
 # --- 6. usage ---------------------------------------------------------------
 OUT="$(bash "$GATE" --help 2>&1)"; RC=$?
