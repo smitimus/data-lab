@@ -32,8 +32,10 @@
 --   * NO dashboard, chart, dataset or filter anywhere in this repo references
 --     `is_reliable` — the card's warning that a published chart filters on it
 --     does not hold on this tree, so that was NOT the deciding factor.
---   * `assert_promo_lift_is_measurable` (main, tracked) pins, on every row that
---     carries a `promo_lift_t`, the flag the mart actually publishes:
+--   * `assert_promo_lift_is_measurable` (main, tracked) has always pinned
+--     `is_reliable` from the published lift and the t statistic — never from the
+--     era. As it stands after t_af72c6c5, on every row carrying a `promo_lift_t`
+--     it asserts the flag the mart publishes:
 --     `is_reliable = (promo_lift_vs_baseline_pct is not null
 --                     and abs(promo_lift_t) >= promotion_reliability_t)`.
 --     "Lift present" is the guard's view of the flag's other precondition — the
