@@ -17,13 +17,43 @@ cp .env.example .env
 ## Usage
 
 bash full-cycle.sh              # full wipe→reseed→start→pipeline→verify cycle (~90 min)
-bash full-cycle.sh --no-wipe    # reuse existing _conf (start+pipeline+verify only)
+bash full-cycle.sh --no-wipe    # KEEP the live _conf/ and its credentials:
+                                # generate-secrets.sh --no-rotate + init.sh, then
+                                # start→backfill→pipeline→seed→verify
 bash full-cycle.sh --verify     # verification gates only (non-destructive)
 
 **`full-cycle.sh` is the primary entrypoint** — it orchestrates the whole
 fresh-wipe test including this script's data checks. Run it only when
 explicitly requested; see the Hermes skill `e2e-testing` for the run protocol
 and pass-invalidation rules.
+
+### What `--no-wipe` may and may not touch
+
+`--no-wipe` is the mode an operator picks *because the slot holds live data*, so
+phase 3 must not reseed over a running platform (t_4a1a8fe2):
+
+| | full cycle | `--no-wipe`, `_conf/` non-empty | `--no-wipe`, `_conf/` missing/empty |
+|---|---|---|---|
+| phase 2 WIPE | removes `_conf/` | skipped | skipped |
+| phase 3 secrets | `generate-secrets.sh` — fills absent keys **and rotates** the three published defaults | `generate-secrets.sh --no-rotate` — fills absent keys, **keeps** a published default | `generate-secrets.sh` (nothing live to preserve: fresh secrets) |
+| phase 3 `init.sh` | seeds `_conf/` | re-seeds the tree's copies, keeps the databases (`init.sh` refuses a non-interactive wipe) | seeds `_conf/` |
+
+Why the distinction: a published default (`POSTGRES_PASSWORD=postgres`,
+`S3_ACCESS_KEY=admin` / `S3_SECRET_KEY=adminadmin`) in `global.env` is not merely
+a file value once the stack has started — the Postgres **role** and MinIO's root
+user were bootstrapped from it and do not follow the file. Rotating the file
+alone leaves the role on the old password, so phase 4 fails its own gate:
+
+```
+EDW CREDENTIAL: FAIL — POSTGRES_PASSWORD does not open database "grocery" on postgres
+```
+
+`--no-rotate` is a `generate-secrets.sh` mode, so any caller that knows its host
+is live can use it (`bash generate-secrets.sh --no-rotate`). The deploy path
+(`infra/scripts/app-layer.sh` step 5) calls the script with no flag on every
+deploy, so it still takes the rotating path on a live slot — tracked separately
+for Infra Dev, not silently changed here.
+
 
 ## The reset cycle — fresh SOURCE data on an already-built slot (t_48de0c91)
 
@@ -78,6 +108,19 @@ bash test-full-cycle-drain.sh    # offline tests for phase 6's slot drain: the d
                                 # refusal (stub docker for the `dag_run` read; the
                                 # drain functions are extracted from the script, so
                                 # this measures the shipped bytes; no state touched)
+
+bash test-full-cycle-no-wipe.sh  # offline tests for `--no-wipe` phase 3 (t_4a1a8fe2):
+                                # phase_reseed() is extracted from full-cycle.sh and
+                                # driven with stubbed generate-secrets.sh / init.sh,
+                                # asserting --no-rotate is passed exactly when a live
+                                # _conf/ exists (and NOT on a wiped or empty one, so
+                                # the fresh path never goes quiet); then the shipped
+                                # generate-secrets.sh runs --no-rotate over the live
+                                # shape (published defaults, S3 lines with their
+                                # trailing comments) and the three key lines must stay
+                                # byte-identical (sha256). The no-flag control on the
+                                # same bytes must still rotate, so the flag has teeth.
+                                # Offline: no docker, no database, no slot.
 
 bash test-harness-quoting.sh    # the static guard for single-quoted `bash -c '…'`
                                 # bodies (t_8ab9152f, the class behind t_f4bd4e9b): an

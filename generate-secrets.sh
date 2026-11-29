@@ -14,6 +14,32 @@
 #   4. Writes new secrets to global.env via set_env_var (upsert)
 #   5. Runs global-env-sync.py to propagate secrets to all 9 service .env files
 #
+# Usage:
+#   bash generate-secrets.sh              # fill absent secrets, AND rotate the
+#                                         # three published-default credentials
+#                                         # (POSTGRES_PASSWORD, S3_ACCESS_KEY,
+#                                         # S3_SECRET_KEY) off their shipped
+#                                         # literals — the fresh-clone/upgrade path
+#   bash generate-secrets.sh --no-rotate  # fill ONLY absent keys; never replace a
+#                                         # published default. For a LIVE host, whose
+#                                         # Postgres role and MinIO still hold the
+#                                         # old value: rewriting global.env there
+#                                         # does not rotate the service, it
+#                                         # desynchronises the file from it
+#                                         # (t_4a1a8fe2)
+#   bash generate-secrets.sh --help       # the above, on demand
+#
+# `--no-rotate` exists because the two populations are genuinely different. A
+# host seeded from the published tree must be moved OFF the published superuser
+# password (t_521f96b2). A host that is already RUNNING on it has its EDW role
+# and its MinIO root user on that value, and neither follows the file: rotating
+# the file alone leaves the role on the old password, every consumer reading the
+# new one cannot connect, and the failure surfaces later as
+#   EDW CREDENTIAL: FAIL — POSTGRES_PASSWORD does not open database "grocery"
+# (measured on dev/106, t_4a1a8fe2). A caller that knows the host is live — an
+# e2e `--no-wipe` run, a deploy onto a populated slot — asks for --no-rotate and
+# gets the absent-key filling without the rotation.
+#
 # Secrets managed:
 #   AIRFLOW_SECRET_KEY      – Airflow webserver session signing (shared)
 #   AIRFLOW_JWT_SECRET      – Airflow API JWT signing (shared)
@@ -66,6 +92,12 @@
 #     workspace re-initializes auth from the env, but it also discards saved
 #     connections and any users created since first init — a deliberate step,
 #     never a side effect of running this script.
+#   - --no-rotate gates exactly ONE branch: the rotation of the three concrete
+#     published defaults (needs_rotation() below). Every other write is
+#     first-time filling of a sentinel/empty key, which a live host cannot be
+#     relying on, so it still happens — a live slot that lost a key is repaired,
+#     not left broken. Rotating a published default stays the DEFAULT because a
+#     host that has never been started on it must not keep it.
 # =============================================================================
 
 set -euo pipefail
@@ -269,6 +301,22 @@ is_missing_credential() {
     return 1
 }
 
+# needs_rotation VALUE
+# The predicate that actually decides whether one of the three published-default
+# credentials is (re)generated, because it is the one place --no-rotate has to
+# bite. Default mode: is_missing_credential() — absent OR a published default is
+# "not this host's credential yet". Under --no-rotate a published default is NOT
+# missing: it IS this host's live credential (the Postgres role and the MinIO
+# root user were bootstrapped from it and do not follow the file), so only a
+# genuinely absent/sentinel value is filled.
+needs_rotation() {
+    if [ "${NO_ROTATE:-false}" = true ]; then
+        is_missing "$1"
+    else
+        is_missing_credential "$1"
+    fi
+}
+
 # is_shipped_default_key VALUE
 # Returns 0 (true) if VALUE is one of the two key-shaped shipped defaults that
 # global.env carries (AIRFLOW_FERNET_KEY, ENCRYPTION_KEY).
@@ -309,6 +357,37 @@ get_env() {
     grep "^${key}=" "$file" 2>/dev/null | head -1 | cut -d= -f2- \
         | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//' || true
 }
+
+# ---------------------------------------------------------------------------
+# Options
+# ---------------------------------------------------------------------------
+# Parsed before anything is written: an unrecognised argument must stop the run
+# rather than be ignored, because the caller that typed it was asking for a
+# behaviour this script did not provide.
+NO_ROTATE=false
+for arg in "$@"; do
+    case "$arg" in
+        --no-rotate) NO_ROTATE=true ;;
+        -h|--help)
+            cat <<'USAGE'
+generate-secrets.sh — idempotent secret generator for data-lab clones
+
+usage: bash generate-secrets.sh [--no-rotate]
+
+  (no flag)     fill absent secrets, and rotate the three published-default
+                credentials (POSTGRES_PASSWORD, S3_ACCESS_KEY, S3_SECRET_KEY)
+                off their shipped literals — the fresh-clone / upgrade path
+  --no-rotate   fill ONLY absent keys; keep a published default as it is. For a
+                LIVE host: its Postgres role and MinIO root user hold that
+                value, and rewriting global.env does not rotate them — it only
+                makes the file disagree with the running service
+  -h, --help    this text
+USAGE
+            exit 0 ;;
+        *)  echo "generate-secrets.sh: unknown argument: $arg (try --help)" >&2
+            exit 2 ;;
+    esac
+done
 
 # ---------------------------------------------------------------------------
 # Main
@@ -546,7 +625,7 @@ fi
 # already-provisioned case, and it names the exact sequence.
 PG_EXISTING=$(get_env "$GLOBAL_ENV" "POSTGRES_PASSWORD")
 PG_GENERATED_HERE=false
-if is_missing_credential "$PG_EXISTING"; then
+if needs_rotation "$PG_EXISTING"; then
     if [[ -n "$PG_EXISTING" ]]; then
         warn "POSTGRES_PASSWORD held a published default — rotating it"
     fi
@@ -573,7 +652,7 @@ fi
 # just the minio + minio-init containers, which read it at start.
 S3A_EXISTING=$(get_env "$GLOBAL_ENV" "S3_ACCESS_KEY")
 S3S_EXISTING=$(get_env "$GLOBAL_ENV" "S3_SECRET_KEY")
-if is_missing_credential "$S3A_EXISTING" || is_missing_credential "$S3S_EXISTING"; then
+if needs_rotation "$S3A_EXISTING" || needs_rotation "$S3S_EXISTING"; then
     if [[ -n "$S3A_EXISTING" ]] || [[ -n "$S3S_EXISTING" ]]; then
         warn "S3_ACCESS_KEY/S3_SECRET_KEY held a published default — rotating them"
     fi
@@ -608,6 +687,30 @@ else
         warn "S3_SECRET_KEY is ${#S3S_EXISTING} chars — below MinIO's ${MINIO_MIN_SECRET_LEN}-char floor."
         warn "  A live MinIO cannot have started on that value, so check what is actually"
         warn "  in minio/.env before assuming this is the running credential."
+    fi
+fi
+
+# --- --no-rotate: name what was deliberately left alone ----------------------
+# A silent keep would be the same class of defect in the other direction: the
+# slot still runs a published superuser password and nothing in the log says so.
+# Print it once, with the reason (the file and the running service must agree)
+# and the deliberate rotation that actually applies the change.
+if [[ "$NO_ROTATE" == true ]]; then
+    if is_shipped_credential "$PG_EXISTING"; then
+        warn "--no-rotate: POSTGRES_PASSWORD is still the published default — KEPT, not rotated."
+        warn "  The running Postgres role holds it, and the role does not follow"
+        warn "  global.env. Rewriting the file here would leave every consumer that"
+        warn "  reads the new value unable to open the EDW (t_4a1a8fe2). Rotate it"
+        warn "  deliberately, in this order:"
+        warn "    docker exec postgres psql -U postgres -c \"ALTER USER postgres WITH PASSWORD '<new>';\""
+        warn "    then set POSTGRES_PASSWORD in global.env, run global-env-sync.py and"
+        warn "    recreate the airflow/superset/dbt-docs/cloudbeaver containers."
+    fi
+    if is_shipped_credential "$S3A_EXISTING" || is_shipped_credential "$S3S_EXISTING"; then
+        warn "--no-rotate: S3_ACCESS_KEY/S3_SECRET_KEY still carry a published default — KEPT."
+        warn "  A running MinIO bootstrapped its root user from them at start; changing"
+        warn "  the file alone would leave MinIO on the old pair. Rotate deliberately:"
+        warn "  change both in global.env, sync, then recreate minio + minio-init."
     fi
 fi
 

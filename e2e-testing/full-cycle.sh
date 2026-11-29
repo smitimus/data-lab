@@ -16,10 +16,30 @@
 #
 # Usage:
 #   bash full-cycle.sh              # full wipe + cycle
-#   bash full-cycle.sh --no-wipe    # reuse existing _conf (start+pipeline+verify only)
+#   bash full-cycle.sh --no-wipe    # reuse the LIVE _conf/ and its credentials:
+#                                   # phase 2 is skipped and phase 3 runs
+#                                   # generate-secrets.sh --no-rotate (fills absent
+#                                   # keys only — a published default is KEPT), then
+#                                   # start → backfill → pipeline → seed → verify
 #   bash full-cycle.sh --verify     # verification phases only (refuses with
 #                                   #  exit 3 while a pipeline run is in flight,
 #                                   #  and while the raw layer is mid-rebuild)
+#
+# What each mode may touch (the distinction is the whole point of --no-wipe):
+#   (no flag)  destroys and rebuilds: stop → wipe _conf → FULL reseed (fresh
+#              secrets, including rotation off any published default) → start →
+#              backfill → pipeline → superset seed → verify.
+#   --no-wipe  keeps _conf/ AND every credential in it. Its Postgres role and
+#              MinIO root user were bootstrapped from global.env and do not
+#              follow it, so generate-secrets.sh's rotation branch must not run:
+#              it rewrites POSTGRES_PASSWORD / S3_* in the file while the role
+#              keeps the old value, and phase 4 then fails its own EDW assertion
+#              (t_4a1a8fe2, measured on dev/106). Phase 3 therefore asks for
+#              --no-rotate. The deciding fact is whether anything LIVE exists: a
+#              --no-wipe run over a missing or EMPTY _conf/ has no credential to
+#              preserve, so it takes the ordinary path and generates fresh
+#              secrets — "start over without deleting the databases" still works.
+#   --verify   writes nothing: verification gates only.
 #
 # Exit 0 = every phase passed with no manual intervention. Exit 1 = failed
 # (see LOG_FILE for the failing phase). Exit 2 = bad usage, or the slot's role is
@@ -596,7 +616,42 @@ phase_wipe() {
 
 phase_reseed() {
   echo "=== Phase 3: RESEED (generate-secrets + init) ==="
-  (cd "$DATALAB" && bash generate-secrets.sh) || { fail "generate-secrets"; return; }
+  # --no-wipe means "this slot is LIVE": _conf/ holds the EDW, and the credentials
+  # in global.env are the ones the RUNNING Postgres role and MinIO hold — neither
+  # follows the file. generate-secrets.sh's default behaviour rotates any value
+  # that equals a published default, which on such a slot rewrites
+  # POSTGRES_PASSWORD / S3_* in global.env while pg_authid keeps the old one, and
+  # phase 4 fails its own EDW assertion (t_4a1a8fe2, measured on dev/106:
+  # len 8 -> 32 and then "EDW CREDENTIAL: FAIL — POSTGRES_PASSWORD does not open
+  # database grocery"). So a live slot asks for --no-rotate: absent keys are still
+  # filled, published defaults are KEPT.
+  #
+  # The deciding fact is not the flag but whether anything live EXISTS. A
+  # --no-wipe run over a missing or EMPTY _conf/ has no credential to preserve, so
+  # it takes the ordinary path and generates fresh secrets — that is the
+  # "start over without deleting the databases" repair, and it must not go quiet.
+  local gen_flag=""
+  if [ "$WIPE" = false ] && [ -n "$(ls -A "$DATALAB/_conf" 2>/dev/null)" ]; then
+    gen_flag="--no-rotate"
+    # The harness and the generator have to be the SAME tree. An older
+    # generate-secrets.sh has no argument parsing at all: it would take the flag
+    # as noise, run its rotation branch over the live slot, and the harness would
+    # report a pass — which is precisely the defect this phase exists to prevent,
+    # just moved one layer down. Refuse rather than trust the flag was honoured.
+    if ! grep -q -- '--no-rotate' "$DATALAB/generate-secrets.sh" 2>/dev/null; then
+      fail "generate-secrets (this slot's copy predates --no-rotate, so it would ignore the flag and rotate the live EDW/MinIO credentials — refresh the slot tree to the harness commit first)"
+      return
+    fi
+    echo "  live _conf/ present (--no-wipe): generate-secrets.sh --no-rotate"
+    echo "  (fills absent keys only — a published default is kept, not rotated)"
+  else
+    echo "  no live _conf/ to preserve: generate-secrets.sh (fresh secrets)"
+  fi
+  (cd "$DATALAB" && bash generate-secrets.sh ${gen_flag:+"$gen_flag"}) \
+    || { fail "generate-secrets"; return; }
+  # init.sh refuses to delete a non-empty _conf/ without a TTY — it answers its
+  # own prompt with NO and KEEPS the existing directories — so on a live slot this
+  # only re-seeds the tree's config copies and leaves the databases alone.
   (cd "$DATALAB" && bash init.sh) || { fail "init"; return; }
   pass "reseed"
 }

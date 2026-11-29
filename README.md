@@ -114,6 +114,15 @@ done
 # the stored ciphertext has to be re-encrypted under the new key
 # (`docker exec superset superset re-encrypt-secrets --previous_secret_key
 # <old>`). Same section of global.env.
+#
+# The same caution applies to the three published-default credentials
+# (POSTGRES_PASSWORD / S3_ACCESS_KEY / S3_SECRET_KEY), one step harder: the
+# Postgres ROLE and MinIO's root user were bootstrapped from them at first
+# start and do not follow global.env, so on an instance that is already up use
+#   bash generate-secrets.sh --no-rotate
+# which fills absent keys only and keeps a published default in place. Rotate
+# those deliberately (ALTER USER, then the file, then recreate the consumers) —
+# see "Secrets" in global.env and docs/edw-credential.md.
 bash generate-secrets.sh
 ```
 
@@ -201,6 +210,8 @@ bash init.sh --seed-only   # re-seed _conf/ from this tree ONLY: no wipe, no pro
                            # no TLS, no restart — safe on a live slot (t_c469e624)
 bash setup.sh              # adopt stacks in Dockhand (first-time)
 bash generate-secrets.sh   # generate per-host secrets (replaces global.env's shipped defaults)
+bash generate-secrets.sh --no-rotate  # on a LIVE instance: fill absent keys only,
+                           # keep a published default (rotation needs ALTER USER first)
 python3 global-env-sync.py # sync global.env changes to all .env files
 ```
 
