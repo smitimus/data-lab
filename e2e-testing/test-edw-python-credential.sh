@@ -30,26 +30,32 @@
 #           connection dict — FAILS and is named at file:line. A guard that always
 #           exits 0 fails here;
 #   part 3  one red control per rule (published fallback + direct env read, EDW URL
-#           literal, template reaching libpq, and — the one that used to slip
-#           through — dbt's profile yaml-loaded in-file and handed to psycopg2),
-#           so a rule that stops firing is caught even while the others still do;
+#           literal, template reaching libpq, the dbt profile yaml-loaded in-file
+#           and handed to psycopg2 — the one that used to slip through — the
+#           assignment shapes, and the by-name `connect(...)` form), so a rule
+#           that stops firing is caught even while the others still do;
 #   part 4  the owner module is exempt (it is where the template and the profile
 #           read live), the delegating shape is clean, and a tree with no airflow/
 #           is exit 2, not a silent pass.
 #
 # No database, no docker, no network: everything runs on throwaway copies.
 #
-# usage: bash test-edw-python-credential.sh [--root <tree>]
+# usage: bash test-edw-python-credential.sh [--root <tree>] [--verbose]
+#   --root     scan a different tree (default: the tree this file lives in)
+#   --verbose  print every file the scan actually read, one per line
 # exit 0 = all assertions hold, 1 = at least one does not, 2 = bad usage
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-case "${1:-}" in
-    --root) ROOT="$(cd "${2:?--root needs a path}" && pwd)" ;;
-    "")     ;;
-    *)      echo "test-edw-python-credential: unknown argument: $1" >&2; exit 2 ;;
-esac
+VERBOSE=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --root)    ROOT="$(cd "${2:?--root needs a path}" && pwd)"; shift 2 ;;
+        --verbose|-v) VERBOSE=1; shift ;;
+        *)         echo "test-edw-python-credential: unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
 
 ENGINE="$ROOT/e2e-testing/lib/audit_python_credentials.py"
 OWNER="airflow/dags/tools/edw.py"
@@ -71,6 +77,15 @@ has() { grep -qF -- "$2" <<< "$1"; }
 
 echo "=== python EDW-credential guard (t_e80cce98)"
 echo "tree: $ROOT"
+
+if [ "$VERBOSE" = 1 ]; then
+    echo
+    echo "--- files scanned (engine --list-files)"
+    # Only the engine's own list: a finding line ends with its message, the
+    # summary line starts with 'audit_python_credentials:'.
+    python3 "$ENGINE" --root "$ROOT" --list-files 2>&1 \
+        | grep -E '\.py$' | sed 's/^/    /'
+fi
 
 # --- part 1: the shipped tree passes, and the scan is whole-tree -------------
 echo
@@ -131,7 +146,10 @@ cat >> "$TARGET" <<'EOS'
 LEGACY_PW = os.environ.get("POSTGRES_PASSWORD", "postgres")
 EOS
 FALLBACK_LINE="$(grep -n 'LEGACY_PW = ' "$TARGET" | tail -1 | cut -d: -f1)"
-OUT="$(python3 "$ENGINE" --root "$WORK/tree" 2>&1)"; RC=$?
+# --only keeps each red control to the one file it touched: the whole-tree run
+# in part 1 (and the mandatory one in part 2) is what proves coverage, and
+# re-parsing 84 files per control is what made this suite six seconds long.
+OUT="$(python3 "$ENGINE" --root "$WORK/tree" --only 'airflow/dags/grocery_ingest_api.py' 2>&1)"; RC=$?
 has "$OUT" "airflow/dags/grocery_ingest_api.py:$FALLBACK_LINE: published-default" \
     && check "env fallback to the published literal: named at $FALLBACK_LINE (published-default)" 0 \
     || check "env fallback to the published literal: named (published-default)" 1
@@ -153,7 +171,7 @@ cat >> "$WORK/tree/superset/setup.py" <<EOS
 LEGACY_URI = "${URI_FIXTURE_SCHEME}://postgres:${URI_FIXTURE_PW}@postgres:5432/grocery?sslmode=verify-full"
 EOS
 URL_LINE="$(grep -n 'LEGACY_URI = ' "$WORK/tree/superset/setup.py" | tail -1 | cut -d: -f1)"
-OUT="$(python3 "$ENGINE" --root "$WORK/tree" 2>&1)"; RC=$?
+OUT="$(python3 "$ENGINE" --root "$WORK/tree" --only 'superset/setup.py' 2>&1)"; RC=$?
 has "$OUT" "superset/setup.py:$URL_LINE: url-literal" \
     && check "EDW URL literal in superset/: named at superset/setup.py:$URL_LINE (url-literal)" 0 \
     || check "EDW URL literal in superset/: named (url-literal)" 1
@@ -169,7 +187,7 @@ def connect_now():
     return psycopg2.connect(host="postgres", password=PROFILE_PW)
 EOS
 TEMPLATE_LINE="$(grep -n 'PROFILE_PW = ' "$WORK/tree/airflow/dags/leak_fixture.py" | cut -d: -f1)"
-OUT="$(python3 "$ENGINE" --root "$WORK/tree" 2>&1)"; RC=$?
+OUT="$(python3 "$ENGINE" --root "$WORK/tree" --only 'airflow/dags/leak_fixture.py' 2>&1)"; RC=$?
 has "$OUT" "airflow/dags/leak_fixture.py:$TEMPLATE_LINE: template-no-renderer" \
     && check "template reaching libpq without the renderer: named (template-no-renderer)" 0 \
     || check "template reaching libpq without the renderer: named" 1
@@ -182,7 +200,7 @@ cat > "$WORK/tree/airflow/dags/leak_pgpassword.py" <<'EOS'
 ENV = "PGPASSWORD=hunter2"
 EOS
 PGLINE="$(grep -n 'PGPASSWORD=' "$WORK/tree/airflow/dags/leak_pgpassword.py" | cut -d: -f1)"
-OUT="$(python3 "$ENGINE" --root "$WORK/tree" 2>&1)"; RC=$?
+OUT="$(python3 "$ENGINE" --root "$WORK/tree" --only 'airflow/dags/leak_pgpassword.py' 2>&1)"; RC=$?
 has "$OUT" "airflow/dags/leak_pgpassword.py:$PGLINE: pgpassword-literal" \
     && check "PGPASSWORD= value: named at $PGLINE (pgpassword-literal)" 0 \
     || check "PGPASSWORD= value: named (pgpassword-literal)" 1
@@ -193,7 +211,7 @@ EDW = dict(host="postgres", port=5432, user="postgres",
            password="postgres", dbname="grocery")
 EOS
 KWLINE="$(grep -n 'password=' "$WORK/tree/airflow/dags/leak_kwarg.py" | cut -d: -f1)"
-OUT="$(python3 "$ENGINE" --root "$WORK/tree" 2>&1)"; RC=$?
+OUT="$(python3 "$ENGINE" --root "$WORK/tree" --only 'airflow/dags/leak_kwarg.py' 2>&1)"; RC=$?
 has "$OUT" "airflow/dags/leak_kwarg.py:$KWLINE: password-literal" \
     && check "password= kwarg literal: named at $KWLINE (password-literal)" 0 \
     || check "password= kwarg literal: named (password-literal)" 1
@@ -230,7 +248,7 @@ def connect_now(profiles_dir="/opt/airflow/dbt"):
 EOS
 YAMLLINE="$(grep -n 'yaml.safe_load' "$WORK/tree/airflow/dags/legacy_loader.py" | cut -d: -f1)"
 CONNECTLINE="$(grep -n 'psycopg2.connect' "$WORK/tree/airflow/dags/legacy_loader.py" | cut -d: -f1)"
-OUT="$(python3 "$ENGINE" --root "$WORK/tree" 2>&1)"; RC=$?
+OUT="$(python3 "$ENGINE" --root "$WORK/tree" --only 'airflow/dags/legacy_loader.py' 2>&1)"; RC=$?
 check "profile yaml-load reaching libpq: FAILS (rc=$RC)" "$([ "$RC" = 1 ] && echo 0 || echo 1)"
 has "$OUT" "airflow/dags/legacy_loader.py:$YAMLLINE: profile-yaml-no-owner" \
     && check "profile yaml-load reaching libpq: named at legacy_loader.py:$YAMLLINE" 0 \
@@ -243,6 +261,87 @@ has "$OUT" "psycopg2.connect at line $CONNECTLINE" \
 ONLY="$(grep -c '^airflow/dags/legacy_loader.py:' <<< "$OUT")"
 check "profile yaml-load reaching libpq: exactly one finding for the file (got ${ONLY:-0})" \
     "$([ "${ONLY:-0}" = 1 ] && echo 0 || echo 1)"
+
+# 3g. the same literal written one statement later: a password slot filled by an
+# assignment instead of a dict entry. The first version of the audit only looked
+# at dict literals and kwargs, so `kwargs["password"] = "postgres"` — the same
+# defect, one line down — was cleared (t_47ca92fb). The bare-name form is in here
+# too, in a file that opens a libpq connection; the Superset dashboard scripts'
+# `PASSWORD = "admin"` is a UI login in a file that never does, and stays clean.
+cat > "$WORK/tree/airflow/dags/leak_assigned.py" <<'EOS'
+import os
+
+import psycopg2
+
+CONN = {"host": "postgres", "dbname": "grocery"}
+CONN["password"] = "postgres"
+
+NESTED = {"db": {}}
+NESTED["db"]["password"] = "postgres"
+
+DEFAULTS = {"host": "postgres"}
+DEFAULTS.setdefault("password", "postgres")
+
+
+class Creds:
+    def __init__(self):
+        self.password = "postgres"
+
+
+os.environ["PGPASSWORD"] = "postgres"
+
+psycopg2.connect(**CONN)
+EOS
+ASSIGNED="$WORK/tree/airflow/dags/leak_assigned.py"
+SUB_LINE="$(grep -nF 'CONN["password"] = ' "$ASSIGNED" | cut -d: -f1)"
+DEEP_LINE="$(grep -nF 'NESTED["db"]["password"] = ' "$ASSIGNED" | cut -d: -f1)"
+SETDEF_LINE="$(grep -nF 'DEFAULTS.setdefault("password"' "$ASSIGNED" | cut -d: -f1)"
+ATTR_LINE="$(grep -nF 'self.password = ' "$ASSIGNED" | cut -d: -f1)"
+ENVW_LINE="$(grep -nF 'os.environ["PGPASSWORD"] = ' "$ASSIGNED" | cut -d: -f1)"
+OUT="$(python3 "$ENGINE" --root "$WORK/tree" --only 'airflow/dags/leak_assigned.py' 2>&1)"; RC=$?
+check "assignment into a password slot: FAILS (rc=$RC)" "$([ "$RC" = 1 ] && echo 0 || echo 1)"
+has "$OUT" "airflow/dags/leak_assigned.py:$SUB_LINE: password-literal" \
+    && check "dict-key assignment: named at $SUB_LINE (password-literal)" 0 \
+    || check "dict-key assignment: named at $SUB_LINE" 1
+has "$OUT" "airflow/dags/leak_assigned.py:$DEEP_LINE: password-literal" \
+    && check "nested dict-key assignment: named at $DEEP_LINE" 0 \
+    || check "nested dict-key assignment: named at $DEEP_LINE" 1
+has "$OUT" "airflow/dags/leak_assigned.py:$SETDEF_LINE: password-literal" \
+    && check "setdefault(password, literal): named at $SETDEF_LINE" 0 \
+    || check "setdefault(password, literal): named at $SETDEF_LINE" 1
+has "$OUT" "airflow/dags/leak_assigned.py:$ATTR_LINE: password-literal" \
+    && check "self.password = literal (file opens a connection): named at $ATTR_LINE" 0 \
+    || check "self.password = literal: named at $ATTR_LINE" 1
+has "$OUT" "airflow/dags/leak_assigned.py:$ENVW_LINE: pgpassword-literal" \
+    && check "PGPASSWORD written into os.environ: named at $ENVW_LINE (pgpassword-literal)" 0 \
+    || check "PGPASSWORD written into os.environ: named at $ENVW_LINE" 1
+
+# 3h. `from psycopg2 import connect` + `connect(...)`: the card asks for a template
+# reaching "`psycopg2.connect` OR a `connect(` kwargs dict", and the by-name form
+# used to be invisible — the file paired a template with connect() and the audit
+# said PASS (measured on t_47ca92fb). Aliased imports are covered the same way.
+cat > "$WORK/tree/airflow/dags/leak_by_name.py" <<'EOS'
+from psycopg2 import connect as pg_connect
+
+TEMPLATE_PW = "{{ env_var('POSTGRES_PASSWORD', '') }}"
+
+
+def open_conn():
+    return pg_connect(host="postgres", user="postgres", dbname="grocery",
+                      password=TEMPLATE_PW)
+EOS
+BYNAME_LINE="$(grep -n 'TEMPLATE_PW = ' "$WORK/tree/airflow/dags/leak_by_name.py" | cut -d: -f1)"
+OUT="$(python3 "$ENGINE" --root "$WORK/tree" --only 'airflow/dags/leak_by_name.py' 2>&1)"; RC=$?
+check "by-name connect(...): FAILS (rc=$RC)" "$([ "$RC" = 1 ] && echo 0 || echo 1)"
+has "$OUT" "airflow/dags/leak_by_name.py:$BYNAME_LINE: template-no-renderer" \
+    && check "by-name connect(...) with a template: named at $BYNAME_LINE" 0 \
+    || check "by-name connect(...) with a template: named at $BYNAME_LINE" 1
+
+# A --only filter that matches nothing must be an error, not a vacuous pass: a
+# typo in this file would otherwise turn one of the controls above green forever.
+OUT="$(python3 "$ENGINE" --root "$WORK/tree" --only 'airflow/dags/does_not_exist.py' 2>&1)"; RC=$?
+check "--only with a path that is not scanned is exit 2, not a pass (rc=$RC)" \
+    "$([ "$RC" = 2 ] && echo 0 || echo 1)"
 
 # --- part 4: the owner is exempt, and a missing tree is not a pass -----------
 echo
@@ -269,6 +368,7 @@ check "a tree with no airflow/ or superset/ is exit 2, not a pass (rc=$RC)" \
 # every yaml-load would be turned off by the first person it annoyed.
 mkdir -p "$WORK/delegating/airflow/dags/tools"
 cp "$ROOT/$OWNER" "$WORK/delegating/airflow/dags/tools/edw.py"
+mkdir -p "$WORK/delegating/superset"
 cat > "$WORK/delegating/airflow/dags/good_loader.py" <<'EOS'
 import psycopg2
 import yaml
@@ -290,6 +390,45 @@ check "a consumer that yaml-loads the profile and connects via edw passes (rc=$R
 has "$OUT" 'good_loader.py' \
     && check "…and the delegating file is not named" 1 \
     || check "…and the delegating file is not named" 0
+
+# 4d. two shapes that must stay CLEAN, because a guard that cries wolf gets
+# switched off: (i) `from psycopg2 import connect` delegating to the owner, and
+# (ii) a bare `PASSWORD = "admin"` in a file that never opens a libpq connection
+# (the four Superset dashboard scripts: that is the UI login, a different
+# credential with a different policy).
+cat > "$WORK/delegating/airflow/dags/good_by_name.py" <<'EOS'
+from psycopg2 import connect
+
+from tools import edw
+
+
+def connect_now():
+    return connect(**edw.profile_params())
+EOS
+cat > "$WORK/delegating/superset/ui_login.py" <<'EOS2'
+import requests
+
+PASSWORD = "admin"
+
+
+def login(base_url):
+    return requests.post(base_url + "/api/v1/security/login",
+                         json={"password": PASSWORD})
+EOS2
+OUT="$(python3 "$ENGINE" --root "$WORK/delegating" 2>&1)"; RC=$?
+check "by-name connect via edw + a UI-login PASSWORD literal stay clean (rc=$RC)" \
+    "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+# The negative control has to exist to mean anything: a heredoc into a directory
+# that was never created fails on stderr and would leave this green forever.
+[ -f "$WORK/delegating/superset/ui_login.py" ] \
+    && check "…the UI-login fixture was actually written" 0 \
+    || check "…the UI-login fixture was actually written" 1
+has "$OUT" 'good_by_name.py' \
+    && check "…the by-name delegating file is not named" 1 \
+    || check "…the by-name delegating file is not named" 0
+has "$OUT" 'ui_login.py' \
+    && check "…the Superset UI login is not named" 1 \
+    || check "…the Superset UI login is not named" 0
 
 echo
 if [ "$FAILS" = 0 ]; then echo "EDW PYTHON CREDENTIAL TESTS: PASS ($CHECKS assertions)"; exit 0

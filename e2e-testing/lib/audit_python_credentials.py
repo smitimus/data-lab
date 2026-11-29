@@ -24,23 +24,28 @@ keeps it that way, offline and without a database.
 
 WHAT IT FLAGS (each finding is `<file>:<line>: <rule>: <why>`)
 --------------------------------------------------------------
-  password-literal       a string literal assigned to a `password` key (dict entry
-                         or `password=` kwarg) — e.g. `{"password": "…"}`.
+  password-literal       a string literal written into a `password` slot: a dict
+                         entry, a `password=` kwarg, a subscript assignment
+                         (`d["password"] = …`, `d["db"]["password"] = …`), an
+                         attribute/name assignment (`self.password = …`), or
+                         `d.setdefault("password", …)`.
   published-default      `getenv`/`environ.get` of POSTGRES_PASSWORD with a
                          non-empty default, i.e. a fallback to a value the repo
                          publishes.
   url-literal            an EDW connection URL whose password segment is a literal
                          (user or host `postgres`, or the published literal),
                          instead of an interpolation or `edw.dsn()`.
-  pgpassword-literal     `PGPASSWORD=<value>` baked into a string (pass it by NAME
-                         from the environment instead).
-  template-no-renderer   a `{{ env_var(...) }}` template plus a `psycopg2.connect`
+  pgpassword-literal     `PGPASSWORD=<value>` baked into a string, or the value
+                         written into the environment
+                         (`os.environ["PGPASSWORD"] = …`, `os.putenv`). Pass the
+                         variable by NAME and let the environment supply it.
+  template-no-renderer   a `{{ env_var(...) }}` template plus a libpq connect
                          call in a file that never imports the renderer
                          (`edw.resolve_profile_value`) — the exact t_f4bd4e9b bug:
                          yaml-loaded template text handed to libpq as a password.
   profile-yaml-no-owner  a file that yaml-loads dbt's own `profiles.yml` (or reads a
-                         `password` key out of a yaml document) AND reaches
-                         `psycopg2.connect` without importing the owner. This is the
+                         `password` key out of a yaml document) AND reaches a libpq
+                         connect call without importing the owner. This is the
                          shape the template rule CANNOT see — there is no
                          `{{ env_var(` literal in the file, the template arrives from
                          the profile. It is exactly what
@@ -63,6 +68,7 @@ layout (`<tree>/e2e-testing/lib/this_file` -> `<tree>`), NOT by the nearest `.gi
 overrides it.
 
 usage: python3 audit_python_credentials.py [--root <tree>] [--list-files]
+                                           [--only <rel[,rel...]>]
 exit 0 = no findings, 1 = at least one finding, 2 = bad usage
 """
 from __future__ import annotations
@@ -97,6 +103,8 @@ _SHELL_REFERENCE = re.compile(r"^(\$|`|\"|'|%)")
 _ENV_VAR_TEMPLATE = re.compile(r"\{\{\s*env_var\(")
 _PASSWORD_KEYS = {"password", "passwd", "pwd", "pgpassword"}
 _ENV_GETTERS = {"os.getenv", "getenv", "os.environ.get", "environ.get"}
+# Modules whose `.connect` opens a libpq connection (psycopg 2 and 3).
+_CONNECT_MODULES = ("psycopg2", "psycopg")
 # yaml entry points. `load` alone is NOT enough (json.load shares the name), so a
 # bare `load`/`load_all` only counts when the receiver is called something like yaml.
 _YAML_LOAD_ATTRS = {"safe_load", "full_load", "safe_load_all"}
@@ -158,6 +166,81 @@ def _is_yaml_loader(node: ast.AST) -> bool:
     return False
 
 
+def connect_call_sites(tree: ast.AST) -> list[ast.Call]:
+    """Every call in the file that opens a libpq connection.
+
+    Covers `psycopg2.connect`, `psycopg.connect`, an aliased module
+    (`import psycopg2 as pg; pg.connect(...)`) and the by-name form
+    (`from psycopg2 import connect; connect(...)`). The by-name form used to be
+    invisible to this audit, which meant a file could pair a `{{ env_var(...) }}`
+    template with `connect(...)` and still be cleared — the card asks for
+    "`psycopg2.connect` OR a `connect(` kwargs dict" (t_47ca92fb).
+    """
+    module_aliases: set[str] = set()
+    connect_aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                head = alias.name.split(".")[0]
+                if head in _CONNECT_MODULES:
+                    module_aliases.add(alias.asname or head)
+        elif isinstance(node, ast.ImportFrom):
+            if (node.module or "").split(".")[0] in _CONNECT_MODULES:
+                for alias in node.names:
+                    if alias.name == "connect":
+                        connect_aliases.add(alias.asname or "connect")
+
+    qualified = {f"{mod}.connect" for mod in _CONNECT_MODULES}
+    qualified.update(f"{alias}.connect" for alias in module_aliases)
+
+    sites: list[ast.Call] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if dotted(node.func) in qualified:
+            sites.append(node)
+        elif isinstance(node.func, ast.Name) and node.func.id in connect_aliases:
+            sites.append(node)
+    return sorted(sites, key=lambda n: (n.lineno, n.col_offset))
+
+
+def _assign_pairs(node: ast.AST) -> list[tuple[ast.AST, ast.AST]]:
+    """(target, value) for a plain or annotated assignment, tuple targets split."""
+    pairs: list[tuple[ast.AST, ast.AST]] = []
+    if isinstance(node, ast.Assign):
+        targets, value = node.targets, node.value
+    elif isinstance(node, ast.AnnAssign) and node.value is not None:
+        targets, value = [node.target], node.value
+    else:
+        return pairs
+    for target in targets:
+        if isinstance(target, (ast.Tuple, ast.List)):
+            pairs.extend((elt, value) for elt in target.elts)
+        else:
+            pairs.append((target, value))
+    return pairs
+
+
+def password_slot(target: ast.AST) -> str | None:
+    """The password slot a target assigns to, or None.
+
+    `kwargs["password"]`, `config["db"]["password"]`, `self.password`,
+    `Settings.password`, a bare `password`. Nothing else: the slot name has to be
+    literal, so a dynamic key is out of scope (and a Compare such as
+    `params["password"] == "s3cret"` in a test is not an assignment at all).
+    """
+    if isinstance(target, ast.Subscript):
+        key = _const_str(target.slice)
+        if key and key.lower() in _PASSWORD_KEYS:
+            return f'["{key}"]'
+        return None
+    if isinstance(target, ast.Attribute) and target.attr.lower() in _PASSWORD_KEYS:
+        return f".{target.attr}"
+    if isinstance(target, ast.Name) and target.id.lower() in _PASSWORD_KEYS:
+        return target.id
+    return None
+
+
 def _password_key_read(node: ast.AST) -> bool:
     """`doc["password"]` / `doc.get("password")` — a credential pulled out of a doc."""
     if isinstance(node, ast.Subscript):
@@ -188,15 +271,13 @@ def scan_file(path: Path, rel: str) -> list[tuple[str, int, str, str]]:
         findings.append((rel, getattr(node, "lineno", 0), rule, message))
 
     # Does this file reach libpq directly, and does it know the renderer?
-    psycopg2_connect = False
+    sites = connect_call_sites(tree)
+    reaches_libpq = bool(sites)
+    connect_lines = sorted({site.lineno for site in sites})
     uses_renderer = False
     yaml_loads: list[ast.Call] = []
-    connect_lines: list[int] = []
     reads_password_key = False
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and dotted(node.func) == "psycopg2.connect":
-            psycopg2_connect = True
-            connect_lines.append(node.lineno)
         if isinstance(node, ast.Name) and node.id in ("resolve_profile_value",
                                                       "edw", "profile_params"):
             uses_renderer = True
@@ -256,7 +337,7 @@ def scan_file(path: Path, rel: str) -> list[tuple[str, int, str, str]]:
                         "PGPASSWORD=<value> is baked into a string; pass the "
                         "variable by NAME and let the environment supply it")
                     break
-            if _ENV_VAR_TEMPLATE.search(value) and psycopg2_connect and not uses_renderer:
+            if _ENV_VAR_TEMPLATE.search(value) and reaches_libpq and not uses_renderer:
                 add(node, "template-no-renderer",
                     "a dbt env_var() template reaches psycopg2.connect in a file "
                     "that never imports the renderer; this sends the template text "
@@ -278,6 +359,60 @@ def scan_file(path: Path, rel: str) -> list[tuple[str, int, str, str]]:
                     add(kw.value, "password-literal",
                         f"{kw.arg}= is a hard-coded password; resolve the EDW "
                         f"credential through {OWNER}")
+
+        # ---- a literal ASSIGNED into a password slot ----------------------
+        # `kwargs["password"] = "postgres"`, `config["db"]["password"] = "…"`,
+        # `self.password = "…"`, `Settings.password = "…"`. The same defect as a
+        # dict entry, written one statement later; the first version of this
+        # audit only looked at dict literals and kwargs, so these were cleared
+        # (t_47ca92fb). A test's `params["password"] == "…"` is a Compare, not an
+        # assignment, and is untouched.
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            for target, value in _assign_pairs(node):
+                if not _const_str(value):
+                    continue
+                # PGPASSWORD written straight into the environment.
+                if isinstance(target, ast.Subscript) \
+                        and dotted(target.value) in ("os.environ", "environ") \
+                        and _const_str(target.slice) == "PGPASSWORD":
+                    add(target, "pgpassword-literal",
+                        "PGPASSWORD is set to a literal value; export the variable "
+                        "instead of baking it into the process environment")
+                    continue
+                slot = password_slot(target)
+                if not slot:
+                    continue
+                # A bare name / attribute is only a finding in a file that opens a
+                # libpq connection: `PASSWORD = "admin"` at the top of the Superset
+                # dashboard scripts is the Superset UI login — a different
+                # credential with a different policy, and flagging it would make
+                # this guard the thing people turn off.
+                if slot.startswith("[") or reaches_libpq:
+                    add(target, "password-literal",
+                        f"{slot} is assigned a hard-coded password; resolve the "
+                        f"EDW credential through {OWNER}")
+
+        # ---- a literal inserted into a password slot by helper ------------
+        # `kwargs.setdefault("password", "postgres")`, `os.putenv("PGPASSWORD", "…")`
+        if isinstance(node, ast.Call):
+            name = dotted(node.func)
+            if name == "setdefault" or name.endswith(".setdefault"):
+                key = _call_arg(node, 0, "key")
+                val = _call_arg(node, 1, "default")
+                if key is not None and val is not None and _const_str(val):
+                    slot_name = _const_str(key)
+                    if slot_name and slot_name.lower() in _PASSWORD_KEYS:
+                        add(node, "password-literal",
+                            f'setdefault("{slot_name}", …) is a hard-coded '
+                            f"password; resolve the EDW credential through {OWNER}")
+            elif name in ("os.putenv", "putenv"):
+                key = _call_arg(node, 0, "name")
+                val = _call_arg(node, 1, "value")
+                if key is not None and val is not None \
+                        and _const_str(key) == "PGPASSWORD" and _const_str(val):
+                    add(node, "pgpassword-literal",
+                        "PGPASSWORD is set to a literal value; export the variable "
+                        "instead of baking it into the process environment")
 
         # ---- a credential read with a published fallback ------------------
         if isinstance(node, ast.Call):
@@ -327,6 +462,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", help="tree to scan (default: by layout)")
     parser.add_argument("--list-files", action="store_true",
                         help="print every scanned file, one per line")
+    parser.add_argument("--only", metavar="REL[,REL...]",
+                        help="scan only these paths (relative to the tree). Used by "
+                             "the wrapper's per-rule red controls, which touch one "
+                             "file each, so the whole suite stays a couple of seconds")
     args = parser.parse_args(argv)
 
     if args.root:
@@ -343,6 +482,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"audit_python_credentials: no *.py under "
               f"{', '.join(str(root / t) for t in TREES)}", file=sys.stderr)
         return 2
+    if args.only:
+        wanted = [p.strip() for p in args.only.split(",") if p.strip()]
+        known = {path.relative_to(root).as_posix(): path for path in files}
+        missing = [w for w in wanted if w not in known]
+        if missing:
+            # Fail loudly: a --only filter that silently matched nothing would
+            # turn a red control into a vacuous green.
+            print("audit_python_credentials: --only names path(s) that are not "
+                  f"*.py under the scanned trees: {', '.join(missing)}",
+                  file=sys.stderr)
+            return 2
+        files = [known[w] for w in wanted]
 
     findings: list[tuple[str, int, str, str]] = []
     for path in files:

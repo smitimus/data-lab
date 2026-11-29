@@ -183,14 +183,20 @@ bash test-edw-python-credential.sh # the static guard for a python consumer that
                                 # AST-scans EVERY *.py under airflow/ and superset/
                                 # and fails on a hard-coded password key, a
                                 # published-literal fallback, an EDW URL with a
-                                # literal password, a PGPASSWORD= value, an
-                                # unrendered env_var() template reaching psycopg2,
-                                # dbt's own profiles.yml yaml-loaded in-file and
+                                # literal password, a PGPASSWORD= value (a string or
+                                # written into os.environ), an unrendered env_var()
+                                # template reaching a libpq connect (psycopg2.connect
+                                # or a connect(...) imported by name), a literal
+                                # assigned into a password slot
+                                # (d["password"] = …, setdefault, a password
+                                # attribute in a file that connects), dbt's own
+                                # profiles.yml yaml-loaded in-file and
                                 # handed to psycopg2.connect without the owner (the
                                 # shape that actually shipped — the template never
                                 # appears in the file), and (under airflow/) any
                                 # direct POSTGRES_PASSWORD read outside the owner.
-                                # It NAMES file:line. The self-check proves it both
+                                # It NAMES file:line, and --verbose prints every
+                                # file it read. The self-check proves it both
                                 # ways on throwaway copies — the clean tree passes,
                                 # and the pre-fix shape re-introduced in a copy
                                 # fails. Offline: no docker, no database.
