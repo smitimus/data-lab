@@ -28,6 +28,11 @@ exist today. So the arms are exercised against a FIXED fixture instead:
     harness additionally refuses to run if the test's inline default and the
     project's var disagree, because dbt would use the project's value and the
     pin would then cover a number nothing applies.
+  * a statistic that outlives its estimate must FAIL (t_948c53ff): aaaa0013 is
+    the real test/107 shape — elasticity NULL, t = 8.6e15 at df = 1, the gate
+    refusing a month whose variation one day carried 93% of. aaaa0010 (elasticity
+    NULL, t NULL) is the control that must stay quiet, so the arm rejects the
+    orphan t and not the suppressed row.
 
 The test SQL is read from the repo, not copied, so this harness fails when the
 file changes shape under it (fixture drift) instead of passing vacuously. It
@@ -112,6 +117,13 @@ MART_ROWS = [
     # exactly ON the cut and flagged true: fails if the constant rises above 2.0.
     # Together with aaaa0011 this pins elasticity_reliability_t to (1.9999, 2.0000].
     ("aaaa0012-0000-0000-0000-000000000012", "2026-11-01", 2.0000, 1.0, 2.0000, 26, 0.010, 0.200, True),
+    # t_948c53ff: a statistic on a row the identifiability gate REFUSED. This is
+    # the real shape measured on test/107 — 2 observed dates, 93% of the price
+    # variation in one day, a near-zero residual, so the t is a rounding remnant
+    # (8.6e15, the largest seen on either slot) on a slope the mart never
+    # published. The arm must reject it; aaaa0010 is the same row with the
+    # statistic nulled and must stay quiet.
+    ("aaaa0013-0000-0000-0000-000000000013", "2026-10-01", None, 0.0001, 8626658219886574.5263, 2, 0.0001725, 0.9308, False),
 ]
 
 # (product_id, sale_month, dx_price, dy_units) — the panel each published row's
@@ -171,6 +183,11 @@ EXPECTED = {
     "aaaa0010-0000-0000-0000-000000000010": set(),
     "aaaa0011-0000-0000-0000-000000000011": set(),
     "aaaa0012-0000-0000-0000-000000000012": set(),
+    # t_948c53ff: the t exists but the estimate the gate declined to publish
+    # does not — the arm rejects the orphan statistic.
+    "aaaa0013-0000-0000-0000-000000000013": {
+        "statistic published without its estimate"
+    },
 }
 
 REF_PATTERN = re.compile(r"\{\{\s*ref\(\s*'([a-z_]+)'\s*\)\s*\}\}")

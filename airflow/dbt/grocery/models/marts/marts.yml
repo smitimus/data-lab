@@ -753,11 +753,23 @@ models:
   - name: price_elasticity
     description: >
       Measured slope of ln(units) on ln(price) within the month, NULL when the
-      panel could not identify it. Always read beside price_elasticity_se.
+      panel could not identify it — and in that case `price_elasticity_se` and
+      `price_elasticity_t` are NULL too (t_948c53ff). Always read beside
+      price_elasticity_se.
   - name: price_elasticity_se
-    description: "Standard error of price_elasticity; NULL when unidentifiable."
+    description: >
+      Standard error of price_elasticity; NULL wherever price_elasticity is
+      NULL, i.e. it never exists without the estimate it describes.
   - name: price_elasticity_t
-    description: "price_elasticity / price_elasticity_se."
+    description: >
+      price_elasticity / price_elasticity_se; NULL wherever price_elasticity is
+      NULL. Before t_948c53ff this was computed from the raw slope and its
+      standard error regardless of the identifiability gate, so 720 dev / 510
+      test product-months carried a t on a slope the mart refused to publish —
+      45 and 285 of them with |t| >= 2, and up to 8.6e15 at df = 1 on test/107
+      (a rounding remnant of a near-zero residual). Pair it with `df_units`
+      only where `price_elasticity` is not null; there is no p-value to compute
+      on a suppressed row.
   - name: price_variation_max_day_share
     description: >
       The largest single day's contribution to price_variation_sxx, as a share
@@ -786,7 +798,9 @@ models:
       stayed at 2 and this rate is published instead. Read it as "the estimate is
       about two standard errors from zero", never as "validated": for a decision
       that needs error control, compute the p-value from `price_elasticity_t` and
-      `df_units` (both published) and apply your own multiplicity rule.
+      `df_units` — both published, and both NULL on a row the identifiability
+      gate suppressed, so the pair cannot be formed without an estimate
+      (t_948c53ff) — and apply your own multiplicity rule.
       On a slot running a pre-t_08deeddf image demand does not respond to price,
       so the correct reading is a small estimate with a small t —
       is_reliable = false is the correct answer there, not a failure.
@@ -811,7 +825,9 @@ models:
       product and date effects and the slope itself, floored at 1
       (`greatest(count(*) - 3, 1)`). Published because the t statistic alone does
       not name its own p-value: pair `price_elasticity_t` with this to get one
-      (at |t| = 2 the two-sided tail is 0.056 at df 26 but 0.139 at df 3). It is
+      (at |t| = 2 the two-sided tail is 0.056 at df 26 but 0.139 at df 3) — on a
+      row where `price_elasticity` is not null, because `price_elasticity_t` is
+      NULL on every row the identifiability gate suppressed (t_948c53ff). It is
       the column a reader needs to apply a multiplicity rule of their own, since
       `is_reliable` is deliberately the unadjusted per-row cut.
   data_tests:

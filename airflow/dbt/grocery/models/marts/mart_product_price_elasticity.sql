@@ -105,10 +105,11 @@
 -- doing all the work": 0.5 lets a genuine two-level experiment through (three
 -- ad days out of fourteen measure ~0.26) and refuses a single-day one.
 --
--- `price_elasticity_se` and `price_elasticity_t` are published so a consumer
--- sees the uncertainty, and `is_reliable` applies a fixed t threshold rather
--- than leaving "trust me" to the reader. A 10-day month legitimately produces a
--- wider standard error; that is reported, not hidden.
+-- `price_elasticity_se` and `price_elasticity_t` describe the published
+-- estimate and are NULL exactly where `price_elasticity` is (see the block
+-- below), and `is_reliable` applies a fixed t threshold rather than leaving
+-- "trust me" to the reader. A 10-day month legitimately produces a wider
+-- standard error; that is reported, not hidden.
 --
 -- WHAT `is_reliable` IS, AND WHAT IT IS NOT (t_876908f7)
 -- -----------------------------------------------------
@@ -138,7 +139,36 @@
 -- it is and the RATE is what gets published (here and in marts.yml).
 -- A consumer that needs error control should compute a p-value from the two
 -- published columns `price_elasticity_t` and `df_units` and apply its own
--- multiplicity rule; that is why both are projected.
+-- multiplicity rule; that is why both are projected — and only on rows that
+-- carry an estimate (see the block below).
+--
+-- WHY `price_elasticity_t` / `price_elasticity_se` ARE NULL WHERE THE GATE
+-- REFUSES THE ESTIMATE (t_948c53ff)
+-- -----------------------------------------------------------------------
+-- Until t_948c53ff the two columns were computed from the raw slope and its
+-- standard error WITHOUT the identifiability gate, so a month the mart declined
+-- to estimate still carried a t statistic. Measured 2026-11-29, both slots
+-- (990 product-months each, 270 / 259 of them carrying an estimate):
+--
+--   slot        suppressed rows   carried t/se   |t| >= 2   at df = 1   max |t|
+--   dev/106            720             720          45         12      212.7348
+--   test/107           731             510         285        274   8.6266e15
+--
+-- (221 of test/107's suppressed rows already carried no t: their residual was
+-- exactly zero, so the SE was undefined — the honest half of the same rule.)
+-- On dev the worst row is product 9f7bf95c / 2026-10-01: 2 observed dates, 93%
+-- of the price variation in one day, t = -212.73. On test/107, 274 of the 285
+-- |t| >= 2 rows sit at df = 1, where the SE is the ratio of a near-zero
+-- residual to the two-effect partialling and the t is a rounding remnant with
+-- no sampling distribution behind it.
+--
+-- A t only means something beside the estimate it divides. The gate nulls the
+-- slope because the month cannot identify it, so pairing `price_elasticity_t`
+-- with `df_units` produced p ~ 0 on those 720 / 510 rows for a slope this mart
+-- itself refused to publish — which is exactly the pairing the column docs
+-- invite. Both columns are therefore gated together with the estimate: one
+-- gate (`identifiable`), three readers. `is_reliable` is unchanged — it was,
+-- and still is, false on every one of those rows.
 
 {{
     config(
@@ -231,7 +261,18 @@ coefficients as (
         case when price_variation_sxx > 0
              then greatest(units_variation_syy
                            - power(price_units_covar, 2) / price_variation_sxx, 0)
-        end                                        as units_residual_ss
+        end                                        as units_residual_ss,
+        -- The identifiability gate, evaluated ONCE (t_948c53ff). The estimate,
+        -- its standard error and its t all read this column, so the three can
+        -- never disagree about which rows were identified. It is written from
+        -- the aggregates rather than from the `price_variation_max_day_share`
+        -- alias above, because Postgres does not expose a SELECT-list alias to
+        -- a sibling expression.
+        (obs_days >= {{ min_obs_days }}
+         and price_variation_sxx >= {{ min_price_variation_sxx }}
+         and coalesce(max_day_price_variation
+                      / nullif(price_variation_sxx, 0), 1)
+             <= {{ max_single_day_variation_share }})  as identifiable
     from per_product
 ),
 
@@ -250,9 +291,11 @@ final as (
         c.price_variation_sxx,
         c.price_variation_max_day_share,
         c.df_units,
+        c.identifiable,
         round(c.raw_slope, 4)                      as price_elasticity_raw,
         case
-            when c.raw_slope is not null and c.df_units > 0
+            when c.identifiable
+             and c.raw_slope is not null and c.df_units > 0
              and c.units_residual_ss > 0
             then round(
                 sqrt(c.units_residual_ss
@@ -260,7 +303,8 @@ final as (
             )
         end                                       as price_elasticity_se,
         case
-            when c.raw_slope is not null
+            when c.identifiable
+             and c.raw_slope is not null
              and c.df_units > 0 and c.units_residual_ss > 0
              and c.price_variation_sxx > 0
             then round(
@@ -293,12 +337,11 @@ select
     -- Nulled unless the panel could identify the slope at all: enough dates,
     -- enough price variation, and no single day carrying more than
     -- max_single_day_variation_share of that variation (a one-observation
-    -- slope is not a monthly elasticity — see the header).
-    case when obs_days >= {{ min_obs_days }}
-          and price_variation_sxx >= {{ min_price_variation_sxx }}
-          and price_variation_max_day_share <= {{ max_single_day_variation_share }}
-         then price_elasticity_raw
-    end                                           as price_elasticity,
+    -- slope is not a monthly elasticity — see the header). `identifiable` is
+    -- the ONE place that decision is made; `price_elasticity_se`,
+    -- `price_elasticity_t` and `is_reliable` below read the same column
+    -- (t_948c53ff).
+    case when identifiable then price_elasticity_raw end as price_elasticity,
     price_elasticity_se,
     price_elasticity_t,
     price_variation_sxx,
@@ -308,9 +351,7 @@ select
     df_units,
     -- ... and flagged as trustworthy only when it is also distinguishable from
     -- zero at the stated t threshold.
-    case when obs_days >= {{ min_obs_days }}
-          and price_variation_sxx >= {{ min_price_variation_sxx }}
-          and price_variation_max_day_share <= {{ max_single_day_variation_share }}
+    case when identifiable
           and price_elasticity_t is not null
           and abs(price_elasticity_t) >= {{ reliability_t_threshold }}
          then true

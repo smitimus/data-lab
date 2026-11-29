@@ -108,7 +108,12 @@
 --     dates, enough price variation, no single day doing the work);
 --   * `is_reliable` agrees with the t statistic it claims to apply;
 --   * no published estimate is beyond the ceiling that separates a fitted slope
---     from the old ratio estimator.
+--     from the old ratio estimator;
+--   * a row the gate REFUSED carries no t or standard error, so the
+--     `price_elasticity_t` + `df_units` p-value pairing the column docs invite
+--     cannot be formed on a row with no estimate (t_948c53ff). Measured before
+--     that fix, both slots: 720 dev / 510 test rows carried a t without an
+--     estimate, |t| up to 8.6e15 at df = 1.
 --
 -- The price-variation floor moved to 0.005 in t_8686afda (the source's anchored
 -- walk changes a SKU ~2.14 times per 30 days in ~5% steps, so a textbook single
@@ -235,6 +240,26 @@ gate_inconsistent as (
     where obs_days < 5
        or price_variation_sxx < 0.005
        or coalesce(price_variation_max_day_share, 1) > 0.5
+),
+
+-- A statistic must not outlive the estimate it describes (t_948c53ff). The
+-- columns are documented as `price_elasticity / price_elasticity_se` and as the
+-- input a reader pairs with `df_units` to get a p-value; on a row where the
+-- mart declined to estimate a slope, a t is a number with no slope behind it —
+-- and at df = 1 it was measured up to 8.6e15, a rounding remnant of a near-zero
+-- residual. This arm reads the mart directly (the `published` CTE above is
+-- filtered to rows WITH an estimate, which is exactly the set that must not
+-- contain this defect).
+statistic_without_estimate as (
+    select product_id, sale_month,
+           'statistic published without its estimate' as failure,
+           'price_elasticity is null but price_elasticity_t = '
+             || coalesce(price_elasticity_t::text, 'null')
+             || ', price_elasticity_se = '
+             || coalesce(price_elasticity_se::text, 'null') as detail
+    from {{ ref('mart_product_price_elasticity') }}
+    where price_elasticity is null
+      and (price_elasticity_t is not null or price_elasticity_se is not null)
 )
 
 select * from missing_se
@@ -246,3 +271,5 @@ union all
 select * from flag_inconsistent
 union all
 select * from gate_inconsistent
+union all
+select * from statistic_without_estimate
