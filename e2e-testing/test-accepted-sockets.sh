@@ -18,11 +18,64 @@
 # A red control runs at the end: it re-adds the socket to an airflow service and
 # asserts this test FAILS, so a passing run cannot be a vacuous pass.
 #
+# THE STACK LIST IS THE RECORD, NOT TEST OUTPUT
+# ---------------------------------------------
+# Both resolvers below walk every compose.yaml in the tree, and several e2e tests
+# render throwaway stacks INTO it: test-secret-defaults-slot-aware.sh alone leaves
+# nine per variant under the gitignored e2e-testing/logs/ (its post-mortem copy, not
+# cleaned up). Those fixtures deliberately mount docker.sock / carry group_add in
+# their `clean` and `slot` variants, so an unfiltered walk read ten EXTRA socket
+# holders out of test output and the accepted-set check went red on a tree whose
+# record is clean (t_7b25545b) — "the audit is blind" turning into "the audit read
+# 45 stacks". A directory named `logs` holds output, never a stack, so it is pruned
+# in ONE place (compose_files) that both resolvers share, and the scope is asserted
+# below so a prune that swallowed a real stack cannot pass.
+#
 # usage: bash e2e-testing/test-accepted-sockets.sh [path/to/data-lab]
+#        bash e2e-testing/test-accepted-sockets.sh [path/to/data-lab] --list-stacks
+#          --list-stacks prints the pruned stack list and exits 0 without touching
+#          docker. It is how the list is shown to be the record on a bare host,
+#          where the resolver checks below still refuse for the documented reason
+#          (docker compose config needs a rendered env) — this mode does not.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="${1:-$(cd "$HERE/.." && pwd)}"
+ROOT=""
+LIST_STACKS=0
+for arg in "$@"; do
+  case "$arg" in
+    --list-stacks) LIST_STACKS=1 ;;
+    -h|--help) sed -n '/^# usage:/,/^#          (docker compose config/p' "$0"; exit 0 ;;
+    -*) echo "test-accepted-sockets: unknown option '$arg'" >&2; exit 2 ;;
+    *)  ROOT="$arg" ;;
+  esac
+done
+ROOT="${ROOT:-$(cd "$HERE/.." && pwd)}"
+ROOT="$(cd "$ROOT" 2>/dev/null && pwd)" || { echo "test-accepted-sockets: bad tree '$ROOT'" >&2; exit 2; }
+
+# --- the stack list: the RECORD, not test output ---------------------------
+# ONE owner for the traversal, consumed by both resolvers below. `logs` is output
+# (see the header): pruning it here is the whole isolation fix, and -type f keeps a
+# directory named compose.yaml out of `docker compose -f`.
+compose_files() {  # compose_files <root>
+  find "$1" -name compose.yaml -type f \
+    -not -path '*/.git/*' -not -path '*/logs/*' 2>/dev/null | sort
+}
+stack_list() {  # stack_list <root> -> paths relative to root, one per line
+  local root="$1" f
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    printf '%s\n' "${f#"$root"/}"
+  done < <(compose_files "$root")
+}
+
+if [ "$LIST_STACKS" = 1 ]; then
+  echo "=== stack list (the record; logs/ pruned) ==="
+  echo "root: $ROOT"
+  echo "stack count: $(stack_list "$ROOT" | grep -c . || true)"
+  stack_list "$ROOT"
+  exit 0
+fi
 
 # Accepted "<compose file>|<service>" pairs. Keep in lockstep with
 # docs/accepted-docker-sockets.md — that table is the human-readable rationale.
@@ -51,6 +104,32 @@ if ! docker compose version >/dev/null 2>&1; then
   exit 2
 fi
 echo "  ok   resolver available: $(docker compose version 2>/dev/null | head -1)"
+
+# --- 0b. the stack list is the record --------------------------------------
+# The prune is the whole isolation fix, so a prune that swallowed a real stack must
+# not pass. Two tripwires: every top-level stack directory on disk must appear in
+# the list (test output is never one), and nothing under logs/ may appear in it.
+# The fixture variants look like real stacks by design, which is exactly why the
+# count — not the shape of a path — is what tells a correct prune from a wide one.
+STACK_RELS="$(stack_list "$ROOT")"
+STACK_COUNT="$(printf '%s\n' "$STACK_RELS" | grep -c . || true)"
+echo "  stack list: ${STACK_COUNT:-0} compose.yaml under $ROOT (logs/ pruned as output)"
+MISSING_STACKS=""
+while IFS= read -r rel; do
+  [ -n "$rel" ] || continue
+  grep -qxF "$rel" <<< "$STACK_RELS" || MISSING_STACKS="${MISSING_STACKS} ${rel}"
+done < <(cd "$ROOT" && ls -d */compose.yaml 2>/dev/null | sort)
+if [ "${STACK_COUNT:-0}" = 0 ]; then
+  check "the stack list sees every stack on disk (0 scanned — no top-level stacks under $ROOT)" 1
+elif [ -n "$MISSING_STACKS" ]; then
+  check "the stack list sees every stack on disk (${STACK_COUNT} scanned)" 1
+  echo "       swallowed:${MISSING_STACKS}"
+else
+  check "the stack list sees every stack on disk (${STACK_COUNT} scanned)" 0
+fi
+LOGS_HITS="$(printf '%s\n' "$STACK_RELS" | grep -cE '(^|/)logs/' || true)"
+check "the stack list carries no test output (nothing under logs/)" \
+  "$([ "${LOGS_HITS:-0}" = 0 ] && echo 0 || echo 1)"
 
 # --- 1. every resolved service is either accepted, or holds no socket -------
 # Runs on a temp copy so nothing in the tree is written, and so the red control
@@ -81,7 +160,7 @@ for svc,body in (d.get("services") or {}).items():
     vols=[v for v in (body.get("volumes") or []) if "docker.sock" in (v.get("source") or "")]
     if vols or body.get("group_add"): print(svc)
 ')
-  done < <(find "$root" -name compose.yaml -not -path '*/.git/*' | sort)
+  done < <(compose_files "$root")
 }
 
 # Same resolution, narrowed to group_add-only holders. Needed separately because
@@ -103,7 +182,7 @@ except Exception: sys.exit(0)
 for svc,body in (d.get("services") or {}).items():
     if body.get("group_add"): print(svc)
 ')
-  done < <(find "$root" -name compose.yaml -not -path '*/.git/*' | sort)
+  done < <(compose_files "$root")
 }
 
 ACTUAL="$(stack_sockets "$ROOT")"

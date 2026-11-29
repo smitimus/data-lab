@@ -56,6 +56,20 @@
 # precisely the "this is a real change, look at it" signal the audit asked for.
 # Re-pointing only the compose file is a silent unaudited redeploy and now fails.
 #
+# WHY TEST OUTPUT IS NOT SCANNED
+# -----------------------------
+# This check walks every compose file in the tree, so a producer that renders
+# throwaway stacks INTO the tree poisons it. test-secret-defaults-slot-aware.sh
+# renders nine stacks per variant under the gitignored e2e-testing/logs/ (its own
+# post-mortem copy), and after one run this script certified 84 image lines of
+# which 60 were copies of the tree — the assertion count itself grew 25 -> 145
+# (t_7b25545b). That is not red today because the copies carry the same pins, but
+# it is a latent trap: the day a fixture renders a floating tag or a bad digest,
+# this gate reports a pin defect that exists nowhere in the record, and `--online`
+# would probe fixture refs. A directory named `logs` holds OUTPUT, never a stack
+# (.gitignore ignores `logs/`), so it is pruned and the scope is asserted below
+# rather than assumed — a prune that swallowed a real stack must not pass.
+#
 # WHY DIGEST AND NOT A VERSION TAG
 # -------------------------------
 # A version tag is only immutable while its publisher is honest. A re-push under
@@ -259,7 +273,15 @@ is_sentinel_host() {
 # Both forms are kept: the raw one is what the operator must see in a message (it
 # is the text in their file), the reduced one is what every check compares.
 COLLECT="$(mktemp)"; trap 'rm -f "$COLLECT"' EXIT
+# The file set is the RECORD, not test output: `logs` is pruned here (see "WHY TEST
+# OUTPUT IS NOT SCANNED") and the SAME list feeds every check below, so no check can
+# drift back to walking output. -type f so a directory named compose.yaml cannot be
+# handed to grep as a file.
+COMPOSE_FILES="$(find "$ROOT" \( -name 'compose.yaml' -o -name 'docker-compose*.yml' \
+                   -o -name 'docker-compose*.yaml' \) -type f \
+                 -not -path '*/.git/*' -not -path '*/logs/*' 2>/dev/null | sort)"
 while IFS= read -r f; do
+  [ -n "$f" ] || continue
   while IFS= read -r hit; do
     ln="${hit%%:*}"
     raw="${hit#*:}"
@@ -268,8 +290,7 @@ while IFS= read -r f; do
     [ -n "$ref" ] || continue
     printf '%s|%s|%s|%s\n' "$f" "$ln" "$ref" "$(normalise_ref "$ref")" >> "$COLLECT"
   done < <(grep -nE '^[[:space:]]*image:' "$f" 2>/dev/null)
-done < <(find "$ROOT" \( -name 'compose.yaml' -o -name 'docker-compose*.yml' \
-           -o -name 'docker-compose*.yaml' \) 2>/dev/null | sort)
+done <<< "$COMPOSE_FILES"
 
 TOTAL="$(wc -l < "$COLLECT" | tr -d ' ')"
 say "=== image pin verification"
@@ -278,6 +299,35 @@ say "image: lines found: $TOTAL"
 say ""
 
 [ "$TOTAL" -gt 0 ] || { bad "found no image: lines under $ROOT (wrong tree?)"; }
+
+# --- the scope is ASSERTED, not assumed --------------------------------------
+# The prune above is the whole fix, so a prune that quietly swallowed a real stack
+# would make every check below prove less than it claims while still printing PASS.
+# The cheap tripwire is the top-level stack directories: every stack in this repo is
+# `*/compose.yaml`, test output is never one, and the fixture variants look like real
+# stacks by design — so counting them is the only thing that tells a correct prune
+# from an over-broad one.
+STACK_DIRS="$(cd "$ROOT" && ls -d */compose.yaml 2>/dev/null | sort)"
+STACK_DIR_COUNT="$(printf '%s\n' "$STACK_DIRS" | grep -c . || true)"
+FOUND_FILES="$(printf '%s\n' "$COMPOSE_FILES" | grep -c . || true)"
+MISSING_STACKS=""
+while IFS= read -r rel; do
+  [ -n "$rel" ] || continue
+  grep -qxF "$ROOT/$rel" <<< "$COMPOSE_FILES" || MISSING_STACKS="${MISSING_STACKS} ${rel}"
+done <<< "$STACK_DIRS"
+if [ "${STACK_DIR_COUNT:-0}" = 0 ]; then
+  bad "no top-level */compose.yaml stack directories under $ROOT — cannot prove the scan covers the tree"
+elif [ -n "$MISSING_STACKS" ]; then
+  bad "stack scan swallowed stack(s) on disk:${MISSING_STACKS} — the logs/ prune is too wide"
+else
+  ok "stack scan covers every stack on disk ($FOUND_FILES compose file(s) scanned, $STACK_DIR_COUNT stack directories; logs/ pruned)"
+fi
+LOGS_HITS="$(printf '%s\n' "$COMPOSE_FILES" | grep -cE '(^|/)logs/' || true)"
+if [ "${LOGS_HITS:-0}" = 0 ]; then
+  ok "stack scan reads the record only (no compose file under logs/)"
+else
+  bad "stack scan still reads test output: $LOGS_HITS compose file(s) under logs/"
+fi
 
 FLOATING_RE='^[^[:space:]]+:(latest|stable|main|master|edge|dev|nightly|rolling)$'
 
