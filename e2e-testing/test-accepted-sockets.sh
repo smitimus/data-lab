@@ -31,6 +31,18 @@
 # in ONE place (compose_files) that both resolvers share, and the scope is asserted
 # below so a prune that swallowed a real stack cannot pass.
 #
+# `_backups` is the same class, one step further from the repo (t_74d74b1f): a
+# credential rotation copies the stack aside on the SLOT
+# (`_backups/cred-rotation-<tag>/compose.yaml`), it is untracked output rather than
+# the record, and a bare checkout cannot even see it — so on a slot the walk read 10
+# stacks against a recorded 9. Harmless while the copy resolves clean, which is
+# exactly why it is latent: an airflow copy taken before audit C3 removed the socket
+# would audit RED on a mount that is not running anywhere, and `--list-stacks` could
+# no longer be diffed clean-slot vs contaminated-slot. OUTPUT_DIRS is the one list of
+# directories that are output; both the prune and the assertion below read it. What
+# the prune drops is PRINTED (named, not counted) — an exclusion you cannot see is
+# how a scan comes to read the wrong set in silence.
+#
 # A RESOLVER THAT SKIPS A STACK IS NOT A PASS
 # -------------------------------------------
 # Two stacks in the list guard a variable with `:?`, so `docker compose config`
@@ -46,12 +58,14 @@
 #
 # usage: bash e2e-testing/test-accepted-sockets.sh [path/to/data-lab]
 #        bash e2e-testing/test-accepted-sockets.sh [path/to/data-lab] --list-stacks
-#          --list-stacks prints the pruned stack list and exits 0 without touching
-#          docker — the cheap way to diff a clean tree against a contaminated one,
-#          and it works where the docker CLI is absent. The resolver checks below
-#          need the docker CLI but NOT a running daemon, and they supply the
-#          placeholders above, so a bare checkout resolves every stack
-#          (docker compose config is never needed by --list-stacks).
+#          --list-stacks prints the pruned stack list, the count, and every file the
+#          prune dropped (named, so 10-vs-9 is answered by the output), and exits 0
+#          without touching docker — the cheap way to diff a clean tree against a
+#          contaminated one, and it works where the docker CLI is absent. The
+#          resolver checks below need the docker CLI but NOT a running daemon, and
+#          they supply the placeholders above, so a bare checkout resolves every
+#          stack.
+#          (docker compose config is never needed by --list-stacks.)
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -70,11 +84,21 @@ ROOT="$(cd "$ROOT" 2>/dev/null && pwd)" || { echo "test-accepted-sockets: bad tr
 
 # --- the stack list: the RECORD, not test output ---------------------------
 # ONE owner for the traversal, consumed by the socket pass and the group_add pass
-# below. `logs` is output (see the header): pruning it here is the whole isolation
-# fix, and -type f keeps a directory named compose.yaml out of `docker compose -f`.
-compose_files() {  # compose_files <root>
-  find "$1" -name compose.yaml -type f \
-    -not -path '*/.git/*' -not -path '*/logs/*' 2>/dev/null | sort
+# below. OUTPUT_DIRS holds output — a rendered stack or a post-mortem copy (`logs`),
+# a slot's credentials backup (`_backups`) — and is the ONLY place the prune is
+# declared; compose_files and the assertion below both read it, so a new output
+# directory is one word here. -type f keeps a directory named compose.yaml out of
+# `docker compose -f`.
+OUTPUT_DIRS=(logs _backups)
+_output_re() {  # _output_re -> logs|_backups, for grep -E
+  local re
+  re="$(printf '%s|' "${OUTPUT_DIRS[@]}")"
+  printf '%s\n' "${re%|}"
+}
+compose_files() {  # compose_files <root> -> the RECORD only, output dirs pruned
+  local root="$1" d prune=()
+  for d in "${OUTPUT_DIRS[@]}"; do prune+=(-not -path "*/$d/*"); done
+  find "$root" -name compose.yaml -type f -not -path '*/.git/*' "${prune[@]}" 2>/dev/null | sort
 }
 stack_list() {  # stack_list <root> -> paths relative to root, one per line
   local root="$1" f
@@ -83,12 +107,23 @@ stack_list() {  # stack_list <root> -> paths relative to root, one per line
     printf '%s\n' "${f#"$root"/}"
   done < <(compose_files "$root")
 }
-
+pruned_files() {  # pruned_files <root> -> compose.yaml on disk that compose_files dropped
+  local root="$1" f rel listed
+  listed="$(stack_list "$root")"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    rel="${f#"$root"/}"
+    grep -qxF "$rel" <<< "$listed" || printf '%s\n' "$rel"
+  done < <(find "$root" -name compose.yaml -type f -not -path '*/.git/*' 2>/dev/null | sort)
+}
 if [ "$LIST_STACKS" = 1 ]; then
-  echo "=== stack list (the record; logs/ pruned) ==="
+  echo "=== stack list (the record; output dirs pruned: ${OUTPUT_DIRS[*]}) ==="
   echo "root: $ROOT"
   echo "stack count: $(stack_list "$ROOT" | grep -c . || true)"
   stack_list "$ROOT"
+  echo ""
+  echo "excluded as output, not a stack: $(pruned_files "$ROOT" | grep -c . || true) compose.yaml"
+  pruned_files "$ROOT" | sed 's/^/  /'
   exit 0
 fi
 
@@ -122,13 +157,26 @@ echo "  ok   resolver available: $(docker compose version 2>/dev/null | head -1)
 
 # --- 0b. the stack list is the record --------------------------------------
 # The prune is the whole isolation fix, so a prune that swallowed a real stack must
-# not pass. Two tripwires: every top-level stack directory on disk must appear in
-# the list (test output is never one), and nothing under logs/ may appear in it.
-# The fixture variants look like real stacks by design, which is exactly why the
-# count — not the shape of a path — is what tells a correct prune from a wide one.
+# not pass. Three tripwires, all on the ONE OUTPUT_DIRS list: every top-level stack
+# directory on disk must appear in the list (test output is never one); nothing under
+# an output directory may appear in it; and every file the prune dropped must BE
+# under an output directory — a walk that lost a stack to some other filter is a wide
+# prune however plausible the count looks. The fixture variants look like real stacks
+# by design, which is exactly why the count — not the shape of a path — tells a
+# correct prune from a wide one. What was dropped is named below, so a slot's 10-vs-9
+# is answered by the output instead of by `find` after the fact (t_74d74b1f).
+OUTPUT_RE="$(_output_re)"
 STACK_RELS="$(stack_list "$ROOT")"
 STACK_COUNT="$(printf '%s\n' "$STACK_RELS" | grep -c . || true)"
-echo "  stack list: ${STACK_COUNT:-0} compose.yaml under $ROOT (logs/ pruned as output)"
+PRUNED_RELS="$(pruned_files "$ROOT")"
+PRUNED_COUNT="$(printf '%s\n' "$PRUNED_RELS" | grep -c . || true)"
+echo "  stack list: ${STACK_COUNT:-0} compose.yaml under $ROOT (output pruned: ${OUTPUT_DIRS[*]})"
+if [ "${PRUNED_COUNT:-0}" = 0 ]; then
+  echo "  excluded as output, not a stack: 0 compose.yaml (nothing under ${OUTPUT_DIRS[*]})"
+else
+  echo "  excluded as output, not a stack: ${PRUNED_COUNT} compose.yaml"
+  printf '%s\n' "$PRUNED_RELS" | sed 's/^/    /'
+fi
 MISSING_STACKS=""
 while IFS= read -r rel; do
   [ -n "$rel" ] || continue
@@ -142,9 +190,15 @@ elif [ -n "$MISSING_STACKS" ]; then
 else
   check "the stack list sees every stack on disk (${STACK_COUNT} scanned)" 0
 fi
-LOGS_HITS="$(printf '%s\n' "$STACK_RELS" | grep -cE '(^|/)logs/' || true)"
-check "the stack list carries no test output (nothing under logs/)" \
-  "$([ "${LOGS_HITS:-0}" = 0 ] && echo 0 || echo 1)"
+OUTPUT_HITS="$(printf '%s\n' "$STACK_RELS" | grep -cE "(^|/)(${OUTPUT_RE})/" || true)"
+STRAY_PRUNED="$(printf '%s\n' "$PRUNED_RELS" | grep -vE "(^|/)(${OUTPUT_RE})/" | grep -c . || true)"
+if [ "${OUTPUT_HITS:-0}" = 0 ] && [ "${STRAY_PRUNED:-0}" = 0 ]; then
+  check "the stack list is the record (nothing under ${OUTPUT_DIRS[*]}; ${PRUNED_COUNT:-0} excluded file(s) all output)" 0
+else
+  check "the stack list is the record (nothing under ${OUTPUT_DIRS[*]})" 1
+  [ "${OUTPUT_HITS:-0}" = 0 ] || printf '%s\n' "$STACK_RELS" | grep -E "(^|/)(${OUTPUT_RE})/" | sed 's/^/       in the list: /'
+  [ "${STRAY_PRUNED:-0}" = 0 ] || printf '%s\n' "$PRUNED_RELS" | grep -vE "(^|/)(${OUTPUT_RE})/" | sed 's/^/       dropped but not output: /'
+fi
 
 # --- 0c. interpolation values for the resolver -----------------------------
 # The audit asks WHICH services resolve to a socket, not what the credentials are,

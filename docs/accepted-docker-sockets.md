@@ -55,6 +55,26 @@ container-creation — and therefore root on the host — fully available. Real
 containment means a socket **proxy** that filters the API (e.g. Tecnativa's
 `docker-socket-proxy`) or not mounting the socket at all.
 
+## What the walk counts as a stack
+
+The audit reads every `compose.yaml` in the tree, so it must never read output as if
+it were the record. Two directories are output and are pruned in ONE place
+(`OUTPUT_DIRS` in `e2e-testing/test-accepted-sockets.sh`):
+
+| Directory | What it holds | Why it is not a stack |
+|-----------|---------------|-----------------------|
+| `logs/` | throwaway stacks rendered by other e2e tests (nine per variant, kept for post-mortem) | test output; those fixtures mount the socket on purpose (t_7b25545b) |
+| `_backups/` | a slot's credentials-rotation copies (`_backups/cred-rotation-<tag>/compose.yaml`) | untracked, slot-only, and a copy can predate a socket removal — on test/107 the walk read 10 stacks against a recorded 9 (t_74d74b1f) |
+
+The audit **prints** what it pruned and asserts the scope on every run: every
+top-level `*/compose.yaml` on disk must still be in the list, nothing under an
+output directory may be in it, and everything the prune dropped must be under one.
+`bash e2e-testing/test-accepted-sockets.sh --list-stacks` shows the list, its count
+and the exclusions without needing docker — the cheap way to compare a clean
+checkout against a slot. A new output directory goes into that one list, never into
+a private copy of the `find`: a verification that reads the wrong set is the failure
+this audit exists to catch.
+
 ## Open gap: dockhand's API is unauthenticated
 
 Found while verifying the above, on 2026-10-01. Not fixed here — it needs front

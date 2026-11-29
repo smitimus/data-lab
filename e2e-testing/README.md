@@ -472,7 +472,15 @@ bash test-accepted-sockets.sh    # the accepted /var/run/docker.sock set (audit 
                                 # airflow-scheduler in a temp copy, proves the
                                 # mutation landed (2 lines added, 0 removed), and
                                 # asserts the check REJECTS it, so a pass is not
-                                # vacuous (t_35b04ad9 shape).
+                                # vacuous (t_35b04ad9 shape). The stack list is the
+                                # RECORD, not test output: the walk prunes `logs/` and
+                                # a slot's `_backups/` credential-rotation copies from
+                                # ONE OUTPUT_DIRS list and PRINTS every file it dropped,
+                                # so a slot reading 10 against a recorded 9 answers
+                                # itself (t_7b25545b, t_74d74b1f). The scope is asserted
+                                # every run — every top-level */compose.yaml on disk must
+                                # still be in the list — so an over-wide prune fails
+                                # instead of quietly shrinking the audit.
 
 bash test-superset-csrf.sh     # proves superset/superset_config.py really ENFORCES
                                 # CSRF (audit C4, t_fe20cb78). Builds the real app from
