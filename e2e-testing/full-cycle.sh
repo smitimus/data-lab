@@ -1015,8 +1015,15 @@ phase_verify() {
   # dimension table, a load-time date and a `--days 0`. Neither suite was wired into
   # anything before this: a guard with no phase does not run, and the `--target source`
   # delete path had never executed at all until the contract card (t_6159aa95).
+  #
+  # REQUIRE_SOURCE_CONTRACT=1 (t_9a33735e): without it the contract suite SKIPS its
+  # published-path section whenever the source is unreachable, and this phase passes
+  # on a run that never read a contract — the class of green line this repo has been
+  # bitten by. In a cycle the source IS up, and its table must be there: a source
+  # whose generator predates `control.generator_contract` is a real finding (the
+  # source delete refuses on it), so it fails here by name instead of skipping.
   local ret_out ret_rc
-  ret_out="$(docker exec -e PYTHONPATH=/opt/airflow/dags airflow-worker sh -c '
+  ret_out="$(docker exec -e PYTHONPATH=/opt/airflow/dags -e REQUIRE_SOURCE_CONTRACT=1 airflow-worker sh -c '
       python /opt/airflow/dags/tests/test_source_window_contract.py && \
       python /opt/airflow/dags/tests/test_retention_registry.py && \
       python /opt/airflow/dags/tests/test_profile_env_var.py' 2>&1)"; ret_rc=$?

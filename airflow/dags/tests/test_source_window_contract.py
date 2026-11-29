@@ -5,7 +5,11 @@ Source-window contract guard tests (t_6bd8199e)
     python3 airflow/dags/tests/test_source_window_contract.py
     docker exec airflow-worker python /opt/airflow/dags/tests/test_source_window_contract.py
 
-No pytest required — plain asserts, exit code 0 = pass. Needs no database.
+No pytest required — plain asserts, exit code 0 = pass. The refusal logic needs no
+database; the LAST section reads the real table, and SKIPS when no source DB is
+reachable. Set `REQUIRE_SOURCE_CONTRACT=1` to turn that skip into a failure —
+`e2e-testing/full-cycle.sh` does, because the cycle is the run where the source is
+guaranteed up and a skipped check there is a green line that verified nothing.
 
 WHY THIS EXISTS
 ---------------
@@ -13,7 +17,7 @@ WHY THIS EXISTS
 from the verisim source DB, and the only thing that makes such a delete permanent
 is the generator's own bound. The generator publishes it:
 
-    control.generator_contract
+    control.generator_contract      -- key/value ROWS (t_9a33735e)
       backfill_window_days       30   (oldest day a backfill will create)
       min_source_retention_days  31   (= window + 1)
 
@@ -22,6 +26,13 @@ contract must also be a refusal (fail closed) — because the failure mode is no
 an error message, it is a delete that the next backfill re-creates, or one that
 races a backfill and leaves the source and the EDW describing different versions
 of the same day. This file pins that logic without needing either database.
+
+The last section is different: a dict literal above is a test of the REFUSAL, not
+of the READER. It cannot notice that the publisher spells a key differently, that
+the table has three columns rather than rows, or that the reader selects a column
+name the table does not have — all three read as "no contract" and are refused as
+if the generator were merely old. So the published path is also exercised against
+the real table, through the same `read_source_contract()` the nightly DAG calls.
 
 Everything runs from `main()` under an `if __name__ == "__main__"` guard: the
 DagBag imports every .py under the dags folder, so module-level test code would
@@ -35,6 +46,7 @@ import os
 import re
 import sys
 from contextlib import contextmanager
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 DAGS_DIR = Path(__file__).resolve().parents[1]
@@ -73,6 +85,169 @@ CONTRACT = {
     "backfill_floor_date": "2026-10-16",
     "min_source_retention_days": "31",
 }
+
+#: The keys the PUBLISHED table carries, exactly as verisim's
+#: ``grocery/generator/contract.py`` spells them. The fake dict above is a copy of
+#: this shape, and the live section below compares the two against the real table:
+#: a rename on either side is what "the reader and the publisher disagree" looks
+#: like from here.
+LIVE_KEYS = ("contract_version", "backfill_window_days",
+             "backfill_floor_date", "min_source_retention_days")
+
+#: The table's shape this reader is written against. The publisher bumps it when the
+#: SHAPE or the MEANING of a key changes, and the reader here does not interpret it
+#: (it reads two keys and refuses below one) — so a bump must be reconciled by a
+#: person rather than absorbed silently. The live section reds on any other value.
+PUBLISHED_CONTRACT_VERSION = "1"
+
+#: Columns the reader selects. The table has four (plus `detail`); these two are the
+#: ones `read_source_contract()` depends on, and a rename is a silent `{}`.
+READER_COLUMNS = ("contract_key", "contract_value")
+
+
+def live_contract(tool):
+    """(state, contract, columns, detail) for the source DB's published contract.
+
+    ``state`` is one of:
+
+    * ``"unreachable"`` — no source DB from here (host shell, source down, no driver).
+    * ``"absent"``    — connected, but ``control.generator_contract`` does not exist:
+      a source whose generator predates the contract, which is a SKIP for this suite
+      and a REFUSAL for the tool (the 2026-11-23 shape).
+    * ``"unreadable"`` — the table exists and the reader still answered ``{}``: the
+      columns, not the generator, are the problem. That is a FAILURE in every mode,
+      because it is exactly the disagreement a dict literal cannot see.
+    * ``"published"`` — rows came back.
+    """
+    try:
+        conn = tool.connect(profiles_dir=tool.PROFILES_DIR,
+                            dsn=tool.source_dsn(),
+                            profile_name=tool.PROFILE_NAME)
+    except Exception as exc:                              # noqa: BLE001 - diagnostic
+        return "unreachable", {}, set(), f"{type(exc).__name__}: {exc}"
+    try:
+        try:
+            with conn.cursor() as cur:
+                # `to_regclass` answers existence from the catalog, so a table the
+                # connected role cannot READ still reads as present — a missing GRANT
+                # is a different defect from a missing table, and only one of them
+                # means "this generator predates the contract".
+                cur.execute("SELECT to_regclass(%s) IS NOT NULL",
+                            (f"{tool.CONTRACT_SCHEMA}.{tool.CONTRACT_TABLE}",))
+                exists = bool(cur.fetchone()[0])
+                cur.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = %s AND table_name = %s",
+                    (tool.CONTRACT_SCHEMA, tool.CONTRACT_TABLE))
+                columns = {row[0] for row in cur.fetchall()}
+        except Exception as exc:                          # noqa: BLE001 - diagnostic
+            return "unreachable", {}, set(), f"{type(exc).__name__}: {exc}"
+        contract = tool.read_source_contract(conn)
+        if not exists:
+            return "absent", {}, columns, (f"{tool.CONTRACT_SCHEMA}."
+                                           f"{tool.CONTRACT_TABLE} does not exist")
+        if not contract:
+            visible = sorted(columns) if columns else (
+                "none — no privilege for this role")
+            rows = "unreadable"
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(f"SELECT count(*) FROM {tool.CONTRACT_SCHEMA}."
+                                f"{tool.CONTRACT_TABLE}")
+                    rows = cur.fetchone()[0]
+            except Exception:                             # noqa: BLE001 - diagnostic
+                conn.rollback()
+            return "unreadable", {}, columns, (
+                f"{tool.CONTRACT_SCHEMA}.{tool.CONTRACT_TABLE} exists "
+                f"({rows} row(s)); the reader got nothing because it selects "
+                f"{list(READER_COLUMNS)} and this role sees columns: {visible}")
+        return "published", contract, columns, ", ".join(sorted(contract))
+    finally:
+        conn.close()
+
+
+def published_contract_checks(tool, r, contract, columns):
+    """Every claim that only the REAL table can settle (t_9a33735e)."""
+    missing = [k for k in READER_COLUMNS if k not in columns]
+    r.expect(not missing,
+             "the table has the columns the reader selects",
+             f"missing {missing} of {sorted(columns)}")
+
+    absent_keys = [k for k in LIVE_KEYS if k not in contract]
+    r.expect(not absent_keys,
+             "the table carries the four published keys, spelled as the reader "
+             "and the publisher both spell them",
+             f"missing {absent_keys}" if absent_keys
+             else ", ".join(LIVE_KEYS))
+
+    r.expect(contract.get("contract_version") == PUBLISHED_CONTRACT_VERSION,
+             f"contract_version is {PUBLISHED_CONTRACT_VERSION} — the shape this "
+             f"reader is written against",
+             f"got {contract.get('contract_version')!r}; a bump means the table's "
+             f"shape or a key's meaning changed and this suite (and the reader) "
+             f"must be reconciled, not silently inherited")
+
+    window = contract.get("backfill_window_days")
+    minimum = contract.get("min_source_retention_days")
+    try:
+        window_i, minimum_i = int(window), int(minimum)
+    except (TypeError, ValueError):
+        r.fail("backfill_window_days and min_source_retention_days are integers",
+               f"got {window!r} / {minimum!r}")
+        return
+    r.ok("backfill_window_days and min_source_retention_days are integers",
+         f"window={window_i} min={minimum_i}")
+
+    # The ordering rule the publisher PROMISES (contract.py: window + 1), read back
+    # from the rows it actually wrote rather than from its documentation.
+    r.expect(minimum_i == window_i + 1,
+             "min_source_retention_days is exactly window + 1 (the +1-day rule)",
+             f"window={window_i}, min={minimum_i}")
+
+    # The floor moves daily: published on boot and republished when it changes, so a
+    # long-lived container's row should already be today's. One day of tolerance,
+    # because a publish that lands a second before UTC midnight is still honest.
+    floor = contract.get("backfill_floor_date")
+    try:
+        published_floor = date.fromisoformat(str(floor))
+    except ValueError:
+        r.fail("backfill_floor_date is an ISO date", f"got {floor!r}")
+    else:
+        expected = (datetime.now(timezone.utc).date()
+                    - timedelta(days=window_i))
+        drift = abs((published_floor - expected).days)
+        r.expect(drift <= 1,
+                 "backfill_floor_date is today - backfill_window_days",
+                 f"published {published_floor}, expected {expected} "
+                 f"({drift} day(s) off; >1 means the floor stopped being republished)")
+
+    # The two refusals, computed from the published numbers rather than a literal.
+    msg = tool.source_window_refusal(contract, minimum_i)
+    r.expect(msg is None,
+             "--days == the published min is ALLOWED on a live contract",
+             f"min={minimum_i}")
+    msg = tool.source_window_refusal(contract, window_i)
+    r.expect(msg is not None and f"{minimum_i}" in msg,
+             "--days == the published window is REFUSED, naming the min",
+             (msg or "")[:140])
+
+    # edw_window_floor() adds its own offset on top of the published minimum; with
+    # the shipped 30/31 the EDW floor is 32 (unchanged by the table arriving, but
+    # this is the first time it reads one that exists).
+    floor_days, origin = tool.edw_window_floor(contract)
+    r.expect(floor_days == minimum_i + 1,
+             "edw_window_floor adds its offset to the PUBLISHED minimum",
+             f"{floor_days} from min={minimum_i} ({origin})")
+    if window_i == 30:
+        r.expect(floor_days == 32,
+                 "the shipped contract (30-day window / 31 min) yields an EDW floor "
+                 "of 32",
+                 f"{floor_days} ({origin})")
+        r.expect(tool.edw_window_refusal(contract, 31) is not None
+                 and tool.edw_window_refusal(contract, 32) is None,
+                 "the EDW refuses 31 and allows 32 on the shipped contract",
+                 f"floor {floor_days}, {origin}")
+
 
 # The env the tool reads for the source connection, so a test can prove the
 # derivation without a database and without leaking a value between checks.
@@ -249,6 +424,14 @@ def main() -> int:
 
     r.expect("CONTRACT_MIN_RETENTION = \"min_source_retention_days\"" in src,
              "the tool reads the generator's published key by name")
+    r.expect("CONTRACT_WINDOW = \"backfill_window_days\"" in src,
+             "…and the window key it quotes back in a refusal")
+    r.expect("SELECT contract_key, contract_value" in src,
+             "the reader selects the table's key/value COLUMNS (not a pivoted row)",
+             "control.generator_contract is key/value rows (t_9a33735e)")
+    r.expect(set(CONTRACT) == set(LIVE_KEYS),
+             "the dict literal in this file is the published shape, not a guess",
+             f"fake={sorted(CONTRACT)} live={sorted(LIVE_KEYS)}")
     r.expect("def read_source_contract(" in src,
              "the tool reads control.generator_contract from the source DB")
     r.expect("source_window_refusal(contract, days)" in src,
@@ -520,6 +703,29 @@ def main() -> int:
     r.expect("~" in tool.delete_sql(edw_entry),
              "…and keeps the text guard",
              "the EDW's columns are text")
+
+    # ── the published path, against the real table (t_9a33735e) ────────────────
+    # Everything above proves the REFUSAL; this proves the READER and the PUBLISHER
+    # agree. A renamed key, a table of three columns, or a column the reader selects
+    # but the table does not have all read as "no contract" and are refused as if the
+    # generator were merely old — which is a green run on a broken pairing.
+    print("the published contract (reader vs. the real table)")
+    strict = os.environ.get("REQUIRE_SOURCE_CONTRACT") == "1"
+    state, contract, columns, detail = live_contract(tool)
+    if state == "published":
+        published_contract_checks(tool, r, contract, columns)
+    elif state == "unreadable":
+        # Always a failure: the table is there, so this is not "an old generator".
+        r.fail("the reader reads the published table", detail)
+    elif strict:
+        r.fail(f"the source publishes {tool.CONTRACT_SCHEMA}."
+               f"{tool.CONTRACT_TABLE}",
+               f"{state}: {detail} — REQUIRE_SOURCE_CONTRACT=1 means this run needs "
+               f"a real source (the e2e cycle sets it)")
+    else:
+        print(f"  SKIP  the published contract — {state}: {detail}\n"
+              "        (no source DB from here; set REQUIRE_SOURCE_CONTRACT=1 to "
+              "make that a failure)")
 
     print()
     if r.failures:

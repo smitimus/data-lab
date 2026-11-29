@@ -283,21 +283,85 @@ window:
 ```sql
 -- in the verisim source DB, written by the running generator on boot and whenever
 -- the values change (the floor moves at midnight)
-SELECT * FROM control.generator_contract;
-  contract_version          | 1
-  backfill_window_days      | 30
-  backfill_floor_date       | 2026-10-16      -- today - window
-  min_source_retention_days | 31              -- window + 1
+SELECT contract_key, contract_value, detail, updated_at
+  FROM control.generator_contract ORDER BY contract_key;
+
+       contract_key        | contract_value |          updated_at           |  detail
+---------------------------+----------------+-------------------------------+---------
+ backfill_floor_date       | 2026-10-30     | 2026-11-29 03:24:30.63776+00  | today - window
+ backfill_window_days      | 30             | 2026-11-29 03:24:30.63776+00  | oldest day a backfill creates
+ contract_version          | 1              | 2026-11-29 03:24:30.63776+00  | shape of the table
+ min_source_retention_days | 31             | 2026-11-29 03:24:30.63776+00  | window + 1
 ```
+
+**The table is key/value ROWS, not one row of three columns.** `read_source_contract()`
+selects `contract_key, contract_value` and turns them into a dict; the pivot that a
+"one row, three columns" reader would want is a query you write, not the table's shape
+(and `SELECT *` is *not* that pivot — it returns the four rows above with all four
+columns, which is how the wrong shape got quoted around this repo, t_9a33735e):
+
+```sql
+SELECT max(contract_value) FILTER (WHERE contract_key = 'backfill_window_days')      AS backfill_window_days,
+       max(contract_value) FILTER (WHERE contract_key = 'backfill_floor_date')       AS backfill_floor_date,
+       max(contract_value) FILTER (WHERE contract_key = 'min_source_retention_days') AS min_source_retention_days,
+       max(contract_value) FILTER (WHERE contract_key = 'contract_version')          AS contract_version
+  FROM control.generator_contract;
+```
+
+`detail` is a sentence per key for a human reading the table; nothing here reads it.
+
+The same numbers answer over HTTP — `GET /{industry}/generator/contract` is served by
+all three images and grocery is the one that publishes (`published: false` from
+gas-station/support, which do not implement the contract):
+
+```bash
+curl -s http://verisim-grocery:8000/grocery/generator/contract
+# {"industry":"grocery","published":true,"backfill_window_days":30,
+#  "backfill_floor_date":"2026-10-30","min_source_retention_days":31,
+#  "contract":{"contract_version":"1","backfill_window_days":"30",
+#              "backfill_floor_date":"2026-10-30","min_source_retention_days":"31"}}
+```
+
+Two surfaces, one publish: the table is what the retention job reads (it has a DSN and
+no HTTP client), the route is what a person reads. The table reaches a slot two ways —
+`grocery/generator/schema.sql` on a fresh volume, and
+`grocery/standalone/migrations/004_generator_contract.sql`, applied on **every** boot
+as `postgres` and idempotent — so a slot that is upgraded rather than reseeded gets it
+too, which is the case that failed on 2026-11-23 (a source whose generator predated the
+contract answered `{}` and the source delete refused, correctly).
+
+**`control` is not an ingested schema.** dbt's `models/sources.yml` declares the nine
+`raw_*` schemas and nothing else, so no staging or mart model reads
+`control.generator_contract` and none needs to: the contract is a *policy* input to this
+job, read over its own connection, not a fact table. If a model ever needs it, that is a
+new source definition plus a decision about landing `control` in the EDW — not a
+free join on the source.
 
 **`--days` for `--target source` must be ≥ `min_source_retention_days`.** It is
 window **+ 1**, not window, because a retention window is a cutoff *instant*
 (`now() - N days`) while the generator's floor is a *date* (midnight): equal windows
 delete the morning of the one day the generator still considers writable, which is the
 race above. `apply_retention.py --target source --apply --allow-source-delete` reads
-that row and **refuses** a smaller window, naming both numbers; an unreadable contract
+those rows and **refuses** a smaller window, naming both numbers; an unreadable contract
 (slot whose generator predates this, or has not booted) is also a refusal — the safe
 direction is not deleting from a source whose writer cannot be bounded.
+
+The rule in one line, with the other half of it: **the EDW's floor is one day above the
+source's** — `--days >= min_source_retention_days` for `--target source` (31 by
+default), and `--days >= min_source_retention_days + 1` for the EDW (32), each a
+refusal in the tool (`source_window_refusal`, `edw_window_floor`), not a convention.
+The `+ 1` on the source side keeps the delete strictly below the generator's floor; the
+`+ 1` on the EDW side keeps a row the source can still serve from ageing out of the EDW
+first.
+
+Measured 2026-11-29 against the shipped image (`smiti/verisim-grocery:1.3.8`, digest
+`sha256:d6a911b1…`), on a throwaway container: the table held `30 | 2026-10-30 | 31` for
+`backfill_window_days | backfill_floor_date | min_source_retention_days`, `--days 30
+--apply` was REFUSED naming `min_source_retention_days=31`, `--days 31 --dry-run` planned
+4,478 rows, and `edw_window_floor()` read off that contract returned **32** with
+`origin="the source contract's min_source_retention_days=31"`. The same table on a slot
+that predates the contract is the 2026-11-23 case: absent, so the reader answers `{}`,
+so the source delete refuses rather than guessing.
 
 Turning it on, and the one run that proved it:
 
@@ -736,6 +800,13 @@ docker exec airflow-worker python /opt/airflow/dags/tests/test_retention_guard_l
 # the ingest side of the floor: the clamp, the date-only shape, and the refusal of a
 # DAG-param window that lies entirely below the window (needs the worker image)
 docker exec airflow-worker python /opt/airflow/dags/tests/test_ingest_retention_floor.py
+
+# the published contract read through the READER, against the real table: the four key
+# spellings, contract_version, the floor arithmetic, and the refusal at window < min.
+# REQUIRE_SOURCE_CONTRACT=1 turns "no source here" from a skip into a failure — the e2e
+# cycle sets it, because that is the run where the source is guaranteed up.
+docker exec -e REQUIRE_SOURCE_CONTRACT=1 airflow-worker \
+  python /opt/airflow/dags/tests/test_source_window_contract.py
 ```
 
 The live suite prints the held line and asserts on it, and it touches only
