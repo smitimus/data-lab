@@ -113,6 +113,40 @@ bash test-edw-python-credential.sh # the static guard for a python consumer that
                                 # and the pre-fix shape re-introduced in a copy
                                 # fails. Offline: no docker, no database.
 
+bash test-pg-tls.sh             # Postgres TLS invariants (audit H8, t_2cecee9b):
+                                # every EDW connection names an explicit sslmode,
+                                # every TCP auth rule in postgres/pg_hba.conf is
+                                # hostssl (no cleartext fallback), and the cert
+                                # generator is wired into init.sh, mode 0600 and
+                                # idempotent. The URI scan is SHAPE-aware rather
+                                # than a grep for the scheme (t_688e6931 — it was
+                                # 4-red on main for shapes it never meant to
+                                # cover). It skips, and PRINTS the reason for:
+                                # an f-string builder whose sslmode lands on a
+                                # later line; a URI literal used in
+                                # `.startswith(…)` or `==` (an assertion about a
+                                # string, never a connection); and a SOURCE-db DSN
+                                # — `sslmode=verify-full` is an EDW invariant, the
+                                # Verisim source has ssl=off in its own image, so
+                                # the EDW is the host named `postgres` and any
+                                # other host is out of scope here. Four red
+                                # controls run on throwaway copies: a verbatim
+                                # copy passes; removing sslmode from
+                                # airflow/dbt/profiles.yml fails and NAMES the
+                                # file; a literal EDW URL without sslmode fails
+                                # and is named; and the three skipped shapes under
+                                # NEW filenames stay green — the rule is a shape,
+                                # not a file:line list. Offline: no docker, no
+                                # database.
+                                #
+                                # NOT part of full-cycle.sh, deliberately. The
+                                # cycle has no offline-guard phase at all (it runs
+                                # zero test-*.sh), and this guard is red before a
+                                # phase ever starts when the TREE is wrong — so a
+                                # red here is a defect in the commit, never a
+                                # platform failure and never a reason to re-run a
+                                # cycle.
+
 bash test-start-postgres-gate.sh # offline tests for start.sh's postgres readiness gate
                                 # (t_e348e37c): that it returns immediately when postgres
                                 # is already up instead of sitting out a fixed sleep, and
