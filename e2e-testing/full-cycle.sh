@@ -1242,7 +1242,7 @@ arm_only_dag_sql() {  # -> 'a','b',… for ARM_ONLY_DAGS
   printf '%s' "$out"
 }
 
-arm_slot() {  # unpause ARMED_DAGS; print "<dag_id>|<is_paused>" rows
+arm_slot() {  # unpause ARMED_DAGS; print "<dag_id>|<t|f>" rows
   # rc 2 = the dag table could not be read (the arm is then UNVERIFIED, which is
   # not the same as armed — the at-rest guard treats an unreadable state store
   # the same way).
@@ -1253,14 +1253,20 @@ arm_slot() {  # unpause ARMED_DAGS; print "<dag_id>|<is_paused>" rows
     # read-back below is what proves the set, never this exit code.
     docker exec airflow-apiserver bash -c "airflow dags unpause -y $dag" >/dev/null 2>&1 || true
   done
+  # Render the flag in SQL, never by letting psql pick a spelling: `psql -tA`
+  # prints a bare boolean as t/f, but `dag_id || '|' || is_paused` casts it
+  # through anynonarray and yields "false"/"true" — measured on test/107, where
+  # this phase's first live run read all nine armed rows as MISSING for exactly
+  # that reason.
   docker exec postgres psql -U postgres -d airflow -tAc \
-    "select dag_id || '|' || is_paused from dag where dag_id in ($(armed_dag_sql))" 2>/dev/null
+    "select dag_id || '|' || case when is_paused then 't' else 'f' end
+       from dag where dag_id in ($(armed_dag_sql))" 2>/dev/null
 }
 
 phase_arm() {
   echo "=== Phase 9: ARM (a cycle must leave the slot provisioned) ==="
   local rows rc=0 dag state unpaused=0 paused="" missing=""
-  local before after new_runs inflight elapsed=0
+  local before after new_runs inflight elapsed=0 covered want absent="" seen
 
   # The run set BEFORE the unpause, so "the runs this phase created" is a diff
   # and not a guess at a timestamp (dag_run.start_date is null while queued).
@@ -1269,15 +1275,19 @@ phase_arm() {
 
   rows=$(arm_slot) || rc=$?
   if [ "$rc" != 0 ]; then
-    fail "arm DAGs (dag table unreadable — the armed set is UNVERIFIED)"
+    echo "  UNVERIFIED: the dag table could not be read, so the arm was NOT checked"
+    fail "arm DAGs"
     return
   fi
   for dag in $ARMED_DAGS; do
     state=$(printf '%s\n' "$rows" | awk -F'|' -v d="$dag" '$1 == d { print $2; exit }')
+    # t/f is what arm_slot renders; true/false is what a raw `|| is_paused`
+    # returns. Both spellings are accepted so a future edit that drops the CASE
+    # cannot turn every armed DAG into a phantom MISSING.
     case "$state" in
-      f) unpaused=$((unpaused + 1)) ;;
-      t) paused="$paused $dag" ;;
-      *) missing="$missing $dag" ;;
+      f|false) unpaused=$((unpaused + 1)) ;;
+      t|true)  paused="$paused $dag" ;;
+      *)       missing="$missing $dag" ;;
     esac
   done
   [ -n "$paused" ]  && echo "  PAUSED$paused — the row exists but is_paused is still true"
@@ -1285,7 +1295,7 @@ phase_arm() {
   if [ -z "$paused" ] && [ -z "$missing" ]; then
     pass "armed DAG set ($unpaused/$unpaused unpaused — the reading deploy.sh --inspect makes)"
   else
-    fail "arm DAGs (paused:${paused:-none}; missing:${missing:-none})"
+    fail "arm DAGs"
   fi
 
   # The scheduled-only DAGs were paused until this phase, so unpausing them mints
@@ -1293,14 +1303,20 @@ phase_arm() {
   # birth is a defect in the code under test, not a scheduling detail (the rule
   # phase 6 applies to grocery_retention). Absence is a NOTE: whether the
   # scheduler mints one is Airflow's business, and the arm above still stands.
+  want=$(printf '%s\n' $ARM_ONLY_DAGS | grep -c .)
   while [ "$elapsed" -lt $((ARM_MAX_MIN * 60)) ]; do
     after=$(docker exec postgres psql -U postgres -d airflow -tAc \
       "select dag_id || ' ' || run_id || ' ' || state from dag_run where dag_id in ($(arm_only_dag_sql))" 2>/dev/null) || after=""
     new_runs=$(printf '%s\n' "$after" | awk -v before=" $(printf '%s ' $before)" \
       'NF && index(before, " " $2 " ") == 0')
     inflight=$(printf '%s\n' "$new_runs" | awk '$3 ~ /^(running|queued)$/')
+    covered=$(printf '%s\n' "$new_runs" | awk 'NF { print $1 }' | sort -u | grep -c .)
     if [ -z "$inflight" ]; then
-      [ -n "$new_runs" ] && break
+      # Stop once every scheduled-only DAG has minted a run, or after ARM_GRACE_S
+      # if some did not. The scheduler mints these seconds apart, so breaking at
+      # the FIRST one would report a partial arm (measured: freshness and
+      # metadata_maintenance appeared together, the daily export ~30 s later).
+      [ "${covered:-0}" -ge "$want" ] && break
       [ "$elapsed" -ge "$ARM_GRACE_S" ] && break
     else
       echo "  ARM: waiting on $(printf '%s' "$inflight" | tr '\n' ';') (${elapsed}s)"
@@ -1314,10 +1330,16 @@ phase_arm() {
     return
   fi
   printf '%s\n' "$new_runs" | sed 's/^/  arm run: /'
+  seen=$(printf '%s\n' "$new_runs" | awk 'NF { print $1 }')
+  for dag in $ARM_ONLY_DAGS; do
+    printf '%s\n' "$seen" | grep -qx "$dag" || absent="$absent $dag"
+  done
+  [ -n "$absent" ] && echo "  NOTE: no catch-up run was minted for$absent (the arm still stands)"
   if printf '%s\n' "$new_runs" | awk '$3 == "failed" { f=1 } END { exit !f }'; then
-    fail "arm catch-up run(s) ended failed"
+    fail "arm catch-up runs ended failed"
   elif printf '%s\n' "$new_runs" | awk '$3 ~ /^(running|queued)$/ { f=1 } END { exit !f }'; then
-    fail "arm catch-up run(s) still in flight after ${ARM_MAX_MIN}m"
+    echo "  still in flight after ${ARM_MAX_MIN}m: the cycle gives up rather than wait longer"
+    fail "arm catch-up runs still in flight"
   else
     pass "arm catch-up run(s) green"
   fi

@@ -310,8 +310,28 @@ printf '__PSQL_ERROR__\n' > "$SC/dag.txt"
 : > "$SC/before.txt"; printf '\n' > "$SC/resp.1"
 run_arm unreadable
 case "$OUT" in
-  *"dag table unreadable"*) check "an unreadable dag table fails as UNVERIFIED" 0 ;;
+  *"the arm was NOT checked"*) check "an unreadable dag table fails as UNVERIFIED" 0 ;;
   *) check "an unreadable dag table fails as UNVERIFIED" 1 ;;
+esac
+
+# 4b. the live boolean-rendering bug: `dag_id || '|' || is_paused` yields
+#     "false"/"true" (anynonarray cast), not the t/f `psql -tA` prints for a bare
+#     boolean. Phase 9's first live run on test/107 read all nine armed rows as
+#     MISSING for exactly this. An armed set in that spelling must be ARMED.
+#     The stub answers the shipped SQL, which now renders t/f itself; this case
+#     feeds the other spelling to prove the parser accepts both.
+SC="$(scenario armed-bool-words)"
+sed 's/|f$/|false/' "$WORK/control/dag.txt" > "$SC/dag.txt"
+: > "$SC/before.txt"; printf '\n' > "$SC/resp.1"
+ARM_GRACE_S=1 ARM_POLL_S=1 ARM_MAX_MIN=1
+run_arm armed-bool-words
+case "$OUT" in
+  *"PASS  armed DAG set ($N_ARMED/$N_ARMED unpaused"*) check "true/false (anynonarray cast) is read as armed, not missing" 0 ;;
+  *) check "true/false (anynonarray cast) is read as armed, not missing (got: $(printf '%s' "$OUT" | grep -m1 -E 'MISSING|DAG set'))" 1 ;;
+esac
+case "$OUT" in
+  *MISSING*) check "no row is reported MISSING on the true/false spelling" 1 ;;
+  *) check "no row is reported MISSING on the true/false spelling" 0 ;;
 esac
 
 # 5. catch-up runs: green, failed, still running, and one that pre-dates the arm
@@ -324,13 +344,32 @@ case "$OUT" in
   *"PASS  arm catch-up run(s) green"*) check "a green catch-up run is reported PASS" 0 ;;
   *) check "a green catch-up run is reported PASS" 1 ;;
 esac
+case "$OUT" in
+  *"NOTE: no catch-up run was minted for grocery_freshness airflow_metadata_maintenance"*)
+    check "a scheduled-only DAG with no run is a NOTE, named" 0 ;;
+  *) check "a scheduled-only DAG with no run is a NOTE, named (got: $(printf '%s' "$OUT" | grep -m1 NOTE))" 1 ;;
+esac
+
+SC="$(scenario catchup-all-three)"
+armed_rows $ARMED > "$SC/dag.txt"; : > "$SC/before.txt"
+printf '\n' > "$SC/resp.1"
+printf 'grocery_freshness scheduled__f success\nairflow_metadata_maintenance scheduled__m success\nexec_report_s3_export scheduled__e success\n' > "$SC/resp.2"
+run_arm catchup-all-three
+case "$OUT" in
+  *"PASS  arm catch-up run(s) green"*) check "all three catch-up runs green is PASS" 0 ;;
+  *) check "all three catch-up runs green is PASS" 1 ;;
+esac
+case "$OUT" in
+  *"no catch-up run was minted for"*) check "a complete arm mints no absence NOTE" 1 ;;
+  *) check "a complete arm mints no absence NOTE" 0 ;;
+esac
 
 SC="$(scenario catchup-failed)"
 armed_rows $ARMED > "$SC/dag.txt"; : > "$SC/before.txt"
 printf 'grocery_freshness scheduled__y failed\n' > "$SC/resp.1"
 run_arm catchup-failed
 case "$FAILED" in
-  *"arm catch-up run(s) ended failed"*) check "a failed catch-up run fails the phase" 0 ;;
+  *"arm catch-up runs ended failed"*) check "a failed catch-up run fails the phase" 0 ;;
   *) check "a failed catch-up run fails the phase (FAILED=$FAILED)" 1 ;;
 esac
 
@@ -352,7 +391,7 @@ printf 'airflow_metadata_maintenance scheduled__z running\n' > "$SC/resp.1"
 ARM_GRACE_S=1 ARM_POLL_S=30 ARM_MAX_MIN=1
 run_arm catchup-running
 case "$FAILED" in
-  *"still in flight after 1m"*) check "a catch-up run that never ends fails the phase after ARM_MAX_MIN" 0 ;;
+  *"arm catch-up runs still in flight"*) check "a catch-up run that never ends fails the phase after ARM_MAX_MIN" 0 ;;
   *) check "a catch-up run that never ends fails the phase after ARM_MAX_MIN (FAILED=$FAILED)" 1 ;;
 esac
 
