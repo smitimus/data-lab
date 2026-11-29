@@ -122,8 +122,9 @@ if [ "$LIST_STACKS" = 1 ]; then
   echo "stack count: $(stack_list "$ROOT" | grep -c . || true)"
   stack_list "$ROOT"
   echo ""
-  echo "excluded as output, not a stack: $(pruned_files "$ROOT" | grep -c . || true) compose.yaml"
-  pruned_files "$ROOT" | sed 's/^/  /'
+  LIST_PRUNED="$(pruned_files "$ROOT")"
+  echo "excluded as output, not a stack: $(printf '%s\n' "$LIST_PRUNED" | grep -c . || true) compose.yaml"
+  printf '%s\n' "$LIST_PRUNED" | grep . | sed 's/^/  /'
   exit 0
 fi
 
