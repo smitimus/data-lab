@@ -32,22 +32,49 @@
 --   * NO dashboard, chart, dataset or filter anywhere in this repo references
 --     `is_reliable` — the card's warning that a published chart filters on it
 --     does not hold on this tree, so that was NOT the deciding factor.
---   * `assert_promo_lift_is_measurable` (main, tracked) pins
---     `is_reliable = (abs(promo_lift_t) >= 2)` on every row. Gating it on the era
---     would have required rewriting a tracked guard for an already-published
---     column, and would silently change what an existing boolean means to every
---     consumer of the mart.
+--   * `assert_promo_lift_is_measurable` (main, tracked) pins, on every row that
+--     carries a `promo_lift_t`, the flag the mart actually publishes:
+--     `is_reliable = (promo_lift_vs_baseline_pct is not null
+--                     and abs(promo_lift_t) >= promotion_reliability_t)`.
+--     "Lift present" is the guard's view of the flag's other precondition — the
+--     lift is NULL below `min_off_ad_days` (3) off-ad days — and the threshold
+--     is the `promotion_reliability_t` dbt var (dbt_project.yml, 2.0), not a
+--     literal. It is an UNADJUSTED PER-ROW cut over a per-product t: what the
+--     rate is, and what the flag does not claim, are published in the mart's
+--     header and in `marts.yml` (t_af72c6c5). Note that an arm written only as
+--     `abs(promo_lift_t) >= 2` is the OLD, wrong shape: it would report a
+--     correctly-false row (t present, lift suppressed) as a model failure.
+--     Gating the flag on the era would still have required rewriting a tracked
+--     guard for an already-published column, and would silently change what an
+--     existing boolean means to every consumer of the mart.
 --   * The two facts are independent. "The sample was big enough" is arithmetic
 --     on this row; "the discount was applied" is a property of the source's
 --     history. Folding them into one boolean makes the column unable to say
 --     either thing precisely.
 --
--- MEASURED CT107 2026-10-25 (tree 80c5d59, mart 3,960 rows, 171 ad rows):
+-- MEASURED CT107 2026-10-25 (tree 80c5d59, mart 3,960 rows, 171 ad rows) —
+-- HISTORICAL, and left stamped with its own date on purpose: it is the
+-- measurement that chose three values over a boolean, taken on a regenerated
+-- 8-ad-week history. It is NOT the current mart and cannot be reproduced from a
+-- freshly seeded slot (see the re-measurement below).
 --     ad weeks in the mart                                       8
 --       pre_deploy   (closed before 2026-09-30)                  4   76 ad rows,  7 is_reliable
 --       straddles    (2026-09-28..10-04 contains the deploy)     1   24 ad rows,  7 is_reliable
 --       post_deploy  (opened after 2026-09-30)                   3   71 ad rows, 30 is_reliable
 -- The 76/7 reproduce t_ceea76bc's count exactly.
+--
+-- RE-MEASURED 2026-11-29 (both slots, after the 2026-11-16 reseed; read-only on
+-- `mart.mart_promotion_effectiveness`). Today's mart is 1,980 rows on both slots
+-- and every ad week it holds is post_deploy, so it exercises one era, not three:
+--     slot      mart rows  ad weeks  ad rows  is_reliable  eras present
+--     dev/106     1980        4        82         8        post_deploy only (2026-11-02..11-29)
+--     test/107    1980        4        89         4        post_deploy only (2026-11-02..11-29)
+-- On both slots 0 of the 288 dev / 316 test rows carrying a `promo_lift_t` have
+-- fewer than 3 off-ad days, and 0 disagree with either predicate shape — the
+-- published `(lift is not null and |t| >= promotion_reliability_t)` or the older
+-- `|t| >= 2` alone. So
+-- correcting the arm's shape changed no published flag; it removes a false red
+-- that would appear the first time a product has a t with its lift suppressed.
 --
 -- WHY THREE VALUES AND NOT A BOOLEAN
 -- The deploy is not on an ad-week boundary. Ad weeks are Mon..Sun and 2026-09-30
