@@ -251,6 +251,11 @@ eq "exit code" "$RC" 0
 [ "$(val "$FRESH/global.env" S3_SECRET_KEY)" != "$SENT_S3" ] \
   && pass "--no-rotate filled an absent S3_SECRET_KEY" \
   || fail "--no-rotate left the S3 sentinel in place"
+# The summary must describe the state the run produced, not the one it read:
+# a filled pair is not "KEPT" (that word is for a value this run left alone).
+has   "--no-rotate reports the pair it filled" "$OUT" \
+      "--no-rotate filled an entirely absent MinIO root pair"
+hasnt "a filled pair is not reported as KEPT" "$OUT" "still carry a published default — KEPT"
 
 echo
 echo "== B4b. a HALF-present MinIO pair is REFUSED, and nothing is written"
