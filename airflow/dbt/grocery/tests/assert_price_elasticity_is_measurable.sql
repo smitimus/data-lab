@@ -43,29 +43,63 @@
 -- the outside: a published row whose identifying variation is dominated by one
 -- day is a failure here, not a silent NULL upstream.
 --
--- The arms below therefore check the estimator's internal consistency and its
--- signature, and nothing about demand:
+-- THE CEILING MOVED FROM 20 TO 100 (t_5385e909, 2026-11-29)
+-- --------------------------------------------------------
+-- 20 was not a signature bound, it was the current maximum wearing one. Product
+-- 462f0447 published -20.8921 for 2026-11-01 (26 obs, sxx 0.006358, max-day
+-- share 0.1294, t = -2.24) and reddened `grocery_complete_pipeline` on dev —
+-- which also suppressed the whole `semantic.*` layer, because `serve` is a
+-- TriggerDagRunOperator after `transform`. Measured to decide gate-vs-estimate:
+--
+--   fitted slope, published rows, dev/106        262 rows, max |e| 20.89, p99 18.35
+--   fitted slope, published rows, test/107       252 rows, max |e| 13.53, p99 10.74
+--   fitted slope, ALL 990 product-months dev     max |e| 60.90 (gate-refused rows included)
+--   Cauchy-Schwarz reach |beta| <= sqrt(syy/sxx) p95 43.32, max 67.20 on published rows
+--   the defect, re-measured on today's dev data  466 month pairs, mean +131.94,
+--     (%Δunits / %Δprice, realised price)        sd 8,323.65, p25 |e| 147.84,
+--                                                median 294.62, 387/466 (83%) > 100
+--
+-- So 20 sat BELOW the estimator's own reach (p95 Cauchy 43.32) and 4.5% above
+-- the largest slope either slot had produced: it could not tell the two
+-- distributions apart, and it fired on a legitimate fit. 100 sits in the empty
+-- band — above every slope this estimator has produced on either slot, including
+-- the 60.90 the gate itself refused, and below the defect's 25th percentile
+-- (147.84), where 83% of the defect's rows still trip it. The assertion is
+-- `> 100` (strict), and the value lives in ONE place, the `ceiling` CTE, so the
+-- predicate and the detail text cannot drift apart.
+--
+-- The disputed estimate was NOT the defect either: leave-one-day-out over its 26
+-- November days moves it only between -24.21 and -13.53, so no single day
+-- identifies it, and -20.89 is far inside that row's own Cauchy reach (49.31).
+-- Its t of -2.24 is weak, and its interval is [-39.5, -2.3] — published with its
+-- SE next to it, which is what `is_reliable` at |t| >= 2 was declared to mean.
+-- Retuning that threshold after seeing this row would repeat the t_6a1efd3c
+-- defect in the other direction.
+--
+-- The arms below therefore check the estimator's construction, and nothing about
+-- demand:
 --   * a published estimate carries a usable standard error;
+--   * the published number IS the panel's own OLS slope, recomputed here from
+--     `int_price_elasticity_panel` — a different estimator substituted back into
+--     the mart fails this arm on EVERY row, at any magnitude, which is the teeth
+--     the ceiling alone cannot carry;
 --   * a published estimate met the model's own identifiability gate (enough
 --     dates, enough price variation, no single day doing the work);
 --   * `is_reliable` agrees with the t statistic it claims to apply;
---   * no published estimate is beyond the absolute ceiling that separates a
---     fitted slope from the old ratio estimator.
+--   * no published estimate is beyond the ceiling that separates a fitted slope
+--     from the old ratio estimator.
 --
--- THE PRICE-VARIATION FLOOR MOVED TO 0.005 (t_8686afda, 2026-11-16)
--- ----------------------------------------------------------------
--- The gate this file pins was 0.02, chosen when the source's shelf price was an
--- unanchored walk that moved every SKU ~11 times a day. verisim c0e1da4 replaced
--- it with a mean-reverting walk that changes a SKU ~2.14 times per 30 days in
--- ~5% steps, so a month holds 2-4 price levels and the median within-month
--- price_variation_sxx is 0.0012 (dev/106, 990 product-months). A textbook single
--- mid-month 5% step measures 0.018 — under the old floor. Measured: 0.02
--- published 86 of 990 rows (14 reliable), 0.005 publishes 197 (21 reliable), and
--- the band between them is real experiments (3.7-3.9 distinct price levels,
--- 5.8% mean spread), not noise. The constant below tracks the model's default;
--- the model's header carries the full measurement.
+-- The price-variation floor moved to 0.005 in t_8686afda (the source's anchored
+-- walk changes a SKU ~2.14 times per 30 days in ~5% steps, so a textbook single
+-- mid-month step measures 0.018 — under the old 0.02). The constants below track
+-- the model's defaults; the model's header carries the full measurement.
 --
--- Returns rows on failure (dbt fails if any rows are returned).
+-- Returns rows on failure (dbt fails if any rows are returned), except the
+-- identity arm, which selects only mismatches and therefore returns nothing when
+-- the mart is honest.
+--
+-- ci/tests/test_price_elasticity_gate.py proves every arm FIRES, and pins the
+-- 462f0447 / 2026-11-01 row inside the ceiling: run it after changing this file.
 
 with published as (
     select
@@ -82,6 +116,13 @@ with published as (
     where price_elasticity is not null
 ),
 
+-- The one place the signature ceiling is written down. See the header: 100 is
+-- the band between the largest fitted slope this estimator has produced on
+-- either slot (60.90, a gate-refused month) and the defect's p25 (147.84).
+ceiling as (
+    select 100::numeric as abs_ceiling
+),
+
 -- A published estimate must be accompanied by a usable standard error. A slope
 -- with no SE is exactly the "trust me" presentation this mart replaced.
 missing_se as (
@@ -93,17 +134,49 @@ missing_se as (
 ),
 
 -- A published estimate must be a demand curve, not a ratio of two noisy
--- numbers. The old estimator produced a mean of +67 and a standard deviation of
--- 954; two orders of magnitude separate that from any fitted slope, so the
--- ceiling is what keeps this test able to see the defect it was written for
--- while leaving a genuine promotional response unbounded.
+-- numbers. The old estimator's signature is values in the hundreds — its 25th
+-- percentile alone was 147.84 when re-measured on dev — while no fitted slope
+-- has exceeded 60.90 on either slot. See the header for the full measurement.
 absurd_magnitude as (
-    select product_id, sale_month,
+    select p.product_id, p.sale_month,
            'published elasticity beyond the absolute ceiling' as failure,
-           'abs(price_elasticity) > 20: ' || price_elasticity::text
+           'abs(price_elasticity) > ' || c.abs_ceiling::text || ': '
+             || p.price_elasticity::text
              || ' (a ratio estimator produces values in the hundreds)' as detail
-    from published
-    where abs(price_elasticity) > 20
+    from published p
+    cross join ceiling c
+    where abs(p.price_elasticity) > c.abs_ceiling
+),
+
+-- The published number must BE the panel's OLS slope. Magnitude alone is a
+-- proxy: it cannot tell a substituted estimator from a genuinely elastic product,
+-- and every threshold on it is either too tight for a real fit or loose enough to
+-- let a modest ratio through. Recomputing beta = sum(dx*dy) / sum(dx*dx) from
+-- `int_price_elasticity_panel` is exact (the model publishes round(raw_slope, 4)
+-- of these same sums), so the original defect — a different formula in the mart —
+-- fails on every row it touches. A published row with no panel row behind it at
+-- all is the same defect wearing a JOIN: that is a LEFT JOIN below, not an inner
+-- one, so it cannot escape by not matching. The mart must not be rebuilt between
+-- the two; both are built in the same `run_marts` invocation.
+not_the_panel_slope as (
+    select p.product_id, p.sale_month,
+           'published elasticity is not the panel OLS slope' as failure,
+           'mart = ' || p.price_elasticity::text
+             || ', panel = '
+             || coalesce(round(g.panel_slope, 4)::text, 'no panel row') as detail
+    from published p
+    left join (
+        select product_id,
+               sale_month,
+               sum(dx_price * dy_units) / nullif(sum(dx_price * dx_price), 0) as panel_slope
+        from {{ ref('int_price_elasticity_panel') }}
+        group by product_id, sale_month
+    ) g
+      on g.product_id = p.product_id
+     and g.sale_month = p.sale_month
+    where g.panel_slope is null
+      -- half a unit in the last published place: the mart rounds to 4 decimals
+       or abs(p.price_elasticity - g.panel_slope) > 0.00005
 ),
 
 -- A row flagged reliable must actually clear the threshold the model applies,
@@ -138,6 +211,8 @@ gate_inconsistent as (
 select * from missing_se
 union all
 select * from absurd_magnitude
+union all
+select * from not_the_panel_slope
 union all
 select * from flag_inconsistent
 union all

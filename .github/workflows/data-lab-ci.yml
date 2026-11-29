@@ -332,6 +332,54 @@ jobs:
           echo "guard went RED on the planted dimension and named it"
           rm -rf "$BROKEN"
 
+      # BLOCKING. The elasticity gate's arms, exercised against a FIXED fixture
+      # instead of whatever the live EDW happens to hold (t_5385e909).
+      #
+      # `assert_price_elasticity_is_measurable`'s absolute ceiling was 20, which
+      # was the largest fitted slope the estimator had produced SO FAR (a real
+      # -20.8921 row, t = -2.24) rather than the signature of the defect it was
+      # written for. That reddened every second run of `grocery_complete_pipeline`
+      # on dev and, because `serve` is a TriggerDagRunOperator after `transform`,
+      # suppressed the whole `semantic.*` layer with it. A live-data test can only
+      # show you the single row that exists today, so the arms are pinned to a
+      # fixture: the ratio signature must fail, the one-day-share defect must
+      # fail, a substituted estimator must fail, and the -20.8921 row must pass at
+      # the chosen boundary.
+      #
+      # The negative control is part of the step: raising the ceiling to 500 must
+      # break the harness, or the harness is inert. It works on a THROWAWAY copy.
+      - name: Elasticity gate fixture harness + negative control (blocking)
+        run: |
+          PSQL_CMD="psql -h $PGHOST -U $PGUSER -d $PGDATABASE"
+          python ci/tests/test_price_elasticity_gate.py --psql-cmd "$PSQL_CMD"
+
+          SRC=airflow/dbt/grocery/tests/assert_price_elasticity_is_measurable.sql
+          grep -q 'select 100::numeric as abs_ceiling' "$SRC" || {
+            echo "::error title=negative control drifted::the ceiling is no longer" \
+                 "written as 'select 100::numeric as abs_ceiling' — update the" \
+                 "mutation in this step, do not delete it"
+            exit 1
+          }
+          MUT="$(mktemp -d)"
+          sed 's/select 100::numeric as abs_ceiling/select 500::numeric as abs_ceiling/' \
+            "$SRC" > "$MUT/gate.sql"
+          if python ci/tests/test_price_elasticity_gate.py --psql-cmd "$PSQL_CMD" \
+               --file "$MUT/gate.sql" > "$MUT/out.txt" 2>&1; then
+            echo "::error title=fixture harness did not bite::it passed with the" \
+                 "ceiling raised to 500, i.e. the ratio signature (|e| = 495)" \
+                 "escaped a gate that is supposed to catch exactly that"
+            cat "$MUT/out.txt"
+            exit 1
+          fi
+          grep -q 'aaaa0001' "$MUT/out.txt" || {
+            echo "::error title=fixture harness failed for the wrong reason::it" \
+                 "went non-zero without naming the escaped fixture row"
+            cat "$MUT/out.txt"
+            exit 1
+          }
+          echo "fixture harness went RED on the widened ceiling and named the row"
+          rm -rf "$MUT"
+
       # Always tear the database down: a service container persists for the rest
       # of the job, and leaving staging/mart relations behind would let a later
       # step read a stale build instead of a failure.
@@ -339,5 +387,5 @@ jobs:
         if: always()
         run: |
           psql -h "$PGHOST" -U "$PGUSER" -d "$PGDATABASE" -c \
-            'drop schema if exists mart cascade; drop schema if exists intermediate cascade; drop schema if exists staging cascade;' \
+            'drop schema if exists zz_elasticity_gate_tmp cascade; drop schema if exists mart cascade; drop schema if exists intermediate cascade; drop schema if exists staging cascade;' \
             || true
