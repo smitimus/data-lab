@@ -92,6 +92,13 @@ echo
 echo "--- part 1: the shipped tree"
 OUT="$(python3 "$ENGINE" --root "$ROOT" 2>&1)"; RC=$?
 check "the tree passes (rc=$RC)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+# A failing tree must NAME file:line — that output IS the guard's product, and a
+# wrapper that only says "rc=1" makes the caller re-run the engine to find out
+# what it found. Printed only on failure, so a clean run stays one screen.
+if [ "$RC" != 0 ]; then
+    echo "--- findings:"
+    grep -E '^(airflow|superset)/' <<< "$OUT"
+fi
 has "$OUT" 'PASS no python consumer carries or re-resolves the EDW credential' \
     && check "the pass line says what was proved" 0 \
     || check "the pass line says what was proved" 1

@@ -86,7 +86,10 @@ credential nobody can rotate later.
 ## Rotating it (deliberately, in this order)
 
 Rotating is not a find/replace: five consumers hold the value and two of them are
-inside running containers. Do it in this order, on one slot at a time.
+inside running containers. **No python file holds it** — the four python consumers
+that used to carry their own copy now ask `airflow/dags/tools/edw.py`, which
+contains no value (see *Python consumers* below). Do it in this order, on one slot
+at a time.
 
 ```bash
 cd /opt/data-lab
@@ -129,6 +132,10 @@ docker compose -f airflow/compose.yaml up -d --force-recreate
 docker compose -f superset/compose.yaml up -d --force-recreate
 docker compose -f dbt-docs/compose.yaml up -d --force-recreate
 docker compose -f cloudbeaver/compose.yaml up -d --force-recreate
+
+# 7. Prove it — both halves of "the credential is right". Offline, no stack
+#    needed; part 5 of the first command runs the python guard.
+bash e2e-testing/test-edw-credential.sh
 ```
 
 Two consumers do **not** pick the value up from the environment, and both fail in a
@@ -189,6 +196,54 @@ the environment, read literally, authenticated to the EDW.
 
 ## Python consumers: one module, and a guard that says so
 
+### Rotating it touches no python file — and one specific module is NOT the file to edit
+
+**Short answer to "which file do I touch to rotate the EDW password?": `global.env`
+— and no python file at all.** The database decides (`ALTER USER`), `global.env` is
+the declaration, and step 6 of the rotation above recreates the consumers.
+
+`airflow/dags/tools/edw.py` is where a *consumer* asks for the credential — **not**
+a file a rotation edits. It contains no value and no copy of the line: it
+yaml-loads `airflow/dbt/profiles.yml` and renders that profile's
+`{{ env_var('POSTGRES_PASSWORD', '') }}` against the container environment on every
+call. Editing the module to change the password would create exactly the second
+source of truth this whole section exists to remove. If a rotation seems to require
+touching `edw.py`, the rotation procedure is wrong, not the module.
+
+### The four consumers that used to carry their own copy
+
+All four now delegate; the file that changes when a consumer needs the credential
+is `airflow/dags/tools/edw.py`, and a rotation changes none of them:
+
+| consumer | how it delegates now |
+|---|---|
+| `airflow/dags/grocery_ingest_api.py` | `_edw_conn()` → `edw.connect()`; the `EDW_CONN` dict is **deleted** (`b9acc0b`) |
+| `airflow/dags/semantic_serve.py` | `profile_connection_kwargs()` → `edw.profile_params()` + `edw.require_credential()` (the refusal surfaces unwrapped) |
+| `airflow/dags/tools/record_source_freshness.py` | re-exports the owner; `load_profile_dsn` **is** `edw.profile_params` (identity pinned by `test_profile_env_var.py`) |
+| `airflow/dbt/grocery/tools/check_customer_tests_are_live.py` | `load_edw()` finds the owner by repo layout or at `/opt/airflow/dags/tools`, and refuses when it cannot — no fourth dict |
+
+(`tools/apply_retention.py`'s `metadata_conn()` and `verisim_readiness.py` are the
+same story: `edw.connect(...)` and the ingest's connector, respectively.)
+
+### Two guards, two different defects — run the one that covers yours
+
+| guard | defect it catches | looks at python? |
+|---|---|---|
+| `e2e-testing/test-edw-credential.sh` | the credential **line** meaning two things to two parsers: a trailing comment / spaces that compose strips and `--env-file` does not (the 2026-11-15 defect above) | no — it reads `global.env`, the checker and `start.sh` |
+| `e2e-testing/test-edw-python-credential.sh` | a python **consumer** that carries or re-resolves the literal: dict/kwarg/subscript/`setdefault`/attribute password, a `postgres` fallback, an EDW URL literal, `PGPASSWORD=`, an unrendered `env_var()` template or a yaml-loaded profile reaching libpq without the owner, a direct `POSTGRES_PASSWORD` read outside the owner | yes — every `*.py` under `airflow/` and `superset/` |
+
+They are separate suites with separate red controls, but they are wired into one
+command, because at the point of a rotation "is the EDW credential right?" is one
+question and a green line over half of it is the failure mode this stack keeps
+paying for:
+
+```bash
+bash e2e-testing/test-edw-credential.sh            # parts 1-4 + part 5 = the python guard
+bash e2e-testing/test-edw-python-credential.sh     # the python guard alone (--verbose, --root)
+```
+
+### What each consumer asks the owner for
+
 Every python consumer of this credential asks `airflow/dags/tools/edw.py`. It
 yaml-loads the same `airflow/dbt/profiles.yml`, renders the one `env_var(...)` form,
 refuses an empty credential before opening a socket, and exposes `connect()` /
@@ -215,7 +270,8 @@ So a rotation still touches **no python file**. The rule that keeps it that way 
 offline, and it has teeth in both directions:
 
 ```bash
-bash e2e-testing/test-edw-python-credential.sh
+bash e2e-testing/test-edw-python-credential.sh          # the python guard alone
+bash e2e-testing/test-edw-credential.sh                 # …and as part 5 of this one
 ```
 
 It AST-scans every `*.py` under `airflow/` and `superset/` and fails with
@@ -230,6 +286,20 @@ imported by name), dbt's own
 owner (the shape that shipped — `yaml.safe_load` renders nothing, so libpq got
 the template text), or — under `airflow/` — any direct `POSTGRES_PASSWORD` read
 outside `tools/edw.py`. `--verbose` prints every file the scan actually read.
+
+**Its red controls are the point, and they are in the suite, not in this doc.**
+Part 2 of the wrapper copies the tree, re-introduces `"password": "postgres"` in
+the ingest's own connection dict, and requires the engine to exit 1 *naming that
+file:line* — a guard that always exits 0 fails there. Part 3 does the same once
+per rule (published fallback + direct env read, EDW URL literal, template
+reaching libpq, the dbt profile yaml-loaded in-file, the assignment shapes, the
+by-name `connect(...)`), and part 4 pins the two shapes that must stay CLEAN: the
+owner module alone, and a delegating consumer. Part 4d's Superset UI-login
+`PASSWORD = "admin"` is the negative control that keeps the rule from crying
+wolf. New rules need a red control on the *syntactic variant* they claim to
+cover — the two escapes found after the first version (`d["password"] = …` and
+`from psycopg2 import connect`) each scored PASS without one.
+
 Why it exists: `t_521f96b2`'s rotation left four python
 consumers on the published literal, and a full cycle found each one at a
 different layer (`t_f4bd4e9b`, `t_e80cce98`).

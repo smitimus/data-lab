@@ -25,7 +25,15 @@
 #           password by NAME (never in argv), and asks over TCP + sslmode=require
 #           (pg_hba is hostssl-only, so a socket probe would prove nothing);
 #   part 4  start.sh actually calls it, after the postgres readiness gate, through
-#           fail_stack — the shipped bytes, not a re-typed copy.
+#           fail_stack — the shipped bytes, not a re-typed copy;
+#   part 5  the OTHER half of the same question is delegated, not re-implemented:
+#           e2e-testing/test-edw-python-credential.sh AST-scans every *.py under
+#           airflow/ and superset/ for a consumer that carries or re-resolves the
+#           credential. This defect (a line that means two things) and that one (a
+#           python literal) are different and each suite has its own red controls,
+#           but a rotation asks one question — "is the EDW credential right?" — and
+#           this file is the entrypoint it reaches for. The python suite keeps its
+#           own entrypoint for --root/--verbose and names its own findings.
 #
 # Docker is stubbed: every case runs off-network, on a live slot, with no stack.
 #
@@ -251,6 +259,45 @@ sed -n '/check-edw-credential\.sh" || CRED_RC/,/^fi$/p' "$START" | grep -qF 'fai
     || check "a failing assertion goes through fail_stack (counted by --continue-on-error)" 1
 bash -n "$START" && check "start.sh still parses" 0 || check "start.sh still parses" 1
 bash -n "$CHECK" && check "the checker parses" 0 || check "the checker parses" 1
+
+# --- part 5: the python half, delegated to its own suite --------------------
+# Deliberately a part of THIS file and not a habit: docs/edw-credential.md,
+# AGENTS.md and the skill all point a rotation at this command, and a caller who
+# runs half of it gets a green line over the half nobody checked. The python
+# suite is still runnable on its own (that is where --verbose/--root live and
+# where a finding is named), so this part asserts its rc, its PASS line, and that
+# the PASS line carries a real assertion count — an empty or short-circuited
+# suite prints no count and would otherwise read as green.
+echo
+echo "--- part 5: the python consumers (delegated to test-edw-python-credential.sh)"
+PYGUARD="$ROOT/e2e-testing/test-edw-python-credential.sh"
+if [ -f "$PYGUARD" ]; then
+    check "the python guard is present (e2e-testing/test-edw-python-credential.sh)" 0
+    PYOUT="$(bash "$PYGUARD" --root "$ROOT" 2>&1)"; PYRC=$?
+    check "the python guard passes on this tree (rc=$PYRC)" "$([ "$PYRC" = 0 ] && echo 0 || echo 1)"
+    has "$PYOUT" 'EDW PYTHON CREDENTIAL TESTS: PASS' \
+        && check "…and its own suite reported PASS" 0 \
+        || check "…and its own suite reported PASS" 1
+    PYCOUNT="$(sed -n 's/.*EDW PYTHON CREDENTIAL TESTS: PASS (\([0-9][0-9]*\) assertions).*/\1/p' <<< "$PYOUT")"
+    [ -n "${PYCOUNT:-}" ] && [ "$PYCOUNT" -ge 30 ] \
+        && check "…after a real assertion count (got ${PYCOUNT:-0}, floor 30)" 0 \
+        || check "…after a real assertion count (got ${PYCOUNT:-0}, floor 30)" 1
+    has "$PYOUT" '  BAD  ' \
+        && check "…with no BAD assertion in its output" 1 \
+        || check "…with no BAD assertion in its output" 0
+    # A BAD line is not actionable on its own: the python suite is the thing that
+    # names file:line, and this part is all an operator sees when they run the
+    # command the docs give them. Echo its findings (never the whole transcript).
+    if [ "$PYRC" != 0 ]; then
+        grep -E '^(airflow|superset)/|FAIL|  BAD  ' <<< "$PYOUT" | sed 's/^/       /'
+    fi
+else
+    check "the python guard is present (e2e-testing/test-edw-python-credential.sh)" 1
+    check "the python guard passes on this tree" 1
+    check "…and its own suite reported PASS" 1
+    check "…after a real assertion count" 1
+    check "…with no BAD assertion in its output" 1
+fi
 
 echo
 if [ "$FAILS" = 0 ]; then echo "EDW CREDENTIAL TESTS: PASS ($CHECKS assertions)"; exit 0

@@ -171,6 +171,22 @@ bash test-harness-quoting.sh    # the static guard for single-quoted `bash -c '�
                                 # positive and a body inside "$( … )"). Offline: no
                                 # docker, no network, no slot.
 
+bash test-edw-credential.sh     # the EDW credential, BOTH halves (t_f96d2f11 +
+                                # part 5 of t_e80cce98): parts 1-4 pin the
+                                # global.env LINE defect — a trailing comment that
+                                # compose's ${VAR} strips and `docker run
+                                # --env-file` does not, so one line meant a
+                                # 59-byte password to the exporter and a working
+                                # one to the stack; the shipped file must be a
+                                # bare token, the pre-fix shape must FAIL naming
+                                # the key, the online half must name the right key
+                                # for each server answer, and start.sh must call
+                                # the checker through fail_stack. Part 5 delegates
+                                # to test-edw-python-credential.sh below, so one
+                                # command answers "is the EDW credential right?"
+                                # instead of a green line over the half nobody
+                                # ran. Offline: stubbed docker, throwaway copies.
+
 bash test-edw-python-credential.sh # the static guard for a python consumer that
                                 # carries or re-resolves the EDW credential
                                 # (t_e80cce98, the class behind t_f4bd4e9b): after
@@ -200,6 +216,9 @@ bash test-edw-python-credential.sh # the static guard for a python consumer that
                                 # ways on throwaway copies — the clean tree passes,
                                 # and the pre-fix shape re-introduced in a copy
                                 # fails. Offline: no docker, no database.
+                                # This suite also runs as PART 5 of
+                                # test-edw-credential.sh above; run it directly
+                                # for --verbose/--root or when debugging a finding.
 
 bash test-pg-tls.sh             # Postgres TLS invariants (audit H8, t_2cecee9b):
                                 # every EDW connection names an explicit sslmode,
