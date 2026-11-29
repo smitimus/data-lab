@@ -185,9 +185,12 @@ bash test-edw-python-credential.sh # the static guard for a python consumer that
                                 # published-literal fallback, an EDW URL with a
                                 # literal password, a PGPASSWORD= value, an
                                 # unrendered env_var() template reaching psycopg2,
-                                # and (under airflow/) any direct
-                                # POSTGRES_PASSWORD read outside the owner. It
-                                # NAMES file:line. The self-check proves it both
+                                # dbt's own profiles.yml yaml-loaded in-file and
+                                # handed to psycopg2.connect without the owner (the
+                                # shape that actually shipped — the template never
+                                # appears in the file), and (under airflow/) any
+                                # direct POSTGRES_PASSWORD read outside the owner.
+                                # It NAMES file:line. The self-check proves it both
                                 # ways on throwaway copies — the clean tree passes,
                                 # and the pre-fix shape re-introduced in a copy
                                 # fails. Offline: no docker, no database.

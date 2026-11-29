@@ -16,7 +16,8 @@
 # (`e2e-testing/lib/audit_python_credentials.py`) is the rule that keeps it that
 # way: it AST-scans EVERY *.py under airflow/ and superset/ for a hard-coded
 # password, a published-literal fallback, an EDW URL with a literal password, a
-# PGPASSWORD= value, an unrendered dbt env_var() template reaching psycopg2, and
+# PGPASSWORD= value, an unrendered dbt env_var() template reaching psycopg2, dbt's
+# own profiles.yml yaml-loaded and handed to psycopg2 without the owner, and
 # (under airflow/) any direct POSTGRES_PASSWORD read outside the owner module.
 #
 # WHAT THIS FILE PINS
@@ -29,10 +30,12 @@
 #           connection dict — FAILS and is named at file:line. A guard that always
 #           exits 0 fails here;
 #   part 3  one red control per rule (published fallback + direct env read, EDW URL
-#           literal, template reaching libpq), so a rule that stops firing is
-#           caught even while the others still do;
+#           literal, template reaching libpq, and — the one that used to slip
+#           through — dbt's profile yaml-loaded in-file and handed to psycopg2),
+#           so a rule that stops firing is caught even while the others still do;
 #   part 4  the owner module is exempt (it is where the template and the profile
-#           read live), and a tree with no airflow/ is exit 2, not a silent pass.
+#           read live), the delegating shape is clean, and a tree with no airflow/
+#           is exit 2, not a silent pass.
 #
 # No database, no docker, no network: everything runs on throwaway copies.
 #
@@ -195,9 +198,55 @@ has "$OUT" "airflow/dags/leak_kwarg.py:$KWLINE: password-literal" \
     && check "password= kwarg literal: named at $KWLINE (password-literal)" 0 \
     || check "password= kwarg literal: named (password-literal)" 1
 
+# 3f. dbt's own profile yaml-loaded in-file and handed to libpq — the shape the
+# template rule CANNOT see, because no `{{ env_var(` literal exists in the file
+# (the template arrives from the profile). This is the c2ef099 body of
+# tools/record_source_freshness.load_profile_dsn() and
+# semantic_serve.profile_connection_kwargs(), the two consumers whose failure the
+# finding measured and which the first version of this guard cleared.
+cat > "$WORK/tree/airflow/dags/legacy_loader.py" <<'EOS'
+import os
+
+import psycopg2
+import yaml
+
+PROFILE_NAME = "grocery"
+LIBPQ_KEYS = ("host", "port", "user", "password", "dbname")
+
+
+def load_profile_dsn(profiles_dir, profile_name=PROFILE_NAME, target=None):
+    path = os.path.join(profiles_dir, "profiles.yml")
+    with open(path) as fh:
+        profiles = yaml.safe_load(fh) or {}
+    profile = profiles.get(profile_name) or {}
+    target = target or profile.get("target")
+    out = (profile.get("outputs") or {})[target]
+    return {k: out[k] for k in LIBPQ_KEYS if out.get(k) is not None}
+
+
+def connect_now(profiles_dir="/opt/airflow/dbt"):
+    kwargs = load_profile_dsn(profiles_dir)
+    return psycopg2.connect(**kwargs)
+EOS
+YAMLLINE="$(grep -n 'yaml.safe_load' "$WORK/tree/airflow/dags/legacy_loader.py" | cut -d: -f1)"
+CONNECTLINE="$(grep -n 'psycopg2.connect' "$WORK/tree/airflow/dags/legacy_loader.py" | cut -d: -f1)"
+OUT="$(python3 "$ENGINE" --root "$WORK/tree" 2>&1)"; RC=$?
+check "profile yaml-load reaching libpq: FAILS (rc=$RC)" "$([ "$RC" = 1 ] && echo 0 || echo 1)"
+has "$OUT" "airflow/dags/legacy_loader.py:$YAMLLINE: profile-yaml-no-owner" \
+    && check "profile yaml-load reaching libpq: named at legacy_loader.py:$YAMLLINE" 0 \
+    || check "profile yaml-load reaching libpq: named at legacy_loader.py:$YAMLLINE" 1
+has "$OUT" "psycopg2.connect at line $CONNECTLINE" \
+    && check "profile yaml-load reaching libpq: the finding names the connect line ($CONNECTLINE)" 0 \
+    || check "profile yaml-load reaching libpq: the finding names the connect line ($CONNECTLINE)" 1
+# The rule that catches it must be the ONLY one: otherwise this control would pass
+# on some older rule's strength and stop covering the shipped shape.
+ONLY="$(grep -c '^airflow/dags/legacy_loader.py:' <<< "$OUT")"
+check "profile yaml-load reaching libpq: exactly one finding for the file (got ${ONLY:-0})" \
+    "$([ "${ONLY:-0}" = 1 ] && echo 0 || echo 1)"
+
 # --- part 4: the owner is exempt, and a missing tree is not a pass -----------
 echo
-echo "--- part 4: the owner, and a tree with nothing to scan"
+echo "--- part 4: the owner, the delegating shape, and a tree with nothing to scan"
 # The owner module legitimately reads the profile and renders the template; the
 # rule it must satisfy is that it is never NAMED by the scan — asserted in parts
 # 1 and 2. Here: a copy of ONLY the owner is clean, so the exemption is the file,
@@ -214,6 +263,33 @@ mkdir -p "$WORK/empty"
 OUT="$(python3 "$ENGINE" --root "$WORK/empty" 2>&1)"; RC=$?
 check "a tree with no airflow/ or superset/ is exit 2, not a pass (rc=$RC)" \
     "$([ "$RC" = 2 ] && echo 0 || echo 1)"
+
+# 4c. the shape the rule is asking for: the same profile read, but the credential
+# and the connection come from the owner. It must stay clean — a rule that fires on
+# every yaml-load would be turned off by the first person it annoyed.
+mkdir -p "$WORK/delegating/airflow/dags/tools"
+cp "$ROOT/$OWNER" "$WORK/delegating/airflow/dags/tools/edw.py"
+cat > "$WORK/delegating/airflow/dags/good_loader.py" <<'EOS'
+import psycopg2
+import yaml
+
+from tools import edw
+
+
+def target_name(profiles_dir="/opt/airflow/dbt"):
+    with open(profiles_dir + "/profiles.yml") as fh:
+        return (yaml.safe_load(fh) or {}).get("grocery", {}).get("target")
+
+
+def connect_now():
+    return psycopg2.connect(**edw.profile_params())
+EOS
+OUT="$(python3 "$ENGINE" --root "$WORK/delegating" 2>&1)"; RC=$?
+check "a consumer that yaml-loads the profile and connects via edw passes (rc=$RC)" \
+    "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+has "$OUT" 'good_loader.py' \
+    && check "…and the delegating file is not named" 1 \
+    || check "…and the delegating file is not named" 0
 
 echo
 if [ "$FAILS" = 0 ]; then echo "EDW PYTHON CREDENTIAL TESTS: PASS ($CHECKS assertions)"; exit 0

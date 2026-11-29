@@ -38,6 +38,16 @@ WHAT IT FLAGS (each finding is `<file>:<line>: <rule>: <why>`)
                          call in a file that never imports the renderer
                          (`edw.resolve_profile_value`) — the exact t_f4bd4e9b bug:
                          yaml-loaded template text handed to libpq as a password.
+  profile-yaml-no-owner  a file that yaml-loads dbt's own `profiles.yml` (or reads a
+                         `password` key out of a yaml document) AND reaches
+                         `psycopg2.connect` without importing the owner. This is the
+                         shape the template rule CANNOT see — there is no
+                         `{{ env_var(` literal in the file, the template arrives from
+                         the profile. It is exactly what
+                         `record_source_freshness.load_profile_dsn()` and
+                         `semantic_serve.profile_connection_kwargs()` shipped, and
+                         `yaml.safe_load` renders nothing, so libpq was handed the
+                         template text (t_f4bd4e9b; review round 1 on t_e80cce98).
   credential-env-read    under `airflow/` only: POSTGRES_PASSWORD read straight
                          from the environment anywhere but `tools/edw.py`.
 
@@ -87,6 +97,12 @@ _SHELL_REFERENCE = re.compile(r"^(\$|`|\"|'|%)")
 _ENV_VAR_TEMPLATE = re.compile(r"\{\{\s*env_var\(")
 _PASSWORD_KEYS = {"password", "passwd", "pwd", "pgpassword"}
 _ENV_GETTERS = {"os.getenv", "getenv", "os.environ.get", "environ.get"}
+# yaml entry points. `load` alone is NOT enough (json.load shares the name), so a
+# bare `load`/`load_all` only counts when the receiver is called something like yaml.
+_YAML_LOAD_ATTRS = {"safe_load", "full_load", "safe_load_all"}
+# What a dbt profile document is called on disk; the shape that shipped yaml-loaded
+# exactly this file.
+_PROFILE_DOC_NAMES = ("profiles.yml", "profiles.yaml")
 
 
 def dotted(node: ast.AST) -> str:
@@ -130,6 +146,30 @@ def _call_arg(node: ast.Call, index: int, keyword: str) -> ast.AST | None:
     return None
 
 
+def _is_yaml_loader(node: ast.AST) -> bool:
+    """`yaml.safe_load(...)` / `y.safe_load(...)` / `yaml.load(...)`, not `json.load`."""
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return False
+    attr = node.func.attr
+    if attr in _YAML_LOAD_ATTRS:
+        return True
+    if attr in ("load", "load_all"):
+        return "yaml" in dotted(node.func.value).lower()
+    return False
+
+
+def _password_key_read(node: ast.AST) -> bool:
+    """`doc["password"]` / `doc.get("password")` — a credential pulled out of a doc."""
+    if isinstance(node, ast.Subscript):
+        key = _const_str(node.slice)
+        return bool(key) and key.lower() in _PASSWORD_KEYS
+    if isinstance(node, ast.Call) and dotted(node.func).endswith(".get"):
+        first = _call_arg(node, 0, "key")
+        key = _const_str(first) if first is not None else None
+        return bool(key) and key.lower() in _PASSWORD_KEYS
+    return False
+
+
 def scan_file(path: Path, rel: str) -> list[tuple[str, int, str, str]]:
     """All findings in one file, as (rel, lineno, rule, message)."""
     try:
@@ -150,9 +190,13 @@ def scan_file(path: Path, rel: str) -> list[tuple[str, int, str, str]]:
     # Does this file reach libpq directly, and does it know the renderer?
     psycopg2_connect = False
     uses_renderer = False
+    yaml_loads: list[ast.Call] = []
+    connect_lines: list[int] = []
+    reads_password_key = False
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and dotted(node.func) == "psycopg2.connect":
             psycopg2_connect = True
+            connect_lines.append(node.lineno)
         if isinstance(node, ast.Name) and node.id in ("resolve_profile_value",
                                                       "edw", "profile_params"):
             uses_renderer = True
@@ -161,6 +205,35 @@ def scan_file(path: Path, rel: str) -> list[tuple[str, int, str, str]]:
                 uses_renderer = True
         if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == "edw":
             uses_renderer = True
+        if isinstance(node, ast.Call) and _is_yaml_loader(node):
+            yaml_loads.append(node)
+        if _password_key_read(node):
+            reads_password_key = True
+
+    # ---- the shape the template rule cannot see ---------------------------
+    # dbt's own profile yaml-loaded in-file, and the resulting document handed to
+    # libpq: no `{{ env_var(` literal exists here (the template arrives from the
+    # profile), which is precisely why record_source_freshness and semantic_serve
+    # passed the old rule while sending the template text as the password.
+    if yaml_loads and connect_lines and not uses_renderer and not is_owner:
+        names_profile = any(
+            isinstance(n, ast.Constant) and isinstance(n.value, str)
+            and any(doc in n.value for doc in _PROFILE_DOC_NAMES)
+            for n in ast.walk(tree) if id(n) not in docs)
+        if names_profile or reads_password_key:
+            # Anchor on the yaml load that feeds the connection, so `here` is the
+            # line a reader has to change.
+            anchor = yaml_loads[0]
+            earlier = [y for y in yaml_loads if y.lineno < min(connect_lines)]
+            if earlier:
+                anchor = earlier[-1]
+            add(anchor, "profile-yaml-no-owner",
+                "dbt's own profile is yaml-loaded here and this file reaches "
+                "psycopg2.connect at line " + ", ".join(str(x) for x in connect_lines)
+                + " without importing the owner. yaml renders nothing, so the "
+                  "{{ env_var(...) }} text is sent as the password (t_f4bd4e9b, "
+                  "where retention died in 5 s). Use edw.profile_params() / "
+                  "edw.connect()")
 
     for node in ast.walk(tree):
         # ---- a string literal in the file --------------------------------

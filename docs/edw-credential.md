@@ -208,9 +208,11 @@ bash e2e-testing/test-edw-python-credential.sh
 It AST-scans every `*.py` under `airflow/` and `superset/` and fails with
 `file:line` on a hard-coded password, a `postgres` fallback for
 `POSTGRES_PASSWORD`, an EDW URL carrying a literal password, a `PGPASSWORD=`
-value, an unrendered `env_var()` template reaching `psycopg2`, or — under
-`airflow/` — any direct `POSTGRES_PASSWORD` read outside `tools/edw.py`. Why it
-exists: `t_521f96b2`'s rotation left four python consumers on the published
-literal, and a full cycle found each one at a different layer (`t_f4bd4e9b`,
-`t_e80cce98`).
+value, an unrendered `env_var()` template reaching `psycopg2`, dbt's own
+`profiles.yml` yaml-loaded in-file and handed to `psycopg2.connect` without the
+owner (the shape that shipped — `yaml.safe_load` renders nothing, so libpq got
+the template text), or — under `airflow/` — any direct `POSTGRES_PASSWORD` read
+outside `tools/edw.py`. Why it exists: `t_521f96b2`'s rotation left four python
+consumers on the published literal, and a full cycle found each one at a
+different layer (`t_f4bd4e9b`, `t_e80cce98`).
 
