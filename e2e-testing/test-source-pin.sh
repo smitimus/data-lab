@@ -88,8 +88,27 @@ else
 fi
 
 # --- 3. no other edit may reuse this stack's name for a different image -------
-DUPES="$(grep -rlE "^[[:space:]]*container_name:[[:space:]]*${SOURCE_SERVICE}[[:space:]]*$" \
-           "$ROOT" --include='compose.yaml' 2>/dev/null | grep -v "^$RECORD$" || true)"
+# The stack list is the RECORD, and test output is not on it. Several e2e tests
+# render throwaway stacks under e2e-testing/logs/ — gitignored (.gitignore's
+# `logs/`) and kept for post-mortem, not cleaned up — and
+# test-secret-defaults-slot-aware.sh alone renders nine of them plus archives.
+# An unfiltered scan therefore saw five extra claims on container_name:
+# verisim-grocery from trees no `compose up` will ever read: this test was green
+# alone and red after its neighbours in the suite sweep (t_938bd61e). A
+# directory named `logs` holds output, never a stack, so it is pruned here and
+# the counts below keep the prune from swallowing the tree.
+STACKS="$(find "$ROOT" -name 'compose.yaml' -type f -not -path '*/logs/*' | sort)"
+ONDISK="$(cd "$ROOT" && ls -d */compose.yaml 2>/dev/null | wc -l | tr -d ' ')"
+FOUND="$(printf '%s\n' "$STACKS" | grep -c . )"
+check "the tree carries stacks at all ($ONDISK stack directories on disk)" \
+  "$([ "${ONDISK:-0}" -ge 1 ] && echo 0 || echo 1)"
+check_eq "the scan sees every stack on disk (logs/ pruned, nothing else)" "$FOUND" "$ONDISK"
+DUPES=""
+while IFS= read -r f; do
+  [ -n "$f" ] && [ "$f" != "$RECORD" ] || continue
+  grep -qE "^[[:space:]]*container_name:[[:space:]]*${SOURCE_SERVICE}[[:space:]]*$" "$f" \
+    && DUPES="${DUPES}${DUPES:+$'\n'}$f"
+done <<< "$STACKS"
 check_eq "only one stack claims container_name: $SOURCE_SERVICE" "${DUPES:-}" ""
 
 # 4. report the other floating tags (same class, other stacks) ------------
@@ -113,7 +132,7 @@ while IFS= read -r f; do
     *:latest) printf '    floating  %-34s %s\n' "${f#$ROOT/}" "$r"; FLOATING=$((FLOATING + 1)) ;;
     *)        printf '    pinned    %-34s %s\n' "${f#$ROOT/}" "$r" ;;
   esac
-done < <(find "$ROOT" -name 'compose.yaml' | sort)
+done <<< "$STACKS"
 echo "    ($FLOATING stack(s) still on a floating tag — verisim-grocery's own pin is checked above)"
 
 echo

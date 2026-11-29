@@ -175,10 +175,10 @@ eq "the published default is still rendered, so a default host works" \
   "$(auth_pw "$OUT" postgres-jdbc-grocery-edw)" "postgres"
 
 # ---------------------------------------------------------------------------
-echo "=== 3. no tracked executable file carries the removed password literals"
+echo "=== 3. no tracked shipping file carries the removed password literals"
 # ---------------------------------------------------------------------------
 if [ "$(git -C "$TREE" rev-parse --show-toplevel 2>/dev/null)" = "$TREE" ]; then
-  LEAK="$(python3 - "$TREE" <<'PY'
+  REPORT="$(python3 - "$TREE" <<'PY'
 import os, re, subprocess, sys, tokenize
 
 tree = sys.argv[1]
@@ -190,10 +190,23 @@ files = subprocess.run(["git", "-C", tree, "ls-files"], capture_output=True,
 # init.sh and cloudbeaver/README.md quote the literals so a reader can see what
 # was removed.
 SKIP_SUFFIX = (".md", ".txt", ".lock", ".yml", ".yaml", ".json", ".cfg", ".ini")
+# The scan is about SHIPPING code, so the two verification trees are out of
+# scope: `e2e-testing/` and `ci/` run against the repo from a workstation or a
+# CI job and never ship inside a slot's stack. A red control lives there and is
+# a password literal ON PURPOSE — the credential guard's own fixture (t_e80cce98)
+# rebuilds the pre-b9acc0b shape by writing `"password": "postgres"` into a
+# throwaway copy, and a heredoc body is a STRING to `tokenize`, so no
+# comment-stripping can hide it (t_938bd61e). Skipping the trees, rather than
+# teaching the scan to recognise a marked fixture, is the durable rule: a marker
+# convention un-scans the first literal whose author did not know it — including
+# one copied back into shipping code. The COVERS line below is the other half of
+# that trade, so a filter that matched nothing fails here instead of passing
+# vacuously.
+NON_SHIPPING = ("e2e-testing/", "ci/")
 pat = re.compile(r'"password"\s*:\s*"(postgres|verisim)"')
-hits = []
+hits, scanned, covers = [], 0, set()
 for rel in files:
-    if rel.endswith(SKIP_SUFFIX):
+    if rel.endswith(SKIP_SUFFIX) or rel.startswith(NON_SHIPPING):
         continue
     path = os.path.join(tree, rel)
     if not os.path.isfile(path):
@@ -208,13 +221,30 @@ for rel in files:
                             if not l.lstrip().startswith("#"))
     else:
         continue
+    scanned += 1
+    covers.add(rel.split("/")[0] if "/" in rel else ".")
     for i, line in enumerate(src.split("\n"), 1):
         if pat.search(line):
             hits.append("%s:%s" % (rel, i))
-print("\n".join(hits))
+print("SCANNED %d" % scanned)
+print("COVERS " + " ".join(sorted(covers)))
+for h in hits:
+    print("LEAK " + h)
 PY
 )"
-  eq "no tracked executable file carries a postgres/verisim password literal" "$LEAK" ""
+  LEAK="$(printf '%s\n' "$REPORT" | sed -n 's/^LEAK //p')"
+  SCANNED="$(printf '%s\n' "$REPORT" | sed -n 's/^SCANNED //p')"
+  COVERS="$(printf '%s\n' "$REPORT" | sed -n 's/^COVERS //p')"
+  eq "no tracked shipping file carries a postgres/verisim password literal" "$LEAK" ""
+  # The scope is asserted, not assumed: every tree that ships code has to be in
+  # it, so narrowing the scan to nothing (or losing a directory to a refactor)
+  # goes red here. `109` is the shipping-file count when this was written; it is
+  # a tripwire against a silent collapse, and it moves with the tree.
+  eq "the scan still covers every shipping tree ($SCANNED tracked files)" \
+    "$COVERS" ". airflow data-tests dockhand postgres reporting scripts superset verisim-grocery"
+  [ "${SCANNED:-0}" -ge 100 ] \
+    && pass "the scan reads the whole shipping tree ($SCANNED files, was 109)" \
+    || fail "the scan reads the whole shipping tree (got '$SCANNED' files, was 109)"
 else
   # A git archive has no .git, and `git ls-files` there would print nothing and
   # make this assertion vacuously green. Say so instead.
