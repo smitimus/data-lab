@@ -33,6 +33,28 @@
 -- migration that repaired the rows the earlier images wrote), and the loader
 -- measures the same band in `RAW_ROW_CLOCK_ORDER`.
 
+-- WHY ARMS 1 AND 2 NAME A NULL OPERAND (t_9d870135)
+-- Both predicates used to be NULL-blind: `abs(total - (subtotal + service_fee + tax))
+-- > 0.01` is NULL when any operand is NULL, and both `service_fee = 0` and
+-- `service_fee <> 0` are NULL for a NULL fee — so a malformed order was filtered out
+-- of the arm that exists to report it and the test stayed green. That is the
+-- quiet-green class `assert_transaction_totals_balance` closed on the POS side.
+--
+-- The contract is the SOURCE's: verisim `online.orders` declares subtotal, tax and
+-- total `NOT NULL` and service_fee `NOT NULL DEFAULT 0`
+-- (verisim-grocery `grocery/generator/schema.sql`). The raw landzone is nullable TEXT
+-- (dlt builds every column that way), so the contract binds here, at staging — and
+-- `models/staging/staging.yml` now carries `not_null` on subtotal, service_fee and tax
+-- so the guard and the schema tests cannot disagree.
+--
+-- A NULL service_fee deliberately trips BOTH arms: the total cannot be reconciled and
+-- the delivery/pickup fee rule cannot be evaluated, so one order is reported once per
+-- invariant (order_id, failure_mode) rather than the guard silently choosing one.
+-- Measured 2026-11-30 before the change: 0 NULLs in all four money columns on both
+-- slots (7,807 orders on test/107, 8,101 on dev/106); proven loud in a rolled-back
+-- transaction by nulling one completed order's subtotal — pre-fix arms returned 0
+-- rows, the fixed arms return that order.
+
 with final_events as (
     select order_id
     from {{ ref('stg_online_order_events') }}
@@ -42,13 +64,18 @@ with final_events as (
 
 select o.order_id, 'total_mismatch' as failure_mode
 from {{ ref('stg_online_orders') }} o
-where abs(o.total - (o.subtotal + o.service_fee + o.tax)) > 0.01
+where o.total is null
+   or o.subtotal is null
+   or o.service_fee is null
+   or o.tax is null
+   or abs(o.total - (o.subtotal + o.service_fee + o.tax)) > 0.01
 
 union all
 
 select o.order_id, 'fee_rule_violated'
 from {{ ref('stg_online_orders') }} o
-where (o.fulfillment_type = 'delivery' and o.service_fee = 0)
+where o.service_fee is null
+   or (o.fulfillment_type = 'delivery' and o.service_fee = 0)
    or (o.fulfillment_type = 'pickup' and o.service_fee <> 0)
 
 union all

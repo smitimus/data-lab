@@ -48,6 +48,16 @@
 -- For each member's loyalty point transactions in chronological order,
 -- balance_after must equal previous balance_after + points_earned - points_redeemed.
 -- Returns rows on failure (dbt fails if any rows returned).
+--
+-- WHY THE NULLS ARE NAMED (t_9d870135 sweep). `prev_balance is not null` is a real
+-- carve-out — a member's first priced row has no predecessor — but it used to be the
+-- ONLY null handling in the predicate, so a NULL points_earned / points_redeemed /
+-- points_balance_after made the `abs(...)` NULL and the row was filtered out of the
+-- guard rather than reported. All three are NOT NULL at the source
+-- (`pos.loyalty_point_transactions`, earned/redeemed DEFAULT 0), raw is nullable TEXT,
+-- and staging.yml now carries `not_null` on each so the two fire together. Measured
+-- 2026-11-30: 0 NULLs in all three columns on both slots (45,569 ledger rows on
+-- test/107, 46,792 on dev/106).
 
 with ordered as (
     select
@@ -72,4 +82,9 @@ select pt_id, member_id, transaction_dt,
        (prev_balance + points_earned - points_redeemed) as expected_balance
 from ordered
 where prev_balance is not null
-  and abs(points_balance_after - (prev_balance + points_earned - points_redeemed)) > 0
+  and (
+        points_earned is null
+     or points_redeemed is null
+     or points_balance_after is null
+     or abs(points_balance_after - (prev_balance + points_earned - points_redeemed)) > 0
+      )

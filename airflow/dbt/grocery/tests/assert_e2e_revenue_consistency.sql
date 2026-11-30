@@ -70,11 +70,39 @@ mart_vs_staging as (
 
 -- Check: revenue formula consistency
 -- total = subtotal + tax - coupon_savings - deal_savings
+--
+-- WHY THE NULLS ARE NAMED EXPLICITLY (t_9d870135)
+-- This is the third guard of the t_62835c48 family, and it had the same quiet-green
+-- shape: a NULL operand makes `subtotal + tax - ...` NULL, the `where abs(...)`
+-- filter drops the row, and the test reports 0 bad rows without ever reconciling
+-- that header. The coalesces on coupon_savings/deal_savings did NOT help — a NULL
+-- `subtotal`, `tax` or `total` short-circuited the whole subtraction before them.
+--
+-- The contract is the SOURCE's: verisim `pos.transactions` declares subtotal, tax and
+-- total `NOT NULL`, and coupon_savings / deal_savings `NOT NULL DEFAULT 0`
+-- (verisim-grocery `grocery/generator/schema.sql`). The raw landzone is nullable TEXT
+-- (dlt builds every column that way), so the contract binds at staging — the same
+-- argument as `assert_transaction_totals_balance.sql`, which owns this formula at
+-- header grain and names the transaction. `models/staging/staging.yml` carries the
+-- matching `not_null` tests on stg_pos_transactions.
+--
+-- Measured 2026-11-30 before the change: 0 NULLs in all five columns on both slots
+-- (110,287 headers on test/107, 113,767 on dev/106) — a latent fail-open, not a live
+-- one. Proven loud by mutating one completed header inside a rolled-back transaction:
+-- pre-fix predicate 0 rows, this predicate 1 row.
+--
+-- The coalesces are gone on purpose: a NULL coupon_savings is a violation of the
+-- contract and must be REPORTED, not folded into a zero that makes the row balance.
 formula_check as (
     select 'total_formula_mismatch' as check_name,
            count(*) as bad_count
     from {{ ref('stg_pos_transactions') }}
-    where abs(total - (subtotal + tax - coalesce(coupon_savings, 0) - coalesce(deal_savings, 0))) > 0.01
+    where subtotal is null
+       or tax is null
+       or coupon_savings is null
+       or deal_savings is null
+       or total is null
+       or abs(total - (subtotal + tax - coupon_savings - deal_savings)) > 0.01
     having count(*) > 0
 ),
 
@@ -82,11 +110,21 @@ formula_check as (
 -- line_total = quantity * unit_price - discount
 -- (discount is the dollar amount off the LINE, not per-unit: verisim d7f9942 /
 -- t_dc3748b7. The quantity multiplies the price only, never the discount.)
+--
+-- Same null discipline as formula_check (t_9d870135): all four operands are NOT NULL
+-- at the source (`pos.transaction_items`), the staging YAML carries `not_null` on
+-- every one of them, and a NULL must be reported rather than coalesced into a zero
+-- that happens to balance. Measured 0 NULLs in all four columns on both slots
+-- (502,286 lines on test/107, 508,366 on dev/106) when this landed.
 line_total_formula_check as (
     select 'line_total_formula_mismatch' as check_name,
            count(*) as bad_count
     from {{ ref('stg_pos_transaction_items') }}
-    where abs(line_total - (quantity * unit_price - coalesce(discount, 0))) > 0.01
+    where line_total is null
+       or quantity is null
+       or unit_price is null
+       or discount is null
+       or abs(line_total - (quantity * unit_price - discount)) > 0.01
     having count(*) > 0
 )
 

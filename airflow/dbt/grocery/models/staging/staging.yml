@@ -715,6 +715,19 @@ models:
         tests: [not_null]
       - name: placed_dt
         tests: [not_null]
+      # The online money contract (t_9d870135). verisim `online.orders` declares
+      # subtotal/tax/total NOT NULL and service_fee NOT NULL DEFAULT 0, but the raw
+      # landzone is nullable TEXT, so staging is where it binds. `total` was the only
+      # one declared here; the other three left `assert_online_orders_reconcile`'s
+      # total_mismatch / fee_rule_violated arms NULL-blind (a NULL operand filtered the
+      # row out instead of reporting it). The guard now names the NULLs too — these
+      # tests are what make the pair fire on the same mutation.
+      - name: subtotal
+        tests: [not_null]
+      - name: service_fee
+        tests: [not_null]
+      - name: tax
+        tests: [not_null]
       - name: total
         tests: [not_null]
     data_tests:
@@ -836,6 +849,21 @@ models:
               field: transaction_id
               config:
                 severity: warn
+      # The points ledger's three operands (t_9d870135 sweep).
+      # `pos.loyalty_point_transactions` declares all three NOT NULL (earned and
+      # redeemed DEFAULT 0), raw is nullable TEXT, and
+      # tests/assert_loyalty_points_balance.sql subtracts them — so a NULL made its
+      # `abs(points_balance_after - (...)) > 0` NULL and the guard skipped the row.
+      # The guard names the NULLs too; these tests make the pair fire on one mutation.
+      - name: points_earned
+        description: "Points credited by this event."
+        tests: [not_null]
+      - name: points_redeemed
+        description: "Points spent by this event."
+        tests: [not_null]
+      - name: points_balance_after
+        description: "The member's ledger balance after this event."
+        tests: [not_null]
 
   - name: stg_pos_price_history
     description: >
@@ -1699,6 +1727,18 @@ models:
           - dbt_expectations.expect_column_values_to_be_between:
               arguments:
                 min_value: 0.001
+      - name: unit_price
+        description: "Price of record the lost units are valued at."
+        # The money half of the split, NOT NULL at the source
+        # (`inv.stockout_events.unit_price NUMERIC(8,2) NOT NULL`) and nullable in
+        # raw, so the contract binds here (t_9d870135). Without these two tests a
+        # NULL unit_price or lost_value made assert_stockout_events_reconcile's
+        # `abs(lost_value - lost_quantity * unit_price)` NULL and filtered the row
+        # out of the guard that exists to price it.
+        tests: [not_null]
+      - name: lost_value
+        description: "The lost quantity priced at the price of record."
+        tests: [not_null]
       - name: event_dt
         tests: [not_null]
 
