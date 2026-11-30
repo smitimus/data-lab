@@ -806,8 +806,9 @@ counts, 0 rows missing), so the siblings the old run deleted exist nowhere any m
 same clock). The 2026-10-29 band (35 families, 138 lines, every one 0.01-exact from
 `raw_pos`) is restorable and was deliberately not restored: **all 390 families are held
 by a return that is still inside the 31-day window**, so retention takes each family on
-the day its holding return ages out — first families today (return dated 2026-10-30),
-the whole band by **2026-12-12** (last holding return 2026-11-11 + 31 days). Restoring
+the day its holding return ages out — the first at the 2026-12-01 run (their holding
+returns are dated 2026-10-30 and are already in that plan), the whole band by
+**2026-12-12** (last holding return 2026-11-11 + 31 days). Restoring
 10-29 would re-insert rows the family policy is about to retire, and a reseed would
 spend a single-writer full-cycle window on a residue that clears itself; neither is
 needed for correctness. The band also cannot hide a new defect: it is bounded by
