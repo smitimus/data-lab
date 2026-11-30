@@ -794,6 +794,26 @@ held them (the EDW window is a day wider than the source's). The one line of
 order from 0 items to 10 (line_net 134.65 = subtotal). Both families are in-window
 again, and the fix keeps them there.
 
+**dev/106's already-damaged band (2026-10-24 … 10-29, 390 families) is left as it is
+(t_2ad756dd, 2026-11-30).** The pre-fix nightly run had crossed those six days on the
+dev slot before the fix landed, leaving 390 `pos.transactions` headers whose `subtotal`
+no longer equals `sum(line_total)` — verisim `SEMA-33` verbatim: 98 / 32 / 116 / 34 /
+75 / 35 by date, and 0 headers that lost ALL of their lines. The **2026-10-24 … 10-28
+band (355 families) stays broken and cannot be restored**: `raw_pos.transaction_items`
+holds exactly the lines the source holds for every one of those headers (equal line
+counts, 0 rows missing), so the siblings the old run deleted exist nowhere any more
+(the EDW's `raw_pos` carries the same residue for the same families and ages out on the
+same clock). The 2026-10-29 band (35 families, 138 lines, every one 0.01-exact from
+`raw_pos`) is restorable and was deliberately not restored: **all 390 families are held
+by a return that is still inside the 31-day window**, so retention takes each family on
+the day its holding return ages out — first families today (return dated 2026-10-30),
+the whole band by **2026-12-12** (last holding return 2026-11-11 + 31 days). Restoring
+10-29 would re-insert rows the family policy is about to retire, and a reseed would
+spend a single-writer full-cycle window on a residue that clears itself; neither is
+needed for correctness. The band also cannot hide a new defect: it is bounded by
+`transaction_dt < 2026-10-30`, so a new family-safety break shows up in a later date
+band. Do not re-file the 390, and do not rebuild 10-29 from raw without a reason.
+
 ### 4. A relation that is not loaded yet is skipped, not a crash
 
 Provisioning and the e2e both `drop schema raw_* cascade` and load again, and a slot on a
