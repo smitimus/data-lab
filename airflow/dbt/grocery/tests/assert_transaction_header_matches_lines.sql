@@ -78,6 +78,27 @@
 --    returned — SEMA-33 has the same shape. Measured on both slots 2026-11-30: 0
 --    completed headers without lines (the single one is today's in-flight header
 --    above). Retention deletes a family whole, so that header goes with its lines.
+--
+-- NULL HEADER MONEY IS ASSERTED, NOT SKIPPED (t_62835c48)
+-- The three header columns this test subtracts are NOT NULL at the source — verisim
+-- `pos.transactions` declares `subtotal NUMERIC(10,2) NOT NULL`,
+-- `coupon_savings ... NOT NULL DEFAULT 0`, `deal_savings ... NOT NULL DEFAULT 0`
+-- (verisim-grocery `grocery/generator/schema.sql`). The EDW's raw landzone cannot carry
+-- that constraint: dlt's `_ensure_table` makes every raw column nullable TEXT, so
+-- `stg_pos_transactions` casts `::numeric` and nothing upstream promises a value.
+--
+-- Without the three `is null` arms below, a NULL on any of them makes
+-- `abs(line_net - (subtotal - coupon_savings - deal_savings)) > 0.005` NULL, which is
+-- not true — the row is filtered out and the test passes on a header it never
+-- reconciled. `severity='error'` cannot fire on a row the `where` clause never
+-- returned; that is the same quiet green this file exists to close, one column over.
+-- (Measured 2026-11-30: 0 such rows on both slots — 110,230 completed headers on
+-- test/107, 113,714 on dev/106 — so it was latent, not live.)
+--
+-- So the contract is explicit on both sides: the `is null` arms here return the row as
+-- a failure (with its NULL visible in the output, rather than compared as a fabricated
+-- zero), and `models/staging/staging.yml` carries `not_null` data_tests on the same
+-- three columns so `dbt test --select stg_pos_transactions` fails on the same mutation.
 
 with headers as (
     select
@@ -116,5 +137,8 @@ select
     round(l.line_gross - l.line_net, 2)                      as expected_line_discount
 from headers h
 join lines l on l.transaction_id = h.transaction_id
-where abs(l.line_net - (h.subtotal - h.coupon_savings - h.deal_savings)) > 0.005
+where h.subtotal is null
+   or h.coupon_savings is null
+   or h.deal_savings is null
+   or abs(l.line_net - (h.subtotal - h.coupon_savings - h.deal_savings)) > 0.005
    or abs(l.line_discount - (l.line_gross - l.line_net)) > 0.005

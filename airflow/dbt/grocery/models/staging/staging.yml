@@ -251,6 +251,38 @@ models:
               field: employee_id
               config:
                 severity: warn
+      - name: subtotal
+        description: >
+          Line net before the transaction-level coupon/deal reductions — the left-hand
+          side of `sum(line_net) = subtotal - coupon_savings - deal_savings`
+          (tests/assert_transaction_header_matches_lines.sql). NOT NULL at the source:
+          verisim `pos.transactions.subtotal` is `NUMERIC(10,2) NOT NULL`. The raw
+          landzone cannot carry that constraint (dlt builds every raw column as
+          nullable TEXT), so this not_null is where the contract actually binds
+          (t_62835c48) — and the two POS money guards name the NULL explicitly as well,
+          because a NULL operand would otherwise make their predicates NULL and skip
+          the row.
+        tests: [not_null]
+      - name: coupon_savings
+        description: >
+          Transaction-level coupon money deducted from the subtotal. NOT NULL with
+          `DEFAULT 0` at the source (`pos.transactions.coupon_savings`), so a stored
+          NULL here is a contract violation, not "no coupon" — that is what the zero
+          default means (t_62835c48).
+        tests: [not_null]
+      - name: deal_savings
+        description: >
+          Transaction-level combo-deal money deducted from the subtotal. NOT NULL with
+          `DEFAULT 0` at the source (`pos.transactions.deal_savings`); see
+          coupon_savings for why NULL is not a legitimate "no deal" (t_62835c48).
+        tests: [not_null]
+      - name: tax
+        description: >
+          Sales tax charged on the transaction. NOT NULL at the source
+          (`pos.transactions.tax`), and an operand of
+          `assert_transaction_totals_balance` — a NULL here would make that predicate
+          NULL and let the header pass unreconciled (t_62835c48).
+        tests: [not_null]
       - name: total
         description: >
           The authoritative transaction total that every revenue figure in the project
