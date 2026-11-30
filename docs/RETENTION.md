@@ -815,6 +815,24 @@ needed for correctness. The band also cannot hide a new defect: it is bounded by
 `transaction_dt < 2026-10-30`, so a new family-safety break shows up in a later date
 band. Do not re-file the 390, and do not rebuild 10-29 from raw without a reason.
 
+**The EDW now asserts the header against its lines (t_07b441e4).** The reason this
+defect was found by verisim's `SEMA-33` and not by data-lab is that the dbt project
+only ever checked each table against itself. `assert_transaction_header_matches_lines`
+now carries both SEMA-33 identities — `sum(line_total) = subtotal - coupon_savings -
+deal_savings` and `sum(discount) = sum(quantity*unit_price) - sum(line_total)` — as
+`severity='error'`, so a source whose lines were partly deleted fails the build
+instead of publishing a green mart. Two details worth knowing before touching it:
+
+* money is rounded to cents **per line** before summing, because `line_total` is
+  re-derived unrounded in `stg_pos_transaction_items`; summing that derivation drifts
+  past a cent on long baskets (measured: `2cc2ee43`, 15 lines, 265.28 against a
+  subtotal of 265.30 — dbt precision, not a missing line);
+* rows before the `pos_header_lines_since` var (`2026-10-30`) are not asserted, which
+  is what keeps the 2026-10-24 … 10-29 residue above from turning the dev slot red
+  for a known, scheduled condition. Measured 2026-11-30: **409 offenders on dev/106 at
+  `1900-01-01`, 0 of them dated on or after 2026-10-30; 0 at all on test/107.** Set the
+  var to `1900-01-01` on a clean slot, and on dev/106 once the band has cleared.
+
 ### 4. A relation that is not loaded yet is skipped, not a crash
 
 Provisioning and the e2e both `drop schema raw_* cascade` and load again, and a slot on a

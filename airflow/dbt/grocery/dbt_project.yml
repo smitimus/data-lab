@@ -74,6 +74,18 @@ tests:
   +severity: error
 
 vars:
+  # The first business date on which a POS header must agree with its own lines
+  # (t_07b441e4; verisim SEMA-33). dev/106's 2026-10-24..29 history was damaged by
+  # the pre-fix retention path, and those families are held residue on a schedule
+  # (they clear as each holding return ages out, last band 2026-12-12 —
+  # docs/RETENTION.md §3c), so a slot holding that history cannot satisfy
+  # tests/assert_transaction_header_matches_lines.sql before 2026-10-30.
+  # Measured 2026-11-30: 409 offenders on dev/106 at 1900-01-01, 0 of them dated on
+  # or after 2026-10-30; 0 at all on test/107 after its repair. Set it to
+  # 1900-01-01 on a slot whose history is clean, and on dev/106 once the residue
+  # has cleared.
+  pos_header_lines_since: '2026-10-30'
+
   # The first business date the source can satisfy "a promotion tag carries the
   # line's discount" (verisim d7f9942, rolled to the slots 2026-11-16;
   # t_dc3748b7). Everything the pre-fix generator wrote carries coupon_id /
