@@ -396,6 +396,68 @@ def main() -> int:
              f"{len(by_rel[declared[0][2]]['blocking_children'])} on "
              f"{declared[0][2]}, and in count_sql")
 
+    # 13d. the FAMILY rule (t_713d0342): a parent that survives keeps ALL of its
+    #      children, so every non-root entry carries a guard on its family.
+    #      The measured defect: `raw_pos.transaction_items` deleted the lines the
+    #      guard did not name, leaving a header whose subtotal no longer matched
+    #      its lines (test/107 2026-11-30). The guard must be per ROOT PATH and
+    #      must name the row's immediate parent's key, which is what it joins on.
+    roots = {e["rel"] for e in graph
+             if not ar.parents_of(graph).get(e["rel"])}
+    no_family = [e["rel"] for e in graph
+                 if e["rel"] not in roots and "NOT EXISTS (SELECT 1 FROM ("
+                 not in ar.delete_sql(e, graph)]
+    if no_family:
+        r.fail("every non-root relation carries a family guard",
+               f"no family clause: {no_family}")
+    else:
+        r.ok("every non-root relation carries a family guard",
+             f"{len(graph) - len(roots)} non-root, {len(roots)} root(s) "
+             f"(a root is already held by its children)")
+    # A root needs no family clause of its own — and must not grow one by accident:
+    # it has no parent to join to, so a clause there would be a mistake, not a guard.
+    roots_with_family = [e["rel"] for e in graph if e["rel"] in roots
+                         and "NOT EXISTS (SELECT 1 FROM ("
+                         in ar.delete_sql(e, graph)]
+    if roots_with_family:
+        r.fail("a root relation carries no family clause",
+               f"{roots_with_family} — a root has nothing to join up to")
+    else:
+        r.ok("a root relation carries no family clause", ", ".join(sorted(roots)))
+
+    # …and the multi-parent relation is reachable through EVERY parent: the row
+    # goes only if all of its families are old. `return_items` hangs off
+    # `returns`, `transaction_items` and `transactions`.
+    ret_roots = ar.family_roots("raw_pos.return_items", graph)
+    ret_paths = ar.upward_paths("raw_pos.return_items", ar.parents_of(graph))
+    if ret_roots != ["raw_pos.transactions"] or len(ret_paths) < 3:
+        r.fail("a multi-parent relation is guarded through every parent",
+               f"roots={ret_roots} paths={len(ret_paths)}")
+    elif ar.delete_sql(next(e for e in graph if e["rel"] == "raw_pos.return_items"),
+                       graph).count("NOT EXISTS (SELECT 1 FROM (") != len(ret_paths):
+        r.fail("a multi-parent relation is guarded through every parent",
+               "clause count does not match the path count")
+    else:
+        r.ok("a multi-parent relation is guarded through every parent",
+             f"raw_pos.return_items: {len(ret_paths)} path(s) to {ret_roots[0]}")
+
+    # The clause must stay a BOUND parameter and stay bounded in size: an
+    # f-string date would make the predicate unplannable, and a path explosion is
+    # how a guard quietly becomes a nightly timeout.
+    literal = [e["rel"] for e in graph
+               if re.search(r"\b(19|20)\d\d-", ar.family_guard_sql(e, "t", graph))]
+    sizes = {e["rel"]: len(ar.delete_sql(e, graph)) for e in graph}
+    worst = max(sizes, key=lambda rel: sizes[rel])
+    if literal:
+        r.fail("the family guard keeps the cutoff a bound parameter", str(literal[:3]))
+    elif sizes[worst] > 20000:
+        r.fail("the family guard stays a bounded statement",
+               f"{worst} is {sizes[worst]} chars")
+    else:
+        r.ok("the family guard is a bound, bounded statement",
+             f"largest {worst} {sizes[worst]} chars, "
+             f"every cutoff a %(cutoff)s parameter")
+
     # 13c. a cycle and an off-registry edge are REFUSALS, not surprises.
     try:
         ar._annotate_and_order(

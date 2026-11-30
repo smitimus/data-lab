@@ -260,6 +260,312 @@ def check_metadata_gate(ar, r: Result) -> None:
              f"grocery_retention seen from this process)")
 
 
+FAM = "retention_family"
+FAM_SRC = "retention_family_src"
+# The relations the family rule is about, by their EDW names: a sale and its
+# lines, and a return that outlives the sale it refunds (up to 21 days later —
+# which is exactly how a "held" line got separated from its siblings).
+FAM_POS = ("raw_pos.transactions", "raw_pos.transaction_items",
+           "raw_pos.returns", "raw_pos.return_items")
+FAM_ONLINE = ("raw_online.orders", "raw_online.order_items",
+              "raw_online.order_events")
+
+
+def _rename(entries: list[dict], mapping: dict[str, str]) -> list[dict]:
+    out = []
+    for entry in entries:
+        copy = dict(entry)
+        copy["rel"] = mapping[entry["rel"]]
+        copy.pop("blocking_children", None)
+        if copy.get("parent") in mapping:
+            copy["parent"] = mapping[copy["parent"]]
+        out.append(copy)
+    return out
+
+
+def _scratch_graph(ar, schema: str, sources: tuple[str, ...],
+                   target: str) -> tuple[list[dict], dict[str, str]]:
+    """Real registry entries renamed onto a scratch schema, edges declared.
+
+    Used for the EDW half, whose edges come from `RAW_FK_EDGES` (the raw layer has
+    no catalog). The SOURCE half asks the catalog instead — see
+    `check_family_source`.
+    """
+    mapping = {r: f"{schema}.{r.split('.')[1]}" for r in sources}
+    by_rel = {e["rel"]: e for e in ar.resolve_registry(target)}
+    entries = _rename([by_rel[r] for r in sources], mapping)
+    for entry in entries:
+        source = next(r for r, s in mapping.items() if s == entry["rel"])
+        entry["blocking_children"] = [
+            {"rel": mapping[edge["child"]], "fk_col": edge["fk_col"],
+             "pk_col": edge["parent_key"]}
+            for edge in ar.RAW_FK_EDGES
+            if edge["parent"] == source and edge["child"] in mapping]
+    return ar._annotate_and_order(entries, "family test's"), mapping
+
+
+def _count(conn, rel: str) -> int:
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT count(*) FROM {rel}")
+        return cur.fetchone()[0]
+
+
+def check_family_edw(ar, r: Result) -> None:
+    """The measured shape, on the raw layer (t_713d0342).
+
+    One transaction with TWO lines; a return dated five days ago names one of
+    them. Before this fix the guard held the referenced line and deleted its
+    sibling — a header whose `subtotal` no longer equals the sum of its lines
+    (SEMA-33 on test/107, 2026-11-30: `a640fd4a` 14.74 against one line of 7.82).
+    The family rule must hold BOTH lines, and take the second transaction — whose
+    family is wholly old — in the same run.
+    """
+    try:
+        conn = ar.connect(profiles_dir=ar.PROFILES_DIR, profile_name=ar.PROFILE_NAME)
+    except Exception as exc:                              # noqa: BLE001 - diagnostic
+        print(f"  SKIP  family (EDW) — no EDW connection here ({type(exc).__name__})")
+        return
+    conn.autocommit = False
+    days = ar.DEFAULT_RAW_DAYS
+    t_new, i_new = f"{FAM}.transactions", f"{FAM}.transaction_items"
+    ret, ri = f"{FAM}.returns", f"{FAM}.return_items"
+    registry, _ = _scratch_graph(ar, FAM, FAM_POS, "edw")
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"DROP SCHEMA IF EXISTS {FAM} CASCADE")
+            cur.execute(f"CREATE SCHEMA {FAM}")
+            cur.execute(f"CREATE TABLE {t_new} (transaction_id text PRIMARY KEY, "
+                        f"transaction_dt text, subtotal numeric)")
+            cur.execute(f"CREATE TABLE {i_new} (item_id text PRIMARY KEY, "
+                        f"transaction_id text, transaction_dt text, line_total numeric)")
+            cur.execute(f"CREATE TABLE {ret} (return_id text PRIMARY KEY, "
+                        f"transaction_id text, return_dt text)")
+            cur.execute(f"CREATE TABLE {ri} (return_item_id text PRIMARY KEY, "
+                        f"return_id text, transaction_item_id text, "
+                        f"transaction_id text, return_dt text)")
+            old, recent = stamp(days + 8), stamp(5)
+            cur.execute(f"INSERT INTO {t_new} VALUES ('t-held', %s, 14.74), "
+                        f"('t-gone', %s, 3.00)", [old, old])
+            cur.execute(f"INSERT INTO {i_new} VALUES "
+                        f"('i-held-1', 't-held', %s, 7.82), "
+                        f"('i-held-2', 't-held', %s, 6.92), "
+                        f"('i-gone', 't-gone', %s, 3.00)", [old, old, old])
+            cur.execute(f"INSERT INTO {ret} VALUES ('r-live', 't-held', %s)", [recent])
+            cur.execute(f"INSERT INTO {ri} VALUES ('ri-live', 'r-live', 'i-held-1', "
+                        f"'t-held', %s)", [recent])
+        conn.commit()
+        print(f"  family (EDW) — scratch schema {FAM}, window {days}d")
+
+        rows = ar.apply(conn, registry, days, ar.DEFAULT_MAX_ROWS, family=registry,
+                        log=lambda *_: None)
+        left = {rel: _count(conn, rel) for rel in (t_new, i_new, ret, ri)}
+        if left[t_new] != 1 or left[i_new] != 2 or left[ret] != 1 or left[ri] != 1:
+            r.fail("a held parent keeps ALL of its children",
+                   f"left={left} — expected t-held + BOTH of its lines + the return")
+        else:
+            r.ok("a held parent keeps ALL of its lines",
+                 f"{t_new}=1, {i_new}=2 (7.82 + 6.92), return family intact")
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT count(*) FROM {i_new} WHERE item_id = 'i-gone'")
+            i_gone = cur.fetchone()[0]
+            cur.execute(f"SELECT count(*) FROM {t_new} WHERE transaction_id = 't-gone'")
+            t_gone = cur.fetchone()[0]
+        if i_gone or t_gone:
+            r.fail("a family with nothing inside the window goes in the same run",
+                   f"i-gone={i_gone}, t-gone={t_gone}")
+        else:
+            r.ok("a wholly old family goes in the same run",
+                 "t-gone and its line deleted while t-held stayed")
+        child_row = next(x for x in rows if x["relation"] == i_new)
+        # `held_by` names what the guard consulted: the family's root (and the
+        # child relations, when the entry has any).
+        if child_row.get("held") != 2 or not set(child_row.get("held_by") or []) & {
+                t_new, ret, ri}:
+            r.fail("the report says WHY a line was held",
+                   f"held={child_row.get('held')!r} held_by={child_row.get('held_by')!r}")
+        else:
+            r.ok("the report says why a line was held",
+                 f"held={child_row['held']} by {child_row['held_by']}")
+
+        # ── and once the family ages out, planned == deleted for every relation ──
+        with conn.cursor() as cur:
+            cur.execute(f"UPDATE {ret} SET return_dt = %s", [old])
+            cur.execute(f"UPDATE {ri} SET return_dt = %s", [old])
+        conn.commit()
+        rows = ar.apply(conn, registry, days, ar.DEFAULT_MAX_ROWS, family=registry,
+                        log=lambda *_: None)
+        short = {x["relation"]: (x["planned"], x["deleted"])
+                 for x in rows if x["planned"] != x["deleted"]}
+        left = {rel: _count(conn, rel) for rel in (t_new, i_new, ret, ri)}
+        if short:
+            r.fail("once the family ages out, planned == deleted", f"{short}")
+        elif any(left.values()):
+            r.fail("once the family ages out, planned == deleted", f"left={left}")
+        else:
+            r.ok("once the family ages out, planned == deleted everywhere",
+                 f"{len(rows)} relation(s), all rows taken, nothing left")
+    finally:
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"DROP SCHEMA IF EXISTS {FAM} CASCADE")
+            conn.commit()
+        except Exception as exc:                          # noqa: BLE001 - diagnostic
+            print(f"cleanup: could not drop {FAM} ({exc})")
+        conn.close()
+
+
+def check_family_source(ar, r: Result) -> None:
+    """The incident itself, on the real source DB, with real foreign keys.
+
+    `pos.transactions` / `pos.transaction_items` / `pos.returns` /
+    `pos.return_items` (the four relations that carried the 2026-11-30 defect) plus
+    the three online ones, in a scratch schema with the source's TYPES
+    (timestamp with time zone) and the source's constraints — so
+    `apply_source_graph` reads a real catalog and the delete order is the one the
+    nightly run uses. Skipped, not failed, when the source is not reachable.
+    """
+    try:
+        src = ar.connect(profiles_dir=ar.PROFILES_DIR, dsn=ar.source_dsn(),
+                         profile_name=ar.PROFILE_NAME)
+    except Exception as exc:                              # noqa: BLE001 - diagnostic
+        print(f"  SKIP  family (source) — no source DB connection here "
+              f"({type(exc).__name__})")
+        return
+    src.autocommit = False
+    days = ar.DEFAULT_SOURCE_DAYS
+
+    def rel(name: str) -> str:
+        return f"{FAM_SRC}.{name}"
+
+    try:
+        with src.cursor() as cur:
+            cur.execute(f"DROP SCHEMA IF EXISTS {FAM_SRC} CASCADE")
+            cur.execute(f"CREATE SCHEMA {FAM_SRC}")
+            cur.execute(f"CREATE TABLE {rel('transactions')} ("
+                        f"transaction_id text PRIMARY KEY, "
+                        f"transaction_dt timestamptz NOT NULL, subtotal numeric)")
+            cur.execute(f"CREATE TABLE {rel('transaction_items')} ("
+                        f"item_id text PRIMARY KEY, transaction_id text NOT NULL "
+                        f"REFERENCES {rel('transactions')}(transaction_id), "
+                        f"line_total numeric)")
+            cur.execute(f"CREATE TABLE {rel('returns')} ("
+                        f"return_id text PRIMARY KEY, transaction_id text NOT NULL "
+                        f"REFERENCES {rel('transactions')}(transaction_id), "
+                        f"return_dt timestamptz NOT NULL)")
+            cur.execute(f"CREATE TABLE {rel('return_items')} ("
+                        f"return_item_id text PRIMARY KEY, return_id text NOT NULL "
+                        f"REFERENCES {rel('returns')}(return_id), "
+                        f"transaction_item_id text NOT NULL "
+                        f"REFERENCES {rel('transaction_items')}(item_id))")
+            cur.execute(f"CREATE TABLE {rel('orders')} ("
+                        f"order_id text PRIMARY KEY, placed_dt timestamptz NOT NULL, "
+                        f"subtotal numeric)")
+            cur.execute(f"CREATE TABLE {rel('order_items')} ("
+                        f"item_id text PRIMARY KEY, order_id text NOT NULL "
+                        f"REFERENCES {rel('orders')}(order_id), line_total numeric)")
+            cur.execute(f"CREATE TABLE {rel('order_events')} ("
+                        f"event_id text PRIMARY KEY, order_id text NOT NULL "
+                        f"REFERENCES {rel('orders')}(order_id), "
+                        f"event_dt timestamptz NOT NULL)")
+            old = stamp(days + 8)
+            recent = stamp(5)
+            cur.execute(f"INSERT INTO {rel('transactions')} VALUES "
+                        f"('t-held', %s, 14.74), ('t-gone', %s, 3.00)",
+                        [old, old])
+            cur.execute(f"INSERT INTO {rel('transaction_items')} VALUES "
+                        f"('i-held-1', 't-held', 7.82), ('i-held-2', 't-held', 6.92), "
+                        f"('i-gone', 't-gone', 3.00)")
+            cur.execute(f"INSERT INTO {rel('returns')} VALUES "
+                        f"('r-live', 't-held', %s)", [recent])
+            cur.execute(f"INSERT INTO {rel('return_items')} VALUES "
+                        f"('ri-live', 'r-live', 'i-held-1')")
+            cur.execute(f"INSERT INTO {rel('orders')} VALUES "
+                        f"('o-held', %s, 134.65), ('o-gone', %s, 20.00)",
+                        [old, old])
+            cur.execute(f"INSERT INTO {rel('order_items')} VALUES "
+                        f"('oi-1', 'o-held', 67.00), ('oi-2', 'o-held', 67.65), "
+                        f"('oi-gone', 'o-gone', 20.00)")
+            cur.execute(f"INSERT INTO {rel('order_events')} VALUES "
+                        f"('ev-live', 'o-held', %s), ('ev-gone', 'o-gone', %s)",
+                        [recent, old])
+        src.commit()
+
+        sources = FAM_POS + FAM_ONLINE
+        # The source half's registry is in SOURCE names (`pos.transactions`), not
+        # the EDW's (`raw_pos.transactions`) — the mapping is the tool's own.
+        src_names = [ar.to_source_name(r) for r in sources]
+        mapping = {s: rel(s.split(".")[1]) for s in src_names}
+        entries = _rename([e for e in ar.resolve_registry("source")
+                           if e["rel"] in src_names], mapping)
+        graph = ar.apply_source_graph(src, entries)
+        order = [e["rel"] for e in graph]
+        print(f"  family (source) — scratch schema {FAM_SRC}, window {days}d, "
+              f"delete order {[o.split('.')[1] for o in order]}")
+
+        rows = ar.apply(src, graph, days, ar.DEFAULT_MAX_ROWS, family=graph,
+                        log=lambda *_: None)
+        held = {n: _count(src, rel(n))
+                for n in ("transactions", "transaction_items", "returns",
+                          "return_items")}
+        online = {n: _count(src, rel(n))
+                  for n in ("orders", "order_items", "order_events")}
+        if held != {"transactions": 1, "transaction_items": 2, "returns": 1,
+                    "return_items": 1}:
+            r.fail("source: the transaction keeps its header AND both lines",
+                   f"left={held} (the 2026-11-30 shape was 1 line of 2)")
+        else:
+            r.ok("source: the transaction keeps its header AND both lines",
+                 f"t-held + i-held-1 + i-held-2, subtotal 14.74 = 7.82 + 6.92")
+        if online != {"orders": 1, "order_items": 2, "order_events": 1}:
+            r.fail("source: the held order keeps its items AND its event",
+                   f"left={online} (the 2026-11-30 shape was 0 items of 10)")
+        else:
+            r.ok("source: the held order keeps its items",
+                 "o-held + oi-1 + oi-2 + ev-live (the order was held by a live event)")
+        with src.cursor() as cur:
+            cur.execute(f"SELECT count(*) FROM {rel('orders')} WHERE order_id = 'o-gone'")
+            o_gone = cur.fetchone()[0]
+            cur.execute(f"SELECT count(*) FROM {rel('transaction_items')} "
+                        f"WHERE item_id = 'i-gone'")
+            i_gone = cur.fetchone()[0]
+        if o_gone or i_gone:
+            r.fail("source: a wholly old family still goes in the same run",
+                   f"o-gone={o_gone}, i-gone={i_gone}")
+        else:
+            r.ok("source: a wholly old family still goes in the same run",
+                 "o-gone + its item + ev-gone, t-gone + its line")
+
+        # ── age both blockers out: planned == deleted for every relation ──────
+        with src.cursor() as cur:
+            cur.execute(f"UPDATE {rel('returns')} SET return_dt = %s", [old])
+            cur.execute(f"UPDATE {rel('order_events')} SET event_dt = %s", [old])
+        src.commit()
+        rows = ar.apply(src, graph, days, ar.DEFAULT_MAX_ROWS, family=graph,
+                        log=lambda *_: None)
+        short = {x["relation"]: (x["planned"], x["deleted"])
+                 for x in rows if x["planned"] != x["deleted"]}
+        left = sum(_count(src, rel(n)) for n in ("transactions", "transaction_items",
+                                                 "returns", "return_items",
+                                                 "orders", "order_items",
+                                                 "order_events"))
+        if short:
+            r.fail("source: once the family ages out, planned == deleted", f"{short}")
+        elif left:
+            r.fail("source: once the family ages out, planned == deleted",
+                   f"{left} row(s) left")
+        else:
+            r.ok("source: once the family ages out, planned == deleted everywhere",
+                 f"{len(rows)} relation(s), every row taken")
+    finally:
+        try:
+            with src.cursor() as cur:
+                cur.execute(f"DROP SCHEMA IF EXISTS {FAM_SRC} CASCADE")
+            src.commit()
+        except Exception as exc:                          # noqa: BLE001 - diagnostic
+            print(f"cleanup: could not drop {FAM_SRC} ({exc})")
+        src.close()
+
+
 def main() -> int:
     ar = load_tool()
     try:
@@ -430,6 +736,9 @@ def main() -> int:
 
     # ── 5. the SOURCE half's absent-relation rule, on the real source DB ──────
     check_source_half(ar, r)
+    # ── 6. the family rule: a surviving parent keeps ALL of its children ──────
+    check_family_edw(ar, r)
+    check_family_source(ar, r)
 
     print()
     if r.failures:

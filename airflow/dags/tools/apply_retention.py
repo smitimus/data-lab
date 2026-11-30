@@ -82,6 +82,16 @@ window rules go with it:
 * `--prune-orphans` repairs what the pre-guard runs already broke (10,561 rows on
   test/107): child rows whose parent this policy has deleted. It deletes nothing
   by date and is reported, like every other mode, per relation.
+
+…and a family is deleted whole or not at all (t_713d0342). Holding the parent while
+the child survives is FK-safe but not enough: on test/107 2026-11-30 the source half
+held `pos.transactions` `a640fd4a` (subtotal 14.74) by ONE line of 7.82 and deleted
+its sibling, so the header no longer agreed with its lines — the row verisim's
+`SEMA-33` went red on. A row is now deleted only when NOTHING in its family (the
+connected component of the registry's edges: its descendants, plus the subtree of
+every ancestor) is inside the window. The held rows come back on a later run, so the
+window converges per family instead of per row. `family_guard_sql` documents how the
+predicate is built (and why it is uncorrelated).
 """
 from __future__ import annotations
 
@@ -744,7 +754,8 @@ def is_parent_mode(item: dict) -> bool:
     return item.get("mode", "date") == "parent"
 
 
-def count_sql(item: dict, guard: bool = True) -> str:
+def count_sql(item: dict, guard: bool = True,
+              registry: list[dict] | None = None) -> str:
     """Count what this entry would delete.
 
     `guard=False` counts the rows the DATE/PARENT predicate selects, which is the
@@ -763,10 +774,11 @@ def count_sql(item: dict, guard: bool = True) -> str:
         cond = f"{date_expr(alias + '.' + item['date_col'], typed)} < %(cutoff)s"
     if guard:
         cond += blocking_children_sql(item, alias)
+        cond += family_guard_sql(item, alias, registry)
     return f"SELECT count(*) FROM {item['rel']} {alias} WHERE {cond}"
 
 
-def delete_sql(item: dict) -> str:
+def delete_sql(item: dict, registry: list[dict] | None = None) -> str:
     typed = bool(item.get("typed_dates"))
     alias = "t"
     if is_parent_mode(item):
@@ -776,6 +788,7 @@ def delete_sql(item: dict) -> str:
     else:
         cond = f"{date_expr(alias + '.' + item['date_col'], typed)} < %(cutoff)s"
     cond += blocking_children_sql(item, alias)
+    cond += family_guard_sql(item, alias, registry)
     return f"DELETE FROM {item['rel']} {alias} WHERE {cond}"
 
 
@@ -806,12 +819,198 @@ def blocking_children_sql(item: dict, alias: str = "t") -> str:
 
     `count_sql` carries the same clause, so the plan, the delete and `--verify`
     all measure the same thing: what this policy may delete NOW.
+
+    This clause is deliberately the SKEPTICAL half of the family rule (t_713d0342):
+    it holds a parent while ANY child row still names it, whatever the reason that
+    child is still there. That is what makes the FK safe on its own; the symmetric
+    half — a child is not deleted while its family survives — is
+    `family_guard_sql` below, and both are needed: holding the parent while its
+    unreferenced siblings are deleted leaves a header whose lines no longer add up
+    to it (SEMA-33 on test/107, 2026-11-30).
     """
     clauses = []
     for child in item.get("blocking_children", []):
         clauses.append(
             f" AND NOT EXISTS (SELECT 1 FROM {child['rel']} bc"
             f" WHERE bc.{child['fk_col']} = {alias}.{child['pk_col']})")
+    return "".join(clauses)
+
+
+# --------------------------------------------------------------------------- #
+# The family rule (t_713d0342)
+# --------------------------------------------------------------------------- #
+# A parent that a living child still names is HELD, not deleted — but the rows a
+# retention run takes are not independent, they are FAMILIES: a transaction and its
+# lines, an order and its items and its lifecycle events. The FK guard above keeps
+# the header, and on test/107's 2026-11-30 source run that is exactly what produced
+# a header no longer consistent with its lines:
+#
+#   pos.transaction_items   planned 24, deleted 23   (one line held by a live return)
+#   pos.transactions        planned  5, deleted  4   (its parent, held by that line)
+#
+# The surviving transaction `a640fd4a` kept `subtotal 14.74` and ONE line of 7.82 —
+# the other line (1 * 6.92, still in the EDW's raw copy) had been deleted, because
+# the guard is ROW-scoped: it held the referenced line, and took its unreferenced
+# siblings. `online.orders` 1 planned / 0 deleted on the same run is the same shape
+# one level up: the order was held by five `order_events` dated inside the window
+# while its ten `order_items` were deleted underneath it.
+#
+# The rule that makes a family atomic, without deleting a row that is itself
+# inside the retention window:
+#
+#   a row is deleted only if NOTHING in its family is inside the window.
+#
+# "Its family" is the connected component of the registry's FK graph — the row's
+# own descendant subtree, plus the subtree of every ancestor it hangs from. Since
+# an ancestor's subtree contains every sibling branch, a recent row anywhere in the
+# family holds all of it: the siblings, the parent, and the parent's other children.
+# Everything held comes back on a later run when the family ages out, so the window
+# still converges — it just converges per family instead of per row.
+#
+# Only the row's UPWARD paths are enumerated: the component is the union of the
+# subtrees of the row's roots, so one nested `EXISTS ... WHERE <recent in subtree>`
+# per path to a root covers it, with no down-then-up traversal and no recursion
+# through the mutual parent/child dependency (which has no well-founded SQL form).
+def parents_of(registry: list[dict]) -> dict[str, list[dict]]:
+    """child relation -> the edges that point at it (`fk_col` lives on the child)."""
+    parents: dict[str, list[dict]] = {e["rel"]: [] for e in registry}
+    for entry in registry:
+        for child in entry.get("blocking_children") or []:
+            parents.setdefault(child["rel"], []).append(
+                {"rel": entry["rel"], "fk_col": child["fk_col"],
+                 "pk_col": child["pk_col"]})
+    return parents
+
+
+def upward_paths(rel: str, parents: dict[str, list[dict]]) -> list[list[dict]]:
+    """Every simple path from `rel` up to a relation with no parent (a root).
+
+    All of them, not just one: a relation with several parents (`return_items`
+    hangs off `returns`, `transaction_items` AND `transactions`) belongs to every
+    one of their families, and each has to be old for it to go. `seen` makes a
+    cycle terminate instead of recursing; the order itself is refused earlier, in
+    `_annotate_and_order`.
+    """
+    def walk(node: str, seen: set[str]) -> list[list[dict]]:
+        out: list[list[dict]] = []
+        for step in parents.get(node) or []:
+            if step["rel"] in seen:
+                continue
+            rest = walk(step["rel"], seen | {step["rel"]})
+            out.extend([[step] + r for r in rest] if rest else [[step]])
+        return out
+
+    return walk(rel, {rel})
+
+
+def family_roots(rel: str, registry: list[dict]) -> list[str]:
+    """The relations at the top of this relation's family (itself, if it has none)."""
+    return sorted({path[-1]["rel"] for path in upward_paths(rel, parents_of(registry))})
+
+
+class _Aliases:
+    """Fresh aliases for the nested clauses.
+
+    A repeated alias in a nested subquery does not shadow the outer one in SQL —
+    it silently correlates the inner predicate to the outer row, which would make
+    the guard answer the wrong question while still parsing.
+    """
+
+    def __init__(self) -> None:
+        self._n = 0
+
+    def next(self, base: str) -> str:
+        self._n += 1
+        return f"{base}{self._n}"
+
+
+def _family_recent_keys_sql(path: list[dict], by_rel: dict[str, dict],
+                            aliases: "_Aliases") -> str:
+    """`SELECT <first parent's key> … UNION …` — every row of the row's immediate
+    parent that belongs to a family with a row inside the window.
+
+    The key is the IMMEDIATE parent's (`path[0]`), because that is what the row
+    being deleted joins to; the recency test walks the rest of the path up to the
+    root and then down its whole subtree. Deliberately UNCORRELATED with the row
+    being deleted: PostgreSQL hashes this set once per statement, so the guard costs
+    one hash probe per row instead of a rescan of the child tables. The nested
+    `EXISTS` spelling of the same predicate is a nested loop over tables that have
+    no index on their foreign keys, which on test/107's 502k-row
+    `raw_pos.transaction_items` did not finish in a minute (measured 2026-11-30).
+
+    Nothing in a parent-mode relation can be recent — that is why it is parent-mode
+    — so only date-carrying relations contribute a member, and the root's own row
+    is always one of them.
+    """
+    root = path[-1]["rel"]
+    up_aliases = [aliases.next("p") for _ in path]
+    up = f"FROM {path[0]['rel']} {up_aliases[0]}"
+    for i in range(1, len(path)):
+        up += (f" JOIN {path[i]['rel']} {up_aliases[i]}"
+               f" ON {up_aliases[i]}.{path[i]['pk_col']}"
+               f" = {up_aliases[i - 1]}.{path[i]['fk_col']}")
+    select = f"SELECT {up_aliases[0]}.{path[0]['pk_col']} AS k"
+    root_alias = up_aliases[-1]
+
+    def recent(rel: str, alias: str) -> str:
+        entry = by_rel[rel]
+        return (f"{date_expr(alias + '.' + entry['date_col'], bool(entry.get('typed_dates')))}"
+                f" >= %(cutoff)s")
+
+    members: list[str] = []
+    if not is_parent_mode(by_rel[root]):
+        members.append(f"{select} {up} WHERE {recent(root, root_alias)}")
+
+    def walk(rel: str, joins: str, alias: str, depth: int,
+             seen: frozenset[str]) -> None:
+        for child in by_rel[rel].get("blocking_children") or []:
+            if child["rel"] not in by_rel or child["rel"] in seen or depth > 8:
+                continue
+            nested = aliases.next("f")
+            step = (f" JOIN {child['rel']} {nested}"
+                    f" ON {nested}.{child['fk_col']} = {alias}.{child['pk_col']}")
+            if not is_parent_mode(by_rel[child["rel"]]):
+                members.append(f"{select} {up}{joins}{step}"
+                               f" WHERE {recent(child['rel'], nested)}")
+            walk(child["rel"], joins + step, nested, depth + 1, seen | {rel})
+
+    walk(root, "", root_alias, 0, frozenset({root}))
+    return " UNION ".join(members)
+
+
+def family_guard_sql(item: dict, alias: str = "t",
+                     registry: list[dict] | None = None) -> str:
+    """`AND NOT EXISTS (<a recent row in this row's family>)`, one clause per path.
+
+    The symmetric half of `blocking_children_sql`, and the half that keeps a
+    header and its lines consistent: a row is not deleted if any row connected to
+    it through the registry's edges is still inside the window. A ROOT relation
+    needs no clause here — `blocking_children_sql` already holds it while any
+    child remains, and its children are now themselves held by this clause.
+
+    `registry=None` means "no graph available": an entry on its own cannot see its
+    family, so the guard is empty rather than wrong. Every real run passes the
+    graph that `apply_raw_graph`/`apply_source_graph` annotated.
+    """
+    if not registry:
+        return ""
+    by_rel = {e["rel"]: e for e in registry}
+    if item["rel"] not in by_rel:
+        return ""
+    aliases = _Aliases()
+    clauses: list[str] = []
+    for path in upward_paths(item["rel"], parents_of(registry)):
+        if path[-1]["rel"] not in by_rel:
+            continue
+        keys = _family_recent_keys_sql(path, by_rel, aliases)
+        if not keys:
+            # Nothing in this family carries a business date, so nothing in it can
+            # be "inside the window": the clause would be a tautology.
+            continue
+        fam = aliases.next("k")
+        clauses.append(
+            f" AND NOT EXISTS (SELECT 1 FROM ({keys}) {fam}"
+            f" WHERE {fam}.k = {alias}.{path[0]['fk_col']})")
     return "".join(clauses)
 
 
@@ -1107,8 +1306,9 @@ def plan(conn, registry: list[dict], days: int, log=print) -> list[dict]:
 
 
 def apply(conn, registry: list[dict], days: int, max_rows: int,
-          log=print) -> list[dict]:
+          log=print, family: list[dict] | None = None) -> list[dict]:
     rows = []
+    family = registry if family is None else family
     with conn.cursor() as cur:
         cur.execute(f"SELECT {cutoff_sql(days)}")
         cutoff = cur.fetchone()[0]
@@ -1139,7 +1339,7 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
                     f"REFUSED: {item['rel']} would delete {planned:,} rows, over "
                     f"--max-rows {max_rows:,}. That is a window/threshold error, "
                     f"not a retention run. Nothing was deleted.")
-            if not exec_or_absent(cur, delete_sql(item), {"cutoff": cutoff}):
+            if not exec_or_absent(cur, delete_sql(item, family), {"cutoff": cutoff}):
                 rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
                              "planned": planned, "deleted": 0,
                              "skipped": "relation absent"})
@@ -1149,37 +1349,45 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
             conn.commit()
             row = {"relation": item["rel"], "cutoff": cutoff.isoformat(),
                    "planned": planned, "deleted": deleted}
-            if item.get("blocking_children"):
+            held_by = sorted({c["rel"] for c in item.get("blocking_children") or []}
+                             | set(family_roots(item["rel"], family)))
+            if held_by:
                 # The difference is not a rounding artefact: it is the rows this
                 # policy could not take because a child inside the window still
-                # names them. Reporting it (and naming the child) is what makes
-                # "held" a fact in the audit trail instead of a silent shortfall —
-                # and it is what a test can assert on (t_dcc91646).
+                # names them, or because a row anywhere in the family is inside
+                # the window (t_713d0342). Reporting it (and naming the relation
+                # that held it) is what makes "held" a fact in the audit trail
+                # instead of a silent shortfall — and it is what a test can assert
+                # on (t_dcc91646).
                 row["held"] = planned - deleted
-                row["held_by"] = sorted({c["rel"] for c in item["blocking_children"]})
+                row["held_by"] = held_by
             rows.append(row)
-            held_note = (f", {row['held']:,} HELD by a surviving child "
+            held_note = (f", {row['held']:,} HELD by a surviving family member "
                          f"({', '.join(row['held_by'])})" if row.get("held") else "")
             log(f"  {item['rel']:38s} {deleted:,} deleted{held_note}")
     return rows
 
 
-def verify(conn, registry: list[dict], days: int) -> list[dict]:
+def verify(conn, registry: list[dict], days: int,
+           family: list[dict] | None = None) -> list[dict]:
     """Prove the delete landed: nothing older than the cutoff may remain.
 
     On the source DB the count carries the same "no surviving child" guard the
     delete carries (see `blocking_children_sql`), so a row that is older than the
     cutoff but still holds a child that is inside the window is not a failure —
-    it is the FK-constrained answer, and a later run takes it. A plain
-    "nothing older than the cutoff exists" assertion would be red on every
+    it is the FK-constrained answer, and a later run takes it. The same is true of
+    a row held by any other member of its family (`family_guard_sql`, t_713d0342).
+    A plain "nothing older than the cutoff exists" assertion would be red on every
     source run by construction.
     """
     rows = []
+    family = registry if family is None else family
     with conn.cursor() as cur:
         cur.execute(f"SELECT {cutoff_sql(days)}")
         cutoff = cur.fetchone()[0]
         for item in registry:
-            if not exec_or_absent(cur, count_sql(item), {"cutoff": cutoff}):
+            if not exec_or_absent(cur, count_sql(item, registry=family),
+                                  {"cutoff": cutoff}):
                 # Absent, not clean: report it as skipped so a green verify cannot
                 # be mistaken for "the delete reached everywhere" (see
                 # `exec_or_absent`).
@@ -1429,6 +1637,10 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(refusal)
 
     registry = resolve_registry(args.target, args.table)
+    # The graph a relation's FAMILY is computed over (t_713d0342). It stays the
+    # FULL registry — `--table` narrows what is deleted, not what is connected —
+    # and every entry is the same dict object, so annotating one annotates both.
+    family_graph: list[dict] | None = None
 
     # `--target source` and the EDW are two different servers with two different
     # credentials; `source_dsn` prefers `--dsn`, then `VERISIM_SOURCE_DSN`, then the
@@ -1451,17 +1663,21 @@ def main(argv: list[str] | None = None) -> int:
             # EDW delete is per-relation by date and a child whose own date is
             # inside the window outlives its parent (t_dcc91646: 10,561 rows).
             graph = apply_raw_graph(resolve_registry("edw"))
+            targets = graph
             if args.table:
                 wanted = {e["rel"] for e in registry}
-                graph = [e for e in graph if e["rel"] in wanted]
-            registry = graph
+                targets = [e for e in graph if e["rel"] in wanted]
 
             # A relation the ingest has not created on this slot yet (a reseed, a
             # fresh provision, a stale source image) is SKIPPED, not a crash: see
             # `relations_present`. The guard clauses that name it are dropped with
             # it, so the parents' statements stay valid.
-            registry, absent = without_absent(
-                registry, relations_present(conn, registry))
+            present = relations_present(conn, graph)
+            registry, absent = without_absent(targets, present)
+            # …and the FAMILY graph keeps the relations outside `--table`: a
+            # targeted run still has to know that the row it is deleting belongs to
+            # a family whose other members are present (t_713d0342).
+            family_graph, _ = without_absent(graph, present)
             report["absent_relations"] = absent
             if absent:
                 print(f"absent on this slot — skipped ({len(absent)}): "
@@ -1584,6 +1800,7 @@ def main(argv: list[str] | None = None) -> int:
             # they still reference — the ForeignKeyViolation this guard exists to
             # prevent, re-introduced by a targeted run.
             graph = apply_source_graph(conn, full)
+            family_graph = graph
             if args.table:
                 wanted = {e["rel"] for e in registry}
                 graph = [e for e in graph if e["rel"] in wanted]
@@ -1629,7 +1846,7 @@ def main(argv: list[str] | None = None) -> int:
                           "comes back is a load defect (t_dcc91646).",
                           file=sys.stderr)
         elif args.verify:
-            rows = verify(conn, registry, days)
+            rows = verify(conn, registry, days, family=family_graph)
             report["mode"] = "verify"
             report["relations"] = rows
             dirty = [r for r in rows if r["remaining_older_than_cutoff"]]
@@ -1652,7 +1869,8 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  {r['relation']:38s} {r['planned']:>12,}  by {r['by']}")
             else:
                 print(f"retention apply — target={args.target} window={days}d")
-                done = apply(conn, registry, days, args.max_rows)
+                done = apply(conn, registry, days, args.max_rows,
+                             family=family_graph)
                 record(conn, args.run_id, args.target, days, done)
                 report["mode"] = "apply"
                 report["relations"] = done

@@ -451,7 +451,10 @@ def main() -> int:
                  < after.index("SystemExit"),
                  "the refusal exits the run rather than warning")
 
-    delete_calls = src.index("done = apply(conn, registry, days, args.max_rows)")
+    # The call is matched without its closing paren: `apply()` gained a keyword
+    # (the family graph, t_713d0342) and the property under test is the ORDER of
+    # the check and the delete, not the argument list.
+    delete_calls = src.index("done = apply(conn, registry, days, args.max_rows")
     check_calls = src.index("refusal = source_window_refusal(contract, days)")
     r.expect(check_calls < delete_calls,
              "the contract check precedes the delete",

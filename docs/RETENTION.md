@@ -12,7 +12,7 @@ inherits that window by construction.
 
 | layer | materialisation | kept | who enforces it |
 |---|---|---|---|
-| `raw_*` (41 tables, of which 26 are dated facts) | dlt-landed tables | **32 days** (business date) | `grocery_retention` DAG — deletes, children first, holding a parent whose child still lives |
+| `raw_*` (41 tables, of which 26 are dated facts) | dlt-landed tables | **32 days** (business date) | `grocery_retention` DAG — deletes, children first, and holds a whole family while any row in it is still inside the window (§3c) |
 | `staging` (41 views) | view | n/a — no storage | nothing to enforce |
 | `intermediate` (9 tables) | table, rebuilt every `dbt run` | **inherits raw** (32 days) | implicit: the build is bounded by raw |
 | `mart` (47 tables) | table, rebuilt every `dbt run` | **all history the raw layer still holds** | implicit |
@@ -546,11 +546,11 @@ run on dev/106 (a scratch schema at the real 32-day window):
 
 ```
   retention_selftest.return_items        0 (nothing older than the window)
-  retention_selftest.transactions        0 deleted, 1 HELD by a surviving child (retention_selftest.return_items)
+  retention_selftest.transactions        0 deleted, 1 HELD by a surviving family member (retention_selftest.return_items)
 ```
 
 The next run takes it once the child ages out, so the window converges instead of
-leaking.
+leaking. That guard is FK-safe but not FAMILY-safe on its own — see §3c.
 
 ### 2. The ingest cannot land a row below the window
 
@@ -726,6 +726,73 @@ partition (`full`), so
 `paging with limit=` is how it reads, not a completeness decision: the count and the
 reconciliation are the proof. Before `2f38b64` the same load logged a short-page decision
 instead, because the payload carried nothing else to check.
+
+### 3c. A family is deleted whole, or not at all (t_713d0342)
+
+The FK guard above is **row-scoped**: it holds a parent while a child still names it,
+and it holds that child — but it says nothing about the child's SIBLINGS. On 2026-11-30
+that produced source data whose header no longer agreed with its lines, on test/107,
+from a run that reported success:
+
+| relation | rows_planned | rows_deleted |
+|---|---|---|
+| `pos.transaction_items` | 24 | 23 |
+| `pos.transactions` | 5 | 4 |
+| `online.orders` | 1 | 0 |
+| `online.order_items` | 10 | 10 |
+
+Two shapes, one cause:
+
+* **`a640fd4a`** (`transaction_dt` 2026-10-30, `subtotal` **14.74**) kept ONE line of
+  7.82. A return dated 2026-11-05 named the other line, so that line was held — and
+  its sibling, which nothing named, was deleted. 14.74 − 7.82 = 6.92: the missing line
+  is still in `raw_pos.transaction_items` (1 × 6.92, product `4ae436f9`), so the
+  arithmetic is exact. Verisim's `SEMA-33` (header = its lines, to the cent) went red
+  on exactly this row, and it reads like a generator defect — it is retention's.
+* **`ed75dae5`** (an order placed 2026-10-30, `subtotal` 134.65) was held by five
+  `order_events` dated INSIDE the window while all ten of its `order_items` were
+  deleted underneath it. Same defect one level up: the parent is held, its children go
+  anyway.
+
+The rule, and it is now the tool's rule on both halves:
+
+> **a row is deleted only if NOTHING in its family is inside the window.**
+
+"Its family" is the connected component of the registry's FK graph: the row's own
+descendant subtree plus the subtree of every ancestor it hangs from (so a sibling
+branch that is still live holds the whole sale). `family_guard_sql` emits one
+`NOT EXISTS (SELECT 1 FROM (<recent rows of that family>) k WHERE k.k = t.<fk>)` per
+**upward path** to a root — `return_items` hangs off three parents, and each of its
+families must be old. A ROOT relation needs no clause of its own: the FK guard already
+holds it while any child remains, and its children are now held by this one.
+
+Two properties worth keeping:
+
+* **Nothing inside the window is ever deleted to "complete" a family.** The held rows
+  are the ones a later run takes once the family ages out, so the window still
+  converges — per family instead of per row. The cost is bounded by the family's own
+  date spread (a return is dated up to 21 days after its sale), not by the window.
+* **The predicate is uncorrelated on purpose.** The family set is a `UNION` of
+  `SELECT <root key>` members, hashed once per statement. The nested-`EXISTS`
+  spelling of the same predicate is a nested loop over tables with no index on their
+  foreign keys: on test/107's 502k-row `raw_pos.transaction_items` it did not finish
+  in a minute, where the set form takes 2.7 s (measured 2026-11-30; the old guarded
+  count on the same table is 0.5 s).
+
+The live suite reproduces both shapes in scratch schemas (`check_family_edw` on the
+raw layer, `check_family_source` on the real source DB with real FKs), asserts the
+held parent keeps **all** of its lines, asserts a wholly old family still goes in the
+same run, and then ages the blocker out and asserts **planned == deleted** for every
+relation. Against the tool on `origin/main` the same fixture leaves one line of two —
+the negative control that gives the fixture its teeth.
+
+**Repair of the two rows (test/107, 2026-11-30).** The deleted lines are restoration
+material, not history: `raw_pos.transaction_items` and `raw_online.order_items` still
+held them (the EDW window is a day wider than the source's). The one line of
+`a640fd4a` and the ten of `ed75dae5` were re-inserted from those copies, verbatim, by
+`item_id` (`ON CONFLICT DO NOTHING`); `SEMA-33` went from 1 offender to 0 and the
+order from 0 items to 10 (line_net 134.65 = subtotal). Both families are in-window
+again, and the fix keeps them there.
 
 ### 4. A relation that is not loaded yet is skipped, not a crash
 
