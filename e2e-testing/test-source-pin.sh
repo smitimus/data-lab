@@ -14,11 +14,16 @@
 # NOT in the tracked file — a slot's live digest lives in the gitignored verisim-grocery/.env,
 # written by pin-image.sh, and compose.yaml keeps only the `${VERISIM_IMAGE_DIGEST:-sha256:…}`
 # fallback (t_66647bbd: `git reset --hard` reverted a tracked pin, and the next `compose up`
-# silently started an older image). What this test therefore guards is the RECORD: the
-# `image:` line every clone with no `.env` falls back to, which must still name immutable
-# bytes. infra's app-layer.sh step 6b is what fetches and verifies what a slot actually runs;
-# this test is what stops the fallback being quietly turned back into a floating tag by a
-# later edit.
+# silently started an older image).
+#
+# What this test checks on that RECORD is narrower than "the fallback names immutable bytes":
+# it reads the raw `image:` line, so it goes red on a bare floating tag (`:latest` and the other
+# rolling names) and on a LITERAL `@sha256:…` that is not 64 hex. The digest inside the
+# `${VERISIM_IMAGE_DIGEST:-…}` default is an interpolation, not a literal — the `@sha256:` case
+# below does not match it, so the catch-all passes it as a "named tag". That default is resolved
+# and asserted by verify-image-pins.sh (red on both `:-latest` and `:-sha256:nothex`, measured
+# 2026-11-30 at 371bfb9) and resolved by infra's app-layer.sh step 6b (`compose config --images`),
+# which refuses to pull a floating tag. Giving this test the `:-` default is carded as t_d42ea36c.
 #
 # usage: bash test-source-pin.sh [path/to/data-lab]
 set -uo pipefail
