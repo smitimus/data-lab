@@ -20,7 +20,6 @@ export PGPASSWORD="${PGPASSWORD:-postgres}"
 export PGPORT="${PGPORT:-5432}"
 
 WORK="${CI_WORK_DIR:-/tmp/ci-dbt}"
-PROJ="$WORK/grocery"
 PROFILES="$WORK/profiles"
 FIXTURE_IN="${1:-$WORK/fixture.sql}"
 
@@ -90,8 +89,8 @@ say "5/5  test summary"
 # gate held. Print the numbers a reviewer wants to see anyway.
 #
 # `target-path: "target"` in dbt_project.yml is resolved relative to the PROJECT
-# directory, which is $REPO_ROOT/airflow/dbt/grocery — not $WORK/grocery, which
-# is where the profile and the deps land. Reading the wrong one silently prints
+# directory, which is $REPO_ROOT/airflow/dbt/grocery — not $WORK, which holds
+# the generated profile and the build log. Reading the wrong one silently prints
 # "no run_results.json" and looks like a broken summary.
 RUN_RESULTS="$REPO_ROOT/airflow/dbt/grocery/target/run_results.json"
 python3 - "$RUN_RESULTS" <<'PY'

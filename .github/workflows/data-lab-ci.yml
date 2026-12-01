@@ -154,16 +154,19 @@ jobs:
 
       # BLOCKING. The repo-level lint that keeps the shell harnesses honest.
       #
-      # The three files added here are the seeded-_conf surface (t_c469e624):
-      # warning severity still catches the quoting/word-splitting bugs that make a
-      # script silently do nothing, while init.sh's deliberate glob expansion
-      # (`for f in "$STACKS"/$src`, which MUST word-split) is style noise at that
-      # level, not a defect.
+      # ONE LEVEL FOR EVERY FILE: `-S warning`. Anything shellcheck reports at
+      # that level fails the step; info/style notes are out of scope BY POLICY,
+      # not by accident — init.sh's deliberate glob expansions
+      # (`for f in "$STACKS"/$src`, which MUST word-split) are info-level noise
+      # at that severity, not defects. State the level on every invocation: an
+      # unqualified `shellcheck <file>` runs at the tool's default severity, so
+      # without an explicit flag the gate's strictness differs per file and
+      # nobody chose it (t_08ce036e).
       - name: shellcheck the CI + e2e harnesses
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
-          shellcheck ci/dbt-build-ci.sh
+          shellcheck -S warning ci/dbt-build-ci.sh
           shellcheck -S warning init.sh scripts/check-conf-drift.sh \
             ci/tests/test_check_conf_drift.sh
 
