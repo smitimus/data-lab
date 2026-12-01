@@ -344,18 +344,29 @@ same commits, fast-forward — see `infra/mirrors.conf`), and GitHub Actions is 
 sibling verisim repo already proves works (`smitimus/verisim`, workflow "Verisim Grocery
 CI/CD", state `active`).
 
-## ⚠ The gate is INERT until it is observed running
+## The gate is live, and the mirror publishes
 
-The monthly sync does not publish data-lab at all yet — GitHub still holds 15 commits from
-the pre-split lineage, so the sync refuses it by design until a human decides how to clear
-them. So **a commit to Gitea does not reach GitHub on its own.** Until a real PR has been
-opened and this workflow has been seen green *and* seen failing on a broken model:
+`smitimus/data-lab` is a fast-forward copy of Gitea's `main` — the same commits, no mirror
+commit, no rewritten history — published monthly by the `sync-github` cron job
+(`infra/scripts/sync-github.sh`, row `data-lab smitimus/data-lab` in `infra/mirrors.conf`)
+and on demand with `scripts/sync-github.sh --repo data-lab`. The one refusal left is a
+commit GitHub holds and Gitea does not, and nothing is outstanding: `git ls-remote` reads the
+same sha on both remotes.
 
-* treat this directory as unproven in CI, and
-* keep using `e2e-testing/full-cycle.sh` as the release gate — which is the
-  correct heavyweight gate regardless (t_7561c4b8).
+The workflow's first green run on `main`:
+[run 46689678866](https://github.com/smitimus/data-lab/actions/runs/46689678866) — `f4eaf09`,
+push, both jobs `completed/success` (`DAG lint + mart contract` and `dbt build (blocking)`,
+which logged `PASS=1045 WARN=1 ERROR=0 SKIP=0 NO-OP=7 TOTAL=1053`).
 
-See "Proof status" below for exactly what was verified locally and what was not.
+**The remaining caveat is publish lag, not inertness.** A commit merged on Gitea is not
+gated here until the next publish puts it on GitHub — up to a month on the cron, or the next
+manual `--repo data-lab` run. Until then that commit is gated only by
+`e2e-testing/full-cycle.sh`, the heavyweight slot-side release gate, which is correct on its
+own terms (t_7561c4b8). Neither replaces the other: `full-cycle.sh` gates a slot's live
+pipeline end to end, this workflow gates a clean-room build of the committed tree.
+
+See "Proof status" below for what was verified locally, and which of it has since been
+reproduced in CI.
 
 ## The raw fixture
 
@@ -599,7 +610,7 @@ throwaway `grocery_ci` database, using this exact `ci/dbt-build-ci.sh`:
 | `dbt build`, `nulls` break | **RED** — `Failure in test not_null_mart_daily_revenue_total_revenue`, `ERROR=1`, exit 1 |
 | `dbt build`, `bad-sql` break | **RED** — `Failure in model mart_daily_revenue` (Database Error), `ERROR=1`, exit 1 |
 | `break_a_model.py` leaves the tree clean | verified — it copies to `<repo>.broken` and deletes that |
-| workflow executed on GitHub | **not yet** — the monthly sync does not publish data-lab yet |
+| workflow executed on GitHub | **not yet** as of this table (2026-10-01) — **superseded 2026-12-01**: first green run [46689678866](https://github.com/smitimus/data-lab/actions/runs/46689678866) on `f4eaf09`, both jobs `completed/success` |
 
 The `nulls` break is the one that matters. It makes the model emit a NULL
 `total_revenue` while still compiling and building, so the model run succeeds
@@ -655,10 +666,10 @@ bash ci/dbt-build-ci.sh                       # from inside .broken — expect e
 
 ## Not in scope
 
-* **The mirror publish.** The monthly one-way sync (`infra/scripts/sync-github.sh`) still
-  refuses data-lab — GitHub holds 15 commits from the pre-split lineage — so until a human
-  clears that the workflow has never executed, and this README should be believed over a
-  green tick.
+* **The mirror publish.** Publication belongs to `infra/scripts/sync-github.sh` (monthly cron,
+  or `--repo data-lab` on demand); nothing here pushes to GitHub, so a commit merged in this
+  repo is not gated by the workflow until the next publish. That lag is the caveat above, not
+  a reason to disbelieve a green tick.
 * **Gitea Actions runners.** If Gitea ever gets a runner registered, moving the
   workflow to `.gitea/workflows/` would put the gate on the authoritative
   remote instead of the mirror. That is an infra change (t_1b56500e's

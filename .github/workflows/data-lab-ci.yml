@@ -16,16 +16,32 @@
 # Grocery CI/CD", active). So the gate runs on the mirror. The upstream repo
 # remains authoritative for the code.
 #
-# COST AND DEPLOYMENT — read before assuming this runs automatically
-# -----------------------------------------------------------------
+# COST AND DEPLOYMENT — what runs this gate, and what it does not cover
+# --------------------------------------------------------------------
 # These jobs need GitHub-hosted minutes and a PostgreSQL service container.
-# The monthly sync does not publish data-lab at all yet — GitHub still holds 15
-# commits from the pre-split lineage, so `sync-github.sh` refuses it until a human
-# decides how to clear them. So a commit to Gitea does NOT reach GitHub on its own,
-# and the gate below lags by up to a month.
-# Until the workflow's first run is observed green on a real PR, treat this file
-# as INERT and keep using e2e-testing/full-cycle.sh as the release gate — which
-# is the correct heavyweight gate regardless (t_7561c4b8).
+#
+# THE MIRROR PUBLISHES. `smitimus/data-lab` is a fast-forward copy of Gitea's
+# `main` — the same commits, no mirror commit, no rewritten history. It is
+# published monthly by the `sync-github` cron job (infra/scripts/sync-github.sh,
+# row `data-lab smitimus/data-lab` in infra/mirrors.conf) and on demand by
+# `scripts/sync-github.sh --repo data-lab` (`--dry-run` prints the plan first).
+# The script's one refusal is a commit GitHub holds and Gitea does not — and
+# nothing is outstanding: `git ls-remote` reads the same sha on `gitea main` and
+# `github main`.
+#
+# THE GATE IS LIVE AND OBSERVED GREEN. First green run on `main`:
+#   https://github.com/smitimus/data-lab/actions/runs/46689678866
+# (push, `f4eaf09`, both jobs `completed/success` — "DAG lint + mart contract"
+# and "dbt build (blocking)", which logged
+# `PASS=1045 WARN=1 ERROR=0 SKIP=0 NO-OP=7 TOTAL=1053`).
+#
+# THE ONE REAL CAVEAT IS PUBLISH LAG, not inertness. A commit merged on Gitea is
+# not gated by this workflow until the next publish puts it on GitHub — up to a
+# month on the cron, or the next manual `--repo data-lab` run. Until then that
+# commit is gated only by `e2e-testing/full-cycle.sh`, the heavyweight slot-side
+# release gate, which is correct on its own terms (t_7561c4b8). Neither replaces
+# the other: full-cycle.sh gates a slot's live pipeline end to end, this workflow
+# gates a clean-room build of the committed tree.
 name: Data Lab CI
 
 on:
@@ -156,13 +172,14 @@ jobs:
       #
       # ONE LEVEL FOR EVERY FILE: `-S warning`. Anything shellcheck reports at
       # that level fails the step; info/style notes are out of scope BY POLICY,
-      # not by accident — init.sh's deliberate glob expansions
-      # (`for f in "$STACKS"/$src`, which MUST word-split) are info-level noise
-      # at that severity, not defects. State the level on every invocation: an
-      # unqualified `shellcheck <file>` runs at the tool's default severity, so
-      # without an explicit flag the gate's strictness differs per file and
-      # nobody chose it (t_08ce036e).
-      - name: shellcheck the CI + e2e harnesses
+      # not by accident — an unqualified `shellcheck init.sh` exits 1 on six
+      # info-level SC2086s at lines 558-566 (`mkdir -p $CONF/airflow/…`,
+      # `set_owner $CONF/airflow/logs …`, `chmod …`), unquoted expansions of a
+      # path init.sh builds itself, not defects. State the level on every
+      # invocation: an unqualified `shellcheck <file>` runs at the tool's default
+      # severity, so without an explicit flag the gate's strictness differs per
+      # file and nobody chose it (t_08ce036e).
+      - name: shellcheck the dbt CI harness, init.sh and the conf-drift scripts
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
