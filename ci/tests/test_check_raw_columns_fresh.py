@@ -12,6 +12,7 @@ Run:  python3 ci/tests/test_check_raw_columns_fresh.py
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 import tempfile
@@ -183,6 +184,97 @@ raise SystemExit(mod.main())
         r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
         check(f"unreachable EDW with {' '.join(flags) or 'default flags'}",
               r.returncode, want_rc)
+
+    print("\nthe psql transport asks the same question and can fail the same way")
+    # --psql-cmd is what the slot-side e2e gate uses (t_0d0162a3): no psycopg2 on
+    # the guest, no role password in the harness. It must reach the SAME verdict
+    # as libpq, so the cases here are the same two drift directions plus the
+    # unreachable-EDW pair, driven through a fake psql binary on PATH-of-the-
+    # command rather than a monkeypatched fetch_live. Hermetic: the fake psql is
+    # three lines of sh in a tmpdir.
+    fake = tmp / "fake-psql"
+    fake.write_text(
+        "#!/bin/sh\n"
+        "cat >/dev/null\n"          # the query arrives on stdin; nothing to do with it
+        "printf '%s\\n' \"$FAKE_ROWS\"\n"
+    )
+    fake.chmod(0o755)
+    psql_drift = {
+        "raw_pos.combo_deals": ["deal_id"],          # EDW has is_active, snapshot lacks it
+    }
+    psql_sync = {"raw_pos.combo_deals": deal_all}
+    for name, tables, edw, want_rc in (
+        ("psql transport: EDW has a column the snapshot lacks",
+         psql_drift, {"raw_pos.combo_deals": "deal_id is_active"}, 1),
+        ("psql transport: exactly in sync", psql_sync, {"raw_pos.combo_deals": "deal_id is_active"}, 0),
+    ):
+        snap_path = write_snapshot(tmp, tables)
+        rows = "\n".join(
+            "|".join(t.split(".")) + "|" + c
+            for t, cols in edw.items() for c in cols.split()
+        )
+        env = dict(os.environ, FAKE_ROWS=rows)
+        r = subprocess.run(
+            [sys.executable, str(GUARD), "--psql-cmd", str(fake),
+             "--snapshot", str(snap_path)],
+            capture_output=True, text=True, env=env,
+        )
+        check(name, r.returncode, want_rc)
+
+    # A psql that cannot reach the EDW must honour --require exactly as a broken
+    # libpq connection does: exit 1 with it, 0 without. This is the pair that
+    # made the old CI step a guaranteed red — a transport that quietly exits 0
+    # instead would be the skip the guard exists to remove.
+    boom = tmp / "boom-psql"
+    boom.write_text("#!/bin/sh\ncat >/dev/null\necho 'connection refused' >&2\nexit 2\n")
+    boom.chmod(0o755)
+    for flags, want_rc in [((), 0), (("--require",), 1)]:
+        r = subprocess.run(
+            [sys.executable, str(GUARD), "--psql-cmd", str(boom),
+             "--snapshot", str(SNAPSHOT), *flags],
+            capture_output=True, text=True,
+        )
+        check(f"psql transport unreachable with {' '.join(flags) or 'default flags'}",
+              r.returncode, want_rc)
+
+    # Exactly one transport: passing both must be a usage error, not a silent
+    # preference for one of them (a caller that thinks it is reading the EDW by
+    # one route while the guard reads by another is how a stale snapshot passes).
+    r = subprocess.run(
+        [sys.executable, str(GUARD), "--pgurl", "x", "--psql-cmd", str(fake),
+         "--snapshot", str(SNAPSHOT)],
+        capture_output=True, text=True,
+    )
+    check("both transports at once is a usage error", r.returncode, 2)
+
+    print("\nthe scope: the PyYAML reading and the stdlib reading must agree")
+    # The guard runs on a SLOT (full-cycle.sh phase 8a-0), whose host python has
+    # no PyYAML, so raw_schema_scope falls back to a narrow line reader. Two
+    # readings of the same declaration are only acceptable if they are pinned
+    # against each other on the REAL file — a fallback that silently saw fewer
+    # schemas would shrink the comparison and report "matches" over the gap
+    # (t_0d0162a3).
+    scope_mod = importlib.util.spec_from_file_location(
+        "scope", REPO / "ci" / "raw_schema_scope.py")
+    if scope_mod is None or scope_mod.loader is None:
+        raise SystemExit("cannot import the scope module")
+    scope = importlib.util.module_from_spec(scope_mod)
+    scope_mod.loader.exec_module(scope)
+    from_yaml = scope._schemas_from_yaml(scope.DEFAULT_SOURCES_YML)
+    from_lines = scope._schemas_from_lines(scope.DEFAULT_SOURCES_YML)
+    check("the two readings name the same schemas, in order", from_lines, from_yaml)
+    check("the scope is not empty", len(from_yaml) > 0, True)
+    check("every scope entry is a raw schema", all(s.startswith("raw") for s in from_yaml), True)
+
+    # Refuse, do not guess: a `sources:` entry nested under something else is not
+    # the shape the stdlib reader understands.
+    nested = tmp / "nested.yml"
+    nested.write_text("models:\n  - name: x\n    sources:\n      - name: y\n")
+    try:
+        scope._schemas_from_lines(nested)
+        check("an unrecognised sources: shape is refused", "returned", "SystemExit")
+    except SystemExit:
+        check("an unrecognised sources: shape is refused", "SystemExit", "SystemExit")
 
     print(f"\n{PASS} passed, {FAIL} failed")
     return 1 if FAIL else 0

@@ -187,42 +187,37 @@ jobs:
       - name: Seeded-_conf contract self-test (blocking)
         run: bash ci/tests/test_check_conf_drift.sh
 
-      # BLOCKING, and the answer to "why did a 51-column snapshot drift sit on
-      # main undetected?" (t_a9e86db0). ci/raw_columns.py is a hand-dumped
-      # picture of a schema the ingest creates at RUN TIME
-      # (grocery_ingest_api._ensure_table, and the ALTER TABLE that adds a column
-      # when a newer verisim image starts serving one), so nothing in a commit
-      # keeps it current. Nothing compared it against anything either: the
-      # fixture is built FROM the snapshot and its table count was asserted
-      # against a literal, so a snapshot stayed self-consistent however far it
-      # drifted from the EDW -- until stg_pos_combo_deals and
-      # stg_pos_price_history could not compile against the project's own
-      # fixture.
+      # NOT HERE, DELIBERATELY: "Raw landzone contract is not stale" (t_a9e86db0).
       #
-      # This step needs only `information_schema`, and it runs in the STATIC job
-      # because that is the job every PR gets: the `dbt` job below needs a
-      # postgres service and, per the workflow header, the mirror push that
-      # feeds this whole workflow needs explicit approval -- so a commit to
-      # Gitea does not reach it on its own. A gate off the path a source change
-      # takes is what let the drift accumulate.
+      # That comparison needs a LIVE landzone, and a GitHub-hosted runner has
+      # none. The step that used to sit here pinned `PGURL: host=localhost
+      # port=5432`, i.e. the RUNNER itself, with nothing listening; `--require`
+      # then turned the connection error into exit 1, so the step could never
+      # pass. Its first real execution was still ahead of us only because the
+      # job had died one step earlier at shellcheck — fixing that (t_08ce036e)
+      # would have moved the red one step down, not turned the job green (run
+      # 46683889389). A blocking step that cannot pass is not a gate.
       #
-      # `--require` is deliberate: the default skips an unreachable EDW so the
-      # check is runnable on a laptop, and in CI a skip is precisely the silence
-      # this step exists to remove.
-      - name: Raw landzone contract is not stale (blocking)
-        env:
-          PGURL: host=localhost port=5432 user=postgres dbname=grocery
-        run: |
-          python -m pip install --quiet 'psycopg2-binary'
-          # No postgres service container in the static job, so this reaches the
-          # EDW through the workflow runner's network by whatever host the
-          # environment provides. Skipped-with-a-warning is a FAILURE here.
-          python ci/check_raw_columns_fresh.py --pgurl "$PGURL" --require
+      # The alternatives do not work either: seeding a `postgres:18` service
+      # from ci/raw_columns.py compares the snapshot with the fixture generated
+      # from it, which is exactly the self-consistency the guard exists to
+      # remove; and a runner cannot reach a slot's EDW (private network, no
+      # inbound route from GitHub).
+      #
+      # So the comparison moved to where the landzone is:
+      # `e2e-testing/full-cycle.sh` phase 8a-0 runs
+      # `ci/check_raw_columns_fresh.py --psql-cmd 'docker exec -i postgres psql
+      # -U postgres -d grocery' --require` on every cycle (full, --no-wipe and
+      # --verify). That is the path a source change takes, and the proof it runs
+      # is in the cycle's log, not in a wiring diagram (t_0d0162a3). The guard's
+      # negative controls stay here below — they are hermetic and need no EDW.
 
       # The freshness guard's own negative controls. Cheap and hermetic (synthetic
       # snapshots, a fake EDW, no warehouse), and it is what proves the guard can
       # still go red in every drift direction -- a guard that has never been seen
-      # failing is not a guard, and this one guards a snapshot.
+      # failing is not a guard, and this one guards a snapshot. The fake EDW is a
+      # stub psql here and the fake cursor in the libpq path, so both transports
+      # are exercised on the runner without either of them reaching a database.
       - name: Raw-column freshness guard self-test (blocking)
         run: python3 ci/tests/test_check_raw_columns_fresh.py
 

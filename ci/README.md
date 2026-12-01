@@ -21,6 +21,7 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 | `ruff` | workflow step | no (advisory) | style, dead imports — reported as a warning, never fails the run |
 | The promotion mart's flag arms, against a FIXED fixture | `ci/tests/test_promotion_gate.py` | yes | `mart_promotion_effectiveness.is_reliable` is the same unadjusted `|t| >= 2` cut, over a PER-PRODUCT statistic repeated on each product's four ad-week rows. The harness pins the `promotion_reliability_t` var to (1.9999, 2.0000] from both sides (aaaa0021 / aaaa0022), refuses to run if the test's inline default and `dbt_project.yml`'s var disagree or if the mart stops reading the var, and requires each arm to FIRE: a lift published with <3 off-ad days, a lift with no standard error, a lift below -100%, a lift with no baseline, and a lying `is_reliable` in both directions. It also pins the shape the OLD arm got wrong — aaaa0025 carries a t with only 2 off-ad days and no published lift, so `is_reliable = false` is correct and the arm must stay quiet. Two negative controls move the constant to 1.5 / 2.0001 and require each to break the harness and name the boundary row (t_af72c6c5) |
 | Seeded-`_conf` drift report | `scripts/check-conf-drift.sh` | **not in CI — report-only, for a slot** | a repo change that is in the tree but not in the COPY the container executes (`_conf/superset/superset_config.py`, `_conf/homepage/*.yaml`, …) |
+| Raw landzone contract freshness | `check_raw_columns_fresh.py` | **not in CI — runs from the slot release gate** (`e2e-testing/full-cycle.sh` phase 8a-0, blocking) | `ci/raw_columns.py` drifting from the EDW's raw schemas in either direction: a column the EDW has and the fixture lacks (`stg_pos_combo_deals` then cannot build), or one the fixture invents and the source stopped serving (which hides a real regression) |
 | The seeded-`_conf` contract | `ci/tests/test_check_conf_drift.sh` | yes | the two mechanisms above going vacuous: `--seed-only` that wipes or seeds the wrong place, a drift report that stays green on a stale copy, and a destination path that no compose mount reads |
 | `shellcheck -S warning` on `ci/dbt-build-ci.sh`, `init.sh`, `scripts/check-conf-drift.sh`, `ci/tests/test_check_conf_drift.sh` | workflow step | yes | quoting/word-splitting bugs in the gate itself and in the seed path. ONE severity for every file: anything reported at `warning` or above fails the step; `info`/`style` are filtered by policy, so an unqualified invocation (which runs at the tool's default, the strictest level) is never the accident that reddens a run (t_08ce036e) |
 
@@ -456,7 +457,15 @@ Verify it actually describes the EDW you just dumped:
 ```bash
 python3 ci/check_raw_columns_fresh.py \
   --pgurl "host=<host> user=postgres dbname=grocery"
+
+# on a slot — the form the e2e gate runs (phase 8a-0): no psycopg2, no PyYAML,
+# no role password needed, because psql runs inside the postgres container
+python3 ci/check_raw_columns_fresh.py \
+  --psql-cmd 'docker exec -i postgres psql -U postgres -d grocery' --require
 ```
+
+Both forms run the same query against the same thing and reach the same exit
+codes: 0 match, 1 drift (or, with `--require`, an unreachable EDW), 2 usage.
 
 ## Why `raw_columns.py` can go stale, and what stops it (t_a9e86db0)
 
@@ -493,10 +502,32 @@ Two independent reasons nothing caught it, and both had to be closed:
    GitHub; Gitea is authoritative and the monthly one-way sync is what carries a
    commit there (and it refuses data-lab entirely for now). So the PR-level
    `dbt build` does not run on a commit to Gitea.
-   * Now:* the freshness check runs as a **static** step too — it needs only
-   `information_schema` and `--require` makes an unreachable EDW a failure rather
-   than a skip — and `ci/dbt-build-ci.sh` prints the snapshot's counts so a
-   mismatch is visible in the build log itself.
+   * Now:* the freshness check is a **blocking step of the slot release gate** —
+     `e2e-testing/full-cycle.sh` phase 8a-0 runs it on every cycle (full,
+     `--no-wipe` and `--verify`), against the landzone that cycle's own ingest
+     built. And `ci/dbt-build-ci.sh` prints the snapshot's counts so a mismatch
+     is visible in the build log itself.
+   * **Why it is not a CI step (t_0d0162a3).** It was one, in the static job, and
+     that step could never pass: its `PGURL` was `host=localhost port=5432` — the
+     RUNNER, which has nothing on 5432 — while `--require` turns an unreachable
+     EDW into exit 1. Measured:
+     `note: EDW unreachable (OperationalError: connection refused) -- cannot
+     compare`, exit 1. Its first real execution only looked "still ahead of us"
+     because the job had died one step earlier at shellcheck; fixing that
+     (t_08ce036e) would have moved the red one step down, not turned the job green
+     (run 46683889389). Seeding a `postgres` service from `ci/raw_columns.py` is
+     not a fix either: that compares the snapshot with the fixture generated from
+     it, i.e. the self-consistency this whole section is about. So the step is
+     **gone** from `.github/workflows/data-lab-ci.yml` (with a comment there saying
+     why), and the guard's hermetic self-test stays in CI.
+   * **How the slot-side gate reaches the EDW.** `--psql-cmd 'docker exec -i
+     postgres psql -U postgres -d grocery'`, not `--pgurl`: the guest host has no
+     psycopg2, no PyYAML and no pip, and the harness holds no role password —
+     every other phase reads the EDW through that same `docker exec`. Same query,
+     same comparison, same exit codes (a `psql` that cannot connect raises, and
+     `--require` makes it exit 1 exactly as a broken libpq connection does).
+     `--psql-cmd` is pinned by `ci/tests/test_check_raw_columns_fresh.py`, and the
+     phase wiring by `e2e-testing/test-raw-contract-gate.sh`.
 
 What this does **not** do: make the snapshot keep itself current. Nothing can,
 short of dumping an EDW on every commit. The guard converts a silent drift into

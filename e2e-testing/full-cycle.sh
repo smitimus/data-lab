@@ -933,6 +933,48 @@ phase_seed_superset() {
   if [ "$code" = "0" ] && [ "$fails" -eq 0 ]; then pass "superset seed"; else fail "superset seed"; fi
 }
 
+# --- 8a-0: the raw landzone contract (t_0d0162a3) --------------------------
+# ci/raw_columns.py is a hand-dumped picture of a schema the INGEST decides at
+# run time: grocery_ingest_api._ensure_table creates each raw table from the
+# first page the running verisim image serves, and ALTERs in a column when a
+# newer image starts serving one. Nothing in a commit keeps the snapshot current,
+# so something has to compare it against a LIVE landzone — and the only live
+# landzones are on slots.
+#
+# That is why this comparison lives HERE and not in CI. It used to be a step in
+# the static job of .github/workflows/data-lab-ci.yml, with
+# `PGURL: host=localhost port=5432 ...`, and a GitHub-hosted runner has nothing
+# on 5432: the guard printed `note: EDW unreachable (OperationalError: connection
+# refused)` and `--require` turned that into exit 1. The step could never pass,
+# so the three steps after it never ran at all (run 46683889389) — a permanently
+# red step is not a gate, and it is also not a skip anyone notices. The
+# alternative of seeding a postgres service from ci/raw_columns.py would compare
+# the snapshot with the fixture built from it, which is the self-consistency
+# t_a9e86db0 exists to remove.
+#
+# So it runs on every cycle — full, --no-wipe and --verify all reach phase 8 —
+# against the landzone the slot's own ingest built. That is the comparison the
+# drift needs, on the path a source change takes.
+#
+# Transport: `docker exec -i postgres psql` (--psql-cmd), not libpq. The slot
+# host has no psycopg2, no PyYAML and no pip, and this harness holds no role
+# password; every other phase reads the EDW exactly this way. `--require` is
+# deliberate: without it an unreachable EDW is exit 0, and a skip here is the
+# silence this gate exists to remove.
+raw_contract_gate() {
+  local psql_cmd="docker exec -i postgres psql -U postgres -d grocery"
+  local out rc
+  echo "  --- raw landzone contract (ci/raw_columns.py vs the live EDW) ---"
+  out=$(python3 "$DATALAB/ci/check_raw_columns_fresh.py" \
+      --psql-cmd "$psql_cmd" --require 2>&1); rc=$?
+  printf '%s\n' "$out" | sed 's/^/  /'
+  if [ "$rc" -eq 0 ]; then
+    pass "raw landzone contract current (ci/raw_columns.py describes the live EDW)"
+  else
+    fail "raw landzone contract (guard exit $rc: ci/raw_columns.py does not describe this EDW -- re-dump it, see ci/README.md)"
+  fi
+}
+
 phase_verify() {
   echo "=== Phase 8: VERIFY ==="
   # 8-pre: never emit a data verdict for a platform that is still moving, or one
@@ -950,6 +992,14 @@ phase_verify() {
     echo "OVERALL: CANNOT VERIFY — ${VERIFY_REFUSAL:-no data verdict possible} (exit $EXIT_CANNOT_VERIFY)"
     exit "$EXIT_CANNOT_VERIFY"
   fi
+  # 8a-0: the raw landzone contract. A structural reading of the landzone the
+  # ingest built, and the one comparison that can see a snapshot going stale
+  # (t_a9e86db0 / t_0d0162a3). It runs FIRST among the structural checks because
+  # everything below reads the same schemas: a staging layer built against a
+  # snapshot that no longer describes this EDW is a green run describing the
+  # wrong warehouse.
+  raw_contract_gate
+
   # 8a: structural checks (DB-level; see verify_seed.sh for the queries)
   bash "$DATALAB/superset/verify_seed.sh" > "$LOG_DIR/verify_seed.out" 2>&1 || fail "verify_seed.sh"
   grep -E "per-dashboard: 9 = [0-9]+" "$LOG_DIR/verify_seed.out" | tail -1

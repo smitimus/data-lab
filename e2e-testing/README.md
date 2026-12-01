@@ -116,6 +116,20 @@ bash test-full-cycle-guard.sh  # offline tests for the at-rest guard, the raw-la
                                 # MART_RELS_MIN and the counts from the same stub, so
                                 # adding a mart model needs no edit here (t_edf6010d)
 
+bash test-raw-contract-gate.sh    # offline guard for phase 8a-0, the raw landzone
+                                # contract (t_0d0162a3): the comparison cannot run in
+                                # CI (a GitHub-hosted runner has no landzone, so the
+                                # static-job step that carried it could never pass —
+                                # run 46683889389), so its phase wiring is what has to
+                                # be watched. raw_contract_gate() is EXTRACTED from the
+                                # script and run against a stub guard: it must pass
+                                # --require and the docker-exec psql transport, record
+                                # a PASS on exit 0 and a FAIL on exit 1, treat "EDW
+                                # unreachable" as a FAIL rather than a skip, and fail
+                                # the phase when the guard is missing. Six static
+                                # assertions pin the shipped bytes (no --pgurl /
+                                # host=localhost may reappear). No docker, no EDW
+
 bash test-full-cycle-drain.sh    # offline tests for phase 6's slot drain: the drain of
                                 # a scheduler-created catch-up run, the confirmation
                                 # window that stops it racing the run it drains, the
@@ -892,6 +906,42 @@ asserts `ARMED_DAGS` against the recorded contract and against
 `infra/scripts/app-layer.sh` when infra is on the host, and asserts that the
 phase-6 six plus `ARM_ONLY_DAGS` cover it exactly. A DAG added to infra's list
 turns that guard red until the harness arms it too.
+
+## Phase 8 checks the raw landzone contract (t_0d0162a3)
+
+Phase 8 begins, once the at-rest guard has agreed a verdict is possible, with
+`raw_contract_gate` — **8a-0**. It runs
+
+```
+python3 $DATALAB/ci/check_raw_columns_fresh.py \
+  --psql-cmd 'docker exec -i postgres psql -U postgres -d grocery' --require
+```
+
+and compares the committed `ci/raw_columns.py` snapshot with the landzone **this
+slot's own ingest built** (`information_schema` in the `grocery` database,
+scoped to the nine schemas `models/sources.yml` declares). Drift in either
+direction is a phase FAIL: a column the EDW has and the snapshot lacks means a
+staging model cannot build; a column the snapshot has and the EDW lacks means the
+fixture would invent one and hide a source regression.
+
+**Why it is here and not in CI.** The static job of
+`.github/workflows/data-lab-ci.yml` carried it with
+`PGURL: host=localhost port=5432` — the runner itself, with nothing listening —
+so the guard reported `note: EDW unreachable (OperationalError: connection
+refused)` and `--require` turned that into exit 1. The step could never pass, and
+it was invisible only because the job died one step earlier at shellcheck
+(run 46683889389). A GitHub-hosted runner cannot reach a slot's EDW, and seeding
+a postgres service from the snapshot would compare it with the fixture generated
+from it — the self-consistency t_a9e86db0 exists to remove. So the comparison
+runs where a live landzone is, on every cycle (full, `--no-wipe` and `--verify`
+all reach phase 8).
+
+`--require` is deliberate: without it an unreachable EDW is exit 0, and a skip on
+a cycle is the silence the gate removes. The transport is `--psql-cmd` because
+the guest host has no psycopg2, no PyYAML and no pip, and the harness holds no
+role password. `e2e-testing/test-raw-contract-gate.sh` pins the wiring offline
+(extracted function + stub guard); `ci/tests/test_check_raw_columns_fresh.py`
+pins both transports and the drift directions.
 
 ## Which slot to run this on
 

@@ -23,9 +23,12 @@ together:
     the load asserts the fixture's table count against the same number) — a
     self-consistent snapshot stays self-consistent forever, however far it
     drifts from reality;
-  * the CI workflow runs on GitHub, and the mirror-push that feeds it needs
-    explicit approval, so the gate that would have caught a source change is
-    not on the path a source change takes.
+  * the CI workflow runs on GitHub-hosted runners, which have no landzone: the
+    only live one is on a slot (built by that slot's ingest from the Verisim
+    image it runs), so a CI step pointed at `host=localhost` can only ever fail
+    to connect. The comparison therefore runs where the landzone is —
+    `e2e-testing/full-cycle.sh` phase 8a-0, on every cycle (t_0d0162a3). It is
+    deliberately NOT a CI step; see ci/README.md's row for the guard.
 
 This check is the missing half: it compares the committed snapshot against the
 EDW and refuses to certify it when they disagree. It cannot make the snapshot
@@ -47,6 +50,16 @@ Both directions, because each is a defect on its own:
 USAGE
 -----
   ci/check_raw_columns_fresh.py --pgurl <conninfo> [--snapshot ci/raw_columns.py]
+  ci/check_raw_columns_fresh.py --psql-cmd 'docker exec -i postgres psql -U postgres -d grocery'
+
+Exactly one transport is required. `--pgurl` opens a libpq connection (needs
+psycopg2); `--psql-cmd` shell-outs to psql instead, which is what the SLOT-side
+gate uses: `e2e-testing/full-cycle.sh` runs on the slot, has no psycopg2 and no
+password for the role, and already reaches the EDW as
+`docker exec -i postgres psql -U postgres -d grocery` in every other phase
+(t_0d0162a3). Same query, same comparison, same exit codes — only the transport
+differs, so a caller can never get a weaker verdict by choosing one over the
+other.
 
 Read-only: information_schema SELECTs only. Never writes to the EDW.
 
@@ -69,13 +82,15 @@ scope.
 
 Offline default: with no reachable EDW it exits 0 and says it was skipped, so a
 developer can run it anywhere. Pass --require to make an unreachable EDW a
-failure instead — that is the form for CI, where skipping would reintroduce
-exactly the silence this check exists to remove.
+failure instead — that is the form `e2e-testing/full-cycle.sh` uses, where
+skipping would reintroduce exactly the silence this check exists to remove.
 """
 from __future__ import annotations
 
 import argparse
 import importlib.util
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -86,6 +101,17 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SNAPSHOT = REPO_ROOT / "ci" / "raw_columns.py"
 
 SNAPSHOT_KEYS = ("SNAPSHOT_TABLE_COUNT", "SNAPSHOT_COLUMN_COUNT", "SNAPSHOT_DUMPED_ON")
+
+# The one query both transports run. Kept as a module constant so the libpq and
+# psql paths cannot drift into asking two slightly different questions — the
+# comparison would then be transport-dependent, which is the class of defect
+# this guard exists to remove.
+LIVE_SQL = """
+select table_schema, table_name, column_name
+from information_schema.columns
+where table_schema like 'raw%'
+order by table_schema, table_name, ordinal_position
+"""
 
 
 def load_snapshot(path: Path) -> tuple[dict[str, set[str]], dict[str, int]]:
@@ -114,14 +140,7 @@ def fetch_live(dsn: str) -> dict[str, set[str]]:
     conn = psycopg2.connect(dsn, connect_timeout=10)
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                select table_schema, table_name, column_name
-                from information_schema.columns
-                where table_schema like 'raw%'
-                order by table_schema, table_name, ordinal_position
-                """
-            )
+            cur.execute(LIVE_SQL)
             live: dict[str, set[str]] = {}
             for schema, table, col in cur:
                 live.setdefault(f"{schema}.{table}", set()).add(col)
@@ -130,14 +149,56 @@ def fetch_live(dsn: str) -> dict[str, set[str]]:
         conn.close()
 
 
+def fetch_live_psql(psql_cmd: str) -> dict[str, set[str]]:
+    """The same reading through psql, for a caller that has no libpq client.
+
+    The e2e gate runs ON the slot, where the EDW is reachable only as
+    `docker exec -i postgres psql` (no psycopg2 on the guest, no role password
+    in the harness). Every failure mode is raised, not swallowed, so `--require`
+    can turn it into the same exit 1 the libpq path produces — a transport must
+    never be able to downgrade the verdict to a skip.
+    """
+    argv = shlex.split(psql_cmd)
+    if not argv:
+        raise RuntimeError("--psql-cmd is empty")
+    try:
+        proc = subprocess.run(
+            argv + ["-tA", "-F|", "-v", "ON_ERROR_STOP=1"],
+            input=LIVE_SQL, capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"{argv[0]}: {type(exc).__name__}: {exc}") from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise RuntimeError(
+            f"psql exited {proc.returncode}"
+            + (f": {detail[-1][:300]}" if detail else "")
+        )
+    live: dict[str, set[str]] = {}
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("|")
+        if len(parts) != 3:
+            raise RuntimeError(f"unparseable psql row: {line!r}")
+        schema, table, col = parts
+        live.setdefault(f"{schema}.{table}", set()).add(col)
+    return live
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--pgurl", required=True,
-                    help="libpq conninfo for the EDW (host=... dbname=grocery)")
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--pgurl",
+                     help="libpq conninfo for the EDW (host=... dbname=grocery)")
+    src.add_argument("--psql-cmd",
+                     help="command that runs psql against the EDW, e.g. "
+                          "'docker exec -i postgres psql -U postgres -d grocery' "
+                          "(needs no psycopg2; what the slot-side e2e gate uses)")
     ap.add_argument("--snapshot", default=str(DEFAULT_SNAPSHOT))
     ap.add_argument("--require", action="store_true",
-                    help="treat an unreachable EDW as a failure (use in CI)")
+                    help="treat an unreachable EDW as a failure (use in a gate)")
     ap.add_argument("--schemas",
                     help="comma-separated schema list to compare "
                          "(default: the schemas declared in models/sources.yml)")
@@ -157,6 +218,10 @@ def main() -> int:
 
     print(f"snapshot : {len(snap)} tables / {snap_tables} columns "
           f"(dumped {meta['SNAPSHOT_DUMPED_ON']})")
+    if args.psql_cmd:
+        print(f"read via : psql ({args.psql_cmd})")
+    else:
+        print("read via : libpq (--pgurl)")
     if scope is None:
         print("scope    : every schema matching raw%% (--all-schemas)")
     else:
@@ -173,7 +238,7 @@ def main() -> int:
         return 1
 
     try:
-        live = fetch_live(args.pgurl)
+        live = fetch_live_psql(args.psql_cmd) if args.psql_cmd else fetch_live(args.pgurl)
     except Exception as exc:                      # noqa: BLE001 - reported, not raised
         print(f"note: EDW unreachable ({type(exc).__name__}: {exc}) -- "
               "cannot compare. Re-dump with:")
