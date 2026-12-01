@@ -226,7 +226,17 @@ OLD="$(env_digest)"
 if [ "$OLD" = "$D" ] && [ "$FORCE" != 1 ]; then
   say "pin" "already $D ($(change_note "$D")) — unchanged"
 else
-  [ -f "$ENV_FILE" ] || die "no .env in $STACK_DIR — run init.sh (or create it from .env.example) first"
+  # init.sh does NOT create this file (it only seeds _conf/). The stack .env comes
+  # from its .env.example: by hand, or from install.sh's "Generating .env files"
+  # step, which writes every stack's .env from its .env.example and skips the ones
+  # that already exist. Name both, with the path filled in — the old wording sent
+  # the operator to init.sh, which cannot produce it (t_a6ee505a).
+  [ -f "$ENV_FILE" ] || die "no .env in $STACK_DIR — there is nothing to write the pin into.
+       init.sh does NOT create it (it only seeds _conf/). Create it first, either
+         cp $STACK_DIR/.env.example $ENV_FILE      # then fill the YOUR_* values
+       or by running install.sh, whose \"Generating .env files\" step writes every
+       stack's .env from its .env.example (existing ones are skipped).
+       Then re-run this script."
   BK="$ENV_FILE.bak-$(date -u +%Y%m%dT%H%M%SZ)"
   cp -p "$ENV_FILE" "$BK"
   python3 - "$ENV_FILE" "$D" <<'PY'
