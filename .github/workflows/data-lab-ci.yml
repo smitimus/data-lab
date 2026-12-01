@@ -24,10 +24,13 @@
 # `main` — the same commits, no mirror commit, no rewritten history. It is
 # published monthly by the `sync-github` cron job (infra/scripts/sync-github.sh,
 # row `data-lab smitimus/data-lab` in infra/mirrors.conf) and on demand by
-# `scripts/sync-github.sh --repo data-lab` (`--dry-run` prints the plan first).
-# The script's one refusal is a commit GitHub holds and Gitea does not — and
-# nothing is outstanding: `git ls-remote` reads the same sha on `gitea main` and
-# `github main`.
+# `infra/scripts/sync-github.sh --repo data-lab` from the infra checkout
+# (`--dry-run` prints the plan first; there is no script of that name in this
+# repo). Its refusals are narrow and none is about data-lab being special:
+# exit 2 when GitHub holds a commit Gitea does not — nothing is outstanding,
+# `git ls-remote` reads the same sha on `gitea main` and `github main` — and
+# exit 4 when the public-mirror scan blocks, or a review finding arrives with
+# no `--reason`.
 #
 # THE GATE IS LIVE AND OBSERVED GREEN. First green run on `main`:
 #   https://github.com/smitimus/data-lab/actions/runs/46689678866

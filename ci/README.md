@@ -349,9 +349,11 @@ CI/CD", state `active`).
 `smitimus/data-lab` is a fast-forward copy of Gitea's `main` — the same commits, no mirror
 commit, no rewritten history — published monthly by the `sync-github` cron job
 (`infra/scripts/sync-github.sh`, row `data-lab smitimus/data-lab` in `infra/mirrors.conf`)
-and on demand with `scripts/sync-github.sh --repo data-lab`. The one refusal left is a
-commit GitHub holds and Gitea does not, and nothing is outstanding: `git ls-remote` reads the
-same sha on both remotes.
+and on demand with `infra/scripts/sync-github.sh --repo data-lab` from the infra checkout
+(there is no `scripts/sync-github.sh` in this repo). Its refusals are narrow: exit 2 when
+GitHub holds a commit Gitea does not — nothing is outstanding, `git ls-remote` reads the
+same sha on both remotes — and exit 4 when the public-mirror scan blocks the batch, or a
+review finding arrives with no `--reason`.
 
 The workflow's first green run on `main`:
 [run 46689678866](https://github.com/smitimus/data-lab/actions/runs/46689678866) — `f4eaf09`,
@@ -511,8 +513,10 @@ Two independent reasons nothing caught it, and both had to be closed:
 
 2. **The gate was not on the path a source change takes.** The workflow runs on
    GitHub; Gitea is authoritative and the monthly one-way sync is what carries a
-   commit there (and it refuses data-lab entirely for now). So the PR-level
-   `dbt build` does not run on a commit to Gitea.
+   commit there (and, at the time of writing, it refused data-lab entirely —
+   **superseded 2026-12-01**: the mirror publishes, see "The gate is live, and
+   the mirror publishes"). So the PR-level `dbt build` did not run on a commit
+   to Gitea.
    * Now:* the freshness check is a **blocking step of the slot release gate** —
      `e2e-testing/full-cycle.sh` phase 8a-0 runs it on every cycle (full,
      `--no-wipe` and `--verify`), against the landzone that cycle's own ingest
