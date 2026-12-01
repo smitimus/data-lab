@@ -16,14 +16,17 @@
 # fallback (t_66647bbd: `git reset --hard` reverted a tracked pin, and the next `compose up`
 # silently started an older image).
 #
-# What this test checks on that RECORD is narrower than "the fallback names immutable bytes":
-# it reads the raw `image:` line, so it goes red on a bare floating tag (`:latest` and the other
-# rolling names) and on a LITERAL `@sha256:…` that is not 64 hex. The digest inside the
-# `${VERISIM_IMAGE_DIGEST:-…}` default is an interpolation, not a literal — the `@sha256:` case
-# below does not match it, so the catch-all passes it as a "named tag". That default is resolved
-# and asserted by verify-image-pins.sh (red on both `:-latest` and `:-sha256:nothex`, measured
-# 2026-11-30 at 371bfb9) and resolved by infra's app-layer.sh step 6b (`compose config --images`),
-# which refuses to pull a floating tag. Giving this test the `:-` default is carded as t_d42ea36c.
+# What this test checks on that RECORD: it reads the raw `image:` line and holds the reference
+# to immutable bytes. It goes red on a bare floating tag (the rolling names in the case list
+# below — `:alpine` and `:lts` are NOT on that list and read as named tags), on a LITERAL
+# `@sha256:…` that is not 64 hex, and on the `${VERISIM_IMAGE_DIGEST:-…}` interpolation
+# itself: the default is extracted — what a clone with no slot `.env` actually pulls — and
+# must be `sha256:` + exactly 64 hex. Until t_d42ea36c that extraction did not exist: the
+# interpolated ref matched no case, the catch-all passed it as a "named tag", and the record
+# went green whatever the default said (`:-latest`, `:-sha256:nothex` and `:-sha256:<63 hex>`
+# all PASSED; measured 2026-11-30 at 371bfb9). verify-image-pins.sh reduces and asserts the
+# same default, and infra's app-layer.sh step 6b resolves it through `compose config --images`
+# and refuses to pull a floating tag.
 #
 # usage: bash test-source-pin.sh [path/to/data-lab]
 set -uo pipefail
@@ -59,6 +62,17 @@ image_line() { # path -> the `image:` value of the file's first service
   grep -m1 -E '^[[:space:]]*image:' "$1" 2>/dev/null | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/[[:space:]]*$//'
 }
 
+digest_checks() { # digest_checks <digest> -> the two assertions a pinned digest gets
+  # One place, so a literal `repo@sha256:…` and the `${VERISIM_IMAGE_DIGEST:-sha256:…}`
+  # default are held to the same bar and read the same on the console.
+  case "$1" in
+    sha256:*) check "the record pins by digest ($1)" 0 ;;
+    *)        check "the record's digest is a sha256:… value (got '$1')" 1 ;;
+  esac
+  check_eq "the digest is 64 hex characters" \
+    "$(printf '%s' "${1#sha256:}" | tr -cd '0-9a-f' | wc -c | tr -d ' ')" "64"
+}
+
 echo "=== verisim-grocery source pin"
 echo "record: $RECORD"
 echo
@@ -78,14 +92,21 @@ echo "  pinned reference: ${REF:-<none>}"
 # a digest is immutable by construction; a versioned tag is acceptable because
 # publishing under it is a release; `latest` (and the other rolling names) are not.
 case "$REF" in
+  # The record's real shape since 261025: `…@${VERISIM_IMAGE_DIGEST:-sha256:<64 hex>}`. The
+  # `@sha256:` case below matches literal text only, so this ref used to fall through to the
+  # catch-all as a "named tag" (t_d42ea36c). Reduce it to its `:-` default — the value a clone
+  # with no slot `.env` gets, i.e. what the record alone decides — and hold that to the same
+  # two assertions a literal digest gets.
+  #   `##*@` takes the group AFTER the last `@`, not the first `:-` in the ref: the ref opens
+  #   with `${VERISIM_IMAGE_PREFIX:-docker.io/smiti}`, whose default is a registry, not a digest.
+  *'@${'*':-'*'}'*)
+    DIGEST="${REF##*@}"      # ${VERISIM_IMAGE_DIGEST:-sha256:…}
+    DIGEST="${DIGEST#*:-}"   # sha256:…}
+    DIGEST="${DIGEST%%\}*}"  # sha256:…
+    digest_checks "$DIGEST"
+    ;;
   *@sha256:*)
-    DIGEST="${REF#*@}"
-    case "$DIGEST" in
-      sha256:*) check "the record pins by digest ($DIGEST)" 0 ;;
-      *)        check "the record's digest is a sha256:… value (got '$DIGEST')" 1 ;;
-    esac
-    check_eq "the digest is 64 hex characters" \
-      "$(printf '%s' "${DIGEST#sha256:}" | tr -cd '0-9a-f' | wc -c | tr -d ' ')" "64"
+    digest_checks "${REF#*@}"
     ;;
   *:latest|*:stable|*:main|*:master|*:edge|*:dev|*:nightly)
     check "the record pins $SOURCE_SERVICE to a floating tag ('$REF') — a tag is not a version" 1
