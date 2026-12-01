@@ -72,8 +72,8 @@ is per-slot, in `.env`.
 
 Moving the pin is still deliberate and reviewable — it now edits `.env` through `pin-image.sh` instead
 of a tracked line. `app-layer.sh` step 6b fetches and verifies the pin compose resolves before
-`start.sh`, reports `verisim=sha256:…` per slot in the deploy summary, and will not call a slot
-`provisioned` when its running image is not the pinned one.
+`start.sh` runs; the deploy summary then reports `verisim=sha256:…` per slot and refuses `provisioned`
+when the running container is not the pinned image.
 
 On first start, the generator auto-backfills 30 days of transaction history, then switches to real-time simulation (15-minute ticks). The Airflow pipeline reads from this database every 15 minutes.
 
