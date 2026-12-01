@@ -10,9 +10,29 @@
 ## What It Does
 Standalone grocery store mock data generator. Runs the verisim-grocery image as a single container — PostgreSQL + FastAPI + Streamlit UI + data generator managed internally by supervisord.
 
-**The image is PINNED BY DIGEST** in `compose.yaml`, not by `:latest`:
+**The image is PINNED BY DIGEST, and the pin is SITE-LOCAL.** The digest lives in
+`verisim-grocery/.env`, not in a tracked file:
 
-    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:03a0692e5f5a…
+    verisim-grocery/.env    VERISIM_IMAGE_DIGEST=sha256:<digest>
+
+`compose.yaml` interpolates that variable and carries only a fallback, so a clone with no `.env`
+pin still comes up on real, pullable bytes:
+
+    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:45bdc612…}
+
+The fallback is `sha256:45bdc612…` — release **1.3.6**, the last digest this repo published and
+verified (2026-11-16). It answers all 41 routes `grocery_ingest_api.TABLE_CONFIGS` declares, the six
+vendor routes included, but it predates the image-side health probe, so
+`scripts/check-health-probe.sh` says so at boot. A deployed slot normally pins a later release than
+the fallback; what a slot actually runs is what its `.env` says.
+
+Move the pin with `bash verisim-grocery/pin-image.sh sha256:<digest>` (`--show` reads it, `--clear`
+drops it). The script writes `.env`, backs the previous one up, and refuses a digest that is
+neither on this host nor pullable. **Do not "re-pin" by editing the default in `compose.yaml`** —
+that moves the fallback, not the pin, and the slot keeps running the old bytes. Ask compose what a
+slot will run, do not infer it from the file:
+
+    docker compose -f verisim-grocery/compose.yaml config --images
 
 A floating tag is not a version, and this stack's *content* is a data contract: the Airflow DAG
 reads 32 named relations out of it, so an image that serves fewer of them does not error — the
@@ -22,27 +42,48 @@ the same `:latest` tag with different bytes (dev a 07:45 build serving `online.o
 said so until the pipeline was already stuck (`t_9f544379`). The same class had bitten minio earlier
 (a `:latest` namespace that had gone unpullable).
 
-Moving the pin is a deliberate, reviewable edit to `compose.yaml`, made when a release exists in a
-registry. `app-layer.sh` step 6b fetches and verifies the pin before `start.sh`, reports
-`verisim=sha256:…` per slot in the deploy summary, and will not call a slot `provisioned` when its
-running image is not the pinned one.
+### How the pin got here
 
-The current pin is the published release **verisim 52a93b5** (origin/main's tip, `t_a6ecb731`),
-Docker Hub tag `smiti/verisim-grocery:52a93b5d102011753ec3c41da44d52f59c48e108` = `:latest`,
-CI-pushed 2026-10-04T08:45Z. Its OCI index digest `sha256:03a0692e…` was re-mirrored into our own
-registry byte-for-byte (tag `dev-2026-10-04-0845`), so the pin names Gitea while resolving to the
-exact published manifest (`t_eb192cb9`; the mirror is required by `docs/image-pins.lock` — a pin into
-someone else's registry is only as durable as their publishing hygiene, and Docker Hub already
-orphaned one of ours, `t_03f13a8f`). The previous pin `sha256:39f53c44…` (verisim 37c8d7d) had never
-been released at all, so `39f53c44… != 03a0692e…` makes this re-pin a fleet **upgrade**, not a re-tag.
+A digest is pinned because a tag is not a version. But a digest written into `compose.yaml` is a
+*tracked* fact, and that was the next failure. Every digest below is dated history — the pin itself
+is per-slot, in `.env`.
+
+- **2026-10-04, 08:45Z** — first digest pin: the published release **verisim 52a93b5** (origin/main's
+  tip, `t_a6ecb731`), Docker Hub tag `smiti/verisim-grocery:52a93b5d102011753ec3c41da44d52f59c48e108`
+  = `:latest`, CI-pushed at 08:45Z, OCI index digest `sha256:03a0692e…`. It was re-mirrored into our
+  own registry byte-for-byte (tag `dev-2026-10-04-0845`), so that pin named Gitea while resolving to
+  the exact published manifest (`t_eb192cb9`; the mirror is required by `docs/image-pins.lock` — a pin
+  into someone else's registry is only as durable as their publishing hygiene, and Docker Hub had
+  already orphaned one of ours, `t_03f13a8f`). The pin it replaced, `sha256:39f53c44…` (verisim
+  37c8d7d), had never been released at all, so `39f53c44… != 03a0692e…` made that re-pin a fleet
+  **upgrade**, not a re-tag.
+- **2026-10-04, 10:11Z** — re-pinned four hours later to **verisim 416ea83** (`sha256:b1589f84…`) for
+  the one-commit price-history fix. `03a0692e…` was a perfectly good pin that simply did not contain
+  the fix, and verisim's CI publishes to Docker Hub only, so the new release never reached our mirror.
+- **2026-10-25** — **the pin left `compose.yaml`** (`t_66647bbd`). A literal digest in a tracked file
+  is a tracked fact, and a slot runs `git reset --hard origin/main` routinely (every dbt/DAG update,
+  and every refresh). The reset restored the old digest, the next `docker compose up` silently started
+  the old image, and that image bootstrapped the data dir with an old `schema.sql` the current image
+  could not seed against — crash-looping every 4s behind a `pg_isready` healthcheck that stayed green.
+  Hence the gitignored `.env` plus `pin-image.sh`, which `git reset --hard` cannot reach.
+- **2026-11-16** — the fallback caught up to release **1.3.6** (`sha256:45bdc612…`), the first publish
+  since 2026-10-04 and the first fallback that answers every route the ingest declares, the six vendor
+  routes included.
+
+Moving the pin is still deliberate and reviewable — it now edits `.env` through `pin-image.sh` instead
+of a tracked line. `app-layer.sh` step 6b fetches and verifies the pin compose resolves before
+`start.sh`, reports `verisim=sha256:…` per slot in the deploy summary, and will not call a slot
+`provisioned` when its running image is not the pinned one.
 
 On first start, the generator auto-backfills 30 days of transaction history, then switches to real-time simulation (15-minute ticks). The Airflow pipeline reads from this database every 15 minutes.
 
 **Streamlit UI tabs:** Dashboard (live metrics, auto-refresh) · Generator Control (start/stop/backfill) · Scenarios · Promotions (coupons, weekly ads) · Distributions · Table Explorer · Data Dictionary
 
 ## Key Config Files
-- `verisim-grocery/compose.yaml` — pins the image **by digest** (`${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:03a0692e…`,
-  see above), exposes ports 5499, 8010, 8501
+- `verisim-grocery/compose.yaml` — its `image:` line interpolates
+  `${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:45bdc612…}`
+  and exposes ports 5499, 8010, 8501. The live pin is `verisim-grocery/.env`, moved with
+  `pin-image.sh` (see above) — the default here is only the fallback.
 - **Networks:** the container sits on `verisim-grocery_default` plus `datalab_shared`.
   The Airflow worker joins `datalab_shared` to reach the source **by service name**
   (`verisim-grocery:8000` for the API, `:5432` for the DB) instead of the host IP.
@@ -50,7 +91,9 @@ On first start, the generator auto-backfills 30 days of transaction history, the
   ingest silently read a *different* instance's dataset (t_05b48b69, 2026-09-21).
 
 ## Usage Notes
-- **This is the release-mode stack** — pulls the pinned release image from our Gitea registry, no source code needed
+- **This is the release-mode stack** — pulls the pinned release image from Docker Hub
+  (`smiti/verisim-grocery`, the default `VERISIM_IMAGE_PREFIX`; point that variable at another
+  registry and the path and bytes follow it), no source code needed
 - **For development** on the generator itself: use `verisim/switch.sh dev` from the verisim repo
 - **Querying the source data:**
   ```bash
