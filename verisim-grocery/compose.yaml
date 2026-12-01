@@ -4,7 +4,7 @@
 # All-in-one: PostgreSQL + FastAPI + Streamlit UI + generator in one container.
 #
 # Quick start:
-#   cd /opt/stacks/verisim-grocery && docker compose up -d
+#   cd /opt/data-lab/verisim-grocery && docker compose up -d
 #
 # 260321 - initial setup
 # 260404 - replaced dev build with standalone release image
