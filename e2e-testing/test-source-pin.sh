@@ -9,11 +9,16 @@
 # and from outside it read as a hang (t_9f544379). The same class had already cost us a
 # minio `:latest` namespace that went unpullable.
 #
-# The fix is one line in verisim-grocery/compose.yaml: pin the image by digest (or a
-# dated tag), so the record alone decides which code a slot runs and a fresh slot either
-# gets those exact bytes or fails loudly. infra's app-layer.sh step 6b is what fetches
-# and verifies it; this test is what stops the pin being quietly turned back into a
-# floating tag by a later edit.
+# The fix was to stop treating a tag as a version: pin the image by digest (or a dated
+# tag), so the record alone decides which code a fresh slot gets. Since 261025 that pin is
+# NOT in the tracked file — a slot's live digest lives in the gitignored verisim-grocery/.env,
+# written by pin-image.sh, and compose.yaml keeps only the `${VERISIM_IMAGE_DIGEST:-sha256:…}`
+# fallback (t_66647bbd: `git reset --hard` reverted a tracked pin, and the next `compose up`
+# silently started an older image). What this test therefore guards is the RECORD: the
+# `image:` line every clone with no `.env` falls back to, which must still name immutable
+# bytes. infra's app-layer.sh step 6b is what fetches and verifies what a slot actually runs;
+# this test is what stops the fallback being quietly turned back into a floating tag by a
+# later edit.
 #
 # usage: bash test-source-pin.sh [path/to/data-lab]
 set -uo pipefail

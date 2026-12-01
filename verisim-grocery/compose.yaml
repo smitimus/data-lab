@@ -10,7 +10,7 @@
 # 260404 - replaced dev build with standalone release image
 # 260921 - PINNED BY DIGEST (was `:latest`). See the note on `image:` below.
 # 261004 - RE-PINNED to the published release (verisim 52a93b5). A fleet upgrade, not a re-tag.
-# 261004 - RE-PINNED again, 4 hours later (verisim 416ea83). Same class, new commit.
+# 261004 - RE-PINNED again, 86 minutes later (verisim 416ea83). Same class, new commit.
 # 261025 - THE PIN LEAVES THIS FILE. The digest is now site-local
 #          (`verisim-grocery/.env`, gitignored) because `git reset --hard` on the
 #          slot reverted the one recorded here and the next `compose up` silently

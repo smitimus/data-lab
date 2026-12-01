@@ -242,15 +242,17 @@ ghcr.io/gethomepage/homepage@sha256:643bd0be730d40f69d58028a55d1a896739333e88157
 # below, corrected the same day.
 #
 # --- 261004 (PM): RE-PINNED AGAIN — the rule above was followed for the pin and
-# ---              missed for the NEXT release, four hours later -------------------
+# ---              missed for the NEXT release, 86 minutes later -------------------
 # The line above says "Publish new verisim releases there too (t_6543a6fe) or
 # re-mirror them, so the next pin is not orphaned either." The pin was mirrored.
 # The NEXT release was not, and that is the whole failure.
 #
 # verisim merged 416ea83 — one commit, the /grocery/pos/price-history fix that
 # adds `product_id` (t_ea399398) — and CI published it to Docker Hub at 10:11Z,
-# the same day, four hours after the 08:45Z publication this pin names. verisim's
-# workflow has exactly one publish target and it is Docker Hub
+# the same day, 86 minutes after the 08:45Z publication this pin names (Docker Hub
+# `tag_last_pushed` 08:45:34Z -> 10:11:44Z; the data-lab pin commits 54a8520 ->
+# 0126b26 are 69 minutes apart). verisim's workflow has exactly one publish target
+# and it is Docker Hub
 # (verisim-grocery.yml, `push: true` to DOCKER_USERNAME/DOCKER_PASSWORD); nothing
 # in that repo knows the internal registry exists. So:
 #

@@ -20,11 +20,11 @@ pin still comes up on real, pullable bytes:
 
     image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:45bdc612…}
 
-The fallback is `sha256:45bdc612…` — release **1.3.6**, the last digest this repo published and
-verified (2026-11-16). It answers all 41 routes `grocery_ingest_api.TABLE_CONFIGS` declares, the six
-vendor routes included, but it predates the image-side health probe, so
-`scripts/check-health-probe.sh` says so at boot. A deployed slot normally pins a later release than
-the fallback; what a slot actually runs is what its `.env` says.
+The fallback is `sha256:45bdc612…` — release **1.3.6**, published by verisim's CI to Docker Hub
+(2026-11-16, still the newest tag there) and verified here. It answers all 41 routes
+`grocery_ingest_api.TABLE_CONFIGS` declares, the six vendor routes included, but it predates the
+image-side health probe, so `scripts/check-health-probe.sh` says so at boot. A deployed slot
+normally pins a later release than the fallback; what a slot actually runs is what its `.env` says.
 
 Move the pin with `bash verisim-grocery/pin-image.sh sha256:<digest>` (`--show` reads it, `--clear`
 drops it). The script writes `.env`, backs the previous one up, and refuses a digest that is
@@ -57,9 +57,11 @@ is per-slot, in `.env`.
   already orphaned one of ours, `t_03f13a8f`). The pin it replaced, `sha256:39f53c44…` (verisim
   37c8d7d), had never been released at all, so `39f53c44… != 03a0692e…` made that re-pin a fleet
   **upgrade**, not a re-tag.
-- **2026-10-04, 10:11Z** — re-pinned four hours later to **verisim 416ea83** (`sha256:b1589f84…`) for
+- **2026-10-04, 10:11Z** — re-pinned 86 minutes later to **verisim 416ea83** (`sha256:b1589f84…`) for
   the one-commit price-history fix. `03a0692e…` was a perfectly good pin that simply did not contain
   the fix, and verisim's CI publishes to Docker Hub only, so the new release never reached our mirror.
+  (86 minutes is Docker Hub publication time, `tag_last_pushed` 08:45:34Z → 10:11:44Z; the two
+  data-lab pin commits, `54a8520` → `0126b26`, are 69 minutes apart.)
 - **2026-10-25** — **the pin left `compose.yaml`** (`t_66647bbd`). A literal digest in a tracked file
   is a tracked fact, and a slot runs `git reset --hard origin/main` routinely (every dbt/DAG update,
   and every refresh). The reset restored the old digest, the next `docker compose up` silently started
