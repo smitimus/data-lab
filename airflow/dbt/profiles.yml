@@ -61,9 +61,12 @@ support:
       schema: staging
       # 2, not 4. grocery's profile uses 4 because `dbt build --select staging mart`
       # was measured self-deadlocking at default threads (t_916f349c, still open).
-      # This project is 17 models and its marts read wide aggregations rather than
-      # joining many large facts, so 2 is ample and keeps the EDW's connection
-      # budget clear for grocery's build running alongside it.
+      # This project's marts read wide aggregations rather than joining many
+      # large facts, so 2 is ample and keeps the EDW's connection budget clear
+      # for grocery's build running alongside it. The size is not restated here:
+      # this line carried a guess at the model count that was wrong when written,
+      # and profiles.yml was outside the docs guard's scope (t_983b1608).
+      # check_profile_prose() now refuses a hand-typed count in this file.
       threads: 2
       connect_timeout: 10
       sslmode: verify-full

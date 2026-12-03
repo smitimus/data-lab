@@ -93,6 +93,16 @@ The support project is found as the sibling of `--project` (pass
 `--support-project` to point elsewhere); with no support project present the
 guard prints a SKIP naming the path it looked in, rather than passing silently.
 
+THE PROFILE'S PROSE (t_983b1608)
+`airflow/dbt/profiles.yml` is shared by both projects, so it sits outside
+either project's docs and outside this guard's original scope. Its support
+block nonetheless described the project as "17 models" while the tree held 20
+— wrong on the day it was written (bba24bf), not drift. The count was
+incidental to the sentence, which argues `threads: 2` against grocery's 4, so
+it is gone. `check_profile_prose()` refuses the shape rather than the number:
+no hand-typed dbt count may reappear in that file, because nothing derives it
+there and it would rot exactly as this one did.
+
 THE dbt PACKAGE CONTRACT (t_b4420e33)
 Dependencies are only reproducible if the resolved set is committed: a tracked
 `package-lock.yml` pins what a fresh clone and CI install, and `dbt_packages/`
@@ -524,6 +534,33 @@ def check_support_dag_prose(truth: dict) -> None:
           f"comment (a test that is not named there is undocumented)")
 
 
+def check_profile_prose() -> None:
+    """profiles.yml's comments: no hand-typed dbt count (t_983b1608).
+
+    The file is shared by both projects and was outside every check here, so
+    its support block could say "this project is 17 models" against a tree
+    that held 20 — wrong when written, not drift. The number was incidental
+    to the threads argument, so it is gone; this refuses the shape so the
+    next one fails the gate instead of shipping. `LAYER_COUNT_CLAIM` is the same
+    pattern `check_support_dag_prose()` applies to the support DAG's
+    description — it catches digits and the spelled-out counts through twelve
+    alike.
+    """
+    rel = "airflow/dbt/profiles.yml"
+    path = os.path.join(REPO, rel)
+    if not os.path.exists(path):
+        check(f"{rel} (file missing)", False,
+              "profiles.yml is part of the tree this guard checks")
+        return
+    with open(path) as f:
+        text = f.read()
+    hit = LAYER_COUNT_CLAIM.search(text)
+    check(f"{rel}: comments state no hand-typed dbt counts", hit is None,
+          "" if hit is None else
+          f"says {hit.group(0)!r}; describe the project, not its size — a"
+          f" count here is not derivable from anything and rots (t_983b1608)")
+
+
 # ------------------------------------------------- dbt package contract ----
 #
 # t_b4420e33. dbt dependencies are only reproducible if the resolved set is
@@ -767,6 +804,11 @@ def main() -> int:
     # dbt, and it must be checked on every project the tree holds — not just
     # the two this file knows by name.
     check_package_contract(os.path.join(REPO, "airflow", "dbt"))
+
+    # t_983b1608: the shared profile's comments are prose like any other doc,
+    # but they belong to neither project's docs tree, so this is where they
+    # are checked. Count-free by design: nothing derives these comments.
+    check_profile_prose()
 
     check_claims(truth, CLAIMS)
 
