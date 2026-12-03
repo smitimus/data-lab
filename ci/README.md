@@ -9,7 +9,7 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 | Check | Script | Blocking? | Catches |
 |---|---|---|---|
 | EDW credential guards — python consumers + tracked dbt profiles | `e2e-testing/test-edw-python-credential.sh`, `e2e-testing/test-edw-credential.sh` | yes — the static job's first step after checkout | a `*.py` consumer that carries or re-resolves the EDW password (`file:line`), a tracked `profiles.yml` whose `password:` is not exactly `env_var('POSTGRES_PASSWORD', '')`, a `global.env` line docker and compose read differently, and `start.sh` losing its credential call site — see "The EDW credential guards" below |
-| dbt package contract — tracked `package-lock.yml`, ignored `dbt_packages/` | `airflow/dags/tests/test_manifest_vs_docs.py --packages-only` | yes — static job, before anything is installed | a project under `airflow/dbt/` that declares packages in `packages.yml` with no **tracked** lock (a fresh clone resolves the latest), or a `dbt_packages/` no **tracked, committed** ignore rule covers (every `dbt deps` dirties the tree; an untracked or local-only rule protects no clone) — see "The dbt package contract" below |
+| dbt package contract — tracked, committed `package-lock.yml`, ignored `dbt_packages/` | `airflow/dags/tests/test_manifest_vs_docs.py --packages-only` | yes — static job, before anything is installed | a project under `airflow/dbt/` that declares packages in `packages.yml` with no **tracked and committed** lock (a fresh clone resolves the latest), or a `dbt_packages/` that no **tracked, committed `.gitignore`** rule covers (every `dbt deps` dirties the tree; an untracked, local-only or non-`.gitignore` rule protects no clone) — see "The dbt package contract" below |
 | DAG compile + import + DAG-id uniqueness | `lint_dags.py` | yes | a DAG that compiles but stopped being discoverable; a renamed/removed repo-local import; two DAGs sharing a `dag_id` |
 | Model documentation contract | `check_models_documented.py` | yes | a model `.sql` that shipped with no YAML entry (no description, no tests, no MetricFlow exposure) and the mirror case — a YAML entry whose `.sql` is gone |
 | Manifest vs DAG-docs inventory | `check_manifest_vs_dag_docs.py` | yes | a model added, removed or renamed without the DAG's documentation following; a docs table naming a model the project does not have; a frozen layer **count** or a frozen per-model **name list** reappearing in `grocery_dbt.py` |
@@ -101,19 +101,27 @@ lock was an uncommitted artefact, the ignore line was a memory). No check
 looked, so a third project would repeat it. The check now walks **every**
 directory under `airflow/dbt/` that holds a `dbt_project.yml`:
 
-* `packages.yml` present → `package-lock.yml` must exist and be tracked
-  (`git ls-files --error-unmatch`);
-* `dbt_packages/` must match a tracked and committed ignore rule. The guard
-  probes `<project>/dbt_packages/dbt_utils/dbt_project.yml`, because a
+* `packages.yml` present → `package-lock.yml` must exist, be tracked
+  (`git ls-files --error-unmatch`) **and be in `HEAD`** (`git cat-file -e
+  HEAD:<path>`). A lock that is `git add`ed but never committed lives in this
+  machine's index only; a fresh clone and CI check out no file and resolve the
+  latest versions.
+* `dbt_packages/` must match a rule from a tracked and committed
+  **`.gitignore`**. The guard probes
+  `<project>/dbt_packages/dbt_utils/dbt_project.yml`, because a
   `dbt_packages/` pattern does not match the bare, not-yet-existing directory
   path on a fresh checkout. A `git check-ignore` hit is not evidence on its
-  own: the rule's source must be a tracked file **inside this repository** and
-  the exact pattern must be in that file's `HEAD` blob. An untracked
-  `.gitignore`, an uncommitted edit to a tracked one, or a machine-local
-  `.git/info/exclude` / `core.excludesFile` all resolve the probe locally, keep
-  one working copy clean and no clone — the same "a human remembered the line"
-  failure that shipped support's gap, one level over — so they FAIL naming the
-  source;
+  own: the rule's source must be a tracked `.gitignore` **inside this
+  repository** and the exact pattern must be in that file's `HEAD` blob. An
+  untracked `.gitignore`, an uncommitted edit to a tracked one, or a
+  machine-local `.git/info/exclude` / `core.excludesFile` all resolve the probe
+  locally, keep one working copy clean and no clone — the same "a human
+  remembered the line" failure that shipped support's gap, one level over — so
+  they FAIL naming the source. Tracked-ness and the `HEAD` proof are still not
+  enough on their own: `core.excludesFile` can name a file that **is** tracked
+  and committed (t_03040086 — a tracked `ci/excludes.txt` holding
+  `dbt_packages/`), and no clone ever reads it. Git reads committed exclude
+  rules only from `.gitignore`, so the basename is required too;
 * the PASS line carries the rule's `file:line` (`airflow/dbt/.gitignore:9`), so
   the evidence names the committed line that keeps the tree invisible.
 
@@ -132,7 +140,7 @@ the code half of this change; the README commit after it alters no behaviour):
 | `git archive 9684733` (pre-fix shape, no `.git`) | **rc=1** — fails closed and names `airflow/dbt/support/package-lock.yml`; every tracked/ignored question also fails, because a tree with no work tree cannot answer them |
 | the same archive, `git init` + one commit | **rc=1** — grocery passes; support fails twice: `airflow/dbt/support/package-lock.yml exists` and no ignore rule for `airflow/dbt/support/dbt_packages/` |
 | `origin/main` with the support lock deleted | **rc=1** — `airflow/dbt/support/package-lock.yml exists` |
-| `origin/main` with `git rm --cached` on the lock (file on disk, untracked) | **rc=1** — `airflow/dbt/support/package-lock.yml is tracked` |
+| `origin/main` with `git rm --cached` on the lock (file on disk, untracked) | **rc=1** — `airflow/dbt/support/package-lock.yml is tracked and committed` |
 | `origin/main` with `support/dbt_packages/` dropped from `airflow/dbt/.gitignore` | **rc=1** — `no ignore rule matches airflow/dbt/support/dbt_packages/dbt_utils/dbt_project.yml` |
 | same dropped line, rule moved to an **untracked** `airflow/dbt/support/.gitignore` | **rc=1** — `lives in airflow/dbt/support/.gitignore, which is not a tracked file in this repository` |
 | same dropped line, rule only in `.git/info/exclude` | **rc=1** — `lives in .git/info/exclude, which is not a tracked file in this repository` |
@@ -146,6 +154,29 @@ another git repo, `git rev-parse --show-toplevel` answered for the ANCESTOR and
 two checks came back green against rules this tree does not own — the shape this
 guard exists to reject, reported as a pass. A tree whose owner cannot be
 established is a failure, not a skip.
+
+### Two local-only shapes the guard used to pass (t_03040086)
+
+Both need deliberate local git state, so a runner without it cannot reproduce
+them — but each made the gate green on a tree a fresh clone does not protect,
+which is the failure class this guard exists for. Measured on the dev box,
+2026-12-03, against `863a90c` (the code half of this change; the README commit
+after it alters no behaviour). Each shape was built by mutating a fresh
+`--depth 1` clone of `origin/main` and committing the mutation — no
+hand-written fixtures:
+
+| shape | result |
+|---|---|
+| support ignore line dropped and committed, tracked+committed `ci/excludes.txt` holding `dbt_packages/`, `git config core.excludesFile ci/excludes.txt` | **rc=1** — `the matching rule (ci/excludes.txt:1:dbt_packages/) lives in ci/excludes.txt, which is not a .gitignore — git reads committed exclude rules only from .gitignore files ...` |
+| support lock `git rm`ed and committed, then recreated and `git add`ed — tracked but absent from `HEAD` (`git cat-file -e HEAD:...` rc=128) | **rc=1** — `airflow/dbt/support/package-lock.yml is tracked and committed — staged but not committed — HEAD does not hold ...` |
+| the same dropped parent line, rule in a **tracked, committed** `airflow/dbt/support/.gitignore` | **rc=0** — 4 PASSes; a nested committed `.gitignore` IS clone-effective, so the basename requirement does not reject it |
+| `origin/main` 06bda80 unchanged | **rc=0** — 4 PASSes, rules `airflow/dbt/.gitignore:7` and `:9` |
+| the green tree under `unshare -rn` (network namespace, no interfaces) | **rc=0** — the check still needs no network |
+
+Every shape the guard failed before still fails (untracked `.gitignore`,
+`.git/info/exclude`, working-copy-only rule, outside-repo `core.excludesFile`,
+untracked/deleted lock), and the full checker still reports the same 16 passed
+/ 4 failed (the four t_14410247 doc labels) as at `06bda80`.
 
 ### The manifest-vs-DAG-docs check, and why it reads three ways
 
