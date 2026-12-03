@@ -170,7 +170,7 @@ hand-written fixtures:
 | support ignore line dropped and committed, tracked+committed `ci/excludes.txt` holding `dbt_packages/`, `git config core.excludesFile ci/excludes.txt` | **rc=1** — `the matching rule (ci/excludes.txt:1:dbt_packages/) lives in ci/excludes.txt, which is not a .gitignore — git reads committed exclude rules only from .gitignore files ...` |
 | support lock `git rm`ed and committed, then recreated and `git add`ed — tracked but absent from `HEAD` (`git cat-file -e HEAD:...` rc=128) | **rc=1** — `airflow/dbt/support/package-lock.yml is tracked and committed — staged but not committed — HEAD does not hold ...` |
 | the same dropped parent line, rule in a **tracked, committed** `airflow/dbt/support/.gitignore` | **rc=0** — 4 PASSes; a nested committed `.gitignore` IS clone-effective, so the basename requirement does not reject it |
-| `origin/main` 06bda80 unchanged | **rc=0** — 4 PASSes, rules `airflow/dbt/.gitignore:7` and `:9` |
+| the landed tree, unmutated (green baseline) | **rc=0** — 4 PASSes, rules `airflow/dbt/.gitignore:7` and `:9` |
 | the green tree under `unshare -rn` (network namespace, no interfaces) | **rc=0** — the check still needs no network |
 
 Every shape the guard failed before still fails (untracked `.gitignore`,
