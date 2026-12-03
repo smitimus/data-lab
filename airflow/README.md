@@ -1591,9 +1591,9 @@ stays clean, so it only fails at run time).
 Two things that report is worth getting right, because both were measured here:
 
 * `dbt build --select staging mart` does **not** select any mart. `mart` is not a
-  dbt path FQN — the directory is `marts` — so the selection is 32 staging models
-  and nothing else ("The selection criterion 'mart' does not match any enabled
-  nodes"). The same trap applies to `snapshots` (t_0c0e5528).
+  dbt path FQN — the directory is `marts` — so the selection is every staging
+  model and nothing else ("The selection criterion 'mart' does not match any
+  enabled nodes"). The same trap applies to `snapshots` (t_0c0e5528).
 * `stg_pos_price_history` is a **leaf**: nothing refs it. The elasticity mart's
   price axis moved onto the realised paid price in c412577 (t_75b61c1a).
 
