@@ -71,6 +71,28 @@ is read as "models in models/marts/" to keep the number checkable rather
 than editorial. If a mart is ever added purely for MetricFlow, that is a
 reason to revisit the wording, not to exclude the file from the count.
 
+TWO PROJECTS, TWO SETS OF CLAIMS (t_3c8e36ba)
+The support pipeline is a separate dbt project (`airflow/dbt/support/`) with
+its own DAG, and it drifted in exactly the class this file exists to stop: the
+DAG description claimed "8 singular tests … counts derived from the manifest"
+while `tests/` held 9, and the comment enumerating those tests still listed the
+eight. So the guard covers both projects now, and for support it additionally
+refuses the *shape* of the defect rather than just the number:
+
+  * every live count claim in `airflow/dbt/support/README.md` is checked
+    against the support manifest;
+  * `support_dbt.py`'s `description=` must contain NO hand-typed count (the
+    count-free form is the only one that cannot rot, because the manifest is
+    gitignored and a DAG cannot derive it at import time);
+  * no "<n> singular tests" phrasing anywhere in that file — words rot too;
+  * every `tests/*.sql` in the project must be NAMED in the comment above
+    `dbt_test_marts`, so adding the tenth test fails the guard until the layer
+    documentation is updated with it.
+
+The support project is found as the sibling of `--project` (pass
+`--support-project` to point elsewhere); with no support project present the
+guard prints a SKIP naming the path it looked in, rather than passing silently.
+
 Run it:
     python airflow/dags/tests/test_manifest_vs_docs.py
 
@@ -129,7 +151,19 @@ DBT_PROJECT = os.path.join(REPO, "airflow", "dbt", "grocery") if REPO \
 LAYERS = ("staging", "marts", "intermediate")
 
 
-def counts_from_manifest(manifest_path: str) -> dict:
+def package_of(project: str) -> str:
+    """The dbt package name is the project directory's basename.
+
+    `grocery` and `support` are separate dbt projects, so a hardcoded
+    package name silently counts 0 models in the other one — a guard that is
+    green on nothing. This file has already shipped one of those: the
+    custom-test counter matched on `path`, which dbt rewrites to the bare
+    filename, and reported 0 against a project with 15.
+    """
+    return os.path.basename(os.path.normpath(project))
+
+
+def counts_from_manifest(manifest_path: str, package: str = "grocery") -> dict:
     """Layer sizes + custom-test count, per the manifest dbt built."""
     with open(manifest_path) as f:
         manifest = json.load(f)
@@ -140,7 +174,7 @@ def counts_from_manifest(manifest_path: str) -> dict:
         layers[layer] = sum(
             1 for k, v in nodes.items()
             if v["resource_type"] == "model"
-            and v["package_name"] == "grocery"
+            and v["package_name"] == package
             and v["path"].startswith(layer + "/")
         )
 
@@ -158,13 +192,23 @@ def counts_from_manifest(manifest_path: str) -> dict:
     # branches must return the same number for the same tree, or the same
     # commit demands N+1 docs numbers on a slot that has a manifest and N on a
     # fresh checkout that does not.
-    custom_tests = len({
+    #
+    # The `assert_` filter applies to the COUNT only. The BASENAMES travel with
+    # it unfiltered: the support DAG's comment above dbt_test_marts names every
+    # singular test it selects, and the only way to keep that list from going
+    # stale is to check it against this set (t_3c8e36ba — the list said "eight"
+    # when the directory held nine). A non-assert test is still a test the
+    # comment has to name; it just is not part of the "custom assert_*" number.
+    custom_test_paths = {
         v.get("original_file_path", v["path"]) for k, v in nodes.items()
         if v["resource_type"] == "test"
         and v.get("original_file_path", v["path"]).startswith("tests/")
-        and os.path.basename(
-            v.get("original_file_path", v["path"])).startswith("assert_")
+    }
+    custom_tests = len({
+        p for p in custom_test_paths
+        if os.path.basename(p).startswith("assert_")
     })
+    custom_test_names = sorted(os.path.basename(p) for p in custom_test_paths)
     # dbt keys `sources` by `source.<package>.<source_name>.<table>`, so the
     # raw SCHEMAS are the distinct `source_name`s. A doc sentence about which
     # sources carry `freshness:` means the schemas: that key is declared once
@@ -182,6 +226,7 @@ def counts_from_manifest(manifest_path: str) -> dict:
     return {
         "layers": layers,
         "custom_tests": custom_tests,
+        "custom_test_names": custom_test_names,
         "sources": len(manifest["sources"]),
         "raw_schemas": len({v.get("source_name") for v in manifest["sources"].values()}),
         "macros": macros,
@@ -201,6 +246,9 @@ def counts_from_files(project: str) -> dict:
         for layer in LAYERS
     }
     custom_tests = len(glob.glob(os.path.join(project, "tests", "assert_*.sql")))
+    custom_test_names = sorted(
+        os.path.basename(p) for p in glob.glob(os.path.join(project, "tests", "*.sql"))
+    )
     # The dbt AGENTS.md structure block says "macros/  # Empty (no custom
     # macros)", which was false: macros/ holds generate_schema_name.sql and
     # pos_elasticity_columns.sql. The claim is checked so it cannot go stale a
@@ -223,8 +271,9 @@ def counts_from_files(project: str) -> dict:
         n_sources = len(re.findall(r"^ {6}- name: \w+", text, re.M))
         # The raw SCHEMAS are the `- name: raw_*` blocks at indent 2.
         n_schemas = len(re.findall(r"^ {2}- name: raw_\w+", text, re.M))
-    return {"layers": layers, "custom_tests": custom_tests, "sources": n_sources,
-            "raw_schemas": n_schemas, "macros": macros}
+    return {"layers": layers, "custom_tests": custom_tests,
+            "custom_test_names": custom_test_names,
+            "sources": n_sources, "raw_schemas": n_schemas, "macros": macros}
 
 
 # ---------------------------------------------------------------- claims ----
@@ -290,6 +339,33 @@ CLAIMS = [
      ("macros",),
      "dbt AGENTS.md: the macros tree comment"),
 ]
+
+# ------------------------------------------------- support project claims ----
+# support (t_3c8e36ba) is a SECOND dbt project with its own docs, and it had
+# already drifted the same way grocery did: support_dbt.py's description claimed
+# "8 singular tests … counts derived from the manifest" while tests/ held 9.
+# Only LIVE claims are listed. airflow/dbt/support/README.md's "Round 1/2"
+# sections are dated measurements — 194 and 196 data tests at the time they were
+# written — and are deliberately left as history, not asserted.
+SUPPORT_CLAIMS = [
+    ("airflow/dbt/support/README.md",
+     r"dbt project: `airflow/dbt/support/` \((\d+) staging views → "
+     r"(\d+) intermediate → (\d+) marts\)",
+     ("staging", "intermediate", "marts"),
+     "support README: the dbt project layout line"),
+]
+
+# The support DAG's description is count-FREE by design: it is not derivable at
+# DAG-import time (target/manifest.json is gitignored, so a DAG that read it
+# would fail to import on a fresh deploy), so the only stable form is prose with
+# no number in it, and the numbers live in the README above. These two patterns
+# enforce that — a count written as a word rots exactly like a digit, which is
+# how "the eight singular tests" survived in a comment.
+_NUM = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+LAYER_COUNT_CLAIM = re.compile(
+    _NUM + r"\s+(?:staging|intermediate|mart|singular|data|dbt)?\s*"
+    r"(?:models?|views?|tables?|tests?)\b", re.I)
+SINGULAR_COUNT_CLAIM = re.compile(_NUM + r"\s+singular\s+tests?\b", re.I)
 
 
 def resolve(key: str, truth: dict) -> int:
@@ -364,78 +440,9 @@ def check(name: str, cond: bool, detail: str = "") -> None:
     print(("PASS " if cond else "FAIL ") + name + (f" — {detail}" if detail else ""))
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--dbt-parse", action="store_true",
-                    help="run `dbt parse` first so the manifest matches the working tree")
-    ap.add_argument("--project", default=DBT_PROJECT)
-    args = ap.parse_args()
-
-    if args.dbt_parse:
-        # profiles.yml lives one level above the dbt project (airflow/dbt/),
-        # NOT at the repo root — pointing dbt at the wrong dir makes it fall
-        # back to ~/.dbt and fail on a missing profile.
-        profiles_dir = os.path.dirname(os.path.abspath(args.project))
-        r = subprocess.run(
-            ["dbt", "parse", "--profiles-dir", profiles_dir, "--no-use-colors"],
-            cwd=args.project, capture_output=True, text=True,
-        )
-        print(f"dbt parse rc={r.returncode} (profiles-dir={profiles_dir})")
-        if r.returncode != 0:
-            print((r.stdout or "")[-1500:] + (r.stderr or "")[-1500:])
-            print("FAIL dbt parse — cannot check docs against a manifest")
-            return 1
-
-    manifest = os.path.join(args.project, "target", "manifest.json")
-    if os.path.exists(manifest):
-        truth = counts_from_manifest(manifest)
-        source = "manifest"
-    else:
-        truth = counts_from_files(args.project)
-        source = "model files (no manifest; run with --dbt-parse to use one)"
-    print(f"truth from {source}: "
-          f"staging={truth['layers']['staging']} marts={truth['layers']['marts']} "
-          f"intermediate={truth['layers']['intermediate']} "
-          f"custom_tests={truth['custom_tests']} sources={truth['sources']} "
-          f"raw_schemas={truth['raw_schemas']} macros={truth['macros']}\n")
-
-    if not REPO:
-        # Run against a deployed project from outside the repo (a container's
-        # /tmp). The counts above are real, but there are no docs to check, so
-        # there is nothing to fail — say so instead of reporting every claim as
-        # a missing file.
-        print("SKIP no doc claims checked: this file is not inside the data-lab "
-              "checkout (the docs it guards live in the repo).")
-        return 0
-
-    # grocery_dbt.py carries NO hardcoded count any more (t_15daab4a). Its
-    # docstring and DAG description are GENERATED from the dbt manifest by
-    # `dbt_inventory.py`, so there is nothing here for a frozen regex to check:
-    # such a match would only prove the number the GENERATOR emitted equals the
-    # number the manifest holds, which is the generator's own test
-    # (tests/test_dbt_inventory.py, cases 4 and 12). The two claims that used to
-    # live here are deliberately GONE rather than rewritten — a pattern matching
-    # nothing would report "claim not found" every run and teach everyone to
-    # ignore this file.
-    #
-    # What replaces them is the structural claim: the file must derive its
-    # documentation from the manifest, and must not also carry a hand-typed
-    # count alongside it.
-    GENERATED_CLAIMS = [
-        ("airflow/dags/grocery_dbt.py",
-         "grocery_dbt.py: documentation numbers are GENERATED from the "
-         "manifest, not typed"),
-    ]
-
-    for rel, label in GENERATED_CLAIMS:
-        # check_generated_claim() returns a bool and does its own per-reason
-        # diagnostics; check() reports the verdict. Don't print in both — that
-        # double-reports every line.
-        ok = check_generated_claim(rel, label)
-        (PASS if ok else FAIL).append(label)
-        print(("PASS " if ok else "FAIL ") + label)
-
-    for rel, pattern, keys, label in CLAIMS:
+def check_claims(truth: dict, claims) -> None:
+    """Assert every (file, pattern, keys) doc claim against one project's truth."""
+    for rel, pattern, keys, label in claims:
         path = os.path.join(REPO, rel)
         if not os.path.exists(path):
             check(f"{label} (file missing)", False, path)
@@ -451,6 +458,168 @@ def main() -> int:
         got = [int(g) for g in m.groups()]
         check(f"{label}", want == got,
               "" if want == got else f"doc says {got}, project has {want}")
+
+
+def check_support_dag_prose(truth: dict) -> None:
+    """support_dbt.py's own prose: no hand-typed count, and every test named.
+
+    Two independent failures, both measured on the support branch before this
+    guard existed (t_3c8e36ba):
+
+      * the DAG `description=` carried "8 singular tests" while the project had
+        9 — and said the numbers were manifest-derived, which is what made it
+        worse than an ordinary stale comment;
+      * the comment above `dbt_test_marts` enumerated the singular tests, so
+        adding the ninth left the list one short and nothing noticed.
+
+    The test-name check is deliberately strict: a new singular test must be
+    named in that comment (one line, saying which layer it reads) or this fails.
+    That is the point — the list is the only place the layer spans are written
+    down, so silence is the failure mode.
+    """
+    rel = "airflow/dags/support_dbt.py"
+    path = os.path.join(REPO, rel)
+    if not os.path.exists(path):
+        check(f"{rel} (file missing)", False, path)
+        return
+    with open(path) as f:
+        text = f.read()
+
+    m = re.search(r"description=\((.*?)\),\n", text, re.S)
+    if not m:
+        check(f"{rel}: the DAG description (claim not found — update this guard)",
+              False, "no description=( … ), block matches the expected shape")
+    else:
+        body = m.group(1)
+        hit = LAYER_COUNT_CLAIM.search(body)
+        check(f"{rel}: the DAG description states no hand-typed counts",
+              hit is None,
+              "" if hit is None else
+              f"description says {hit.group(0)!r}; describe the layer, not its"
+              f" size (the size is checked in the README)")
+
+    hit = SINGULAR_COUNT_CLAIM.search(text)
+    check(f"{rel}: no '<n> singular tests' anywhere in the file", hit is None,
+          "" if hit is None else
+          f"says {hit.group(0)!r}; say 'every singular test under tests/'"
+          f" instead of a number")
+
+    names = [os.path.splitext(n)[0] for n in truth["custom_test_names"]]
+    missing = [n for n in names if n not in text]
+    check(f"{rel}: names every singular test in tests/", not missing,
+          "" if not missing else
+          f"not named in {rel}: {missing} — add them to the dbt_test_marts "
+          f"comment (a test that is not named there is undocumented)")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dbt-parse", action="store_true",
+                    help="run `dbt parse` first so the manifest matches the working tree")
+    ap.add_argument("--project", default=DBT_PROJECT,
+                    help="the grocery dbt project (the support project is its sibling)")
+    ap.add_argument("--support-project", default=None,
+                    help="path to the support dbt project (default: sibling of --project)")
+    args = ap.parse_args()
+
+    support_project = args.support_project or os.path.join(
+        os.path.dirname(os.path.abspath(args.project)), "support")
+
+    # profiles.yml lives one level above the dbt project (airflow/dbt/),
+    # NOT at the repo root — pointing dbt at the wrong dir makes it fall
+    # back to ~/.dbt and fail on a missing profile.
+    parse_failed = False
+    if args.dbt_parse:
+        for project in (args.project, support_project):
+            if not os.path.isdir(project):
+                print(f"dbt parse SKIP {project} (no such project)")
+                continue
+            profiles_dir = os.path.dirname(os.path.abspath(project))
+            r = subprocess.run(
+                ["dbt", "parse", "--profiles-dir", profiles_dir, "--no-use-colors"],
+                cwd=project, capture_output=True, text=True,
+            )
+            print(f"dbt parse rc={r.returncode} {project} (profiles-dir={profiles_dir})")
+            if r.returncode != 0:
+                print((r.stdout or "")[-1500:] + (r.stderr or "")[-1500:])
+                print("FAIL dbt parse — cannot check docs against a manifest")
+                parse_failed = True
+    if parse_failed:
+        return 1
+
+    def truth_for(project: str) -> tuple[dict, str]:
+        manifest = os.path.join(project, "target", "manifest.json")
+        if os.path.exists(manifest):
+            return counts_from_manifest(manifest, package_of(project)), "manifest"
+        return counts_from_files(project), \
+            "model files (no manifest; run with --dbt-parse to use one)"
+
+    truth, source = truth_for(args.project)
+    print(f"truth from {source}: "
+          f"staging={truth['layers']['staging']} marts={truth['layers']['marts']} "
+          f"intermediate={truth['layers']['intermediate']} "
+          f"custom_tests={truth['custom_tests']} sources={truth['sources']} "
+          f"raw_schemas={truth['raw_schemas']} macros={truth['macros']}\n")
+
+    support_truth = None
+    if os.path.isdir(support_project):
+        support_truth, s_source = truth_for(support_project)
+        print(f"truth from {s_source} [support]: "
+              f"staging={support_truth['layers']['staging']} "
+              f"intermediate={support_truth['layers']['intermediate']} "
+              f"marts={support_truth['layers']['marts']} "
+              f"custom_tests={support_truth['custom_tests']} "
+              f"sources={support_truth['sources']} "
+              f"raw_schemas={support_truth['raw_schemas']}\n")
+
+    if not REPO:
+        # Run against a deployed project from outside the repo (a container's
+        # /tmp). The counts above are real, but there are no docs to check, so
+        # there is nothing to fail — say so instead of reporting every claim as
+        # a missing file.
+        print("SKIP no doc claims checked: this file is not inside the data-lab "
+              "checkout (the docs it guards live in the repo).")
+        return 0
+
+    check_claims(truth, CLAIMS)
+
+    # grocery_dbt.py carries NO hardcoded count any more (t_15daab4a). Its
+    # docstring and DAG description are GENERATED from the dbt manifest by
+    # `dbt_inventory.py`, so there is nothing for a frozen regex to check:
+    # such a match would only prove the number the GENERATOR emitted equals the
+    # number the manifest holds, which is the generator's own test
+    # (tests/test_dbt_inventory.py, cases 4 and 12). The two claims that used to
+    # live in CLAIMS are deliberately GONE rather than rewritten — a pattern
+    # matching nothing would report "claim not found" every run and teach
+    # everyone to ignore this file.
+    #
+    # What replaces them is the structural claim: the file must derive its
+    # documentation from the manifest, and must not also carry a hand-typed
+    # count alongside it. It is checked on the GROCERY file only — the support
+    # DAG is separately covered by check_support_dag_prose() below, which holds
+    # its description to the same no-hand-typed-count rule (t_3c8e36ba).
+    GENERATED_CLAIMS = [
+        ("airflow/dags/grocery_dbt.py",
+         "grocery_dbt.py: documentation numbers are GENERATED from the "
+         "manifest, not typed"),
+    ]
+
+    for rel, label in GENERATED_CLAIMS:
+        # check_generated_claim() returns a bool and does its own per-reason
+        # diagnostics; check() reports the verdict. Don't print in both — that
+        # double-reports every line.
+        ok = check_generated_claim(rel, label)
+        (PASS if ok else FAIL).append(label)
+        print(("PASS " if ok else "FAIL ") + label)
+
+    if support_truth is None:
+        # Not a silent pass: say which project was not checked and why. A
+        # deployed container that carries only grocery gets this line.
+        print(f"SKIP support: no dbt project at {support_project} "
+              f"(pass --support-project to point at one)")
+    else:
+        check_claims(support_truth, SUPPORT_CLAIMS)
+        check_support_dag_prose(support_truth)
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:

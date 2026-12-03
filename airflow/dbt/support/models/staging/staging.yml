@@ -1,0 +1,1098 @@
+version: 2
+
+models:
+  # ── Contact-centre HR ──────────────────────────────────────────────────────
+
+  - name: stg_support_hr_locations
+    description: >
+      Contact-centre sites, one row per location.
+
+      This is the CONTACT CENTRE's site master, not grocery's. `location_type` is
+      contact_center|satellite here against grocery's store|warehouse, and the
+      columns are seat_capacity/timezone against grocery's store_sqft/num_aisles
+      (measured on both live sources, dev 2026-10-04). See the header note on
+      models/sources.yml for why the two cannot share a raw table.
+
+      `seat_capacity` is the staffed capacity, so seat_capacity vs active employees
+      per site is an occupancy-of-seats measure — the closest thing this source
+      offers to agent occupancy, which it does not otherwise record.
+    config:
+      meta:
+        grain: one row per support hr.locations.location_id
+    columns:
+      - name: location_id
+        description: "The grain: one row per contact-centre site."
+        tests: [unique, not_null]
+      - name: location_name
+        tests: [not_null]
+      - name: location_type
+        description: >
+          contact_center or satellite. NOT grocery's store|warehouse — the value set
+          is a property of this industry's HR master.
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['contact_center', 'satellite']
+      - name: is_active
+        tests: [not_null]
+      - name: timezone
+        description: >
+          IANA zone for the site. Present on this master and absent from grocery's,
+          so a per-site clock (not the host's) is the correct basis for anything
+          time-of-day.
+        tests: [not_null]
+
+  - name: stg_support_hr_employees
+    description: >
+      Contact-centre agents and staff, one row per employee, with current
+      attributes.
+
+      `department` is the contact-centre domain (agent|team_lead|qa|training|
+      management). It is NOT grocery's department vocabulary, so this model must
+      never be joined to grocery's stg_employees — the only shared value is
+      `management`, and a join on it would look like it worked.
+
+      CURRENT attributes only: there is no SCD2 history for this source, so a past
+      day's cost at the rate that applied then is not derivable. The generator
+      terminates an employee in place (`models/hr.py`), so termination_date is the
+      only history this carries.
+
+      `skill_groups` and `aht_factor` ARE here since t_d2f7dae5 (the route now
+      projects both). `skill_groups` is a comma-separated set of queue codes —
+      `''` for an agent with no qualified queue, which is why `skill_groups_clean`
+      nulls the blanks and `has_skill_groups` exists. `aht_factor` is the agent's
+      handle-time multiplier (1.00 = the queue's own pace). Measured 2026-11-22:
+      225 of 258 employees carry skills and 149 of 258 a non-default factor
+      (0.81–1.35).
+    config:
+      meta:
+        grain: one row per support hr.employees.employee_id
+    columns:
+      - name: employee_id
+        description: "The grain: one row per contact-centre employee."
+        tests: [unique, not_null]
+      - name: location_id
+        description: The site this employee belongs to.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_support_hr_locations')
+              field: location_id
+      - name: department
+        description: >
+          agent|team_lead|qa|training|management. Defines who counts as an agent for
+          mart_support_agent_scorecard, which uses the same two values the source's
+          own agent-performance endpoint does.
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['agent', 'team_lead', 'qa', 'training', 'management']
+      - name: hourly_rate
+        description: >
+          Cost input. The only money figure per agent this source carries, so it is
+          what makes a labour-cost-per-contact calculation possible.
+        tests: [not_null]
+      - name: status
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['active', 'terminated', 'on_leave', 'training']
+
+  # ── Ticketing ──────────────────────────────────────────────────────────────
+
+  - name: stg_support_queues
+    description: >
+      Service queues, one row per queue.
+
+      `sla_hours` is the contractual response target and `avg_resolve_hours` the
+      queue's observed mean time-to-resolve. Both are needed:
+      mart_support_ticket_sla measures resolve time against sla_hours and reports
+      avg_resolve_hours as the yardstick, because a queue can meet its SLA and still
+      be slow for its type of work.
+    config:
+      meta:
+        grain: one row per support.queues.queue_id
+    columns:
+      - name: queue_id
+        tests: [unique, not_null]
+      - name: queue_code
+        description: >
+          The short business code (billing, technical, ...) every fact carries.
+        tests: [unique, not_null]
+      - name: sla_hours
+        description: The contractual response target for this queue, in hours.
+        tests: [not_null]
+      - name: avg_resolve_hours
+        description: The queue's own mean resolve time. A benchmark, not a target.
+        tests: [not_null]
+      - name: is_active
+        tests: [not_null]
+
+  - name: stg_support_categories
+    description: >
+      Ticket categories, one row per (queue, category).
+
+      NOTE — joinable since t_d2f7dae5. /support/tickets now projects `category_id`,
+      so a ticket reaches its category through stg_support_tickets.category_id →
+      this model's category_id, and int_support_interactions carries it as the
+      uniform fact. Before that merge the route served no category at all (measured
+      dev 2026-10-04) and the marts were queue- and channel-grained by necessity.
+      Only tickets carry a category: voice and chat interactions keep a typed NULL,
+      which is the source's shape and why a category cut is a TICKET cut.
+
+      `severity` is a property of the CATEGORY (what kind of problem); a ticket's
+      `priority` is how urgent this ticket is. They are not the same thing.
+    config:
+      meta:
+        grain: one row per support.categories.category_id
+    columns:
+      - name: category_id
+        tests: [unique, not_null]
+      - name: queue_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_support_queues')
+              field: queue_id
+      - name: severity
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['low', 'normal', 'high', 'critical']
+      - name: queue_code
+        description: >
+          Carried from the route's own join rather than re-derived here, so this view
+          needs no dependency on stg_support_queues to answer "which queue".
+
+  - name: stg_support_customers
+    description: >
+      Support customers, one row per customer.
+
+      `email` carries an @domain on every row since verisim t_d2f7dae5. Before it,
+      `seed_customers` appended "@example.com" only on a collision, so 2,456 of
+      40,454 addresses on the dev dir had no domain (measured 2026-10-04); the seed
+      now always appends it and repairs existing rows at boot. Measured after the
+      fix on a 30-day backfill: 0 of 2,782 without a domain. It was never repaired
+      in dbt, and that stands — inventing an address is fabricating source data.
+
+      `lifetime_value` is a customer attribute the source maintains. It is not
+      derivable from support interactions and the two should not be reconciled.
+    config:
+      meta:
+        grain: one row per support.customers.customer_id
+    columns:
+      - name: customer_id
+        tests: [unique, not_null]
+      - name: tier
+        description: standard|plus|premium|vip. A customer-value segment.
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['standard', 'plus', 'premium', 'vip']
+      - name: lifetime_value
+        tests: [not_null]
+      - name: signup_date
+        tests: [not_null]
+
+  - name: stg_support_tickets
+    description: >
+      The ticketing fact, one row per ticket, carrying the four lifecycle stamps the
+      whole SLA story rests on — created_dt, first_response_dt, resolved_dt,
+      closed_dt.
+
+      `is_resolved` is derived from resolved_dt, NOT from status, and the reason is a
+      source behaviour rather than a modelling preference: the generator reopens a
+      resolved ticket by setting status='open' AND resolved_dt=NULL
+      (`models/tickets.py:397`) while auto-closing resolved tickets to 'closed'
+      while KEEPING resolved_dt (`:362`). Filtering on status therefore counts a
+      reopened ticket as never-resolved and inflates the backlog.
+
+      Every interval is floored at 0 with greatest(0, ...) and a singular test
+      asserts none is negative, because a negative SLA is never a real measurement.
+
+      `category_id` and `description` ARE here since t_d2f7dae5: the route now
+      projects both, so a ticket's category is joinable (to stg_support_categories)
+      and its body text is available. `created_at` / `updated_at` are the ingest's
+      two clocks — `updated_at` bumps on every in-place mutation (assign, respond,
+      resolve, auto-close, reopen) — and are NOT the business stamps above.
+    config:
+      meta:
+        grain: one row per support.tickets.ticket_id
+    columns:
+      - name: ticket_id
+        tests: [unique, not_null]
+      - name: ticket_number
+        description: >
+          The human-facing sequence number (BIGSERIAL). Unique, monotonic, and the
+          number a customer quotes.
+        tests: [unique, not_null]
+      - name: customer_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_support_customers')
+              field: customer_id
+      - name: queue_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_support_queues')
+              field: queue_id
+      - name: assigned_agent_id
+        description: >
+          The LAST assignee only. A ticket handed on shows its final owner, so
+          handled-volume per agent must come from stg_support_ticket_actions, not
+          from here — see mart_support_agent_scorecard's header.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_support_hr_employees')
+              field: employee_id
+      - name: channel
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['email', 'web', 'phone', 'chat', 'social']
+      - name: status
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['new', 'open', 'pending', 'resolved', 'closed', 'cancelled']
+      - name: priority
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['low', 'medium', 'high', 'urgent']
+      - name: is_resolved
+        description: resolved_dt IS NOT NULL. See the header — NOT status-based.
+      - name: was_reopened
+        description: >
+          reopen_count > 0. Independent evidence is the 'reopened' rows in the audit
+          trail.
+      - name: resolve_seconds
+        description: >
+          created_dt to resolved_dt. The interval the SLA is measured against,
+          because support.queues.avg_resolve_hours describes the same thing.
+
+  - name: stg_support_ticket_comments
+    description: >
+      Agent and customer comments on a ticket, one row per comment.
+
+      `is_internal` separates an agent-only note from a customer-visible reply, so
+      counting comments to measure customer-visible correspondence (and therefore
+      touch time) REQUIRES the filter; counting all of them measures agent effort
+      instead. Both are counted in mart_support_agent_scorecard, deliberately named
+      apart.
+
+      author_id is NULL for author_type='customer' — a customer is not an employee —
+      and a singular test asserts that no customer comment carries one.
+    config:
+      meta:
+        grain: one row per support.ticket_comments.comment_id
+    columns:
+      - name: comment_id
+        tests: [unique, not_null]
+      - name: ticket_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_support_tickets')
+              field: ticket_id
+      - name: author_type
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['agent', 'customer', 'system']
+      - name: author_id
+        description: >
+          NULL when author_type is 'customer'. Points at hr.employees, so a non-null
+          value on a customer comment would be a data error, not a person.
+        tests:
+          - relationships:
+              to: ref('stg_support_hr_employees')
+              field: employee_id
+      - name: created_dt
+        tests: [not_null]
+
+  - name: stg_support_ticket_actions
+    description: >
+      The audit trail of ticket actions, one row per action.
+
+      This is the ONLY place reassignment, escalation, queue moves and SLA breach
+      live. None of it can be reconstructed from stg_support_tickets, whose
+      assigned_agent_id holds just the final assignee — so a scorecard measuring
+      handled volume from the ticket under-reports every agent who inherited work,
+      which is the population a scorecard most often ranks on.
+
+      from_value/to_value are free text (VARCHAR(120)), so they are left
+      uninterpreted: a status_change carries status names, a `moved` carries queue
+      codes, and a mart that needs one meaning must filter on action_type first.
+    config:
+      meta:
+        grain: one row per support.ticket_actions.action_id
+    columns:
+      - name: action_id
+        tests: [unique, not_null]
+      - name: ticket_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_support_tickets')
+              field: ticket_id
+      - name: action_type
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['created', 'assigned', 'reassigned', 'moved',
+                       'status_change', 'priority_change', 'escalated',
+                       'merged', 'reopened', 'resolved', 'closed', 'sla_breached']
+      - name: performed_by
+        description: The agent who acted. NULL for system-driven actions.
+        tests:
+          - relationships:
+              to: ref('stg_support_hr_employees')
+              field: employee_id
+      - name: created_dt
+        tests: [not_null]
+
+  # ── Voice ──────────────────────────────────────────────────────────────────
+
+  - name: stg_support_voice_calls
+    description: >
+      Voice ACD call detail records, one row per call.
+
+      The timestamp ladder is why this model needs care: offered_dt, queued_dt,
+      ring_dt, connect_dt, end_dt. Speed of answer is measured offered_dt to
+      connect_dt, because queued_dt to connect_dt drops the queueing delay — the
+      part a service level is actually about. The source's own `wait_seconds` is
+      carried alongside so the two can be compared rather than one trusted blind;
+      mart_support_voice_service_level reports both.
+
+      An ABANDONED call has connect_dt IS NULL and is the numerator of the
+      abandonment rate. It is still an offered interaction and stays in the
+      denominator of average speed of answer — excluding it would report an answer
+      time for calls nobody answered.
+
+      `handle_seconds` (end_dt minus connect_dt) INCLUDES after-call work, because
+      the source has no end-of-ACW stamp: a call with 30s of talk and 40s of ACW has
+      handle_seconds 70. Anything billed as handle time uses this column; anything
+      quoted as talk time uses talk_seconds.
+    config:
+      meta:
+        grain: one row per voice.calls.call_id
+    columns:
+      - name: call_id
+        tests: [unique, not_null]
+      - name: queue_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_support_queues')
+              field: queue_id
+      - name: offered_dt
+        description: >
+          When the ACD offered the call. The clock every voice SLA is measured from.
+        tests: [not_null]
+      - name: end_dt
+        tests: [not_null]
+      - name: abandoned
+        description: >
+          The caller gave up. The numerator of abandonment_pct. Not redundant with
+          disposition — the source abandons for abandoned_customer (gave up in
+          queue) and abandoned_timeout (gave up ringing).
+        tests: [not_null]
+      - name: disposition
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['resolved', 'follow_up_ticket', 'transferred', 'voicemail',
+                       'abandoned_customer', 'abandoned_timeout']
+      - name: speed_of_answer_seconds
+        description: >
+          offered_dt to connect_dt, NULL when abandoned. A caller who was never
+          connected has no answer time and must not be given zero.
+      - name: handle_seconds
+        description: connect_dt to end_dt, INCLUDING after-call work. See the header.
+      - name: agent_id
+        description: NULL for an abandoned call — nobody answered it.
+        tests:
+          - relationships:
+              to: ref('stg_support_hr_employees')
+              field: employee_id
+
+  # ── Chat ───────────────────────────────────────────────────────────────────
+
+  - name: stg_support_chat_sessions
+    description: >
+      Live chat sessions, one row per session.
+
+      `first_response_seconds` is the SOURCE'S OWN claim, carried so it can be
+      compared against the value derived from the transcripts — not trusted alone. A
+      session abandoned while waiting has agent_id IS NULL and a NULL
+      first_response_dt, which is correct and must stay NULL: coalescing it to zero
+      would put "never answered" into an average as though it were "answered
+      instantly", the easiest way to make a chat queue look healthy.
+
+      `transferred_to_ticket` marks a chat that ended in a ticket. Together with the
+      ticket's own channel it is the escape path out of chat — the number that
+      explains why chat resolution rates are high and chat CSAT is not.
+    config:
+      meta:
+        grain: one row per chat.sessions.session_id
+    columns:
+      - name: session_id
+        tests: [unique, not_null]
+      - name: queue_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_support_queues')
+              field: queue_id
+      - name: status
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['waiting', 'active', 'completed', 'abandoned', 'transferred']
+      - name: platform
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['web', 'ios_app', 'android_app']
+      - name: started_dt
+        description: >
+          When the visitor arrived. The clock chat response time is measured from.
+        tests: [not_null]
+      - name: agent_id
+        description: NULL for a session abandoned while waiting.
+        tests:
+          - relationships:
+              to: ref('stg_support_hr_employees')
+              field: employee_id
+      - name: message_count
+        description: >
+          The SOURCE's count, which includes sender_type='system' rows. Use
+          stg_support_chat_messages.is_conversation_message for a count of what was
+          actually said.
+
+  - name: stg_support_chat_messages
+    description: >
+      Chat transcripts, one row per message.
+
+      sender_type is customer|agent|system, and the SYSTEM rows matter: the source
+      emits a "Chat started, routed to agent via <Queue>" message as the first row of
+      a session (measured live). `is_conversation_message` excludes them, and every
+      conversation-volume measure must use it — otherwise every session is
+      overstated by its number of system events.
+
+      sender_id is NULL for customer AND system messages, which is why chat's first
+      response is derived as the earliest AGENT message (is_from_agent) and never as
+      "the first row whose sender_id is not null" — that would attribute the routing
+      banner to an agent.
+    config:
+      meta:
+        grain: one row per chat.messages.message_id
+    columns:
+      - name: message_id
+        tests: [unique, not_null]
+      - name: session_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_support_chat_sessions')
+              field: session_id
+      - name: sender_type
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['customer', 'agent', 'system']
+      - name: sender_id
+        description: NULL for customer and system messages.
+        tests:
+          - relationships:
+              to: ref('stg_support_hr_employees')
+              field: employee_id
+      - name: is_conversation_message
+        description: >
+          Excludes sender_type='system'. Every conversation-length measure must filter
+          on this.
+      - name: sent_dt
+        tests: [not_null]
+
+  # ── Surveys ────────────────────────────────────────────────────────────────
+
+  - name: stg_support_surveys
+    description: >
+      sNPS surveys, one row per survey — the WHOLE relation, not a subset.
+
+      Until verisim t_d2f7dae5 /support/surveys hard-coded `is_complete = TRUE`
+      with no parameter to lift it, so this model was a declared subset: answered
+      surveys only (27,161 of 27,356 measured 2026-10-04, every missing row
+      unanswered). The route now takes `is_complete` and the ingest reads BOTH
+      halves, so the sent-and-never-answered rows are here too — with nps_score
+      NULL, responded_dt NULL, `has_nps` false and `nps_bucket` NULL. Anything
+      downstream that means "a respondent" must filter on `has_nps`.
+
+      `interaction_id` has NO foreign key (schema.sql:233) and is a call_id, a
+      session_id or a ticket_id depending on channel, so every join must be
+      channel-typed. It is exposed untyped on purpose: the channel IS the type.
+
+      `is_complete` is the source's own claim, kept beside `has_nps` so a future
+      disagreement between them is visible. `created_at` / `updated_at` are the
+      ingest's two clocks — a survey is answered IN PLACE, so `updated_at` is the
+      only column that says when the answer landed. Neither is business time.
+
+      Ticket surveys exist now: the source sent zero before t_d2f7dae5 because
+      `resolved_dt` was stamped with the replay's wall clock, and 'ticket' is
+      therefore no longer absent from this model.
+    config:
+      meta:
+        grain: one row per survey.surveys.survey_id
+    columns:
+      - name: survey_id
+        tests: [unique, not_null]
+      - name: channel
+        description: >
+          voice|chat|ticket, and therefore the TYPE of interaction_id. All three are
+          populated since t_d2f7dae5: the ticket channel sent zero surveys before it
+          because `resolved_dt` was stamped with the replay's wall clock instead of
+          the simulated instant, so the selector never matched a ticket.
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['voice', 'chat', 'ticket']
+      - name: interaction_id
+        description: >
+          A call_id, session_id or ticket_id per channel, with NO foreign key. Join
+          it with the channel in the predicate; an untyped join is wrong.
+        tests: [not_null]
+      - name: nps_score
+        description: >
+          0-10. NULL for an unanswered survey — the sent-and-never-answered rows are
+          in this model now, so a NULL here is a NON-RESPONDENT, not a missing load.
+      - name: has_nps
+        description: >
+          The respondent flag. Filter on this wherever a row must have a score;
+          `nps_score is not null` says the same thing, and this column exists so the
+          intent is readable at the call site.
+      - name: is_complete
+        description: >
+          The SOURCE's claim that the survey was answered (it flips in place in the
+          same UPDATE that stamps the score). Agrees with has_nps on every row
+          measured 2026-11-22; kept separately so a future disagreement is visible.
+      - name: created_at
+        description: >
+          Insert clock — when the row was written. What the ingest windows on.
+          NOT business time: `sent_dt` is.
+      - name: updated_at
+        description: >
+          State clock — bumps when the survey is answered. The only column that says
+          when an answer landed, and the reason an insert-clock-only delta would load
+          every survey as unanswered forever.
+      - name: nps_bucket
+        description: >
+          promoter (9-10), passive (7-8) or detractor (0-6). The standard sNPS
+          buckets. Derived with an explicit ::int cast — the raw column is TEXT, and a
+          text comparison would put '10' before '9'.
+      - name: csat_score
+        description: >
+          1-5. A mean is the right aggregation for CSAT, unlike NPS.
+
+  # ── Training ───────────────────────────────────────────────────────────────
+
+  - name: stg_support_training_courses
+    description: >
+      Training courses, one row per course.
+
+      `target_departments` is a comma-separated list in the CONTACT CENTRE's
+      vocabulary ("agent,team_lead", measured live), not grocery's, so it must not be
+      split and matched against a grocery department model. It is the audience that
+      makes mart_support_training_compliance's obligation set derivable rather than a
+      hand-maintained roster that stops covering new hires.
+
+      `is_active` IS here since t_d2f7dae5: the route now projects it and takes an
+      `is_active` selector, so a retired course is flagged instead of silently
+      filtered out. MEASURED 2026-11-22: no generator path ever writes
+      `is_active = FALSE`, so every row is TRUE today — the column is staged so the
+      flag is visible and so a future retirement path reaches the compliance mart
+      without another schema change. A "retired courses" chart would render empty,
+      and that is the source's population, not a pipeline bug.
+    config:
+      meta:
+        grain: one row per training.courses.course_id
+    columns:
+      - name: course_id
+        tests: [unique, not_null]
+      - name: course_code
+        tests: [unique, not_null]
+      - name: category
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['onboarding', 'product', 'compliance',
+                       'soft_skills', 'system']
+      - name: pass_score
+        description: >
+          THIS course's pass bar, 75-95 across the catalogue. The compliance mart
+          compares score_pct against its own course's bar; a single global cutoff
+          would fail every 90-bar course and pass every 75-bar one.
+        tests: [not_null]
+      - name: is_mandatory
+        description: >
+          A mandatory course with a non-empty target list is an obligation for those
+          departments.
+        tests: [not_null]
+      - name: target_departments
+        description: >
+          Comma-separated departments this course applies to. Empty or NULL means
+          aimed at NOBODY, not everybody. The compliance mart relies on that reading,
+          and it is the safe one: a mandatory course with no audience would otherwise
+          put every agent permanently in violation.
+
+  - name: stg_support_training_assignments
+    description: >
+      Course assignments, one row per (agent, course) assignment.
+
+      The status ladder is assigned, in_progress, completed|overdue, and the generator
+      drives it with three separate UPDATEs (`models/training.py:217`, `:224`, and
+      the overdue sweep at `:232`). So `overdue` is a state the source maintains by
+      SWEEPING, not one a row passes through on its way to completion — and an
+      assignment can go overdue and then still be completed.
+
+      Hence `is_overdue` and `was_overdue` are different numbers with opposite
+      management actions. `is_overdue` is open and past due — the current compliance
+      gap. `was_overdue` finished after due_dt — a training-SPEED problem. Reporting
+      only the first hides a chronically slow programme; only the second hides the
+      population failing right now.
+
+      The source can reassign a course, producing more than one assignment per (agent,
+      course); the compliance mart judges the LATEST.
+    config:
+      meta:
+        grain: one row per training.assignments.assignment_id
+    columns:
+      - name: assignment_id
+        tests: [unique, not_null]
+      - name: agent_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_support_hr_employees')
+              field: employee_id
+      - name: course_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_support_training_courses')
+              field: course_id
+      - name: status
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['assigned', 'in_progress', 'completed', 'overdue', 'expired']
+      - name: due_dt
+        tests: [not_null]
+      - name: is_overdue
+        description: status is 'overdue'. The source's own sweep, not a computed deadline.
+      - name: was_overdue
+        description: >
+          completed_dt > due_dt. TRUE for an assignment that finished LATE even though
+          its status now reads 'completed' — which is why status alone cannot answer
+          "was this on time".
+      - name: score_pct
+        description: Compare against THIS course's pass_score, not a constant.
+
+# ── Intermediate ─────────────────────────────────────────────────────────────
+
+  - name: int_support_interactions
+    description: >
+      One row per contact, whatever channel it arrived on — the spine every mart
+      joins to, so "how fast do we answer, by channel" and "what is FCR" have ONE
+      definition each instead of three similar ones.
+
+      The three channels share a vocabulary but not a schema, and the ways of
+      measuring the same thing disagree. Time-to-first-response means something
+      different per channel: a call has no customer message, so its answer time is
+      speed_of_answer_seconds (offered_dt to connect_dt), while chat's is DERIVED from
+      the message interleaving (earliest agent message) rather than taken from
+      sessions.first_response_dt, which the source asserts but leaves NULL for a
+      session abandoned while waiting. Resolution is per channel too: voice has
+      disposition, chat has status, tickets have neither — and
+      `is_first_contact_resolution` applies the one stated definition to all three.
+
+      `is_first_contact_resolution` is the single definition of FCR in this project,
+      stated in the model header and applied here exactly once. It is a POSITIVE
+      claim of resolution on the first pass, so an open or cancelled interaction falls
+      through to false rather than to "not yet" — which is what keeps a backlog out of
+      the numerator.
+
+      `response_seconds` is NULL, never 0, when nobody responded. Coalescing an
+      unanswered contact to zero would put it at the front of every percentile.
+    config:
+      meta:
+        grain: >
+          one row per (interaction_type, interaction_id). interaction_id alone is NOT
+          unique across channels in principle — the UUIDs are generated per table —
+          which is why every join to this model is channel-typed.
+    columns:
+      - name: interaction_id
+        tests: [not_null]
+      - name: interaction_type
+        description: >
+          voice|chat|ticket. ALWAYS join with this column: a bare interaction_id join
+          is wrong for the same reason interaction_id needs a channel in
+          stg_support_surveys.
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['voice', 'chat', 'ticket']
+      - name: interaction_date
+        description: >
+          The business day of the contact. This is the date every mart aggregates on —
+          including the sNPS mart, which must NOT use the survey's sent_date (see that
+          model's header for the measured 1-day lag that made the difference between
+          100% and 122% response rates).
+        tests: [not_null]
+      - name: response_seconds
+        description: Per-channel answer time, NULL when nobody responded. Never coalesced to 0.
+      - name: is_first_contact_resolution
+        description: The one FCR definition. See the header.
+      - name: handoff_count
+        description: >
+          Times this contact passed to another queue, agent or channel — a
+          transferred call, a chat that became a ticket, a reassigned or escalated
+          ticket.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: ['interaction_type', 'interaction_id']
+      - dbt_expectations.expect_table_row_count_to_be_between:
+          min_value: 1
+
+# ── Marts ───────────────────────────────────────────────────────────────────
+
+  - name: mart_support_ticket_sla
+    description: >
+      Ticket service level and first-contact resolution, one row per (day, queue).
+
+      SLA is measured against the QUEUE'S OWN sla_hours, not a constant: a 24h
+      billing SLA and a 4h escalations SLA are different promises, and holding both
+      to 8 hours would report the compliant queue as breaching.
+
+      An OPEN ticket is not counted as meeting its SLA, and an open ticket contributes
+      to tickets_open rather than to any "of tickets that were answered" denominator.
+      `tickets_unanswered` is carried separately so its share of the day's volume
+      stays legible.
+
+      The SLA is stated against RESOLVE time (created to resolved), because that is
+      what support.queues.avg_resolve_hours describes. Both stamps are reported
+      (avg_resolve_seconds, avg_close_seconds) and the difference is
+      avg_closure_lag_seconds — the closure backlog made visible instead of hidden in
+      a choice of column.
+
+      `reopen_count_mismatch` counts tickets whose reopen_count disagrees with the
+      audit trail. The two should never disagree (the generator updates both
+      together), so a non-zero value is a source condition surfaced rather than
+      resolved by picking a winner.
+    config:
+      meta:
+        grain: one row per (ticket_date, queue_id)
+    columns:
+      - name: ticket_date
+        tests: [not_null]
+      - name: queue_id
+        tests: [not_null]
+      - name: sla_compliance_pct
+        description: >
+          Resolved tickets within the queue's own sla_hours, over resolved tickets.
+          NULL-safe: a day with no resolved tickets is NULL, not 0%.
+      - name: first_contact_resolution_pct
+        description: >
+          From int_support_interactions' single FCR definition, not recomputed here —
+          two implementations of FCR in one project is how a dashboard and a mart end
+          up disagreeing with no way to tell which is right.
+      - name: avg_closure_lag_seconds
+        description: avg_close_seconds minus avg_resolve_seconds. The closure backlog.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: ['ticket_date', 'queue_id']
+
+  - name: mart_support_voice_service_level
+    description: >
+      ACD voice service levels, one row per (day, queue).
+
+      The three things this mart exists to not get wrong. First, ABANDONED CALLS
+      STAY IN THE DENOMINATOR of speed of answer: average speed of answer over
+      ANSWERED calls only is the standard vanity metric — it describes the people
+      lucky enough to be picked up, and improves as abandonment rises. Both
+      denominators are published: avg_speed_of_answer_seconds over connected calls,
+      and avg_speed_of_answer_offered_seconds over every offered call with the
+      unconnected ones treated as having waited until they gave up.
+
+      Second, QUEUE WAIT AND ANSWER TIME are different measurements. wait_seconds is
+      the source's own ACD queue-wait; speed_of_answer_seconds additionally contains
+      ring time. avg_answer_minus_queue_wait_seconds is the reconciliation, so
+      neither is presented as "the" wait time.
+
+      Third, RESOLUTION IS A NAIVE/STRICT PAIR over one denominator. The disposition
+      set is a single enum (resolved, follow_up_ticket, transferred, voicemail,
+      abandoned_customer, abandoned_timeout), so a call is in exactly one bucket.
+      resolution_pct counts 'follow_up_ticket' as handled on the call —
+      (resolved + follow_up_ticket) / answered. strict_resolution_pct counts only
+      'resolved' — resolved / answered — because a raised follow-up ticket means the
+      customer had to contact the business again. The pair is ordered by
+      construction (strict <= resolution) and the gap IS the follow-up rate; the
+      naive rate is not "resolved" narrowed afterwards, which would exclude
+      follow_up_ticket twice and could go negative.
+
+      `abandoned` and `disposition` are not redundant: the source abandons for
+      abandoned_customer (gave up in queue) and abandoned_timeout (gave up ringing),
+      and disposition resolves only 'resolved'.
+    config:
+      meta:
+        grain: one row per (offered_date, queue_id)
+    columns:
+      - name: offered_date
+        tests: [not_null]
+      - name: queue_id
+        tests: [not_null]
+      - name: abandonment_pct
+        description: Abandoned over offered. The denominator is every OFFERED call.
+      - name: avg_speed_of_answer_seconds
+        description: Over CONNECTED calls only. Read beside the offered-denominator column.
+      - name: avg_speed_of_answer_offered_seconds
+        description: Over EVERY offered call. What a caller experiences.
+      - name: resolution_pct
+        description: >
+          NAIVE: (calls_resolved + calls_follow_up_ticket) over calls_answered. Treats
+          a raised follow-up ticket as handled on this call. Always >=
+          strict_resolution_pct by construction; the difference is the follow-up rate.
+      - name: strict_resolution_pct
+        description: >
+          STRICT: calls_resolved over calls_answered, i.e. only the source's
+          'resolved' disposition. A 'follow_up_ticket' means the customer had to
+          contact the business again, so it is not a resolution. The honest one.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: ['offered_date', 'queue_id']
+
+  - name: mart_support_snps_trend
+    description: >
+      sNPS and CSAT trend, one row per (contact day, channel).
+
+      GRAIN IS THE CONTACT'S DAY, not the survey's sent_date. Measured on dev
+      2026-10-04: 25,876 surveys (94.6%) were sent the same day as their interaction
+      and 1,479 (5.4%) one day later, so aggregating by sent_date against a
+      same-date denominator compares populations on opposite sides of a lag — it
+      produced response rates of 122.09% and 105.05%, which are impossible and should
+      have been read as a modelling error immediately.
+
+      Every score ships with surveys_sent, surveys_responded and response_rate_pct in
+      the SAME ROW, because sNPS over respondents alone is the statistic most likely
+      to look best exactly when service is worst.
+
+      THE DENOMINATOR CHANGED ON 2026-11-22 and this is the reason to re-read the
+      series: until verisim t_d2f7dae5 the source served answered surveys only, so
+      the rate was answered / contacts_closed and read ~100% (the generator also
+      re-drew the answer decision every tick). Now the ingest reads both halves of
+      `is_complete`, `surveys_sent` counts SURVEYS, and response_rate_pct is
+      answered / sent — the definition of a response rate. Expect it to sit near the
+      configured rates (0.22 ticket, 0.30 voice, 0.45 chat) instead of near 100%.
+
+      `snps` is %promoters minus %detractors, the standard definition, over
+      RESPONDENTS. `avg_nps_score` is provided beside it and is a DIFFERENT quantity
+      — averaging 0-10 scores and calling it sNPS is the most common NPS arithmetic
+      error.
+
+      COVERAGE: all three channels. The ticket channel had no rows at all before
+      t_d2f7dae5 (the survey selector asked for tickets resolved 1–2 days before the
+      simulated instant while `resolved_dt` was stamped with the replay's wall
+      clock, so it never matched), and now carries surveys whose history starts
+      later than voice/chat. A gap at the left of that line is missing history, not
+      zero satisfaction.
+    config:
+      meta:
+        grain: one row per (contact_date, channel)
+    columns:
+      - name: contact_date
+        description: >
+          The DAY THE CONTACT HAPPENED. Not the survey's sent_date — see the header
+          for the measured lag that makes that distinction load-bearing.
+        tests: [not_null]
+      - name: channel
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['voice', 'chat', 'ticket']
+      - name: snps
+        description: '100 x (promoters minus detractors) / nps_responses. NOT avg_nps_score.'
+      - name: response_rate_pct
+        description: >
+          surveys_responded over surveys_sent, always beside the score. Both counts
+          come from this mart's own rows, so the ratio is exact for the surveys the
+          EDW holds — and since 2026-11-22 it counts the unanswered half too, which
+          is what makes it a response rate rather than a ratio of two populations.
+      - name: surveys_sent_is_estimated
+        description: >
+          True where more surveys were sent that day than contacts the EDW holds for
+          it — the survey population then includes interactions this warehouse does
+          not attribute to that day, and `surveys_sent` is a lower bound. False on a
+          complete history. Computed from the data so it reports evidence rather
+          than a constant.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: ['contact_date', 'channel']
+
+  - name: mart_support_agent_scorecard
+    description: >
+      Agent scorecard, one row per (day, agent) — agents and team leads only, the
+      same two departments the source's own agent-performance endpoint uses
+      (base/api/main.py:3265). Team leads are counted as agents because they take
+      contacts, and excluding them would move their volume onto the agents who
+      helped.
+
+      WORK ATTRIBUTION IS THE PART THAT IS EASY TO GET WRONG. assigned_agent_id holds
+      only the LAST assignee, so an agent who handled a ticket and handed it on still
+      shows the colleague as owner. The mart therefore reports BOTH and labels them:
+      tickets_owned (from the interaction's current agent) and ticket_actions_taken
+      (from the audit trail, i.e. the work actually done). handoff_ratio exposes the
+      gap rather than folding it into one number — a scorecard that counts only
+      ownership systematically ranks agents who SHARE work below agents who kept
+      everything.
+
+      HANDLE TIME is compared to the per-day MEDIAN across agents, not to a per-agent
+      target. `aht_factor` is staged now (see stg_support_hr_employees), so a
+      per-agent target is derivable — the mart keeps the median comparison because
+      it needs no assumption about how the queue's own target is set, and the
+      factor is available to any consumer that wants the ratio.
+
+      OCCUPANCY IS ABSENT, deliberately. It needs login/available state, which this
+      source does not have: an agent who took two calls and a chat is not
+      distinguishable from one who was idle for six hours. handle_minutes is the
+      honest effort measure, and an occupancy figure here could not be true.
+
+      `comments_written` versus `customer_replies_written`: an internal note is work
+      but not correspondence, so mixing them overstates responsiveness.
+
+      PER-AGENT ABANDONMENT is published, with a population worth stating precisely.
+      An abandoned VOICE call has no agent (nobody answered it): measured over the
+      full source on dev 2026-11-21, 3,789 abandoned calls and 0 with an agent — so
+      voice abandonment belongs to the queue and lives in
+      mart_support_voice_service_level.abandonment_pct (over OFFERED calls). CHAT is
+      different: of 2,805 abandoned chat sessions, 991 DO carry an agent (the
+      customer left after connecting) and 1,814 do not (left while waiting). So
+      abandon_rate_pct here is computed over HANDLED contacts —
+      100 * interactions_abandoned / interactions_handled — which keeps the numerator
+      a subset of its denominator by construction and makes it, in practice, a chat
+      signal. The earlier version divided by interactions_answered; that published the
+      SAME values on this data, because was_answered is `response_seconds is not null`
+      and every agent-attributed interaction carries a response timestamp, so answered
+      and handled coincided on all 4,858 rows measured on dev 2026-11-21 (828 non-zero
+      rows, 1.021%, max 50.00, 0 rows different) — a coincidence of the data, not a
+      property of the model: an agent-attributed row with no response yet would put
+      the denominator below the numerator.
+      tests/assert_support_abandon_rate_definition pins
+      the formula row by row; tests/assert_support_voice_abandonment_has_no_agent guards
+      the voice half.
+    config:
+      meta:
+        grain: one row per (interaction_date, agent_id)
+    columns:
+      - name: agent_id
+        tests: [not_null]
+      - name: interaction_date
+        tests: [not_null]
+      - name: handoff_ratio
+        description: Share of an agent's contacts that passed on. See the header.
+      - name: interactions_abandoned
+        description: >
+          Abandoned interactions attributed to this agent. Non-zero for CHAT (the
+          customer left after connecting: 991 of 2,805 abandoned sessions carry an
+          agent) and always 0 for VOICE (an abandoned call has no agent — 0 of 3,789
+          measured on dev 2026-11-21). The numerator of abandon_rate_pct.
+      - name: abandon_rate_pct
+        description: >
+          100 * interactions_abandoned / interactions_handled, rounded to 2dp and pinned
+          row by row by tests/assert_support_abandon_rate_definition. Denominator is the
+          agent's HANDLED population (the same population as the rest of the row), so
+          the numerator is a subset of it by construction. Dividing by
+          interactions_answered measures the same today (answered = handled on every row
+          measured on dev 2026-11-21, because every agent-attributed interaction carries
+          a response timestamp) but only by coincidence of the data, not by construction.
+          In practice a CHAT abandonment signal — voice abandonment is a queue fact and
+          lives in mart_support_voice_service_level.abandonment_pct over offered calls,
+          which is a different measure, not a duplicate.
+      - name: handle_seconds_vs_typical
+        description: avg minus median handle seconds for that day. A PEER comparison, not a target.
+      - name: tickets_owned
+        description: Tickets whose FINAL assignee this agent is. Under-counts shared work.
+      - name: ticket_actions_taken
+        description: >
+          Actions this agent performed. The work actually done, including inherited
+          tickets.
+      - name: agent_snps
+        description: '100 x (promoters minus detractors) / survey_responses. NULL when no survey named this agent.'
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: ['interaction_date', 'agent_id']
+
+  - name: mart_support_training_compliance
+    description: >
+      Training compliance, one row per (agent, course) — the OBLIGATION, not the
+      day. A compliance question has no time axis, and a day-grain version would
+      multiply every pair by 365 and make the same fact appear 365 times, which is how
+      a compliance report starts disagreeing with itself about its headcount.
+
+      THE POPULATION IS DERIVED, not listed: every mandatory course whose
+      target_departments contains the agent's department. So a new hire is covered the
+      day they appear with no roster to maintain. An empty or NULL
+      target_departments matches NOBODY — a mandatory course with no audience would
+      otherwise put every agent permanently in violation of a course nobody was
+      assigned, silently.
+
+      THE LEFT JOIN from obligation to assignment is load-bearing: it is what makes
+      an agent with NO assignment for a mandatory course appear at all, as
+      not_assigned. An inner join would make every unassigned agent invisible and the
+      compliance rate would read 100% because nobody without a row can miss one.
+
+      status is not one flag, because the cases need opposite management action.
+      `compliant` is passed and on time. `late` is passed after due_dt, a
+      programme-speed problem. `failed` is completed below THIS course's pass_score.
+      `in_progress` is started but not finished. `not_started` is assigned and never
+      opened, a current gap. `overdue` is open and past due, the current gap.
+      `expired` is the source's terminal non-completion. `not_assigned` is no
+      assignment row at all. Collapsing these would hide the two that differ most: an
+      agent who was never trained, and a programme that is chronically slow.
+
+      When an agent has more than one assignment of the same course (the source
+      reassigns), the LATEST assigned_dt is judged, so a retake is assessed on its own
+      result rather than averaged against an earlier failed attempt.
+    config:
+      meta:
+        grain: one row per (agent_id, course_id)
+    columns:
+      - name: agent_id
+        tests: [not_null]
+      - name: course_id
+        tests: [not_null]
+      - name: compliance_status
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['compliant', 'late', 'failed', 'in_progress',
+                       'not_started', 'overdue', 'expired', 'not_assigned']
+      - name: is_compliant
+        description: passed AND not late. The single number a dashboard leads with.
+      - name: is_currently_overdue
+        description: >
+          Open and past due RIGHT NOW. Distinct from was_overdue, which counts
+          assignments that finished late and are now closed — a different problem with
+          a different owner.
+      - name: passed
+        description: score_pct at or above THIS course's pass_score. Never a global constant.
+      - name: has_empty_target_list
+        description: >
+          A mandatory course whose target_departments is empty. Surfaced rather than
+          coerced, so a course nobody is ever assigned to does not hide inside a 0%
+          compliance rate.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: ['agent_id', 'course_id']

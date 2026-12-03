@@ -1,0 +1,227 @@
+version: 2
+
+sources:
+  # ---------------------------------------------------------------------------
+  # raw_support — HR master + ticketing system.
+  #
+  # HR LIVES HERE, NOT IN A SHARED raw_hr. The card asked for a "shared raw_hr";
+  # measurement rejected it, and the measurement is the reason this header is long.
+  #
+  # The two industries' HR relations have the same table NAMES and the same PK
+  # column name over incompatible entities (all values read live, dev
+  # 2026-10-04, both sources):
+  #
+  #   grocery hr.locations.location_type = store | warehouse
+  #                                + store_sqft, num_aisles
+  #   support hr.locations.location_type = contact_center | satellite
+  #                                + seat_capacity, timezone
+  #
+  #   grocery hr.employees.department    = bakery, deli, meat, produce, warehouse,
+  #                                       transport, store, management
+  #   support hr.employees.department    = agent, team_lead, qa, training,
+  #                                       management
+  #
+  # Sharing the table would be destructive, not merely ambiguous:
+  #   * both industries load HR as `full`, so alternating pipelines TRUNCATE each
+  #     other's rows on every run;
+  #   * dbt resolves `source('raw_hr','employees')` from two projects onto ONE
+  #     node, so whichever project parsed second owns the descriptions, tests and
+  #     value-domains for a table the other project also claims — and the two
+  #     value domains are disjoint, so at least one project's
+  #     accepted_values test would be wrong by construction.
+  #
+  # So support HR is raw_support.hr_locations / raw_support.hr_employees, and the
+  # loader writes no grocery raw schema at all. What IS shared is the DATABASE:
+  # the support source is its own database (`support`), separate from `grocery`,
+  # so nothing crosses a database boundary either way.
+  #
+  # A route worth knowing about: there is no /support/hr/* endpoint. HR comes from
+  # the industry-generic /support/hr/employees and /support/hr/locations
+  # (verisim t_b63e7b21 generalised grocery's HR routes to /{industry}). Both
+  # verified live; /grocery/hr/* 404s on the support API build.
+  # ---------------------------------------------------------------------------
+  - name: raw_support
+    schema: raw_support
+    description: >-
+      Contact-centre HR master and ticketing system, loaded via support_ingest_api
+      → raw_support schema. HR is here rather than in a shared raw_hr because the
+      contact-centre and grocery HR relations share table names over incompatible
+      value domains; see the header note for the measurement.
+    freshness:
+      warn_after: {count: 24, period: hour}
+      error_after: {count: 48, period: hour}
+    loaded_at_field: "_sdc_extracted_at::timestamp"
+    tables:
+      - name: hr_locations
+        description: >-
+          Contact-centre sites. location_type is contact_center|satellite here, NOT
+          grocery's store|warehouse, so the value-domain test in support's staging.yml
+          is a contact-centre test and not a grocery one.
+        columns:
+          - name: location_id
+            tests: [unique, not_null]
+          - name: is_active
+            tests: [not_null]
+      - name: hr_employees
+        description: >-
+          Agents and support staff. department is agent|team_lead|qa|training|management.
+          aht_factor is the individual's handle-time multiplier and hourly_rate is the
+          cost input mart_support_agent_scorecard uses.
+        columns:
+          - name: employee_id
+            tests: [unique, not_null]
+          - name: location_id
+            tests: [not_null]
+
+      # ── Ticketing ──────────────────────────────────────────────────────────
+      - name: queues
+        description: >-
+          Service queues. sla_hours is the contractual response target and
+          avg_resolve_hours the observed mean; mart_support_ticket_sla measures
+          resolve time against the former and reports the latter as the yardstick.
+        columns:
+          - name: queue_id
+            tests: [unique, not_null]
+          - name: code
+            tests: [unique, not_null]
+      - name: categories
+        columns:
+          - name: category_id
+            tests: [unique, not_null]
+          - name: queue_id
+            tests: [not_null]
+      - name: customers
+        columns:
+          - name: customer_id
+            tests: [unique, not_null]
+      - name: tickets
+        description: >-
+          The ticketing fact. created_dt/first_response_dt/resolved_dt/closed_dt are
+          the four lifecycle stamps and are the freshness + SLA test targets;
+          reopen_count and touch_count are the rework and effort counters.
+        columns:
+          - name: ticket_id
+            tests: [unique, not_null]
+          - name: ticket_number
+            tests: [unique, not_null]
+          - name: customer_id
+            tests: [not_null]
+          - name: queue_id
+            tests: [not_null]
+      - name: ticket_comments
+        columns:
+          - name: comment_id
+            tests: [unique, not_null]
+          - name: ticket_id
+            tests: [not_null]
+      - name: ticket_actions
+        description: >-
+          Audit trail of status changes, re-assignments and queue moves. Reassign and
+          escalation counts come from here, not from tickets, because the ticket's
+          assigned_agent_id only holds the LAST assignee.
+        columns:
+          - name: action_id
+            tests: [unique, not_null]
+          - name: ticket_id
+            tests: [not_null]
+
+  # ---------------------------------------------------------------------------
+  # raw_voice — phone ACD call detail records
+  # ---------------------------------------------------------------------------
+  - name: raw_voice
+    schema: raw_voice
+    description: "Voice ACD source tables loaded via support_ingest_api → raw_voice schema"
+    freshness:
+      warn_after: {count: 24, period: hour}
+      error_after: {count: 48, period: hour}
+    loaded_at_field: "_sdc_extracted_at::timestamp"
+    tables:
+      - name: calls
+        description: >-
+          Call detail records. abandoned + disposition are the service-level pair
+          (abandonment rate, resolution rate); offered_dt → connect_dt is the
+          speed-of-answer measurement, NOT queued_dt → connect_dt.
+        columns:
+          - name: call_id
+            tests: [unique, not_null]
+          - name: queue_id
+            tests: [not_null]
+
+  # ---------------------------------------------------------------------------
+  # raw_chat — live chat sessions + transcripts
+  # ---------------------------------------------------------------------------
+  - name: raw_chat
+    schema: raw_chat
+    description: "Live chat source tables loaded via support_ingest_api → raw_chat schema"
+    freshness:
+      warn_after: {count: 24, period: hour}
+      error_after: {count: 48, period: hour}
+    loaded_at_field: "_sdc_extracted_at::timestamp"
+    tables:
+      - name: sessions
+        columns:
+          - name: session_id
+            tests: [unique, not_null]
+          - name: queue_id
+            tests: [not_null]
+      - name: messages
+        description: >-
+          Transcripts. sender_type is customer|agent|system; the interleaving pattern
+          in sent_dt is what mart_support_chat_service_level uses to derive first
+          agent response without trusting sessions.first_response_dt.
+        columns:
+          - name: message_id
+            tests: [unique, not_null]
+          - name: session_id
+            tests: [not_null]
+
+  # ---------------------------------------------------------------------------
+  # raw_survey — sNPS surveys attached to closed interactions
+  # ---------------------------------------------------------------------------
+  - name: raw_survey
+    schema: raw_survey
+    description: "sNPS survey source tables loaded via support_ingest_api → raw_survey schema"
+    freshness:
+      warn_after: {count: 24, period: hour}
+      error_after: {count: 48, period: hour}
+    loaded_at_field: "_sdc_extracted_at::timestamp"
+    tables:
+      - name: surveys
+        description: >-
+          Survey responses. interaction_id is a BARE UUID with no foreign key — it
+          is a call_id, session_id or ticket_id depending on channel, so the only
+          sound join is channel + interaction_id (see
+          mart_support_snps_trend's channel-typed join). The ingest is called with
+          is_complete in play: the route defaults to is_complete = TRUE, so a
+          `full` load would silently drop every unanswered survey.
+        columns:
+          - name: survey_id
+            tests: [unique, not_null]
+          - name: channel
+            tests: [not_null]
+
+  # ---------------------------------------------------------------------------
+  # raw_training — courses, assignments, completions
+  # ---------------------------------------------------------------------------
+  - name: raw_training
+    schema: raw_training
+    description: "Agent training source tables loaded via support_ingest_api → raw_training schema"
+    freshness:
+      warn_after: {count: 24, period: hour}
+      error_after: {count: 48, period: hour}
+    loaded_at_field: "_sdc_extracted_at::timestamp"
+    tables:
+      - name: courses
+        columns:
+          - name: course_id
+            tests: [unique, not_null]
+          - name: code
+            tests: [unique, not_null]
+      - name: assignments
+        columns:
+          - name: assignment_id
+            tests: [unique, not_null]
+          - name: agent_id
+            tests: [not_null]
+          - name: course_id
+            tests: [not_null]

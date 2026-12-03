@@ -1707,6 +1707,28 @@ source or a macro, and before pushing any change that touches one of those
 counts — otherwise the next person reads a number that no longer describes the
 project.
 
+### The support project is covered too (t_3c8e36ba)
+
+`airflow/dbt/support/` is a second dbt project with its own DAG, and it drifted
+in the same way: `support_dbt.py`'s description claimed `8 singular tests … counts
+derived from the manifest` while `tests/` held 9. The guard now derives that
+project's counts from its **own** manifest (`package:support`, never the grocery
+package) and additionally enforces the shape of the fix:
+
+- `airflow/dbt/support/README.md`'s layout line is checked against the manifest;
+- **no count in `support_dbt.py`'s `description=`** — neither a digit nor a word
+  (`five marts`, `eight singular tests`), because the manifest is gitignored and
+  a DAG cannot derive a number at import time. Count-free prose is the only form
+  that cannot rot, and the numbers live in the README above;
+- every `tests/*.sql` in the support project must be **named** in the comment
+  above `dbt_test_marts`, so adding a test fails the guard until that layer map
+  is updated.
+
+The support project is found as the sibling of `--project`; point elsewhere with
+`--support-project /path/to/support`. With no support project present (a
+container carrying only grocery) the guard prints `SKIP support: no dbt project
+at …` instead of passing silently.
+
 `metricflow_time_spine` counts toward the marts total: it is a real model in
 `models/marts/` and `dbt run --select marts` builds it. "mart tables" here means
 "models in `models/marts/`", so the number stays checkable rather than editorial.

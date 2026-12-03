@@ -31,3 +31,34 @@ grocery:
       # The CA is mounted at this path by airflow/compose.yaml.
       sslmode: verify-full
       sslrootcert: /etc/pg/tls/ca.crt
+
+# The support project. Same EDW (dbname `grocery`) — the isolation boundary is the
+# raw_* SCHEMA, not the database: support_ingest_api writes only
+# raw_support/raw_voice/raw_chat/raw_survey/raw_training and never touches an
+# existing grocery raw schema. See support_ingest_api.py's EDW_CONN comment for why
+# a second EDW database was not created.
+#
+# `schema: staging` is the default target schema and only matters for a model with
+# no `+schema` config; every model in this project declares one, so it is
+# effectively documentation. It matches grocery's value so a bare `dbt run` from
+# the wrong directory cannot silently write into a differently-named schema.
+support:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: postgres
+      port: 5432
+      user: postgres
+      password: postgres
+      dbname: grocery
+      schema: staging
+      # 2, not 4. grocery's profile uses 4 because `dbt build --select staging mart`
+      # was measured self-deadlocking at default threads (t_916f349c, still open).
+      # This project is 17 models and its marts read wide aggregations rather than
+      # joining many large facts, so 2 is ample and keeps the EDW's connection
+      # budget clear for grocery's build running alongside it.
+      threads: 2
+      connect_timeout: 10
+      sslmode: verify-full
+      sslrootcert: /etc/pg/tls/ca.crt
