@@ -49,12 +49,14 @@
 # THE CREDENTIAL CLASS IS GATED HERE TOO (t_6186329e). The static job's
 # "EDW credential guards (blocking)" step runs both offline e2e-testing suites,
 # and it is the CI enforcement of AGENTS.md's "no python consumer carries the EDW
-# literal" rule (that sentence lands in t_0ca7e24d) plus the matching rule for
-# the tracked dbt profiles. It was added because neither rule had an enforcer:
-# the support chain (bba24bf, b036b18, merged by t_f0a61ea2) reintroduced a
-# literal password in support_ingest_api.EDW_CONN and in
-# airflow/dbt/profiles.yml, and main sat red for days — the guard only ran when a
-# worker happened to type the command. See ci/README.md, "The EDW credential
+# literal" rule (that sentence lands with t_000dfe2f, which folds the pending
+# AGENTS.md hunk) plus the matching rule for the tracked dbt profiles. It was
+# added because neither rule had an enforcer in CI: the support chain (bba24bf,
+# b036b18, merged by t_f0a61ea2) reintroduced a literal password in
+# support_ingest_api.EDW_CONN and in airflow/dbt/profiles.yml. The guard went red
+# on main at that merge (a33a6ca, 08:15:04) and stayed red until 9684733
+# (08:25:57) — 10 min 53 s, caught only because a worker ran the suite by hand.
+# Nothing in CI would have run it. See ci/README.md, "The EDW credential
 # guards".
 name: Data Lab CI
 
@@ -89,21 +91,23 @@ jobs:
 
       # BLOCKING, and it runs FIRST because it needs nothing installed: both
       # suites are stdlib-only bash + python3, and they are offline by
-      # construction (throwaway copies under $TMPDIR, `docker` stubbed on PATH,
-      # no database, no network), so a hosted runner exercises them exactly as a
-      # slot does. Measured ~5 s each; the second one re-runs the first as its
-      # part 5, so the pair costs ~10 s.
+      # construction (executing cases run on throwaway copies under $TMPDIR;
+      # parts 1 and 4 assert the shipped global.env / start.sh read-only, in
+      # place; `docker` stubbed on PATH; no database; no network), so a hosted
+      # runner exercises them exactly as a slot does. Measured 3.6 s + 3.8 s on
+      # the dev box; the second re-runs the first as its part 5, so ~8 s total.
       #
       # This step is the ENFORCEMENT of the AGENTS.md rule that no python
-      # consumer carries the EDW literal (the sentence t_0ca7e24d adds; this
+      # consumer carries the EDW literal (the sentence t_000dfe2f folds in; this
       # step is what makes it true in CI rather than a habit). Before it, both
       # rules — "no python consumer carries the EDW literal" and "the tracked
       # dbt profile is env_var-driven" — were enforced only by whoever
-      # remembered to type the command, and it cost exactly that: the support
-      # chain (bba24bf, b036b18, merged by t_f0a61ea2) reintroduced a literal
-      # password in `support_ingest_api.EDW_CONN` and in
-      # `airflow/dbt/profiles.yml`, main was RED, and nobody noticed until a
-      # worker ran the guard by hand days later (t_6186329e).
+      # remembered to type the command, and it cost that: the support chain
+      # (bba24bf, b036b18, merged by t_f0a61ea2) reintroduced a literal password
+      # in `support_ingest_api.EDW_CONN` and in `airflow/dbt/profiles.yml`.
+      # main was RED from a33a6ca (08:15:04) to 9684733 (08:25:57) — 10 min
+      # 53 s — and the only reason it was caught is that a worker typed the
+      # command by hand; nothing in CI would have run it (t_6186329e).
       #
       # Both scripts are here, not just the python one: test-edw-credential.sh
       # covers what the python scan cannot see (global.env's line ambiguity and

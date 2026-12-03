@@ -41,38 +41,48 @@ is installed.
   layer the python scan cannot see — `global.env` read two ways (compose strips
   a trailing comment, docker's `--env-file` does not) and `start.sh` keeping its
   credential call site — and then **delegates its part 5 to the python suite**,
-  so running both means the python scan runs twice. ~10 s for the pair, against
-  a class that has already shipped twice; that is the right trade. Keeping only
-  the python guard would leave the `global.env` and `start.sh` assertions with
-  no CI caller.
+  so running both means the python scan runs twice. Measured 3.6 s + 3.8 s —
+  ~8 s for the pair — against a class that has already shipped twice; that is
+  the right trade. Keeping only the python guard would leave the `global.env`
+  and `start.sh` assertions with no CI caller.
 * **Why they can run on a hosted runner at all** (measured, not assumed). Both
-  are offline by construction: every case runs on a throwaway copy under
-  `$TMPDIR`, `docker` is a stub on `PATH`, the python engine imports only
-  `argparse`/`ast`/`re`/`sys`/`pathlib`, and there is no database and no
-  network. Nothing in either script needs a live stack, so nothing was dropped.
+  are offline by construction: every case that executes runs on a throwaway copy
+  under `$TMPDIR` (parts 1 and 4 of `test-edw-credential.sh` assert the shipped
+  `global.env` / `start.sh` read-only, in place), `docker` is a stub on `PATH`,
+  the python engine imports only `argparse`/`ast`/`re`/`sys`/`pathlib`, and there
+  is no database and no network. Nothing in either script needs a live stack, so
+  nothing was dropped.
 * **What a failure looks like.** The python engine names `file:line` and the
-  rule — e.g. `airflow/dags/support_ingest_api.py:1446: password-literal: …` —
-  and the profile checker names `airflow/dbt/profiles.yml:9:
-  profile-password-literal`. That output IS the guard's product; never wrap the
-  step in `|| true` to make a red run quiet.
+  rule — e.g. `airflow/dags/support_ingest_api.py:163: password-literal: …`
+  (the real `a33a6ca` finding) — and the profile checker names
+  `airflow/dbt/profiles.yml:59: profile-password-literal`. That output IS the
+  guard's product; never wrap the step in `|| true` to make a red run quiet.
 
 This step is the **CI enforcement of `AGENTS.md`'s "no python consumer carries
-the EDW literal"** rule (t_0ca7e24d adds that sentence; this step is what makes
-it true rather than a habit) and of the matching rule for the tracked dbt
-profiles. It exists because neither rule had an enforcer in CI: the support
+the EDW literal"** rule (t_000dfe2f folds in the pending sentence; this step is
+what makes it true rather than a habit) and of the matching rule for the tracked
+dbt profiles. It exists because neither rule had an enforcer in CI: the support
 chain (`bba24bf`, `b036b18`, merged by `t_f0a61ea2`) reintroduced a literal
-password in `support_ingest_api.EDW_CONN` and in `airflow/dbt/profiles.yml`, and
-`main` was red for days because the guard only ran when a worker happened to
-type the command.
+password in `support_ingest_api.EDW_CONN` and in `airflow/dbt/profiles.yml`.
+`main` was red from `a33a6ca` (08:15:04) until `9684733` (08:25:57) — 10 min
+53 s — and the `a33a6ca` run named `airflow/dags/support_ingest_api.py:163`.
+It was caught only because a worker ran the suite by hand; nothing in CI would
+have run it.
 
 Measured both directions on a throwaway copy of `main` (2026-12-03), running the
 step body as `bash -e` — which is what GitHub does with a `run:` block:
 
 | tree | step result |
 |---|---|
-| unmodified `7924a6d` | **rc=0** — `PASS (53 assertions)`, then `PASS (39 assertions)` |
-| a literal password re-added to `airflow/dags/support_ingest_api.py` | **rc=1** — `airflow/dags/support_ingest_api.py:1446: password-literal` in the log |
-| a literal `password:` value in `airflow/dbt/profiles.yml` | **rc=1** — `airflow/dbt/profiles.yml:9: profile-password-literal` in the log |
+| unmodified `main` (the tree this commit ships) | **rc=0** — `PASS (53 assertions)`, then `PASS (39 assertions)` |
+| a literal password re-added to `airflow/dags/support_ingest_api.py` | **rc=1** — `airflow/dags/support_ingest_api.py:121: password-literal` in the log |
+| a literal `password:` value in `airflow/dbt/profiles.yml` | **rc=1** — `airflow/dbt/profiles.yml:59: profile-password-literal` in the log |
+
+These were measured on the dev box against the committed tree, including an
+`env -i` run in which the script's own `docker` stub is what resolves on
+`PATH` (no daemon is contacted). The first real GitHub run needs the mirror
+publish that `t_eb8e5750` tracks; that run is the evidence for the
+hosted-runner claim.
 
 ### The manifest-vs-DAG-docs check, and why it reads three ways
 
