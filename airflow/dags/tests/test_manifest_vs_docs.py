@@ -106,9 +106,10 @@ there and it would rot exactly as this one did.
 THE CUSTOM-TEST SPLIT (t_59c7a132)
 The custom-test sentence in `AGENTS.md` carries three numbers: the total and a
 split — how many of those tests read a mart or intermediate model, and how many
-do not. None of the three was guarded: the four one-liners and the tree comment
-that do carry `custom_tests` sit on other lines, so this sentence could be
-edited end to end with every claim still green (measured on 54f491a: "the other
+do not. None of the three was guarded: the four other `custom_tests` claims —
+three one-liners and the tree comment — sit on other lines, so this sentence
+could be edited end to end with every claim still green (measured on
+54f491a: "the other
 33" → 32 stayed at 20 passed / 0 failed; on b63ce3d, before this extension,
 "55 custom" → 54 or 56 stayed at 22 / 0). One claim now reads all three numbers
 out of that single line. Both arms are derived, never differenced: each
