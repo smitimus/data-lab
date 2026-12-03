@@ -315,7 +315,17 @@ class Inventory:
                 "incremental": "tables", "ephemeral": "models"}.get(kind, "models")
 
     def summary(self) -> str:
-        """One line: `40 staging views + 47 mart tables + 3 SCD2 snapshots`."""
+        """One line: `N <layer> <noun>` per layer, then `N SCD2 snapshots`.
+
+        No count is typed here on purpose: the numbers come from the manifest
+        (or from the model files when it is stale), the nouns from each
+        layer's `+materialized` in dbt_project.yml, and the layers from
+        `LAYERS` — so adding a model, or a whole layer, changes what this
+        returns and leaves this docstring true. The worked example this
+        replaces had gone stale in both ways at once: its count had drifted
+        and it had never grown a clause for the intermediate layer
+        (t_a29a9ca1).
+        """
         bits = [f"{self.counts[layer]} {self._label(layer)} {self._noun(layer)}"
                 for layer in LAYERS]
         bits.append(f"{len(self.snapshots)} SCD2 snapshots")
