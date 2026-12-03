@@ -122,8 +122,10 @@ jobs:
       # BLOCKING. The dbt package contract (t_b4420e33). Every dbt project
       # under airflow/dbt/ that declares packages in packages.yml must carry a
       # TRACKED package-lock.yml, so a fresh clone and CI resolve the same
-      # versions a human tested, and its dbt_packages/ must match a tracked
-      # ignore rule, so `dbt deps` cannot dirty the tree. support shipped with
+      # versions a human tested, and its dbt_packages/ must match a tracked,
+      # COMMITTED ignore rule (an untracked .gitignore or a machine-local
+      # .git/info/exclude protects no clone), so `dbt deps` cannot dirty the
+      # tree. support shipped with
       # NEITHER half while grocery had both (t_60c236cc) and nothing noticed
       # because no check looked. Reads the git index and .gitignore only —
       # no dbt install, no manifest, no network — so it belongs here, before

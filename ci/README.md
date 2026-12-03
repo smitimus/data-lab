@@ -9,7 +9,7 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 | Check | Script | Blocking? | Catches |
 |---|---|---|---|
 | EDW credential guards — python consumers + tracked dbt profiles | `e2e-testing/test-edw-python-credential.sh`, `e2e-testing/test-edw-credential.sh` | yes — the static job's first step after checkout | a `*.py` consumer that carries or re-resolves the EDW password (`file:line`), a tracked `profiles.yml` whose `password:` is not exactly `env_var('POSTGRES_PASSWORD', '')`, a `global.env` line docker and compose read differently, and `start.sh` losing its credential call site — see "The EDW credential guards" below |
-| dbt package contract — tracked `package-lock.yml`, ignored `dbt_packages/` | `airflow/dags/tests/test_manifest_vs_docs.py --packages-only` | yes — static job, before anything is installed | a project under `airflow/dbt/` that declares packages in `packages.yml` with no **tracked** lock (a fresh clone resolves the latest), or a `dbt_packages/` no tracked ignore rule covers (every `dbt deps` dirties the tree) — see "The dbt package contract" below |
+| dbt package contract — tracked `package-lock.yml`, ignored `dbt_packages/` | `airflow/dags/tests/test_manifest_vs_docs.py --packages-only` | yes — static job, before anything is installed | a project under `airflow/dbt/` that declares packages in `packages.yml` with no **tracked** lock (a fresh clone resolves the latest), or a `dbt_packages/` no **tracked, committed** ignore rule covers (every `dbt deps` dirties the tree; an untracked or local-only rule protects no clone) — see "The dbt package contract" below |
 | DAG compile + import + DAG-id uniqueness | `lint_dags.py` | yes | a DAG that compiles but stopped being discoverable; a renamed/removed repo-local import; two DAGs sharing a `dag_id` |
 | Model documentation contract | `check_models_documented.py` | yes | a model `.sql` that shipped with no YAML entry (no description, no tests, no MetricFlow exposure) and the mirror case — a YAML entry whose `.sql` is gone |
 | Manifest vs DAG-docs inventory | `check_manifest_vs_dag_docs.py` | yes | a model added, removed or renamed without the DAG's documentation following; a docs table naming a model the project does not have; a frozen layer **count** or a frozen per-model **name list** reappearing in `grocery_dbt.py` |
@@ -103,12 +103,19 @@ directory under `airflow/dbt/` that holds a `dbt_project.yml`:
 
 * `packages.yml` present → `package-lock.yml` must exist and be tracked
   (`git ls-files --error-unmatch`);
-* `dbt_packages/` must match a tracked ignore rule. The guard probes
-  `<project>/dbt_packages/dbt_utils/dbt_project.yml`, because a `dbt_packages/`
-  pattern does not match the bare, not-yet-existing directory path on a fresh
-  checkout;
+* `dbt_packages/` must match a tracked and committed ignore rule. The guard
+  probes `<project>/dbt_packages/dbt_utils/dbt_project.yml`, because a
+  `dbt_packages/` pattern does not match the bare, not-yet-existing directory
+  path on a fresh checkout. A `git check-ignore` hit is not evidence on its
+  own: the rule's source must be a tracked file **inside this repository** and
+  the exact pattern must be in that file's `HEAD` blob. An untracked
+  `.gitignore`, an uncommitted edit to a tracked one, or a machine-local
+  `.git/info/exclude` / `core.excludesFile` all resolve the probe locally, keep
+  one working copy clean and no clone — the same "a human remembered the line"
+  failure that shipped support's gap, one level over — so they FAIL naming the
+  source;
 * the PASS line carries the rule's `file:line` (`airflow/dbt/.gitignore:9`), so
-  the evidence names the line that keeps the tree invisible.
+  the evidence names the committed line that keeps the tree invisible.
 
 It is a flag on the existing dbt-tree checker —
 `python airflow/dags/tests/test_manifest_vs_docs.py --packages-only` — so a
@@ -116,16 +123,21 @@ It is a flag on the existing dbt-tree checker —
 no `dbt deps`, no manifest, no network, which is why the static job runs it
 before anything is installed.
 
-Measured on the dev box, 2026-12-03, against the committed tree:
+Measured on the dev box, 2026-12-03, against the committed tree (`1f63c2d`,
+the code half of this change; the README commit after it alters no behaviour):
 
 | tree | result |
 |---|---|
-| `origin/main` 3701044 | **rc=0** — 4 package-contract PASSes: both locks tracked, rules `airflow/dbt/.gitignore:7` and `:9` |
+| `origin/main` 1f63c2d | **rc=0** — 4 package-contract PASSes: both locks tracked, rules `airflow/dbt/.gitignore:7` and `:9` (HEAD lines) |
 | `git archive 9684733` (pre-fix shape, no `.git`) | **rc=1** — fails closed and names `airflow/dbt/support/package-lock.yml`; every tracked/ignored question also fails, because a tree with no work tree cannot answer them |
 | the same archive, `git init` + one commit | **rc=1** — grocery passes; support fails twice: `airflow/dbt/support/package-lock.yml exists` and no ignore rule for `airflow/dbt/support/dbt_packages/` |
 | `origin/main` with the support lock deleted | **rc=1** — `airflow/dbt/support/package-lock.yml exists` |
 | `origin/main` with `git rm --cached` on the lock (file on disk, untracked) | **rc=1** — `airflow/dbt/support/package-lock.yml is tracked` |
 | `origin/main` with `support/dbt_packages/` dropped from `airflow/dbt/.gitignore` | **rc=1** — `no ignore rule matches airflow/dbt/support/dbt_packages/dbt_utils/dbt_project.yml` |
+| same dropped line, rule moved to an **untracked** `airflow/dbt/support/.gitignore` | **rc=1** — `lives in airflow/dbt/support/.gitignore, which is not a tracked file in this repository` |
+| same dropped line, rule only in `.git/info/exclude` | **rc=1** — `lives in .git/info/exclude, which is not a tracked file in this repository` |
+| same line deleted and committed, then re-added to the **working copy** only | **rc=1** — `only in the working copy — HEAD:airflow/dbt/.gitignore does not hold 'support/dbt_packages/'` |
+| `--packages-only --project <9684733 tree>` from the green checkout | **rc=1** — judges the given tree (names support's missing lock), not the checkout |
 | the green tree under `unshare -rn` (network namespace, no interfaces) | **rc=0** — the check needs no network |
 
 The archive control is why the guard insists the git top level is the repository
