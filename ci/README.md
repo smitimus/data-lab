@@ -107,21 +107,24 @@ directory under `airflow/dbt/` that holds a `dbt_project.yml`:
   machine's index only; a fresh clone and CI check out no file and resolve the
   latest versions.
 * `dbt_packages/` must match a rule from a tracked and committed
-  **`.gitignore`**. The guard probes
-  `<project>/dbt_packages/dbt_utils/dbt_project.yml`, because a
+  **`.gitignore`** that a clone actually honours for that path. The guard
+  probes `<project>/dbt_packages/dbt_utils/dbt_project.yml`, because a
   `dbt_packages/` pattern does not match the bare, not-yet-existing directory
   path on a fresh checkout. A `git check-ignore` hit is not evidence on its
   own: the rule's source must be a tracked `.gitignore` **inside this
-  repository** and the exact pattern must be in that file's `HEAD` blob. An
-  untracked `.gitignore`, an uncommitted edit to a tracked one, or a
-  machine-local `.git/info/exclude` / `core.excludesFile` all resolve the probe
-  locally, keep one working copy clean and no clone — the same "a human
-  remembered the line" failure that shipped support's gap, one level over — so
-  they FAIL naming the source. Tracked-ness and the `HEAD` proof are still not
+  repository**, the exact pattern must be in that file's `HEAD` blob, and the
+  rule must still resolve for the probe with the machine's `core.excludesFile`
+  disabled — the view a clone has. An untracked `.gitignore`, an uncommitted
+  edit to a tracked one, or a machine-local `.git/info/exclude` /
+  `core.excludesFile` all resolve the probe locally, keep one working copy
+  clean and no clone — the same "a human remembered the line" failure that
+  shipped support's gap, one level over — so they FAIL naming the source.
+  Tracked-ness, the `HEAD` proof and the `.gitignore` basename are still not
   enough on their own: `core.excludesFile` can name a file that **is** tracked
   and committed (t_03040086 — a tracked `ci/excludes.txt` holding
-  `dbt_packages/`), and no clone ever reads it. Git reads committed exclude
-  rules only from `.gitignore`, so the basename is required too;
+  `dbt_packages/`), and a decoy can even be named `.gitignore` while governing
+  a different directory (`ci/.gitignore`), so no clone reads either rule for
+  the probe path. The config-free re-resolution closes both;
 * the PASS line carries the rule's `file:line` (`airflow/dbt/.gitignore:9`), so
   the evidence names the committed line that keeps the tree invisible.
 
@@ -160,7 +163,7 @@ established is a failure, not a skip.
 Both need deliberate local git state, so a runner without it cannot reproduce
 them — but each made the gate green on a tree a fresh clone does not protect,
 which is the failure class this guard exists for. Measured on the dev box,
-2026-12-03, against `863a90c` (the code half of this change; the documentation
+2026-12-03, against `3ff324e` (the code half of this change; the documentation
 commits after it alter no behaviour). Each shape was built by mutating a fresh
 `--depth 1` clone of `origin/main` and committing the mutation — no
 hand-written fixtures:
@@ -168,15 +171,19 @@ hand-written fixtures:
 | shape | result |
 |---|---|
 | support ignore line dropped and committed, tracked+committed `ci/excludes.txt` holding `dbt_packages/`, `git config core.excludesFile ci/excludes.txt` | **rc=1** — `the matching rule (ci/excludes.txt:1:dbt_packages/) lives in ci/excludes.txt, which is not a .gitignore — git reads committed exclude rules only from .gitignore files ...` |
+| support ignore line dropped and committed, tracked+committed `ci/.gitignore` holding `dbt_packages/`, `git config core.excludesFile ci/.gitignore` (the basename is right, the directory is not) | **rc=1** — `the matching rule (ci/.gitignore:1:dbt_packages/) is only active with this machine's core.excludesFile — no clone reads it for this path`; the `fe07880` script gave this tree **rc=0** / 4 PASSes, so it is a genuine red control |
+| the same tree, `git -c core.excludesFile= check-ignore -v -- airflow/dbt/support/dbt_packages/dbt_utils/dbt_project.yml` (the config-free control) | **rc=1** — no output, i.e. a clone reads no rule for the probe; on the green tree the same command reports `airflow/dbt/.gitignore:9:support/dbt_packages/` at **rc=0** |
 | support lock `git rm`ed and committed, then recreated and `git add`ed — tracked but absent from `HEAD` (`git cat-file -e HEAD:...` rc=128) | **rc=1** — `airflow/dbt/support/package-lock.yml is tracked and committed — staged but not committed — HEAD does not hold ...` |
-| the same dropped parent line, rule in a **tracked, committed** `airflow/dbt/support/.gitignore` | **rc=0** — 4 PASSes; a nested committed `.gitignore` IS clone-effective, so the basename requirement does not reject it |
+| the same dropped parent line, rule in a **tracked, committed** `airflow/dbt/support/.gitignore` | **rc=0** — 4 PASSes; a nested committed `.gitignore` IS clone-effective, so the clone-effectiveness requirement does not reject it |
 | the landed tree, unmutated (green baseline) | **rc=0** — 4 PASSes, rules `airflow/dbt/.gitignore:7` and `:9` |
 | the green tree under `unshare -rn` (network namespace, no interfaces) | **rc=0** — the check still needs no network |
 
 Every shape the guard failed before still fails (untracked `.gitignore`,
 `.git/info/exclude`, working-copy-only rule, outside-repo `core.excludesFile`,
-untracked/deleted lock), and the full checker still reports the same 16 passed
-/ 4 failed (the four t_14410247 doc labels) as at `06bda80`.
+untracked/deleted lock). The full checker reports 22 passed / 0 failed on the
+current main and on the candidate, with byte-identical output — the four
+`t_14410247` doc labels that were red at `06bda80` were fixed by later cards,
+so no new red is hidden behind them.
 
 ### The manifest-vs-DAG-docs check, and why it reads three ways
 
