@@ -11,7 +11,14 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # `:?` like airflow's anchor (airflow/compose.yaml:151), t_bca11a62. Without
+      # it a stack whose .env lacks the key gets an EMPTY string here, env_var()
+      # returns '' rather than its default, and this container's entrypoint
+      # (`until dbt debug; do sleep 5; done`) loops forever on "password
+      # authentication failed" — a restart that names nothing. With `:?` compose
+      # refuses to start and names the variable. dbt-docs/.env is written by
+      # global-env-sync.py, so a slot that ran the installer always has it.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set — run generate-secrets.sh / global-env-sync.py}
       DBT_PROFILES_DIR: /usr/app
       # Write dbt logs to container-local tmp. The shared project mount's logs/
       # is owned by airflow-worker's uid (50000); dbt-docs runs as 1000 and

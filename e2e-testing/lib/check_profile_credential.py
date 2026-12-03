@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-check_profile_credential.py — the tracked dbt profile may not carry the EDW
+check_profile_credential.py — no tracked dbt profile may carry the EDW
 credential either
 ================================================================================
-WHY THIS EXISTS (t_e80cce98, round 3)
+WHY THIS EXISTS (t_e80cce98, round 3; widened in t_bca11a62)
 
 `audit_python_credentials.py` scans `*.py`. The credential the python consumers
 resolve does not come from python, though — `airflow/dags/tools/edw.py` renders it
@@ -26,10 +26,20 @@ On a slot that rotated `POSTGRES_PASSWORD`, that profile authenticates with
 `postgres` and the support dbt project fails at connect — the same symptom as
 t_f4bd4e9b, one layer down.
 
+WHY IT SCANS A GLOB AND NOT A PATH (t_bca11a62)
+
+The first version hardcoded `airflow/dbt/profiles.yml`. At main 179516a that
+reported `PASS 2 password line(s)` while `dbt-docs/profiles.yml:9` carried
+`password: "{{ env_var('POSTGRES_PASSWORD', 'postgres') }}"` — the published
+fallback, in the same tree, one directory over, and **working** on any slot whose
+EDW role still uses `postgres` (dev/106 did: with that file as the profiles dir
+and `POSTGRES_PASSWORD` unset, `dbt debug` connected, rc=0). A guard that only
+sees the file it was written for is how the same defect class survived its own
+fix. So: every `profiles.yml` under the root, no list to keep in sync.
+
 WHAT IT FLAGS
 
-  profile-password-literal   a `password:` value in `airflow/dbt/profiles.yml`
-                             that is not exactly
+  profile-password-literal   any `password:` value that is not exactly
                              `{{ env_var('POSTGRES_PASSWORD', '') }}` (or the
                              no-default form). An `env_var` with a NON-empty
                              default is the same defect spelled as a fallback.
@@ -40,8 +50,15 @@ a plain python, like the sibling engine).
 
 SCOPE
 
-  <tree>/airflow/dbt/profiles.yml, `<tree>` = the root this script lives in, or
-  `--root`. A tree with no profile, or a profile with no `password:` line, is
+  <tree>/**/profiles.yml, `<tree>` = the root this script lives in, or `--root`.
+  Skipped, because they are not the published contract: .git, dependency and
+  artifact directories (dbt_packages, node_modules, target, logs, __pycache__,
+  .venv, .meltano) and the gitignored agent scratch copies (`_base_*`,
+  `_parse_*`, `_staging_*`, `_t_<8hex>` — a stale copy on a slot would redden the
+  guard over a file that is never published, and a guard that cries wolf is a
+  guard that gets switched off).
+
+  A tree with no `profiles.yml`, or with files but no `password:` line at all, is
   exit 2 — never a silent pass: "nothing to check" is exactly how a guard goes
   green over the tree it was written for.
 
@@ -56,7 +73,16 @@ import re
 import sys
 from pathlib import Path
 
-REL = Path("airflow") / "dbt" / "profiles.yml"
+PROFILE_NAME = "profiles.yml"
+
+# See SCOPE. Directory names, compared per path component.
+_SKIP_DIRS = {
+    ".git", "__pycache__", "dbt_packages", "node_modules", "target", "logs",
+    ".venv", "venv", ".meltano",
+}
+# The gitignored agent scratch trees (see .gitignore): a copy of the dbt tree,
+# profiles.yml included.
+_SKIP_PREFIXES = ("_base_", "_parse_", "_staging_", "_t_")
 
 # The only accepted value: env_var POSTGRES_PASSWORD, with no default or an empty
 # one. Anything else — a literal, a different variable, a published fallback — is
@@ -65,6 +91,21 @@ _OK = re.compile(
     r"""^\{\{\s*env_var\(\s*['"]POSTGRES_PASSWORD['"]"""
     r"""\s*(?:,\s*['"]\s*['"]\s*)?\)\s*\}\}$"""
 )
+
+
+def _skip(rel: Path) -> bool:
+    for part in rel.parts[:-1]:  # the file itself is profiles.yml, never skipped
+        if part in _SKIP_DIRS or part.startswith(_SKIP_PREFIXES):
+            return True
+    return False
+
+
+def profile_files(root: Path) -> list[Path]:
+    """Every profiles.yml under root that is part of the published tree."""
+    return sorted(
+        (p for p in root.rglob(PROFILE_NAME) if p.is_file() and not _skip(p.relative_to(root))),
+        key=lambda p: str(p.relative_to(root)),
+    )
 
 
 def main(argv: list[str]) -> int:
@@ -76,43 +117,52 @@ def main(argv: list[str]) -> int:
         return 2
 
     root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parents[2]
-    path = root / REL
-    if not path.is_file():
-        print(f"check_profile_credential: no {REL} under {root} — nothing to scan",
+    paths = profile_files(root)
+    if not paths:
+        print(f"check_profile_credential: no {PROFILE_NAME} under {root} — nothing to scan",
               file=sys.stderr)
         return 2
 
     findings = []
+    per_file: list[tuple[str, int]] = []
     seen = 0
-    for n, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        line = raw.split("#", 1)[0].rstrip()
-        m = re.match(r"^\s*password\s*:\s*(.*)$", line)
-        if not m:
-            continue
-        seen += 1
-        value = m.group(1).strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        if _OK.match(value.strip()):
-            continue
-        findings.append(
-            f"{REL}:{n}: profile-password-literal: the EDW password is "
-            f"{value.strip()!r}; the tracked profile must carry only "
-            "\"{{ env_var('POSTGRES_PASSWORD', '') }}\" so one source (global.env) "
-            "supplies it (t_e80cce98)")
+    for path in paths:
+        rel = path.relative_to(root)
+        count = 0
+        for n, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            line = raw.split("#", 1)[0].rstrip()
+            m = re.match(r"^\s*password\s*:\s*(.*)$", line)
+            if not m:
+                continue
+            count += 1
+            seen += 1
+            value = m.group(1).strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            if _OK.match(value.strip()):
+                continue
+            findings.append(
+                f"{rel}:{n}: profile-password-literal: the EDW password is "
+                f"{value.strip()!r}; the tracked profile must carry only "
+                "\"{{ env_var('POSTGRES_PASSWORD', '') }}\" so one source (global.env) "
+                "supplies it (t_e80cce98)")
+        if count:
+            per_file.append((rel.as_posix(), count))
     if not seen:
-        print(f"check_profile_credential: {REL} has no `password:` line — nothing to "
+        names = ", ".join(p.relative_to(root).as_posix() for p in paths)
+        print(f"check_profile_credential: {names} have no `password:` line — nothing to "
               "scan, refusing to report a pass", file=sys.stderr)
         return 2
 
     for f in findings:
         print(f)
+    scope = ", ".join(f"{rel} ({n})" for rel, n in per_file)
     if findings:
-        print(f"check_profile_credential: {seen} password line(s), "
-              f"{len(findings)} finding(s)")
+        print(f"check_profile_credential: {seen} password line(s) in "
+              f"{len(per_file)} file(s), {len(findings)} finding(s)")
         return 1
-    print(f"check_profile_credential: PASS {seen} password line(s) in {REL} are "
-          "env_var-driven")
+    print(f"check_profile_credential: PASS {seen} password line(s) in "
+          f"{len(per_file)} file(s) are env_var-driven: {scope}")
     return 0
 
 

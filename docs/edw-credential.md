@@ -22,7 +22,7 @@ worker instead. That is not a documented path, and the reason it worked was not
 | `airflow`, `superset`, `dbt-docs`, `cloudbeaver`, `verisim-grocery` | the same, from their own `.env` files, which `global-env-sync.py` writes from `global.env` | the sync writes **clean** values (it strips comments), so service `.env` files are always bare tokens |
 | `airflow/compose.yaml` → `x-airflow-common.environment` | `${POSTGRES_PASSWORD}` from `airflow/.env`, injected into every airflow container | this is what makes the next row work (t_eee5f92c) |
 | `airflow/dbt/profiles.yml` (mounted into `airflow-worker` as `/opt/airflow/dbt/profiles.yml`) | `{{ env_var('POSTGRES_PASSWORD') }}` | a tracked copy with **no** value in it: the profile reads the container environment, which the row above supplies. A rotation needs the airflow containers **recreated**, not this file edited |
-| `dbt-docs/profiles.yml` | `{{ env_var('POSTGRES_PASSWORD', 'postgres') }}` | env-driven, with the shipped default as a fallback |
+| `dbt-docs/profiles.yml` | `{{ env_var('POSTGRES_PASSWORD', '') }}` | env-driven with an **empty** default (t_bca11a62). It used to default to `postgres`, the published literal — a *working* credential on any slot whose role still used it. `dbt-docs/compose.yaml` now requires the key (`${POSTGRES_PASSWORD:?…}`), so a missing value stops compose instead of authenticating |
 | anything outside compose: `docker run --env-file`, `env_file:`, a `grep '^KEY=' \| cut` script, a Prometheus exporter | the line **literally** | **strips nothing** — this is the reading that broke |
 
 ## The defect this file records (t_f96d2f11, measured 2026-11-15)
@@ -121,8 +121,10 @@ bash scripts/check-edw-credential.sh
 #      - airflow/dbt/profiles.yml: password: "{{ env_var('POSTGRES_PASSWORD', '') }}"
 #        and airflow/compose.yaml injects POSTGRES_PASSWORD into every airflow
 #        container — step 6's --force-recreate is what makes it take effect;
-#      - dbt-docs/profiles.yml: reads env_var('POSTGRES_PASSWORD') first and only
-#        falls back to the literal when the variable is unset.
+#      - dbt-docs/profiles.yml: password: "{{ env_var('POSTGRES_PASSWORD', '') }}"
+#        (empty default since t_bca11a62 — it used to fall back to the published
+#        `postgres`), and dbt-docs/compose.yaml passes the key with `:?`, so a
+#        missing value fails compose rather than connecting as a published role.
 
 # 6. Restart the consumers, in dependency order. Each one holds the old value in its
 #    process environment, so an env change is inert until its container is recreated
@@ -320,13 +322,25 @@ superuser password *and* a rotation that never reaches dbt. Measured, twice:
   nothing looked at yaml.
 
 Part 5 runs `e2e-testing/lib/check_profile_credential.py`: every `password:` line
-in `airflow/dbt/profiles.yml` must be exactly
+in **every** `profiles.yml` under the tree — `airflow/dbt/profiles.yml` and
+`dbt-docs/profiles.yml` today — must be exactly
 `"{{ env_var('POSTGRES_PASSWORD', '') }}"` (the no-default form is accepted; a
 NON-empty default is the same defect spelled as a fallback). It is line-based on
 purpose — it names `file:line` and needs no yaml module on a box without one — and
-a tree with no profile, or a profile with no `password:` line, is exit **2**, not a
-pass. Its red controls: a literal in the `support` output, and an `env_var` with a
-`postgres` default, both must fail and be named at the line.
+a tree with no profile, or with profiles but no `password:` line at all, is exit
+**2**, not a pass. Its red controls: a literal in the `support` output, an
+`env_var` with a `postgres` default, and the `dbt-docs` fallback
+(`dbt-docs/profiles.yml:9` at `179516a`), each must fail and be named at the line.
+
+Why it globs instead of naming a path (t_bca11a62): the first version hardcoded
+`airflow/dbt/profiles.yml`. At main `179516a` it therefore printed
+`PASS 2 password line(s)` while `dbt-docs/profiles.yml:9` still carried
+`env_var('POSTGRES_PASSWORD', 'postgres')` — and on dev/106 that fallback is a
+**working** credential (the EDW role's password there is `postgres`), so
+`env -u POSTGRES_PASSWORD dbt debug --profiles-dir <dir holding that file>`
+connected. A guard that only sees the file it was written for is how a defect
+class survives its own fix; the path list would have needed the same maintenance
+again for the next profile file.
 
 (`test-edw-credential.sh` also has a "part 5". The two files number their own
 parts: in the credential suite, part 5 is the python suite itself.)

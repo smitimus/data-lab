@@ -6,7 +6,13 @@ grocery:
       host: "{{ env_var('POSTGRES_HOST', 'postgres') }}"
       port: "{{ env_var('POSTGRES_PORT', '5432') | int }}"
       user: "{{ env_var('POSTGRES_USER', 'postgres') }}"
-      password: "{{ env_var('POSTGRES_PASSWORD', 'postgres') }}"
+      # Empty default (t_bca11a62): this tree is published, so a non-empty default
+      # here was the shipped superuser password — `postgres` — and it WORKED on any
+      # slot whose EDW role still used it. dbt-docs runs as host-mounted dbt too
+      # (`dbt docs generate` outside compose), where POSTGRES_PASSWORD may be unset,
+      # so the empty value has to fail at connect rather than authenticate.
+      # `check_profile_credential.py` now scans this file.
+      password: "{{ env_var('POSTGRES_PASSWORD', '') }}"
       dbname: grocery
       schema: staging
       threads: 4

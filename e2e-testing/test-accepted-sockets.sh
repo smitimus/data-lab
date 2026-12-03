@@ -45,16 +45,20 @@
 #
 # A RESOLVER THAT SKIPS A STACK IS NOT A PASS
 # -------------------------------------------
-# Two stacks in the list guard a variable with `:?`, so `docker compose config`
+# Five stacks in the list guard a variable with `:?`, so `docker compose config`
 # cannot interpolate them on a checkout with no rendered `_conf/`: airflow needs
-# POSTGRES_PASSWORD / S3_ACCESS_KEY / S3_SECRET_KEY, cloudbeaver needs
-# CB_ADMIN_NAME / CB_ADMIN_PASSWORD. Until t_be4787ed the resolver below dropped
+# POSTGRES_PASSWORD / S3_ACCESS_KEY / S3_SECRET_KEY (plus the console logins),
+# cloudbeaver CB_ADMIN_NAME / CB_ADMIN_PASSWORD, superset
+# SUPERSET_ADMIN_PASSWORD, verisim-grocery VERISIM_POSTGRES_USER /
+# VERISIM_POSTGRES_PASSWORD, and dbt-docs POSTGRES_PASSWORD (t_bca11a62 — its
+# profile used to fall back to the published literal instead). Until t_be4787ed
+# the resolver below dropped
 # each of them with `|| continue`, so the accepted-set comparison ran on 7 of 9
 # stacks and printed `ok` — a truncated set reported as a complete one. Two fixes,
-# both enforced below: the five `:?` variables are filled with interpolation-only
-# placeholders when (and only when) they are unset, and resolution is strict —
-# every stack in the list must resolve or the run refuses with exit 2, naming what
-# it could not read.
+# both enforced below: every `:?` variable in INTERP_VARS is filled with a
+# non-credential placeholder when (and only when) it is unset, and resolution is
+# strict — every stack in the list must resolve or the run refuses with exit 2,
+# naming what it could not read.
 #
 # usage: bash e2e-testing/test-accepted-sockets.sh [path/to/data-lab]
 #        bash e2e-testing/test-accepted-sockets.sh [path/to/data-lab] --list-stacks

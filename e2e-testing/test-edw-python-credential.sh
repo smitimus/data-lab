@@ -37,11 +37,14 @@
 #   part 4  the owner module is exempt (it is where the template and the profile
 #           read live), the delegating shape is clean, and a tree with no airflow/
 #           is exit 2, not a silent pass;
-#   part 5  the tracked dbt profile those consumers resolve through
-#           (`airflow/dbt/profiles.yml`) must be env_var-driven too, with a red
-#           control for a literal and for a published default inside env_var
-#           (`check_profile_credential.py`). Added because the python scan was
-#           clean while the support profile shipped `password: postgres`.
+#   part 5  the tracked dbt profiles those consumers resolve through
+#           (`airflow/dbt/profiles.yml` AND `dbt-docs/profiles.yml` — the checker
+#           globs **/profiles.yml, t_bca11a62) must be env_var-driven too, with a
+#           red control for a literal and for a published default inside env_var,
+#           one per file (`check_profile_credential.py`). Added because the python
+#           scan was clean while the support profile shipped `password: postgres`,
+#           and it stayed green over dbt-docs' `postgres` fallback for exactly one
+#           card-cycle because it hardcoded the airflow path.
 #           (In `test-edw-credential.sh`, "part 5" is the python suite itself —
 #           the two files number their own parts; this is part 5 of THIS file.)
 #
@@ -444,26 +447,40 @@ has "$OUT" 'ui_login.py' \
     && check "…the Superset UI login is not named" 1 \
     || check "…the Superset UI login is not named" 0
 
-# --- part 5: the tracked dbt profile the owner renders -----------------------
+# --- part 5: every tracked dbt profile the owner renders ----------------------
 # The engine above scans *.py. The credential the python consumers resolve comes
 # out of `airflow/dbt/profiles.yml`, so a literal there defeats the one-owner
 # contract while every python file stays clean — measured: the support pipeline
 # added `password: postgres` to that file (bba24bf) and this suite's part 1 caught
 # only the python dict beside it. `support_ingest_api.py` is fixed in the same
 # commit as this part.
+#
+# t_bca11a62: the first version of the checker hardcoded that ONE path, so at
+# main 179516a it printed `PASS 2 password line(s)` while
+# `dbt-docs/profiles.yml:9` carried `env_var('POSTGRES_PASSWORD', 'postgres')` —
+# a working credential on dev/106 (whose role password IS `postgres`). The
+# checker now globs **/profiles.yml, and the red control below is that exact line.
 echo
-echo "--- part 5: the tracked dbt profile carries no credential"
+echo "--- part 5: the tracked dbt profiles carry no credential"
 PROFILE_CHECK="$ROOT/e2e-testing/lib/check_profile_credential.py"
 if [ ! -f "$PROFILE_CHECK" ]; then
     check "the profile checker exists ($PROFILE_CHECK)" 1
 else
     check "the profile checker exists" 0
     OUT="$(python3 "$PROFILE_CHECK" --root "$ROOT" 2>&1)"; RC=$?
-    check "the shipped profiles.yml passes (rc=$RC)" \
+    check "the shipped profiles pass (rc=$RC)" \
         "$([ "$RC" = 0 ] && echo 0 || echo 1)"
-    has "$OUT" 'PASS 2 password line(s)' \
-        && check "…and it checked both outputs (grocery + support)" 0 \
-        || check "…and it checked both outputs (grocery + support): $OUT" 1
+    # Both files, named with their line counts: coverage is the property, so a
+    # checker that quietly went back to one path fails here even at rc=0.
+    has "$OUT" 'PASS 3 password line(s) in 2 file(s)' \
+        && check "…and it checked every profiles file (2 files, 3 password lines)" 0 \
+        || check "…and it checked every profiles file: $OUT" 1
+    has "$OUT" 'airflow/dbt/profiles.yml (2)' \
+        && check "…naming airflow/dbt/profiles.yml (grocery + support)" 0 \
+        || check "…naming airflow/dbt/profiles.yml (grocery + support): $OUT" 1
+    has "$OUT" 'dbt-docs/profiles.yml (1)' \
+        && check "…naming dbt-docs/profiles.yml (the file it used to skip)" 0 \
+        || check "…naming dbt-docs/profiles.yml (the file it used to skip): $OUT" 1
 
     # red control: the exact shape bba24bf shipped — a literal in the support output
     BADDIR="$WORK/badprofile"
@@ -506,9 +523,49 @@ PY
             "$([ "$RC" = 1 ] && echo 0 || echo 1)"
     fi
 
-    # nothing to scan is exit 2, not a pass
-    OUT="$(python3 "$PROFILE_CHECK" --root "$WORK" 2>&1)"; RC=$?
+    # red control (t_bca11a62): the profile the first checker could not see. The
+    # fixture is the exact line 179516a shipped in dbt-docs/profiles.yml — the
+    # published fallback — and nothing else: --root here finds ONE file, so a pass
+    # would mean the glob still only looks at airflow/dbt.
+    DOCSDIR="$WORK/baddocs"
+    mkdir -p "$DOCSDIR/dbt-docs"
+    cp "$ROOT/dbt-docs/profiles.yml" "$DOCSDIR/dbt-docs/profiles.yml"
+    DOCLINE="$(grep -n "env_var('POSTGRES_PASSWORD'" \
+        "$DOCSDIR/dbt-docs/profiles.yml" | tail -1 | cut -d: -f1)"
+    if [ -z "$DOCLINE" ]; then
+        check "the dbt-docs red-control fixture has a target line" 1
+    else
+        check "the dbt-docs red-control fixture has a target line" 0
+        python3 - "$DOCSDIR/dbt-docs/profiles.yml" "$DOCLINE" <<'PY'
+import sys
+path, n = sys.argv[1], int(sys.argv[2])
+lines = open(path, encoding="utf-8").read().splitlines()
+lines[n - 1] = "      password: \"{{ env_var('POSTGRES_PASSWORD', 'postgres') }}\""
+open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+        OUT="$(python3 "$PROFILE_CHECK" --root "$DOCSDIR" 2>&1)"; RC=$?
+        check "179516a's dbt-docs fallback FAILS (rc=$RC)" \
+            "$([ "$RC" = 1 ] && echo 0 || echo 1)"
+        has "$OUT" "dbt-docs/profiles.yml:$DOCLINE: profile-password-literal" \
+            && check "…named at dbt-docs/profiles.yml:$DOCLINE (profile-password-literal)" 0 \
+            || check "…named at dbt-docs/profiles.yml:$DOCLINE: $OUT" 1
+    fi
+
+    # nothing to scan is exit 2, not a pass — an EMPTY dir, because $WORK itself
+    # now holds fixture profiles and a glob would find them.
+    mkdir -p "$WORK/nothing"
+    OUT="$(python3 "$PROFILE_CHECK" --root "$WORK/nothing" 2>&1)"; RC=$?
     check "a tree with no profiles.yml is exit 2, not a pass (rc=$RC)" \
+        "$([ "$RC" = 2 ] && echo 0 || echo 1)"
+
+    # …and so is a profiles file with no `password:` line at all. `seen == 0` is
+    # how a glob-based checker would otherwise pass over a tree it did not read.
+    NOPWD="$WORK/nopassword/dbt-docs"
+    mkdir -p "$NOPWD"
+    printf 'grocery:\n  target: dev\n  outputs:\n    dev:\n      type: postgres\n      host: postgres\n' \
+        > "$NOPWD/profiles.yml"
+    OUT="$(python3 "$PROFILE_CHECK" --root "$WORK/nopassword" 2>&1)"; RC=$?
+    check "a profiles.yml with no password: line is exit 2, not a pass (rc=$RC)" \
         "$([ "$RC" = 2 ] && echo 0 || echo 1)"
 fi
 
