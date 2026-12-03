@@ -603,17 +603,23 @@ IGNORE_RULE = re.compile(r"^(.*):(\d+):(.*)$")
 def _ignore_rule_source(repo_root: str, stdout: str) -> tuple[str, str]:
     """Split a `git check-ignore -v` hit into (rule, problem).
 
-    A hit is only EVIDENCE if the file holding the rule is a tracked file of
-    THIS repository. `git check-ignore` is happy to answer from an untracked
-    `.gitignore` (one a human added locally and forgot to commit) or from
-    `.git/info/exclude` / `core.excludesFile`, which exist on one machine and
-    on no clone. That is the t_60c236cc failure one level over: the ignore
-    line was "only invisible because a human remembered to add the line", and
-    a rule that is not committed leaves a fresh clone exactly as dirty while
-    this gate reports PASS.
+    A hit is only EVIDENCE if the file holding the rule is a tracked,
+    committed `.gitignore` of THIS repository. `git check-ignore` is happy to
+    answer from an untracked `.gitignore` (one a human added locally and forgot
+    to commit), from `.git/info/exclude`, or from `core.excludesFile` — which
+    exist on one machine and on no clone. `core.excludesFile` is the sharp
+    edge: it can name a file that IS tracked and committed (a decoy such as
+    `ci/excludes.txt`), so tracked-ness and the HEAD-blob check both pass while
+    no clone ever reads that file as an exclude source. Requiring the
+    `.gitignore` basename pins the only exclude mechanism git honours from a
+    checkout. That is the t_60c236cc failure one level over: the ignore line
+    was "only invisible because a human remembered to add the line", and a
+    rule that is not committed to a `.gitignore` leaves a fresh clone exactly
+    as dirty while this gate reports PASS.
 
     Returns ("<source>:<line>:<pattern>", "") when the rule is owned by a
-    tracked file, else ("<rule>", "<why it is not evidence>").
+    tracked, committed `.gitignore`, else ("<rule>", "<why it is not
+    evidence>").
     """
     rule = stdout.split("\t", 1)[0].strip()
     m = IGNORE_RULE.match(rule)
@@ -634,6 +640,17 @@ def _ignore_rule_source(repo_root: str, stdout: str) -> tuple[str, str]:
                       f"lives in {rel}, which is not a tracked file in this "
                       "repository — commit it, or a fresh clone stays "
                       "unprotected")
+    # Tracked and committed is still not enough for a non-.gitignore file:
+    # `core.excludesFile` accepts any path, so a decoy can be a tracked,
+    # committed blob that no clone treats as an exclude source (t_03040086).
+    # `.gitignore` is the only exclude file git reads from a checkout.
+    if os.path.basename(src) != ".gitignore":
+        return rule, (f"the matching rule ({rel}:{m.group(2)}:{pattern}) "
+                      f"lives in {rel}, which is not a .gitignore — git "
+                      "reads committed exclude rules only from .gitignore "
+                      "files, so this rule (a machine-local core.excludesFile "
+                      "source, most likely) protects this checkout and no "
+                      "clone")
     # Tracked is not enough: a tracked .gitignore edited locally (the rule
     # added, not committed) protects this working copy and no clone. The rule
     # must be in the COMMITTED blob, which is what a clone and CI check out.
@@ -737,7 +754,8 @@ def check_package_contract(dbt_root: str) -> None:
                       f"{label}/packages.yml declares packages; without the "
                       "lock a fresh clone resolves them unpinned")
             elif not repo_root:
-                check(f"dbt package contract: {lock_rel} is tracked", False,
+                check(f"dbt package contract: {lock_rel} is tracked and "
+                      "committed", False,
                       "not a git work tree: cannot prove the lock is in the "
                       "repository (an untracked lock is absent from every "
                       "clone and from CI)")
@@ -745,13 +763,27 @@ def check_package_contract(dbt_root: str) -> None:
                 r = _git(repo_root, "ls-files", "--error-unmatch", "--",
                          lock_rel)
                 detail = ""
-                if r.returncode != 0:
+                committed = r.returncode == 0
+                if not committed:
                     detail = (r.stderr.strip().splitlines() or
                               ["not tracked"])[0]
                     detail += (" — commit it: a lock that is not tracked is "
                                "absent from every clone and from CI")
-                check(f"dbt package contract: {lock_rel} is tracked",
-                      r.returncode == 0, detail)
+                else:
+                    # Tracked is not enough — the same reason the ignore half
+                    # proves its rule from HEAD. A lock `git add`ed but never
+                    # committed sits in this machine's index; a fresh clone and
+                    # CI check out no file and resolve the packages unpinned
+                    # (t_03040086).
+                    head = _git(repo_root, "cat-file", "-e",
+                                f"HEAD:{lock_rel}")
+                    if head.returncode != 0:
+                        committed = False
+                        detail = (f"staged but not committed — HEAD does not "
+                                  f"hold {lock_rel}, so a fresh clone and CI "
+                                  "check out no lock")
+                check(f"dbt package contract: {lock_rel} is tracked and "
+                      "committed", committed, detail)
 
         probe_rel = f"{label}/{IGNORE_PROBE}"
         name = f"dbt package contract: {label}/{DBT_PACKAGES}/ is ignored"
