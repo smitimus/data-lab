@@ -45,6 +45,17 @@
 # release gate, which is correct on its own terms (t_7561c4b8). Neither replaces
 # the other: full-cycle.sh gates a slot's live pipeline end to end, this workflow
 # gates a clean-room build of the committed tree.
+#
+# THE CREDENTIAL CLASS IS GATED HERE TOO (t_6186329e). The static job's
+# "EDW credential guards (blocking)" step runs both offline e2e-testing suites,
+# and it is the CI enforcement of AGENTS.md's "no python consumer carries the EDW
+# literal" rule (that sentence lands in t_0ca7e24d) plus the matching rule for
+# the tracked dbt profiles. It was added because neither rule had an enforcer:
+# the support chain (bba24bf, b036b18, merged by t_f0a61ea2) reintroduced a
+# literal password in support_ingest_api.EDW_CONN and in
+# airflow/dbt/profiles.yml, and main sat red for days — the guard only ran when a
+# worker happened to type the command. See ci/README.md, "The EDW credential
+# guards".
 name: Data Lab CI
 
 on:
@@ -75,6 +86,34 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      # BLOCKING, and it runs FIRST because it needs nothing installed: both
+      # suites are stdlib-only bash + python3, and they are offline by
+      # construction (throwaway copies under $TMPDIR, `docker` stubbed on PATH,
+      # no database, no network), so a hosted runner exercises them exactly as a
+      # slot does. Measured ~5 s each; the second one re-runs the first as its
+      # part 5, so the pair costs ~10 s.
+      #
+      # This step is the ENFORCEMENT of the AGENTS.md rule that no python
+      # consumer carries the EDW literal (the sentence t_0ca7e24d adds; this
+      # step is what makes it true in CI rather than a habit). Before it, both
+      # rules — "no python consumer carries the EDW literal" and "the tracked
+      # dbt profile is env_var-driven" — were enforced only by whoever
+      # remembered to type the command, and it cost exactly that: the support
+      # chain (bba24bf, b036b18, merged by t_f0a61ea2) reintroduced a literal
+      # password in `support_ingest_api.EDW_CONN` and in
+      # `airflow/dbt/profiles.yml`, main was RED, and nobody noticed until a
+      # worker ran the guard by hand days later (t_6186329e).
+      #
+      # Both scripts are here, not just the python one: test-edw-credential.sh
+      # covers what the python scan cannot see (global.env's line ambiguity and
+      # start.sh's call site) and delegates its part 5 to the python suite. A
+      # failure names `file:line` in this job's log — that output IS the guard's
+      # product, so never wrap these in `|| true`.
+      - name: EDW credential guards (blocking)
+        run: |
+          bash e2e-testing/test-edw-python-credential.sh
+          bash e2e-testing/test-edw-credential.sh
 
       - name: Install static-check deps
         run: pip install --quiet pyyaml ruff

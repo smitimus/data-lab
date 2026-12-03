@@ -8,6 +8,7 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 
 | Check | Script | Blocking? | Catches |
 |---|---|---|---|
+| EDW credential guards — python consumers + tracked dbt profiles | `e2e-testing/test-edw-python-credential.sh`, `e2e-testing/test-edw-credential.sh` | yes — the static job's first step after checkout | a `*.py` consumer that carries or re-resolves the EDW password (`file:line`), a tracked `profiles.yml` whose `password:` is not exactly `env_var('POSTGRES_PASSWORD', '')`, a `global.env` line docker and compose read differently, and `start.sh` losing its credential call site — see "The EDW credential guards" below |
 | DAG compile + import + DAG-id uniqueness | `lint_dags.py` | yes | a DAG that compiles but stopped being discoverable; a renamed/removed repo-local import; two DAGs sharing a `dag_id` |
 | Model documentation contract | `check_models_documented.py` | yes | a model `.sql` that shipped with no YAML entry (no description, no tests, no MetricFlow exposure) and the mirror case — a YAML entry whose `.sql` is gone |
 | Manifest vs DAG-docs inventory | `check_manifest_vs_dag_docs.py` | yes | a model added, removed or renamed without the DAG's documentation following; a docs table naming a model the project does not have; a frozen layer **count** or a frozen per-model **name list** reappearing in `grocery_dbt.py` |
@@ -28,6 +29,50 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 There is no `|| true`, no `continue-on-error` and no severity bypass anywhere in
 the blocking path. `dbt_project.yml` sets `+severity: error` (t_03a3b9fd) and
 this is what finally enforces it on every PR.
+
+### The EDW credential guards — the static job's first step (t_6186329e)
+
+`e2e-testing/test-edw-python-credential.sh` **and**
+`e2e-testing/test-edw-credential.sh` both run in the static job, as one blocking
+step immediately after `actions/checkout` + `setup-python` and before anything
+is installed.
+
+* **Why both, and not just the python one.** `test-edw-credential.sh` covers the
+  layer the python scan cannot see — `global.env` read two ways (compose strips
+  a trailing comment, docker's `--env-file` does not) and `start.sh` keeping its
+  credential call site — and then **delegates its part 5 to the python suite**,
+  so running both means the python scan runs twice. ~10 s for the pair, against
+  a class that has already shipped twice; that is the right trade. Keeping only
+  the python guard would leave the `global.env` and `start.sh` assertions with
+  no CI caller.
+* **Why they can run on a hosted runner at all** (measured, not assumed). Both
+  are offline by construction: every case runs on a throwaway copy under
+  `$TMPDIR`, `docker` is a stub on `PATH`, the python engine imports only
+  `argparse`/`ast`/`re`/`sys`/`pathlib`, and there is no database and no
+  network. Nothing in either script needs a live stack, so nothing was dropped.
+* **What a failure looks like.** The python engine names `file:line` and the
+  rule — e.g. `airflow/dags/support_ingest_api.py:1446: password-literal: …` —
+  and the profile checker names `airflow/dbt/profiles.yml:9:
+  profile-password-literal`. That output IS the guard's product; never wrap the
+  step in `|| true` to make a red run quiet.
+
+This step is the **CI enforcement of `AGENTS.md`'s "no python consumer carries
+the EDW literal"** rule (t_0ca7e24d adds that sentence; this step is what makes
+it true rather than a habit) and of the matching rule for the tracked dbt
+profiles. It exists because neither rule had an enforcer in CI: the support
+chain (`bba24bf`, `b036b18`, merged by `t_f0a61ea2`) reintroduced a literal
+password in `support_ingest_api.EDW_CONN` and in `airflow/dbt/profiles.yml`, and
+`main` was red for days because the guard only ran when a worker happened to
+type the command.
+
+Measured both directions on a throwaway copy of `main` (2026-12-03), running the
+step body as `bash -e` — which is what GitHub does with a `run:` block:
+
+| tree | step result |
+|---|---|
+| unmodified `7924a6d` | **rc=0** — `PASS (53 assertions)`, then `PASS (39 assertions)` |
+| a literal password re-added to `airflow/dags/support_ingest_api.py` | **rc=1** — `airflow/dags/support_ingest_api.py:1446: password-literal` in the log |
+| a literal `password:` value in `airflow/dbt/profiles.yml` | **rc=1** — `airflow/dbt/profiles.yml:9: profile-password-literal` in the log |
 
 ### The manifest-vs-DAG-docs check, and why it reads three ways
 
