@@ -103,6 +103,20 @@ it is gone. `check_profile_prose()` refuses the shape rather than the number:
 no hand-typed dbt count may reappear in that file, because nothing derives it
 there and it would rot exactly as this one did.
 
+THE CUSTOM-TEST SPLIT (t_59c7a132)
+The custom-test sentence in `AGENTS.md` carries three numbers: the total and a
+split — how many of those tests read a mart or intermediate model, and how many
+do not. The total was guarded from the start; the two split arms were not, so
+"the other 33" could be edited to 32 with every claim still green (measured on
+54f491a). Both arms are now derived, never differenced: each `tests/assert_*.sql`
+is a READER when a `ref()` in it resolves to a `models/marts/` or
+`models/intermediate/` model, and otherwise belongs to the remainder. The same
+glob (or the same manifest test nodes) that produce the total produce the arms,
+and any test that refs no model — a snapshot (`snap_*`) or a source-only test —
+lands in the remainder by construction. The doc's tail is matched too, because
+two tests in the remainder read snapshots and the sentence used to call the
+whole remainder "staging-level or cross-source".
+
 THE dbt PACKAGE CONTRACT (t_b4420e33)
 Dependencies are only reproducible if the resolved set is committed: a tracked
 `package-lock.yml` pins what a fresh clone and CI install, and `dbt_packages/`
@@ -175,6 +189,92 @@ DBT_PROJECT = os.path.join(REPO, "airflow", "dbt", "grocery") if REPO \
 # ---------------------------------------------------------------- truth ----
 
 LAYERS = ("staging", "marts", "intermediate")
+
+# The custom-test SPLIT (t_59c7a132). AGENTS.md states, next to the custom-test
+# total, how many of those tests read a mart or intermediate model and how many
+# do not. Until this claim existed neither arm was checked: mutating
+# "the other 33" to "the other 32" on 54f491a still printed 20 passed / 0
+# failed. Both arms are DERIVED from the tree — a test's `ref()` resolved to the
+# layer of the model it names — and never differenced from the total, because a
+# total-minus-readers arm stays right whenever two errors cancel.
+MART_LAYERS = ("marts", "intermediate")
+
+# `ref('model')` is the form used here; the two-argument
+# `ref('package', 'model')` is accepted too and the LAST quoted argument is the
+# model name in both. Matching the call rather than a bare `ref(` substring
+# keeps a prose mention ("by substituting only the ref()") out of the count.
+_REF_CALL = re.compile(r"ref\(\s*([^)]*)\)")
+_REF_ARG = re.compile(r"['\"]([^'\"]+)['\"]")
+
+
+def refs_in_sql(text: str) -> list[str]:
+    """The model names a SQL file ref()s, newest-arg form included."""
+    names = []
+    for call in _REF_CALL.findall(text):
+        args = _REF_ARG.findall(call)
+        if args:
+            names.append(args[-1])
+    return names
+
+
+def _split_from_manifest(nodes: dict, package: str) -> dict:
+    """The two arms, from the manifest: a test is a READER when the layer of a
+    model in its `depends_on` is marts/ or intermediate/.
+
+    dbt records dependencies as unique ids (`model.grocery.mart_x`), so the
+    node's own `path` is the layer source. A snapshot ref
+    (`snapshot.grocery.snap_x`) or a source is not a model node and cannot make
+    a test a reader — which is exactly the pair of `assert_snapshot_*` tests
+    the doc sentence used to misdescribe.
+    """
+    model_layer = {
+        k: v["path"].split("/", 1)[0]
+        for k, v in nodes.items()
+        if v["resource_type"] == "model" and v["package_name"] == package
+    }
+    mart = other = 0
+    for v in nodes.values():
+        if v["resource_type"] != "test":
+            continue
+        original = v.get("original_file_path", v["path"])
+        if not (original.startswith("tests/")
+                and os.path.basename(original).startswith("assert_")):
+            continue
+        layers = {model_layer.get(dep)
+                  for dep in v.get("depends_on", {}).get("nodes", [])}
+        if layers & set(MART_LAYERS):
+            mart += 1
+        else:
+            other += 1
+    return {"mart_or_intermediate": mart, "other": other}
+
+
+def _split_from_files(project: str) -> dict:
+    """The same two arms with no manifest: resolve each `ref()` name to the
+    `models/<layer>/<name>.sql` that defines it.
+
+    A ref that resolves to nothing (a snapshot's `snap_*`, which lives in
+    `snapshots/`, not `models/`) or to a staging model puts the test in the
+    second arm. The globs are the same ones `counts_from_files()` counts, so
+    the two arms cover exactly the custom tests that function counts.
+    """
+    model_layers: dict[str, set[str]] = {}
+    for layer in LAYERS:
+        for path in glob.glob(os.path.join(project, "models", layer, "*.sql")):
+            name = os.path.splitext(os.path.basename(path))[0]
+            model_layers.setdefault(name, set()).add(layer)
+    mart = other = 0
+    for path in glob.glob(os.path.join(project, "tests", "assert_*.sql")):
+        with open(path) as f:
+            names = refs_in_sql(f.read())
+        readable: set[str] = set()
+        for name in names:
+            readable |= model_layers.get(name, set())
+        if readable & set(MART_LAYERS):
+            mart += 1
+        else:
+            other += 1
+    return {"mart_or_intermediate": mart, "other": other}
 
 
 def package_of(project: str) -> str:
@@ -253,6 +353,7 @@ def counts_from_manifest(manifest_path: str, package: str = "grocery") -> dict:
         "layers": layers,
         "custom_tests": custom_tests,
         "custom_test_names": custom_test_names,
+        "test_split": _split_from_manifest(nodes, package),
         "sources": len(manifest["sources"]),
         "raw_schemas": len({v.get("source_name") for v in manifest["sources"].values()}),
         "macros": macros,
@@ -299,6 +400,7 @@ def counts_from_files(project: str) -> dict:
         n_schemas = len(re.findall(r"^ {2}- name: raw_\w+", text, re.M))
     return {"layers": layers, "custom_tests": custom_tests,
             "custom_test_names": custom_test_names,
+            "test_split": _split_from_files(project),
             "sources": n_sources, "raw_schemas": n_schemas, "macros": macros}
 
 
@@ -323,6 +425,17 @@ CLAIMS = [
      r"### Mart Layer \((\d+) tables\)",
      ("marts",),
      "AGENTS.md: the mart-layer heading"),
+
+    # The split, both arms (t_59c7a132). The tail after the numbers is part of
+    # the match on purpose: two of the second arm's tests read snapshots, so
+    # "staging-level or cross-source" described them wrongly, and a revert to
+    # that wording must fail here rather than pass as a claim that happens to
+    # sit next to the right digits.
+    ("AGENTS.md",
+     r"; (\d+) of them read a mart or intermediate model, the other (\d+) "
+     r"assert staging-level, snapshot or cross-source invariants",
+     ("test_split_mart", "test_split_other"),
+     "AGENTS.md: the custom-test split (mart readers vs the rest)"),
 
     ("airflow/README.md",
      r"`airflow/dbt/grocery/` — dbt project \((\d+) staging models, "
@@ -397,6 +510,10 @@ SINGULAR_COUNT_CLAIM = re.compile(_NUM + r"\s+singular\s+tests?\b", re.I)
 def resolve(key: str, truth: dict) -> int:
     if key in ("custom_tests", "sources", "raw_schemas", "macros"):
         return truth[key]
+    if key == "test_split_mart":
+        return truth["test_split"]["mart_or_intermediate"]
+    if key == "test_split_other":
+        return truth["test_split"]["other"]
     return truth["layers"][key]
 
 
@@ -881,11 +998,13 @@ def main() -> int:
             "model files (no manifest; run with --dbt-parse to use one)"
 
     truth, source = truth_for(project)
+    split = truth["test_split"]
     print(f"truth from {source}: "
           f"staging={truth['layers']['staging']} marts={truth['layers']['marts']} "
           f"intermediate={truth['layers']['intermediate']} "
           f"custom_tests={truth['custom_tests']} sources={truth['sources']} "
-          f"raw_schemas={truth['raw_schemas']} macros={truth['macros']}\n")
+          f"raw_schemas={truth['raw_schemas']} macros={truth['macros']} "
+          f"test_split={split['mart_or_intermediate']}+{split['other']}\n")
 
     support_truth = None
     if os.path.isdir(support_project):
@@ -917,6 +1036,17 @@ def main() -> int:
     # but they belong to neither project's docs tree, so this is where they
     # are checked. Count-free by design: nothing derives these comments.
     check_profile_prose()
+
+    # The split must cover exactly the custom tests the count above names: two
+    # independent derivations (globs, or manifest nodes) that disagree would let
+    # both arms be "right" about different sets. Reported separately so a fork
+    # fails here instead of surfacing as a confusing doc mismatch.
+    split = truth["test_split"]
+    check("the custom-test split covers every custom test",
+          split["mart_or_intermediate"] + split["other"] == truth["custom_tests"],
+          "" if split["mart_or_intermediate"] + split["other"] == truth["custom_tests"]
+          else f"split {split['mart_or_intermediate']}+{split['other']} does not "
+               f"sum to custom_tests={truth['custom_tests']}")
 
     check_claims(truth, CLAIMS)
 

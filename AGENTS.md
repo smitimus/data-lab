@@ -353,7 +353,7 @@ mart (mart_*) — revenue, labor, inventory, loyalty, products, etc.
 ### Mart Layer (47 tables)
 - Materialized as tables (refreshed on each run)
 - Domain-based: daily_revenue, department_performance, loyalty_cohort, etc.
-- 55 custom `assert_*` tests across the whole project (freshness, uniqueness, referential integrity); 22 of them read a mart or intermediate model, the other 33 assert staging-level or cross-source invariants
+- 55 custom `assert_*` tests across the whole project (freshness, uniqueness, referential integrity); 22 of them read a mart or intermediate model, the other 33 assert staging-level, snapshot or cross-source invariants
 
 ### Snapshot Layer (3 SCD2 tables)
 - Materialized as tables in the `snapshot` schema, updated IN PLACE — never truncated
