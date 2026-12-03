@@ -230,7 +230,7 @@ same story: `edw.connect(...)` and the ingest's connector, respectively.)
 | guard | defect it catches | looks at python? |
 |---|---|---|
 | `e2e-testing/test-edw-credential.sh` | the credential **line** meaning two things to two parsers: a trailing comment / spaces that compose strips and `--env-file` does not (the 2026-11-15 defect above) | no — it reads `global.env`, the checker and `start.sh` |
-| `e2e-testing/test-edw-python-credential.sh` | a python **consumer** that carries or re-resolves the literal: dict/kwarg/subscript/`setdefault`/attribute password, a `postgres` fallback, an EDW URL literal, `PGPASSWORD=`, an unrendered `env_var()` template or a yaml-loaded profile reaching libpq without the owner, a direct `POSTGRES_PASSWORD` read outside the owner | yes — every `*.py` under `airflow/` and `superset/` |
+| `e2e-testing/test-edw-python-credential.sh` | a python **consumer** that carries or re-resolves the literal: dict/kwarg/subscript/`setdefault`/attribute password, a `postgres` fallback, an EDW URL literal, `PGPASSWORD=`, an unrendered `env_var()` template or a yaml-loaded profile reaching libpq without the owner, a direct `POSTGRES_PASSWORD` read outside the owner — plus (part 5) the tracked dbt profile itself | yes — every `*.py` under `airflow/` and `superset/`, and `airflow/dbt/profiles.yml` |
 
 They are separate suites with separate red controls, but they are wired into one
 command, because at the point of a rotation "is the EDW credential right?" is one
@@ -303,4 +303,32 @@ cover — the two escapes found after the first version (`d["password"] = …` a
 Why it exists: `t_521f96b2`'s rotation left four python
 consumers on the published literal, and a full cycle found each one at a
 different layer (`t_f4bd4e9b`, `t_e80cce98`).
+
+### Part 5 — the tracked profile is in scope too
+
+The python scan can be green over a tree that still leaks the credential one layer
+down: the value every consumer resolves comes out of `airflow/dbt/profiles.yml`,
+and dbt reads the same file for its own runs. A literal there is the published
+superuser password *and* a rotation that never reaches dbt. Measured, twice:
+
+* `t_521f96b2` fixed `grocery`'s output and the python consumers kept the value;
+* the support pipeline (`bba24bf`) added a `support` output with
+  `password: postgres` — the pre-rotation shape, in a tracked file — and a local
+  `EDW_CONN` dict beside it in `support_ingest_api.py`. The python half was caught
+  by part 1 of this suite (which is how the defect was found, on a tree that had
+  been green when the guard landed); the profile half was invisible, because
+  nothing looked at yaml.
+
+Part 5 runs `e2e-testing/lib/check_profile_credential.py`: every `password:` line
+in `airflow/dbt/profiles.yml` must be exactly
+`"{{ env_var('POSTGRES_PASSWORD', '') }}"` (the no-default form is accepted; a
+NON-empty default is the same defect spelled as a fallback). It is line-based on
+purpose — it names `file:line` and needs no yaml module on a box without one — and
+a tree with no profile, or a profile with no `password:` line, is exit **2**, not a
+pass. Its red controls: a literal in the `support` output, and an `env_var` with a
+`postgres` default, both must fail and be named at the line.
+
+(`test-edw-credential.sh` also has a "part 5". The two files number their own
+parts: in the credential suite, part 5 is the python suite itself.)
+
 

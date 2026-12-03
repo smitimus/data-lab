@@ -233,6 +233,15 @@ bash test-edw-python-credential.sh # the static guard for a python consumer that
                                 # This suite also runs as PART 5 of
                                 # test-edw-credential.sh above; run it directly
                                 # for --verbose/--root or when debugging a finding.
+                                # Its own part 5 covers the layer the python scan
+                                # cannot see: lib/check_profile_credential.py
+                                # requires every password: line in
+                                # airflow/dbt/profiles.yml to be exactly the
+                                # env_var('POSTGRES_PASSWORD', '') template,
+                                # because that is what the owner renders and what
+                                # dbt runs with — the support profile shipped a
+                                # literal there (bba24bf) while every python file
+                                # was clean.
 
 bash test-pg-tls.sh             # Postgres TLS invariants (audit H8, t_2cecee9b):
                                 # every EDW connection names an explicit sslmode,

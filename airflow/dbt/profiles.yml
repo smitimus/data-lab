@@ -50,7 +50,13 @@ support:
       host: postgres
       port: 5432
       user: postgres
-      password: postgres
+      # env_var-driven for the same reason as grocery's above: this tree is
+      # published, so a literal here is the shipped superuser password and the
+      # rotation of t_521f96b2 would miss it (it DID ship here as `postgres`
+      # until t_e80cce98 — the support project was added afterwards and copied
+      # the pre-rotation shape). `airflow/dags/tools/edw.py` renders this same
+      # template for the python consumers, so the value has one source.
+      password: "{{ env_var('POSTGRES_PASSWORD', '') }}"
       dbname: grocery
       schema: staging
       # 2, not 4. grocery's profile uses 4 because `dbt build --select staging mart`

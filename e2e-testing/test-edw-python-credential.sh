@@ -36,7 +36,14 @@
 #           that stops firing is caught even while the others still do;
 #   part 4  the owner module is exempt (it is where the template and the profile
 #           read live), the delegating shape is clean, and a tree with no airflow/
-#           is exit 2, not a silent pass.
+#           is exit 2, not a silent pass;
+#   part 5  the tracked dbt profile those consumers resolve through
+#           (`airflow/dbt/profiles.yml`) must be env_var-driven too, with a red
+#           control for a literal and for a published default inside env_var
+#           (`check_profile_credential.py`). Added because the python scan was
+#           clean while the support profile shipped `password: postgres`.
+#           (In `test-edw-credential.sh`, "part 5" is the python suite itself —
+#           the two files number their own parts; this is part 5 of THIS file.)
 #
 # No database, no docker, no network: everything runs on throwaway copies.
 #
@@ -436,6 +443,74 @@ has "$OUT" 'good_by_name.py' \
 has "$OUT" 'ui_login.py' \
     && check "…the Superset UI login is not named" 1 \
     || check "…the Superset UI login is not named" 0
+
+# --- part 5: the tracked dbt profile the owner renders -----------------------
+# The engine above scans *.py. The credential the python consumers resolve comes
+# out of `airflow/dbt/profiles.yml`, so a literal there defeats the one-owner
+# contract while every python file stays clean — measured: the support pipeline
+# added `password: postgres` to that file (bba24bf) and this suite's part 1 caught
+# only the python dict beside it. `support_ingest_api.py` is fixed in the same
+# commit as this part.
+echo
+echo "--- part 5: the tracked dbt profile carries no credential"
+PROFILE_CHECK="$ROOT/e2e-testing/lib/check_profile_credential.py"
+if [ ! -f "$PROFILE_CHECK" ]; then
+    check "the profile checker exists ($PROFILE_CHECK)" 1
+else
+    check "the profile checker exists" 0
+    OUT="$(python3 "$PROFILE_CHECK" --root "$ROOT" 2>&1)"; RC=$?
+    check "the shipped profiles.yml passes (rc=$RC)" \
+        "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+    has "$OUT" 'PASS 2 password line(s)' \
+        && check "…and it checked both outputs (grocery + support)" 0 \
+        || check "…and it checked both outputs (grocery + support): $OUT" 1
+
+    # red control: the exact shape bba24bf shipped — a literal in the support output
+    BADDIR="$WORK/badprofile"
+    mkdir -p "$BADDIR/airflow/dbt"
+    cp "$ROOT/airflow/dbt/profiles.yml" "$BADDIR/airflow/dbt/profiles.yml"
+    BADLINE="$(grep -n "env_var('POSTGRES_PASSWORD'" \
+        "$BADDIR/airflow/dbt/profiles.yml" | tail -1 | cut -d: -f1)"
+    if [ -z "$BADLINE" ]; then
+        check "the red-control fixture has a target line" 1
+    else
+        check "the red-control fixture has a target line" 0
+        python3 - "$BADDIR/airflow/dbt/profiles.yml" "$BADLINE" <<'PY'
+import sys
+path, n = sys.argv[1], int(sys.argv[2])
+lines = open(path, encoding="utf-8").read().splitlines()
+lines[n - 1] = "      password: postgres"
+open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+        OUT="$(python3 "$PROFILE_CHECK" --root "$BADDIR" 2>&1)"; RC=$?
+        check "a literal in the support output FAILS (rc=$RC)" \
+            "$([ "$RC" = 1 ] && echo 0 || echo 1)"
+        has "$OUT" "airflow/dbt/profiles.yml:$BADLINE: profile-password-literal" \
+            && check "…named at profiles.yml:$BADLINE (profile-password-literal)" 0 \
+            || check "…named at profiles.yml:$BADLINE: $OUT" 1
+        has "$OUT" "1 finding(s)" \
+            && check "…exactly one finding (the other output stays clean)" 0 \
+            || check "…exactly one finding (the other output stays clean): $OUT" 1
+
+        # the fallback spelling: an env_var template with a PUBLISHED default is
+        # the same defect one step quieter.
+        python3 - "$BADDIR/airflow/dbt/profiles.yml" "$BADLINE" <<'PY'
+import sys
+path, n = sys.argv[1], int(sys.argv[2])
+lines = open(path, encoding="utf-8").read().splitlines()
+lines[n - 1] = "      password: \"{{ env_var('POSTGRES_PASSWORD', 'postgres') }}\""
+open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+        OUT="$(python3 "$PROFILE_CHECK" --root "$BADDIR" 2>&1)"; RC=$?
+        check "a published default inside env_var FAILS (rc=$RC)" \
+            "$([ "$RC" = 1 ] && echo 0 || echo 1)"
+    fi
+
+    # nothing to scan is exit 2, not a pass
+    OUT="$(python3 "$PROFILE_CHECK" --root "$WORK" 2>&1)"; RC=$?
+    check "a tree with no profiles.yml is exit 2, not a pass (rc=$RC)" \
+        "$([ "$RC" = 2 ] && echo 0 || echo 1)"
+fi
 
 echo
 if [ "$FAILS" = 0 ]; then echo "EDW PYTHON CREDENTIAL TESTS: PASS ($CHECKS assertions)"; exit 0

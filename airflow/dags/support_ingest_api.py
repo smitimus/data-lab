@@ -107,6 +107,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -118,6 +119,18 @@ from airflow.operators.python import PythonOperator
 from airflow.utils.task_group import TaskGroup
 
 from pipeline_dag import build_dag
+
+# The EDW credential/connection owner (t_e80cce98). Imported here, once, so every
+# EDW connection in this DAG goes through the same resolver instead of building a
+# dict — the defect this task exists for. Same path handling as
+# grocery_ingest_api: `tools/` when this file is read from its bundle, the
+# deployed path when a probe copy lives somewhere else.
+_TOOLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools")
+if not os.path.isdir(_TOOLS_DIR):
+    _TOOLS_DIR = "/opt/airflow/dags/tools"
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+from edw import connect as edw_connect  # noqa: E402  (path set above)
 
 log = logging.getLogger(__name__)
 
@@ -155,28 +168,26 @@ SUPPORT_DB = {
     "password": os.getenv("SUPPORT_DB_PASSWORD", "verisim"),
 }
 
-EDW_CONN = {
-    "host": "postgres",
-    "port": 5432,
-    "dbname": "grocery",
-    "user": "postgres",
-    "password": "postgres",
-    # Same mechanism and same reasoning as grocery's EDW_CONN: verify-full checks
-    # the server cert against the CA AND requires its name to match `postgres`.
-    # The CA is mounted read-only at this path by airflow/compose.yaml; if it is
-    # missing psycopg2 raises rather than silently connecting without TLS.
-    # (t_2cecee9b)
-    "sslmode": "verify-full",
-    "sslrootcert": "/etc/pg/tls/ca.crt",
-}
-
 # The EDW database stays `grocery`. The raw_* SCHEMAS are the boundary: this
 # pipeline writes raw_support/raw_voice/raw_chat/raw_survey/raw_training and
 # never touches an existing raw_* schema. Adding a second EDW database would
 # split the warehouse in two for no isolation gain that the schemas do not
 # already provide, and it would cost every dbt profile, the Superset connection
-# and the dbt-docs catalog a second config. Named here so the next reader knows
-# it was a decision: EDW_CONN["dbname"] is the ONE place this would change.
+# and the dbt-docs catalog a second config. The one place this would change is
+# `dbname` in `airflow/dbt/profiles.yml`'s `support` output, which is where the
+# owner below reads the connection from — never a dict in this file.
+#
+# There is NO local EDW dict here (t_e80cce98). This file used to carry
+#     EDW_CONN = {"host": "postgres", ..., "password": "postgres", ...}
+# with the published superuser literal, so the rotation of t_521f96b2 missed it
+# and 20+ ingest tasks failed with `password authentication failed for user
+# "postgres"`. `edw.connect()` resolves the credential from
+# `airflow/dbt/profiles.yml` at run time (host/dbname/sslmode/sslrootcert
+# included — verify-full still checks the cert against /etc/pg/tls/ca.crt and
+# requires its name to match `postgres`, t_2cecee9b), refuses an empty
+# credential before opening a socket, and is the ONE place a rotation would
+# matter. A python consumer that builds its own dict is what
+# `bash e2e-testing/test-edw-python-credential.sh` fails on.
 
 # Page sizes are PROBED per route, never hard-coded (see _effective_limit), because
 # the support routes do not agree: measured on dev 2026-10-04,
@@ -482,7 +493,14 @@ if len(set(_route_names)) != len(_route_names):
 # Plumbing (shared shapes with grocery_ingest_api, kept separate on purpose)
 # ---------------------------------------------------------------------------
 def _edw_conn():
-    return psycopg2.connect(**EDW_CONN)
+    """The EDW connection, from the one owner (t_e80cce98).
+
+    Was `psycopg2.connect(**EDW_CONN)` with the published literal in the dict.
+    `edw.connect()` renders the credential from `airflow/dbt/profiles.yml`, keeps
+    the verify-full TLS pair, and raises `EdwCredentialError` naming
+    `POSTGRES_PASSWORD` before a socket is opened when it is unset.
+    """
+    return edw_connect()
 
 
 def _raw_columns(conn, schema: str, table: str) -> list:
