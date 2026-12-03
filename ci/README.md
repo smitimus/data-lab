@@ -9,6 +9,7 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 | Check | Script | Blocking? | Catches |
 |---|---|---|---|
 | EDW credential guards — python consumers + tracked dbt profiles | `e2e-testing/test-edw-python-credential.sh`, `e2e-testing/test-edw-credential.sh` | yes — the static job's first step after checkout | a `*.py` consumer that carries or re-resolves the EDW password (`file:line`), a tracked `profiles.yml` whose `password:` is not exactly `env_var('POSTGRES_PASSWORD', '')`, a `global.env` line docker and compose read differently, and `start.sh` losing its credential call site — see "The EDW credential guards" below |
+| dbt package contract — tracked `package-lock.yml`, ignored `dbt_packages/` | `airflow/dags/tests/test_manifest_vs_docs.py --packages-only` | yes — static job, before anything is installed | a project under `airflow/dbt/` that declares packages in `packages.yml` with no **tracked** lock (a fresh clone resolves the latest), or a `dbt_packages/` no tracked ignore rule covers (every `dbt deps` dirties the tree) — see "The dbt package contract" below |
 | DAG compile + import + DAG-id uniqueness | `lint_dags.py` | yes | a DAG that compiles but stopped being discoverable; a renamed/removed repo-local import; two DAGs sharing a `dag_id` |
 | Model documentation contract | `check_models_documented.py` | yes | a model `.sql` that shipped with no YAML entry (no description, no tests, no MetricFlow exposure) and the mirror case — a YAML entry whose `.sql` is gone |
 | Manifest vs DAG-docs inventory | `check_manifest_vs_dag_docs.py` | yes | a model added, removed or renamed without the DAG's documentation following; a docs table naming a model the project does not have; a frozen layer **count** or a frozen per-model **name list** reappearing in `grocery_dbt.py` |
@@ -83,6 +84,56 @@ These were measured on the dev box against the committed tree, including an
 `PATH` (no daemon is contacted). The first real GitHub run needs the mirror
 publish that `t_eb8e5750` tracks; that run is the evidence for the
 hosted-runner claim.
+
+### The dbt package contract — tracked lock, ignored workspace (t_b4420e33)
+
+`airflow/dbt/` holds more than one dbt project (`grocery`, `support`). Each
+declares dependencies in `packages.yml`, and reproducibility has two halves that
+dbt itself does not enforce:
+
+* `package-lock.yml` pins the versions a fresh clone and CI install. `dbt deps`
+  writes it; if it is not **tracked**, the next clone silently re-resolves.
+* `dbt_packages/` is the installed tree. If no ignore rule covers it, `dbt deps`
+  leaves ~450 untracked files in `git status` and in a slot's file harvest.
+
+`support` shipped with neither half while `grocery` had both (t_60c236cc: the
+lock was an uncommitted artefact, the ignore line was a memory). No check
+looked, so a third project would repeat it. The check now walks **every**
+directory under `airflow/dbt/` that holds a `dbt_project.yml`:
+
+* `packages.yml` present → `package-lock.yml` must exist and be tracked
+  (`git ls-files --error-unmatch`);
+* `dbt_packages/` must match a tracked ignore rule. The guard probes
+  `<project>/dbt_packages/dbt_utils/dbt_project.yml`, because a `dbt_packages/`
+  pattern does not match the bare, not-yet-existing directory path on a fresh
+  checkout;
+* the PASS line carries the rule's `file:line` (`airflow/dbt/.gitignore:9`), so
+  the evidence names the line that keeps the tree invisible.
+
+It is a flag on the existing dbt-tree checker —
+`python airflow/dags/tests/test_manifest_vs_docs.py --packages-only` — so a
+`--dbt-parse` run covers it too. It reads the git index and `.gitignore` only:
+no `dbt deps`, no manifest, no network, which is why the static job runs it
+before anything is installed.
+
+Measured on the dev box, 2026-12-03, against the committed tree:
+
+| tree | result |
+|---|---|
+| `origin/main` 3701044 | **rc=0** — 4 package-contract PASSes: both locks tracked, rules `airflow/dbt/.gitignore:7` and `:9` |
+| `git archive 9684733` (pre-fix shape, no `.git`) | **rc=1** — fails closed and names `airflow/dbt/support/package-lock.yml`; every tracked/ignored question also fails, because a tree with no work tree cannot answer them |
+| the same archive, `git init` + one commit | **rc=1** — grocery passes; support fails twice: `airflow/dbt/support/package-lock.yml exists` and no ignore rule for `airflow/dbt/support/dbt_packages/` |
+| `origin/main` with the support lock deleted | **rc=1** — `airflow/dbt/support/package-lock.yml exists` |
+| `origin/main` with `git rm --cached` on the lock (file on disk, untracked) | **rc=1** — `airflow/dbt/support/package-lock.yml is tracked` |
+| `origin/main` with `support/dbt_packages/` dropped from `airflow/dbt/.gitignore` | **rc=1** — `no ignore rule matches airflow/dbt/support/dbt_packages/dbt_utils/dbt_project.yml` |
+| the green tree under `unshare -rn` (network namespace, no interfaces) | **rc=0** — the check needs no network |
+
+The archive control is why the guard insists the git top level is the repository
+whose `airflow/dbt` it is. Restored under a profile cache that sits inside
+another git repo, `git rev-parse --show-toplevel` answered for the ANCESTOR and
+two checks came back green against rules this tree does not own — the shape this
+guard exists to reject, reported as a pass. A tree whose owner cannot be
+established is a failure, not a skip.
 
 ### The manifest-vs-DAG-docs check, and why it reads three ways
 

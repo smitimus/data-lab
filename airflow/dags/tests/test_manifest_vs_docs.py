@@ -93,6 +93,18 @@ The support project is found as the sibling of `--project` (pass
 `--support-project` to point elsewhere); with no support project present the
 guard prints a SKIP naming the path it looked in, rather than passing silently.
 
+THE dbt PACKAGE CONTRACT (t_b4420e33)
+Dependencies are only reproducible if the resolved set is committed: a tracked
+`package-lock.yml` pins what a fresh clone and CI install, and `dbt_packages/`
+must be ignored so `dbt deps` leaves `git status` clean. support shipped with
+NEITHER half while grocery had both (t_60c236cc) and no check looked. This
+guard walks EVERY directory under `airflow/dbt/` that holds a `dbt_project.yml`
+— not the two projects it knows by name — and fails on an absent lock, an
+untracked lock, or a `dbt_packages/` no tracked `.gitignore` rule covers. It
+reads the git index and `.gitignore` only: no `dbt deps`, no manifest, no
+network. `--packages-only` runs just this part, which is what CI's static job
+calls.
+
 Run it:
     python airflow/dags/tests/test_manifest_vs_docs.py
 
@@ -512,15 +524,184 @@ def check_support_dag_prose(truth: dict) -> None:
           f"comment (a test that is not named there is undocumented)")
 
 
+# ------------------------------------------------- dbt package contract ----
+#
+# t_b4420e33. dbt dependencies are only reproducible if the resolved set is
+# committed: `packages.yml` states the constraints, `package-lock.yml` pins the
+# versions a fresh clone and CI will install, and `dbt_packages/` is the
+# installed tree that must stay invisible to git. Two dbt projects live under
+# airflow/dbt/; support shipped with NEITHER half while grocery had both
+# (t_60c236cc) and nothing noticed, because no check looked. This walks every
+# dbt project under airflow/dbt/ rather than naming the two it knows, so the
+# third project cannot repeat it silently.
+#
+# No `dbt deps`, no manifest, no network: both questions are about the REPO,
+# not about resolution. "Is the lock tracked?" is the git index. "Is the
+# installed tree ignored?" is the tracked .gitignore, resolved by git itself.
+#
+# A tree with no git work tree (an exported tarball, or a `git archive` before
+# it is re-initialised) cannot answer either question. That is a FAILURE, not a
+# skip: an unverifiable contract is how the defect shipped in the first place.
+
+PACKAGE_LOCK = "package-lock.yml"
+DBT_PACKAGES = "dbt_packages"
+# git check-ignore must be given a path it can classify. A `dbt_packages/`
+# IGNORE PATTERN matches the directory, but the bare path without a trailing
+# slash does not match a directory that does not exist yet (measured:
+# `git check-ignore airflow/dbt/support/dbt_packages` exits 1 on a fresh
+# checkout, while `.../dbt_packages/dbt_utils/dbt_project.yml` exits 0 with the
+# rule). Probe the file a resolved dbt_utils writes, which exists after any
+# `dbt deps` and must never show up in `git status`.
+IGNORE_PROBE = os.path.join(DBT_PACKAGES, "dbt_utils", "dbt_project.yml")
+
+
+def dbt_projects(dbt_root: str) -> list[str]:
+    """Every dbt project under `dbt_root` — any dir holding dbt_project.yml.
+
+    `dbt_packages/`, `target/` and `logs/` are pruned: a package's own
+    dbt_project.yml is not a project of this repo, and an installed tree at a
+    checkout that predates its ignore rule would otherwise be walked as one.
+    """
+    found: list[str] = []
+    if not os.path.isdir(dbt_root):
+        return found
+    for dirpath, dirnames, filenames in os.walk(dbt_root):
+        dirnames[:] = sorted(d for d in dirnames
+                             if d not in (DBT_PACKAGES, "target", "logs"))
+        if "dbt_project.yml" in filenames:
+            found.append(dirpath)
+    return found
+
+
+def _git(root: str, *argv: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", root, *argv],
+                          capture_output=True, text=True)
+
+
+def _repo_root_for(dbt_root: str) -> str:
+    """The git work tree that OWNS `dbt_root`, or "" if there is not one.
+
+    `git rev-parse --show-toplevel` answers for an ENCLOSING repository, which
+    is the wrong answer for a tree that is merely nested inside one — an
+    exported tree under $HOME, or a `git archive` unpacked beside a checkout.
+    Reading that repository's index and .gitignore would judge this tree by
+    files it does not own. Measured on the 9684733 archive restored under the
+    profile cache: grocery's present lock read as "untracked" and BOTH
+    `dbt_packages/` probes matched an unrelated ancestor's `cache/` rule, i.e.
+    a green line on the shape this guard exists to reject. So the top level
+    must be the repository whose `airflow/dbt` this is; anything else is
+    unverifiable and fails closed.
+    """
+    top = _git(dbt_root, "rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        return ""
+    root = top.stdout.strip()
+    owned = os.path.join(root, "airflow", "dbt")
+    if os.path.realpath(owned) == os.path.realpath(dbt_root):
+        return root
+    return ""
+
+
+def check_package_contract(dbt_root: str) -> None:
+    """The lock/ignore contract for every dbt project under `dbt_root`.
+
+    Reports one PASS line per project with the ignore rule's `file:line`, or a
+    FAIL line naming the absent lock / missing rule. `check()` records both, so
+    main()'s exit code follows.
+    """
+    projects = dbt_projects(dbt_root)
+    if not projects:
+        check("dbt package contract: a dbt project exists to check", False,
+              f"no dbt_project.yml under {dbt_root}")
+        return
+
+    repo_root = _repo_root_for(dbt_root)
+    if not repo_root:
+        top = _git(dbt_root, "rev-parse", "--show-toplevel")
+        found = top.stdout.strip() if top.returncode == 0 else "no repository"
+        print(f"  note: {dbt_root} is not the airflow/dbt of a git work tree "
+              f"(git top level: {found}); tracked-ness and ignore rules are "
+              "FAILED below rather than read from a repository that does not "
+              "own this tree")
+
+    for project in projects:
+        if repo_root:
+            label = os.path.relpath(project, repo_root).replace(os.sep, "/")
+        else:
+            label = "airflow/dbt/" + os.path.relpath(
+                project, dbt_root).replace(os.sep, "/")
+
+        if os.path.isfile(os.path.join(project, "packages.yml")):
+            lock_rel = f"{label}/{PACKAGE_LOCK}"
+            lock_path = os.path.join(project, PACKAGE_LOCK)
+            if not os.path.isfile(lock_path):
+                check(f"dbt package contract: {lock_rel} exists", False,
+                      f"{label}/packages.yml declares packages; without the "
+                      "lock a fresh clone resolves them unpinned")
+            elif not repo_root:
+                check(f"dbt package contract: {lock_rel} is tracked", False,
+                      "not a git work tree: cannot prove the lock is in the "
+                      "repository (an untracked lock is absent from every "
+                      "clone and from CI)")
+            else:
+                r = _git(repo_root, "ls-files", "--error-unmatch", "--",
+                         lock_rel)
+                detail = ""
+                if r.returncode != 0:
+                    detail = (r.stderr.strip().splitlines() or
+                              ["not tracked"])[0]
+                    detail += (" — commit it: a lock that is not tracked is "
+                               "absent from every clone and from CI")
+                check(f"dbt package contract: {lock_rel} is tracked",
+                      r.returncode == 0, detail)
+
+        probe_rel = f"{label}/{IGNORE_PROBE}"
+        name = f"dbt package contract: {label}/{DBT_PACKAGES}/ is ignored"
+        if not repo_root:
+            check(name, False,
+                  "not a git work tree: cannot resolve an ignore rule")
+            continue
+        r = _git(repo_root, "check-ignore", "-v", "--", probe_rel)
+        if r.returncode == 0:
+            # "<source>:<line>:<pattern>\t<path>" — the file:line IS the
+            # product (it names which .gitignore keeps the tree invisible).
+            rule = r.stdout.split("\t", 1)[0].strip()
+            check(name, True, f"rule {rule} covers {probe_rel}")
+        elif r.returncode == 1:
+            check(name, False,
+                  f"no ignore rule matches {probe_rel} — add "
+                  f"`{DBT_PACKAGES}/` (or `{label}/{DBT_PACKAGES}/`) to a "
+                  "tracked .gitignore, or every `dbt deps` dirties the tree")
+        else:
+            check(name, False, r.stderr.strip() or f"git rc={r.returncode}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dbt-parse", action="store_true",
                     help="run `dbt parse` first so the manifest matches the working tree")
+    ap.add_argument("--packages-only", action="store_true",
+                    help="check only the dbt package contract (lock tracked, "
+                         "dbt_packages/ ignored) and exit; no dbt, no network")
     ap.add_argument("--project", default=DBT_PROJECT,
                     help="the grocery dbt project (the support project is its sibling)")
     ap.add_argument("--support-project", default=None,
                     help="path to the support dbt project (default: sibling of --project)")
     args = ap.parse_args()
+
+    # The package contract needs no dbt, no manifest and no checkout docs: it
+    # asks git about the repository. `--packages-only` is the CI entry point —
+    # it must answer before anything is installed and exit with the same
+    # PASS/FAIL accounting as the doc claims.
+    if args.packages_only:
+        dbt_root = (os.path.join(REPO, "airflow", "dbt") if REPO
+                    else os.path.dirname(os.path.abspath(args.project)))
+        check_package_contract(dbt_root)
+        print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
+        if FAIL:
+            print("failed:", FAIL)
+            return 1
+        return 0
 
     support_project = args.support_project or os.path.join(
         os.path.dirname(os.path.abspath(args.project)), "support")
@@ -580,6 +761,12 @@ def main() -> int:
         print("SKIP no doc claims checked: this file is not inside the data-lab "
               "checkout (the docs it guards live in the repo).")
         return 0
+
+    # t_b4420e33. One addition to this checker rather than a third script: the
+    # package contract is a dbt-tree property like the doc counts, it needs no
+    # dbt, and it must be checked on every project the tree holds — not just
+    # the two this file knows by name.
+    check_package_contract(os.path.join(REPO, "airflow", "dbt"))
 
     check_claims(truth, CLAIMS)
 

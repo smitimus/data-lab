@@ -119,6 +119,19 @@ jobs:
           bash e2e-testing/test-edw-python-credential.sh
           bash e2e-testing/test-edw-credential.sh
 
+      # BLOCKING. The dbt package contract (t_b4420e33). Every dbt project
+      # under airflow/dbt/ that declares packages in packages.yml must carry a
+      # TRACKED package-lock.yml, so a fresh clone and CI resolve the same
+      # versions a human tested, and its dbt_packages/ must match a tracked
+      # ignore rule, so `dbt deps` cannot dirty the tree. support shipped with
+      # NEITHER half while grocery had both (t_60c236cc) and nothing noticed
+      # because no check looked. Reads the git index and .gitignore only —
+      # no dbt install, no manifest, no network — so it belongs here, before
+      # anything is installed, and it covers every project the tree holds
+      # rather than the two this repo knows by name.
+      - name: dbt package contract (blocking)
+        run: python airflow/dags/tests/test_manifest_vs_docs.py --packages-only
+
       - name: Install static-check deps
         run: pip install --quiet pyyaml ruff
 
