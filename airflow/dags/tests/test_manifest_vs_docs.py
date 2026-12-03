@@ -130,10 +130,12 @@ guard walks EVERY directory under `airflow/dbt/` that holds a `dbt_project.yml`
 — not the two projects it knows by name — and fails on an absent lock, an
 untracked lock, or a `dbt_packages/` no tracked `.gitignore` rule covers. A
 `check-ignore` hit is not enough on its own: the file holding the rule must be
-tracked in THIS repository and the rule itself must be in its HEAD blob, so an
-untracked `.gitignore`, an uncommitted edit to a tracked one, or a
-machine-local `.git/info/exclude` / `core.excludesFile` fails rather than
-passes (each protects one working copy and no clone). It reads the git index
+tracked in THIS repository, the rule itself must be in its HEAD blob, and the
+rule must still resolve for the probe with the machine's `core.excludesFile`
+disabled — a clone's view. So an untracked `.gitignore`, an uncommitted edit to
+a tracked one, or a machine-local `.git/info/exclude` / `core.excludesFile`
+(even one naming a tracked, committed `.gitignore`) fails rather than passes,
+because each protects one working copy and no clone. It reads the git index
 and `.gitignore` only: no `dbt deps`, no manifest, no network.
 `--packages-only` runs just this part, which is what CI's static job calls.
 
@@ -725,26 +727,30 @@ IGNORE_PROBE = os.path.join(DBT_PACKAGES, "dbt_utils", "dbt_project.yml")
 IGNORE_RULE = re.compile(r"^(.*):(\d+):(.*)$")
 
 
-def _ignore_rule_source(repo_root: str, stdout: str) -> tuple[str, str]:
+def _ignore_rule_source(repo_root: str, stdout: str,
+                        probe_rel: str) -> tuple[str, str]:
     """Split a `git check-ignore -v` hit into (rule, problem).
 
     A hit is only EVIDENCE if the file holding the rule is a tracked,
-    committed `.gitignore` of THIS repository. `git check-ignore` is happy to
-    answer from an untracked `.gitignore` (one a human added locally and forgot
-    to commit), from `.git/info/exclude`, or from `core.excludesFile` — which
-    exist on one machine and on no clone. `core.excludesFile` is the sharp
-    edge: it can name a file that IS tracked and committed (a decoy such as
-    `ci/excludes.txt`), so tracked-ness and the HEAD-blob check both pass while
-    no clone ever reads that file as an exclude source. Requiring the
-    `.gitignore` basename pins the only exclude mechanism git honours from a
-    checkout. That is the t_60c236cc failure one level over: the ignore line
-    was "only invisible because a human remembered to add the line", and a
-    rule that is not committed to a `.gitignore` leaves a fresh clone exactly
+    committed `.gitignore` of THIS repository AND a clone would read that rule
+    for `probe_rel`. `git check-ignore` is happy to answer from an untracked
+    `.gitignore` (one a human added locally and forgot to commit), from
+    `.git/info/exclude`, or from `core.excludesFile` — which exist on one
+    machine and on no clone. `core.excludesFile` is the sharp edge: it can
+    name a file that IS tracked and committed (a decoy such as
+    `ci/excludes.txt`, or even a `ci/.gitignore` that governs a different
+    directory), so tracked-ness, the `.gitignore` basename and the HEAD-blob
+    check all pass while no clone ever reads that rule for this path.
+    Re-resolving with the machine's `core.excludesFile` disabled is the view a
+    clone has, and it must report the same source and pattern. That is the
+    t_60c236cc failure one level over: the ignore line was "only invisible
+    because a human remembered to add the line", and a rule that is not
+    committed to a clone-effective `.gitignore` leaves a fresh clone exactly
     as dirty while this gate reports PASS.
 
     Returns ("<source>:<line>:<pattern>", "") when the rule is owned by a
-    tracked, committed `.gitignore`, else ("<rule>", "<why it is not
-    evidence>").
+    tracked, committed `.gitignore` that a clone honours, else ("<rule>",
+    "<why it is not evidence>").
     """
     rule = stdout.split("\t", 1)[0].strip()
     m = IGNORE_RULE.match(rule)
@@ -792,6 +798,34 @@ def _ignore_rule_source(repo_root: str, stdout: str) -> tuple[str, str]:
         return rule, (f"the matching rule ({rel}:{m.group(2)}:{pattern}) is "
                       f"only in the working copy — HEAD:{rel} does not hold "
                       f"{pattern.strip()!r}, so a fresh clone is unprotected")
+    # Tracked, committed and named .gitignore is still not proof that a clone
+    # reads THIS rule for THIS path: `core.excludesFile` may point at a tracked
+    # `ci/.gitignore` (a decoy) whose pattern never governs the probe, and a
+    # nested .gitignore governs only its own directory. Re-resolve with the
+    # machine's excludes file disabled — that is a clone's view — and require
+    # the same source and pattern (t_03040086). An empty `core.excludesFile=`
+    # behaves as unset (measured on git 2.56), so the probe still resolves
+    # through .gitignore files alone.
+    clean = _git(repo_root, "-c", "core.excludesFile=", "check-ignore", "-v",
+                 "--", probe_rel)
+    if clean.returncode != 0:
+        return rule, (f"the matching rule ({rel}:{m.group(2)}:{pattern}) is "
+                      "only active with this machine's core.excludesFile — "
+                      "no clone reads it for this path")
+    clean_rule = clean.stdout.split("\t", 1)[0].strip()
+    cm = IGNORE_RULE.match(clean_rule)
+    if not cm:
+        return rule, (f"cannot parse an ignore-rule source out of "
+                      f"{clean_rule!r}")
+    clean_source, clean_pattern = cm.group(1), cm.group(3)
+    clean_src = os.path.realpath(
+        clean_source if os.path.isabs(clean_source)
+        else os.path.join(repo_root, clean_source))
+    if clean_src != src or clean_pattern != pattern:
+        return rule, (f"the matching rule ({rel}:{m.group(2)}:{pattern}) is "
+                      "not the rule a clone resolves for this path — with "
+                      "this machine's core.excludesFile disabled git reports "
+                      f"{clean_rule}")
     return f"{rel}:{committed_line}:{pattern}", ""
 
 
@@ -920,10 +954,12 @@ def check_package_contract(dbt_root: str) -> None:
         if r.returncode == 0:
             # "<source>:<line>:<pattern>\t<path>" — the file:line IS the
             # product (it names which .gitignore keeps the tree invisible),
-            # but only when that file is tracked here: check-ignore also
-            # answers from an untracked .gitignore or a machine-local
-            # info/exclude, which protect no clone (see _ignore_rule_source).
-            rule, problem = _ignore_rule_source(repo_root, r.stdout)
+            # but only when that file is tracked here, named .gitignore, and
+            # still resolves for this probe without the machine's
+            # core.excludesFile: check-ignore also answers from an untracked
+            # .gitignore or a machine-local info/exclude, which protect no
+            # clone (see _ignore_rule_source).
+            rule, problem = _ignore_rule_source(repo_root, r.stdout, probe_rel)
             check(name, not problem,
                   f"rule {rule} covers {probe_rel}" if not problem else problem)
         elif r.returncode == 1:
