@@ -808,10 +808,15 @@ def _ignore_rule_source(repo_root: str, stdout: str,
     # through .gitignore files alone.
     clean = _git(repo_root, "-c", "core.excludesFile=", "check-ignore", "-v",
                  "--", probe_rel)
-    if clean.returncode != 0:
+    if clean.returncode == 1:
         return rule, (f"the matching rule ({rel}:{m.group(2)}:{pattern}) is "
                       "only active with this machine's core.excludesFile — "
                       "no clone reads it for this path")
+    if clean.returncode != 0:
+        why = (clean.stderr.strip().splitlines() or
+               [f"git rc={clean.returncode}"])[0]
+        return rule, (f"cannot re-resolve the ignore rule for {probe_rel} "
+                      f"without this machine's core.excludesFile: {why}")
     clean_rule = clean.stdout.split("\t", 1)[0].strip()
     cm = IGNORE_RULE.match(clean_rule)
     if not cm:
