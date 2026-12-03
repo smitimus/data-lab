@@ -119,12 +119,14 @@ jobs:
           bash e2e-testing/test-edw-python-credential.sh
           bash e2e-testing/test-edw-credential.sh
 
-      # BLOCKING. The dbt package contract (t_b4420e33). Every dbt project
-      # under airflow/dbt/ that declares packages in packages.yml must carry a
-      # TRACKED package-lock.yml, so a fresh clone and CI resolve the same
-      # versions a human tested, and its dbt_packages/ must match a tracked,
-      # COMMITTED ignore rule (an untracked .gitignore or a machine-local
-      # .git/info/exclude protects no clone), so `dbt deps` cannot dirty the
+      # BLOCKING. The dbt package contract (t_b4420e33, t_03040086). Every dbt
+      # project under airflow/dbt/ that declares packages in packages.yml must
+      # carry a TRACKED and COMMITTED package-lock.yml (a staged-but-uncommitted
+      # lock lives in one index and no clone), so a fresh clone and CI resolve
+      # the same versions a human tested, and its dbt_packages/ must match a
+      # tracked, COMMITTED .gitignore rule (an untracked .gitignore, a
+      # .git/info/exclude, or a core.excludesFile source — even a tracked
+      # decoy — protects no clone), so `dbt deps` cannot dirty the
       # tree. support shipped with
       # NEITHER half while grocery had both (t_60c236cc) and nothing noticed
       # because no check looked. Reads the git index and .gitignore only —

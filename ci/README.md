@@ -160,8 +160,8 @@ established is a failure, not a skip.
 Both need deliberate local git state, so a runner without it cannot reproduce
 them — but each made the gate green on a tree a fresh clone does not protect,
 which is the failure class this guard exists for. Measured on the dev box,
-2026-12-03, against `863a90c` (the code half of this change; the README commit
-after it alters no behaviour). Each shape was built by mutating a fresh
+2026-12-03, against `863a90c` (the code half of this change; the documentation
+commits after it alter no behaviour). Each shape was built by mutating a fresh
 `--depth 1` clone of `origin/main` and committing the mutation — no
 hand-written fixtures:
 
