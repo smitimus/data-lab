@@ -106,16 +106,19 @@ there and it would rot exactly as this one did.
 THE CUSTOM-TEST SPLIT (t_59c7a132)
 The custom-test sentence in `AGENTS.md` carries three numbers: the total and a
 split — how many of those tests read a mart or intermediate model, and how many
-do not. The total was guarded from the start; the two split arms were not, so
-"the other 33" could be edited to 32 with every claim still green (measured on
-54f491a). Both arms are now derived, never differenced: each `tests/assert_*.sql`
-is a READER when a `ref()` in it resolves to a `models/marts/` or
-`models/intermediate/` model, and otherwise belongs to the remainder. The same
-glob (or the same manifest test nodes) that produce the total produce the arms,
-and any test that refs no model — a snapshot (`snap_*`) or a source-only test —
-lands in the remainder by construction. The doc's tail is matched too, because
-two tests in the remainder read snapshots and the sentence used to call the
-whole remainder "staging-level or cross-source".
+do not. None of the three was guarded: the four one-liners and the tree comment
+that do carry `custom_tests` sit on other lines, so this sentence could be
+edited end to end with every claim still green (measured on 54f491a: "the other
+33" → 32 stayed at 20 passed / 0 failed; on b63ce3d, before this extension,
+"55 custom" → 54 or 56 stayed at 22 / 0). One claim now reads all three numbers
+out of that single line. Both arms are derived, never differenced: each
+`tests/assert_*.sql` is a READER when a `ref()` in it resolves to a
+`models/marts/` or `models/intermediate/` model, and otherwise belongs to the
+remainder. The same glob (or the same manifest test nodes) that produce the
+total produce the arms, and any test that refs no model — a snapshot (`snap_*`)
+or a source-only test — lands in the remainder by construction. The doc's tail
+is matched too, because two tests in the remainder read snapshots and the
+sentence used to call the whole remainder "staging-level or cross-source".
 
 THE dbt PACKAGE CONTRACT (t_b4420e33)
 Dependencies are only reproducible if the resolved set is committed: a tracked
@@ -426,16 +429,20 @@ CLAIMS = [
      ("marts",),
      "AGENTS.md: the mart-layer heading"),
 
-    # The split, both arms (t_59c7a132). The tail after the numbers is part of
-    # the match on purpose: two of the second arm's tests read snapshots, so
-    # "staging-level or cross-source" described them wrongly, and a revert to
-    # that wording must fail here rather than pass as a claim that happens to
-    # sit next to the right digits.
+    # The whole custom-test sentence (t_59c7a132): total and both split arms.
+    # The total could be edited with every gate green before this claim — the
+    # four other `custom_tests` claims are the three one-liners and the dbt tree
+    # comment, none of which sits on this line. The tail after the numbers is
+    # part of the match on purpose: two of the second arm's tests read
+    # snapshots, so "staging-level or cross-source" described them wrongly, and
+    # a revert to that wording must fail here rather than pass as a claim that
+    # happens to sit next to the right digits.
     ("AGENTS.md",
-     r"; (\d+) of them read a mart or intermediate model, the other (\d+) "
-     r"assert staging-level, snapshot or cross-source invariants",
-     ("test_split_mart", "test_split_other"),
-     "AGENTS.md: the custom-test split (mart readers vs the rest)"),
+     r"^- (\d+) custom `assert_\*` tests across the whole project .*?; "
+     r"(\d+) of them read a mart or intermediate model, the other (\d+) assert "
+     r"staging-level, snapshot or cross-source invariants",
+     ("custom_tests", "test_split_mart", "test_split_other"),
+     "AGENTS.md: the custom-test totals and split (mart readers vs the rest)"),
 
     ("airflow/README.md",
      r"`airflow/dbt/grocery/` — dbt project \((\d+) staging models, "
