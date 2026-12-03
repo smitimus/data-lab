@@ -575,7 +575,7 @@ def dbt_projects(dbt_root: str) -> list[str]:
 
 def _git(root: str, *argv: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", root, *argv],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, check=False)
 
 
 def _repo_root_for(dbt_root: str) -> str:
