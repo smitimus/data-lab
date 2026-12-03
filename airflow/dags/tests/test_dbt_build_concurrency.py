@@ -20,8 +20,11 @@ would be a guard on nothing:
 
   * `mart` is not a valid selector. `dbt ls --select staging mart --resource-type
     model` prints "The selection criterion 'mart' does not match any enabled
-    nodes" and selects 32 models, ALL of them staging. Zero marts. The command
-    in the report could not have run the mart at all.
+    nodes" and selects only staging models, zero marts. The command in the
+    report could not have run the mart at all. (No count is written here on
+    purpose: the staging layer grows, this docstring has no gate, and the number
+    had already drifted — 40 models when this line landed, 41 now. See
+    t_dbfe21ce.)
   * nothing refs `stg_pos_price_history` on main. It is a leaf. The direct ref
     was removed in c412577 (t_75b61c1a), which moved the elasticity mart's x-axis
     onto the realised paid price. The report was measured against a slot whose
