@@ -110,10 +110,14 @@ must be ignored so `dbt deps` leaves `git status` clean. support shipped with
 NEITHER half while grocery had both (t_60c236cc) and no check looked. This
 guard walks EVERY directory under `airflow/dbt/` that holds a `dbt_project.yml`
 — not the two projects it knows by name — and fails on an absent lock, an
-untracked lock, or a `dbt_packages/` no tracked `.gitignore` rule covers. It
-reads the git index and `.gitignore` only: no `dbt deps`, no manifest, no
-network. `--packages-only` runs just this part, which is what CI's static job
-calls.
+untracked lock, or a `dbt_packages/` no tracked `.gitignore` rule covers. A
+`check-ignore` hit is not enough on its own: the file holding the rule must be
+tracked in THIS repository and the rule itself must be in its HEAD blob, so an
+untracked `.gitignore`, an uncommitted edit to a tracked one, or a
+machine-local `.git/info/exclude` / `core.excludesFile` fails rather than
+passes (each protects one working copy and no clone). It reads the git index
+and `.gitignore` only: no `dbt deps`, no manifest, no network.
+`--packages-only` runs just this part, which is what CI's static job calls.
 
 Run it:
     python airflow/dags/tests/test_manifest_vs_docs.py
@@ -590,6 +594,63 @@ DBT_PACKAGES = "dbt_packages"
 # rule). Probe the file a resolved dbt_utils writes, which exists after any
 # `dbt deps` and must never show up in `git status`.
 IGNORE_PROBE = os.path.join(DBT_PACKAGES, "dbt_utils", "dbt_project.yml")
+# `git check-ignore -v` prints `<source>:<line>:<pattern>\t<pathname>`. The
+# source is the exclude file the rule came from; a pattern can contain colons,
+# so take the LAST numeric field as the line number.
+IGNORE_RULE = re.compile(r"^(.*):(\d+):(.*)$")
+
+
+def _ignore_rule_source(repo_root: str, stdout: str) -> tuple[str, str]:
+    """Split a `git check-ignore -v` hit into (rule, problem).
+
+    A hit is only EVIDENCE if the file holding the rule is a tracked file of
+    THIS repository. `git check-ignore` is happy to answer from an untracked
+    `.gitignore` (one a human added locally and forgot to commit) or from
+    `.git/info/exclude` / `core.excludesFile`, which exist on one machine and
+    on no clone. That is the t_60c236cc failure one level over: the ignore
+    line was "only invisible because a human remembered to add the line", and
+    a rule that is not committed leaves a fresh clone exactly as dirty while
+    this gate reports PASS.
+
+    Returns ("<source>:<line>:<pattern>", "") when the rule is owned by a
+    tracked file, else ("<rule>", "<why it is not evidence>").
+    """
+    rule = stdout.split("\t", 1)[0].strip()
+    m = IGNORE_RULE.match(rule)
+    if not m:
+        return rule, f"cannot parse an ignore-rule source out of {rule!r}"
+    source, pattern = m.group(1), m.group(3)
+    root = os.path.realpath(repo_root)
+    src = os.path.realpath(source if os.path.isabs(source)
+                           else os.path.join(repo_root, source))
+    if src != root and not src.startswith(root + os.sep):
+        return rule, (f"the matching rule lives in {source}, outside this "
+                      "repository — a local excludes file is absent from "
+                      "every clone, so it protects nothing CI can see")
+    rel = os.path.relpath(src, root).replace(os.sep, "/")
+    r = _git(repo_root, "ls-files", "--error-unmatch", "--", rel)
+    if r.returncode != 0:
+        return rule, (f"the matching rule ({rel}:{m.group(2)}:{pattern}) "
+                      f"lives in {rel}, which is not a tracked file in this "
+                      "repository — commit it, or a fresh clone stays "
+                      "unprotected")
+    # Tracked is not enough: a tracked .gitignore edited locally (the rule
+    # added, not committed) protects this working copy and no clone. The rule
+    # must be in the COMMITTED blob, which is what a clone and CI check out.
+    # Compare pattern text, not the line number: an unrelated edit above it
+    # legitimately shifts the line in the working copy.
+    blob = _git(repo_root, "show", f"HEAD:{rel}")
+    if blob.returncode != 0:
+        return rule, (f"cannot read {rel} from HEAD — the rule is not in the "
+                      "committed tree")
+    committed = [line.strip() for line in blob.stdout.splitlines()]
+    try:
+        committed_line = committed.index(pattern.strip()) + 1
+    except ValueError:
+        return rule, (f"the matching rule ({rel}:{m.group(2)}:{pattern}) is "
+                      f"only in the working copy — HEAD:{rel} does not hold "
+                      f"{pattern.strip()!r}, so a fresh clone is unprotected")
+    return f"{rel}:{committed_line}:{pattern}", ""
 
 
 def dbt_projects(dbt_root: str) -> list[str]:
@@ -701,9 +762,13 @@ def check_package_contract(dbt_root: str) -> None:
         r = _git(repo_root, "check-ignore", "-v", "--", probe_rel)
         if r.returncode == 0:
             # "<source>:<line>:<pattern>\t<path>" — the file:line IS the
-            # product (it names which .gitignore keeps the tree invisible).
-            rule = r.stdout.split("\t", 1)[0].strip()
-            check(name, True, f"rule {rule} covers {probe_rel}")
+            # product (it names which .gitignore keeps the tree invisible),
+            # but only when that file is tracked here: check-ignore also
+            # answers from an untracked .gitignore or a machine-local
+            # info/exclude, which protect no clone (see _ignore_rule_source).
+            rule, problem = _ignore_rule_source(repo_root, r.stdout)
+            check(name, not problem,
+                  f"rule {rule} covers {probe_rel}" if not problem else problem)
         elif r.returncode == 1:
             check(name, False,
                   f"no ignore rule matches {probe_rel} — add "
@@ -720,19 +785,30 @@ def main() -> int:
     ap.add_argument("--packages-only", action="store_true",
                     help="check only the dbt package contract (lock tracked, "
                          "dbt_packages/ ignored) and exit; no dbt, no network")
-    ap.add_argument("--project", default=DBT_PROJECT,
-                    help="the grocery dbt project (the support project is its sibling)")
+    ap.add_argument("--project", default=None,
+                    help="the grocery dbt project (default: the one in this "
+                         "checkout)")
     ap.add_argument("--support-project", default=None,
                     help="path to the support dbt project (default: sibling of --project)")
     args = ap.parse_args()
+    project = args.project or DBT_PROJECT
 
     # The package contract needs no dbt, no manifest and no checkout docs: it
     # asks git about the repository. `--packages-only` is the CI entry point —
     # it must answer before anything is installed and exit with the same
     # PASS/FAIL accounting as the doc claims.
     if args.packages_only:
-        dbt_root = (os.path.join(REPO, "airflow", "dbt") if REPO
-                    else os.path.dirname(os.path.abspath(args.project)))
+        # Honour --project: a tree that is not this checkout (the 9684733
+        # control archive) must be judged, not silently replaced by REPO's.
+        if args.project:
+            proj = os.path.abspath(args.project)
+            dbt_root = (os.path.dirname(proj)
+                        if os.path.isfile(os.path.join(proj, "dbt_project.yml"))
+                        else proj)
+        elif REPO:
+            dbt_root = os.path.join(REPO, "airflow", "dbt")
+        else:
+            dbt_root = os.path.dirname(os.path.abspath(DBT_PROJECT))
         check_package_contract(dbt_root)
         print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
         if FAIL:
@@ -741,23 +817,23 @@ def main() -> int:
         return 0
 
     support_project = args.support_project or os.path.join(
-        os.path.dirname(os.path.abspath(args.project)), "support")
+        os.path.dirname(os.path.abspath(project)), "support")
 
     # profiles.yml lives one level above the dbt project (airflow/dbt/),
     # NOT at the repo root — pointing dbt at the wrong dir makes it fall
     # back to ~/.dbt and fail on a missing profile.
     parse_failed = False
     if args.dbt_parse:
-        for project in (args.project, support_project):
-            if not os.path.isdir(project):
-                print(f"dbt parse SKIP {project} (no such project)")
+        for project_path in (project, support_project):
+            if not os.path.isdir(project_path):
+                print(f"dbt parse SKIP {project_path} (no such project)")
                 continue
-            profiles_dir = os.path.dirname(os.path.abspath(project))
+            profiles_dir = os.path.dirname(os.path.abspath(project_path))
             r = subprocess.run(
                 ["dbt", "parse", "--profiles-dir", profiles_dir, "--no-use-colors"],
-                cwd=project, capture_output=True, text=True,
+                cwd=project_path, capture_output=True, text=True,
             )
-            print(f"dbt parse rc={r.returncode} {project} (profiles-dir={profiles_dir})")
+            print(f"dbt parse rc={r.returncode} {project_path} (profiles-dir={profiles_dir})")
             if r.returncode != 0:
                 print((r.stdout or "")[-1500:] + (r.stderr or "")[-1500:])
                 print("FAIL dbt parse — cannot check docs against a manifest")
@@ -772,7 +848,7 @@ def main() -> int:
         return counts_from_files(project), \
             "model files (no manifest; run with --dbt-parse to use one)"
 
-    truth, source = truth_for(args.project)
+    truth, source = truth_for(project)
     print(f"truth from {source}: "
           f"staging={truth['layers']['staging']} marts={truth['layers']['marts']} "
           f"intermediate={truth['layers']['intermediate']} "
