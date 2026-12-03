@@ -5,3 +5,5 @@ gasstation/.user.yml
 grocery/target/
 grocery/logs/
 grocery/dbt_packages/
+support/logs/
+support/dbt_packages/
