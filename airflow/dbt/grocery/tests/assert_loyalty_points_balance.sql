@@ -54,16 +54,17 @@
 -- The residual class, if a repaired dir ever shows breaks: a row whose parent
 -- transaction is not in stg_pos_transactions cannot be placed, so its
 -- neighbours are compared across a gap. `raw_pos` is ingested behind the
--- source, so this class is usually NOT empty. Measured on dev/106 at
--- 2026-12-04 09:08 EST: 332 staging ledger rows had no parent — 299
--- `reason = 'bonus'` opening rows (`transaction_id IS NULL`, pre-history) and
--- 33 written rows (32 `purchase`, 1 `tier_upgrade`) whose parent transaction
--- exists in the source's `pos.transactions` but had not yet reached
--- `raw_pos.transactions` (staging max `transaction_dt` 06:57:46 vs source max
--- created 09:07:39 — ingest lag). The inner join drops all 33, and each is its
--- member's LATEST ledger row at source, i.e. a chain tail with no successor to
--- strand; HARD-42 asserts the absolute form at source. Measure this class per
--- dir rather than quoting a constant: it tracks ingest lag, not data quality.
+-- source BY DESIGN (`grocery_complete_pipeline`, `0 */6 * * *`), so this class
+-- is usually NOT empty. Measured on dev/106 at 2026-12-04 09:08 EST: 332
+-- staging ledger rows had no parent — 299 `reason = 'bonus'` opening rows
+-- (`transaction_id IS NULL`, pre-history) and 33 written rows (32 `purchase`,
+-- 1 `tier_upgrade`) whose parent transaction exists in the source's
+-- `pos.transactions` but had not yet reached `raw_pos.transactions` (staging
+-- max `transaction_dt` 06:57:46 vs source max created 09:07:39). The inner join
+-- drops all 33, and each is its member's LATEST ledger row at source, i.e. a
+-- chain tail with no successor to strand; HARD-42 asserts the absolute form at
+-- source. Measure this class per dir rather than quoting a constant: it tracks
+-- the ingest window, not data quality.
 {{ config(severity='error') }}
 
 -- For each member's loyalty point transactions in chronological order,

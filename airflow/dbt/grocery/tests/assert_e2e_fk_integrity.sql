@@ -8,7 +8,9 @@
 -- The third edge this header used to name (lpt -> members) is clean. Both
 -- remaining counts are INGEST LAG: every orphan parent transaction exists in
 -- the source's pos.transactions, written after the last raw_pos.transactions
--- ingest (stg_pos_transactions max transaction_dt was 06:57:46 that morning);
+-- ingest. The pipeline ingests on `0 */6 * * *`, so raw trails the
+-- continuously-writing source by up to six hours (stg_pos_transactions max
+-- transaction_dt was 06:57:46 that morning);
 -- 299 of the 332 are opening reason='bonus' rows with a NULL transaction_id,
 -- which a left join can never match. The CI fixture generates no orphan edges,
 -- so this test returns 0 rows and PASSes there. The counts move with ingest
