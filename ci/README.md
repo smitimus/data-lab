@@ -598,8 +598,8 @@ Both are ingest lag, not a model or fixture defect: every orphan parent
 transaction exists in the source's `pos.transactions`, written after the last
 `raw_pos.transactions` ingest (`stg_pos_transactions` max `transaction_dt`
 06:57:46 that morning); 299 of the 332 are opening `reason='bonus'` rows whose
-`transaction_id` is NULL, which a left join can never match. The `lpt ->
-members` edge the old header also named is clean — hence 2 edges, not 3. The
+`transaction_id` is NULL, which a left join can never match. The third edge the
+old header named, `lpt -> members`, is clean — hence 2 edges, not 3. The
 fixture itself generates no orphan edges, so CI runs this test at 0 rows and it
 PASSes: nothing is "left to speak for itself", and the counts are a dated
 measurement to re-take rather than a constant (the edge SET is the stable
