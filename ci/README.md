@@ -585,10 +585,26 @@ So `generate_raw_fixture.py` **generates** it, from the contract:
 Deterministic: seeded (`SEED = 20260930`), dates relative to `--anchor-date`
 (default today). Same inputs, same rows, every run.
 
-One test is left to speak for itself rather than designed around, because it is
-`severity: warn` and describes a real upstream defect: `assert_e2e_fk_integrity`
-(3 known orphan edges). `assert_loyalty_points_balance` became `severity: error`
-in t_0410bc7a, and the fixture generates its chain in the ledger's canonical
+`assert_e2e_fk_integrity` stays `severity: warn` because the LIVE slots carry
+real upstream orphan edges. Measured on dev/106, 2026-12-04 09:06 EST, it
+returned 2 relationship rows:
+
+| fk_name | orphan rows |
+|---|---|
+| `stg_pos_loyalty_point_transactions.transaction_id -> stg_pos_transactions.transaction_id` | 332 |
+| `stg_pos_transaction_items.transaction_id -> stg_pos_transactions.transaction_id` | 371 |
+
+Both are ingest lag, not a model or fixture defect: every orphan parent
+transaction exists in the source's `pos.transactions`, written after the last
+`raw_pos.transactions` ingest (`stg_pos_transactions` max `transaction_dt`
+06:57:46 that morning); 299 of the 332 are opening `reason='bonus'` rows whose
+`transaction_id` is NULL, which a left join can never match. The `lpt ->
+members` edge the old header also named is clean — hence 2 edges, not 3. The
+fixture itself generates no orphan edges, so CI runs this test at 0 rows and it
+PASSes: nothing is "left to speak for itself", and the counts are a dated
+measurement to re-take rather than a constant (the edge SET is the stable
+part). `assert_loyalty_points_balance` became `severity: error` in t_0410bc7a,
+and the fixture generates its chain in the ledger's canonical
 `(transaction_dt, pt_id)` order as a result.
 
 ## Running it locally

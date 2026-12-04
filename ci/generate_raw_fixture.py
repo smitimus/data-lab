@@ -68,8 +68,10 @@ red for the wrong reason and the gate stops meaning anything:
     sum(mart_daily_revenue.pos_transaction_count) == staging transaction
     count.
 
-One test is severity: warn and is left to speak for itself rather than being
-designed around: `assert_e2e_fk_integrity`. `assert_loyalty_points_balance` is
+`assert_e2e_fk_integrity` is severity: warn because the LIVE slots carry real
+orphan edges from ingest lag between `raw_pos` and the source (dev/106 read 2
+edges on 2026-12-04; the row set is in ci/README.md). This fixture generates
+none, so the test passes here with 0 rows. `assert_loyalty_points_balance` is
 severity: error since t_0410bc7a, so its chain is generated in the ledger's
 canonical order below (a fixture that accumulates in generation order reads
 6,637 breaks and fails CI — the point of the tier).

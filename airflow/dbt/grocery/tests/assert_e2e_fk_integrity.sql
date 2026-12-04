@@ -1,8 +1,21 @@
--- Soft tier (t_03a3b9fd): 3 known-failing loyalty/POS orphan edges
--- (transaction_items→transactions, lpt→members, lpt→transactions) from
--- ingest gaps. Individual FK relationships that ARE clean run at error
--- severity via staging.yml defaults. Split to per-edge critical tests when
--- the orphan rows are fixed upstream.
+-- Soft tier (t_03a3b9fd): known-failing loyalty/POS orphan edges from ingest
+-- gaps. RE-MEASURED on dev/106, 2026-12-04 09:06 EST — 2 edges, not 3:
+--
+--   stg_pos_transaction_items.transaction_id -> stg_pos_transactions      371
+--   stg_pos_loyalty_point_transactions.transaction_id -> stg_pos_transactions
+--                                                                         332
+--
+-- The third edge this header used to name (lpt -> members) is clean. Both
+-- remaining counts are INGEST LAG: every orphan parent transaction exists in
+-- the source's pos.transactions, written after the last raw_pos.transactions
+-- ingest (stg_pos_transactions max transaction_dt was 06:57:46 that morning);
+-- 299 of the 332 are opening reason='bonus' rows with a NULL transaction_id,
+-- which a left join can never match. The CI fixture generates no orphan edges,
+-- so this test returns 0 rows and PASSes there. The counts move with ingest
+-- lag — re-measure before quoting them; the edge SET is the stable part.
+-- Individual FK relationships that ARE clean run at error severity via
+-- staging.yml defaults. Split to per-edge critical tests when the orphan rows
+-- are fixed upstream.
 {{ config(severity='warn') }}
 
 -- E2E Foreign Key Integrity Test
