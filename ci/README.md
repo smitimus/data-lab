@@ -594,19 +594,24 @@ returned 2 relationship rows:
 | `stg_pos_loyalty_point_transactions.transaction_id -> stg_pos_transactions.transaction_id` | 332 |
 | `stg_pos_transaction_items.transaction_id -> stg_pos_transactions.transaction_id` | 371 |
 
-Both are ingest lag, not a model or fixture defect: every orphan parent
-transaction exists in the source's `pos.transactions`, written after the last
-`raw_pos.transactions` ingest (`stg_pos_transactions` max `transaction_dt`
-06:57:46 that morning). The pipeline ingests on `0 */6 * * *`, so raw trails the
-continuously-writing source by up to six hours. 299 of the 332 are opening
-`reason='bonus'` rows whose `transaction_id` is NULL, which a left join can
-never match. The third edge the old header named, `lpt -> members`, is clean —
-hence 2 edges, not 3. The fixture itself generates no orphan edges, so CI runs
-this test at 0 rows and it PASSes: nothing is "left to speak for itself", and
-the counts are a dated measurement to re-take rather than a constant (the edge
-SET is the stable part). `assert_loyalty_points_balance` became
-`severity: error` in t_0410bc7a, and the fixture generates its chain in the
-ledger's canonical `(transaction_dt, pt_id)` order as a result.
+Two classes, two causes. The written rows are ingest lag: the 371 item orphans
+and the 33 written ledger orphans all have their parent transaction in the
+source's `pos.transactions`, written after the last `raw_pos.transactions`
+ingest (`stg_pos_transactions` max `transaction_dt` 06:57:46 that morning). The
+pipeline ingests on `0 */6 * * *`, so raw trails the continuously-writing
+source by up to six hours. The other 299 are structural, not lag: every one is
+an opening `reason='bonus'` row whose `transaction_id` is NULL — the source's
+whole `bonus` population (299 rows, newest `created_at` 2026-11-23 13:02:48,
+fully ingested). The test's left join counts those NULL keys as orphans by
+construction, so that floor does not move with ingest; whether to count them is
+a predicate choice rather than an upstream-data fact, and it only falls if the
+test excludes NULL keys. The third edge the old header named, `lpt -> members`,
+is clean — hence 2 edges, not 3. The fixture itself generates no orphan edges,
+so CI runs this test at 0 rows and it PASSes: nothing is "left to speak for
+itself", and the counts are a dated measurement to re-take rather than a
+constant (the edge SET is the stable part). `assert_loyalty_points_balance`
+became `severity: error` in t_0410bc7a, and the fixture generates its chain in
+the ledger's canonical `(transaction_dt, pt_id)` order as a result.
 
 ## Running it locally
 

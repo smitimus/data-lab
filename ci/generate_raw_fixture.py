@@ -69,9 +69,12 @@ red for the wrong reason and the gate stops meaning anything:
     count.
 
 `assert_e2e_fk_integrity` is severity: warn because the LIVE slots carry real
-orphan edges from ingest lag between `raw_pos` and the source (dev/106 read 2
-edges on 2026-12-04; the row set is in ci/README.md). This fixture generates
-none, so the test passes here with 0 rows. `assert_loyalty_points_balance` is
+orphan edges (dev/106 read 2 edges on 2026-12-04; the row set is in
+ci/README.md). Some are ingest lag between `raw_pos` and the source, but 299 of
+the 332 ledger orphans are opening `reason='bonus'` rows with a NULL
+transaction_id, which the test's left join counts by construction — a stable
+structural floor, not lag. This fixture generates none, so the test passes here
+with 0 rows. `assert_loyalty_points_balance` is
 severity: error since t_0410bc7a, so its chain is generated in the ledger's
 canonical order below (a fixture that accumulates in generation order reads
 6,637 breaks and fails CI — the point of the tier).

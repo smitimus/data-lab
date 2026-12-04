@@ -1,20 +1,28 @@
--- Soft tier (t_03a3b9fd): known-failing loyalty/POS orphan edges from ingest
--- gaps. RE-MEASURED on dev/106, 2026-12-04 09:06 EST — 2 edges, not 3:
+-- Soft tier (t_03a3b9fd): known-failing loyalty/POS orphan edges, in two
+-- classes (see below). RE-MEASURED on dev/106, 2026-12-04 09:06 EST — 2
+-- edges, not 3:
 --
 --   stg_pos_transaction_items.transaction_id -> stg_pos_transactions      371
 --   stg_pos_loyalty_point_transactions.transaction_id -> stg_pos_transactions
 --                                                                         332
 --
--- The third edge this header used to name (lpt -> members) is clean. Both
--- remaining counts are INGEST LAG: every orphan parent transaction exists in
--- the source's pos.transactions, written after the last raw_pos.transactions
--- ingest. The pipeline ingests on `0 */6 * * *`, so raw trails the
--- continuously-writing source by up to six hours (stg_pos_transactions max
--- transaction_dt was 06:57:46 that morning);
--- 299 of the 332 are opening reason='bonus' rows with a NULL transaction_id,
--- which a left join can never match. The CI fixture generates no orphan edges,
--- so this test returns 0 rows and PASSes there. The counts move with ingest
--- lag — re-measure before quoting them; the edge SET is the stable part.
+-- The third edge this header used to name (lpt -> members) is clean — 2 edges,
+-- not 3. The two counts are different classes:
+--   * 371 (transaction_items) and 33 of the 332 (lpt) are INGEST LAG: every
+--     orphan parent transaction exists in the source's pos.transactions,
+--     written after the last raw_pos.transactions ingest. The pipeline ingests
+--     on `0 */6 * * *`, so raw trails the continuously-writing source by up to
+--     six hours (stg_pos_transactions max transaction_dt was 06:57:46 that
+--     morning).
+--   * the other 299 lpt rows are a STRUCTURAL FLOOR, not lag: opening
+--     reason='bonus' rows with a NULL transaction_id (the source's whole bonus
+--     population — 299 rows, newest 2026-11-23 13:02:48, fully ingested). This
+--     left join counts a NULL key as an orphan, which is a predicate choice:
+--     the floor does not move with ingest and only falls if the test excludes
+--     NULL keys.
+-- The CI fixture generates no orphan edges, so this test returns 0 rows and
+-- PASSes there. Re-measure the counts before quoting them — only the 299 floor
+-- is stable with respect to ingest, and the edge SET is the stable part.
 -- Individual FK relationships that ARE clean run at error severity via
 -- staging.yml defaults. Split to per-edge critical tests when the orphan rows
 -- are fixed upstream.
