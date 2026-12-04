@@ -417,7 +417,11 @@ def counts_from_files(project: str) -> dict:
 # number, so the guard still applies after someone edits the surrounding prose.
 CLAIMS = [
     ("AGENTS.md",
-     r"dbt project: `/opt/data-lab/airflow/dbt/grocery/` \((\d+) staging models, "
+     # The PATH is deliberately not pinned: an absolute slot path in this file is
+     # what the public-mirror scan refuses (t_713d8946), so the row must be free
+     # to carry a repo-relative one. Any run of non-backtick characters before
+     # the project name matches; the three COUNTS are the claim.
+     r"dbt project: `[^`]*airflow/dbt/grocery/` \((\d+) staging models, "
      r"(\d+) mart models, (\d+) custom tests\)",
      ("staging", "marts", "custom_tests"),
      "AGENTS.md: the dbt project one-liner"),

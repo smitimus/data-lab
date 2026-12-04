@@ -156,7 +156,7 @@ dbt test --select marts
 dbt test --select snapshots
 ```
 
-dbt project: `/opt/data-lab/airflow/dbt/grocery/` (41 staging models, 47 mart models, 55 custom tests)
+dbt project: `airflow/dbt/grocery/` (41 staging models, 47 mart models, 55 custom tests)
 
 ## PostgreSQL Access
 
