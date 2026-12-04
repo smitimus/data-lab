@@ -1,13 +1,25 @@
--- Soft tier (t_03a3b9fd, re-measured t_063a3625 on 2026-11-16 against a source
--- carrying verisim t_4df9f782). Kept at warn ON PURPOSE, with a stated trigger
--- for promotion: a source whose ledger chain has been reconciled reads 0 here
--- (dev/106: 778 -> 0 after the documented one-shot repair,
--- verisim/grocery/scripts/fix_loyalty_balance_after_source.sql), while a slot
--- still running a pre-t_4df9f782 writer is genuinely broken (test/107 on the
--- same day: 8,295 of 48,949 chain pairs, 16.9 %). Promoting to error today would
--- fail test/107's dbt gate over its SOURCE data, not over this model — promote
--- once every slot carries the chain writer or has been repaired, and do it in
--- the commit that records each slot's post-repair count.
+-- ERROR tier since t_0410bc7a (2026-12-04). The promotion note this replaces
+-- (t_03a3b9fd, re-measured t_063a3625 on 2026-11-16) kept the guard at warn for
+-- one reason: test/107's source had been written by a pre-t_4df9f782 generator,
+-- so an error tier would have failed that slot's dbt gate over its SOURCE data
+-- rather than over this model. Both slots now run a generator that carries the
+-- chain writer (verisim 1.3.8, /app/generator/models/pos.py sha256 574b72fc…)
+-- and both ledgers have been through the documented one-shot repair
+-- (verisim/grocery/scripts/fix_loyalty_balance_after_source.sql). Measured
+-- immediately before and after that repair, on both slots:
+--
+--     slot      source HARD-42        HARD-43     this test
+--     dev/106    25,236 -> 0          295 -> 0    363 -> 0
+--     test/107   38,387 -> 0          291 -> 0    287 -> 0
+--
+-- HARD-42/HARD-43 are the source-side assertions in the generator's
+-- cross-schema integrity suite. The pre-repair counts are what a data dir
+-- written by the OLD writer leaves behind: each of the two slots had been
+-- reseeded (2026-11-23 / 2026-11-29) by an image that predated the chain writer,
+-- which anchored ~300 members' backfilled rows on a balance their surviving
+-- ledger could not express. A source that has never been repaired still reads
+-- red here, which is the point of the tier: a green run now means the chain is
+-- actually consistent, not that the assertion is asleep.
 --
 -- THE ORDER IS (transaction_dt, pt_id) — the ledger's ONE canonical order
 -- (verisim t_4df9f782). A ledger row carries no timestamp of its own: its
@@ -19,8 +31,8 @@
 -- The header this replaces (t_ccbf19f0) tie-broke same-instant rows on
 -- points_balance_after — i.e. it sorted by the very value it was checking, so
 -- ordering by the stored balance reproduced the writer's own accumulation and
--- HID the defect. Measured on dev/106, same rows, before and after the source
--- repair:
+-- HID the defect. Measured on dev/106's 2026-11-16 data dir, same rows, before
+-- and after the source repair:
 --
 --     dir state                  balance tiebreak   canonical (dt, pt_id)
 --     unrepaired source          16                 778
@@ -43,7 +55,7 @@
 -- transaction is not in stg_pos_transactions cannot be placed, so its
 -- neighbours are compared across a gap. Measured 0 such rows on dev/106
 -- (299 ledger rows have no parent, all of them opening bonus rows).
-{{ config(severity='warn') }}
+{{ config(severity='error') }}
 
 -- For each member's loyalty point transactions in chronological order,
 -- balance_after must equal previous balance_after + points_earned - points_redeemed.

@@ -68,9 +68,11 @@ red for the wrong reason and the gate stops meaning anything:
     sum(mart_daily_revenue.pos_transaction_count) == staging transaction
     count.
 
-Two tests are severity: warn and are left to speak for themselves rather than
-being designed around: `assert_e2e_fk_integrity` and
-`assert_loyalty_points_balance`.
+One test is severity: warn and is left to speak for itself rather than being
+designed around: `assert_e2e_fk_integrity`. `assert_loyalty_points_balance` is
+severity: error since t_0410bc7a, so its chain is generated in the ledger's
+canonical order below (a fixture that accumulates in generation order reads
+6,637 breaks and fails CI — the point of the tier).
 
 DETERMINISM
 -----------
@@ -782,21 +784,33 @@ def build(fx: Fixture) -> None:
     fx.write("raw_pos", "return_items", return_items)
 
     # ---- loyalty_point_transactions (running balance) ------------------
-    lpt, balance = [], {}
+    # The balance is a CHAIN, and the CHAIN'S ORDER IS (transaction_dt, pt_id)
+    # — the order the source derives it in (verisim t_4df9f782), which is the
+    # order the data-lab test asserted at `error` once t_0410bc7a promoted it.
+    # This loop used to accumulate in GENERATION order, but a member's
+    # transactions are spread by `n % N_DAYS` / `n % 14` hours, so generation
+    # order is not chronological: every member's second row landed before its
+    # first and the fixture read 6,637 chain breaks the moment the guard became
+    # blocking. Sort each member's rows by the ledger's own key and walk that.
+    lpt_rows, balance = [], {}
     for n in range(0, N_TRANSACTIONS, 3):
         t = txns[n]
         if not t["member_id"]:
             continue
-        mid = t["member_id"]
-        earned = 10
-        bal = balance.get(mid, 0) + earned
-        balance[mid] = bal
-        lpt.append({
-            "pt_id": f"PT{n:07d}", "member_id": mid,
+        lpt_rows.append({
+            "pt_id": f"PT{n:07d}", "member_id": t["member_id"],
             "transaction_id": t["transaction_id"],
-            "points_earned": str(earned), "points_redeemed": "0", "reason": "purchase",
-            "balance_after": str(bal), "created_at": t["created_at"],
+            "points_earned": "10", "points_redeemed": "0", "reason": "purchase",
+            "_instant": t["transaction_dt"], "created_at": t["created_at"],
         })
+    lpt = []
+    for row in sorted(lpt_rows, key=lambda r: (r["_instant"], r["pt_id"])):
+        row.pop("_instant")
+        member_id = row["member_id"]
+        bal = balance.get(member_id, 0) + 10
+        balance[member_id] = bal
+        row["balance_after"] = str(bal)
+        lpt.append(row)
     fx.write("raw_pos", "loyalty_point_transactions", lpt)
 
     # ---- online orders / items / events --------------------------------

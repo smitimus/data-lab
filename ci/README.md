@@ -585,10 +585,11 @@ So `generate_raw_fixture.py` **generates** it, from the contract:
 Deterministic: seeded (`SEED = 20260930`), dates relative to `--anchor-date`
 (default today). Same inputs, same rows, every run.
 
-Two tests are left to speak for themselves rather than designed around, because
-they are `severity: warn` and describe real upstream defects:
-`assert_e2e_fk_integrity` (3 known orphan edges) and
-`assert_loyalty_points_balance` (413 known balance-chain breaks).
+One test is left to speak for itself rather than designed around, because it is
+`severity: warn` and describes a real upstream defect: `assert_e2e_fk_integrity`
+(3 known orphan edges). `assert_loyalty_points_balance` became `severity: error`
+in t_0410bc7a, and the fixture generates its chain in the ledger's canonical
+`(transaction_dt, pt_id)` order as a result.
 
 ## Running it locally
 
@@ -805,8 +806,11 @@ dbt run_results: {'success': 100, 'pass': 929, 'warn': 1, 'no-op': 7}
   [WARN] test.grocery.assert_loyalty_points_balance (6637 failing rows)
 ```
 
-The only warning is the documented `severity: warn` tier (73c3017) — it stays a
-WARN, and nothing was demoted to get there. `SKIP=0` where the red run had
+The only warning was the documented `severity: warn` tier (73c3017).
+t_0410bc7a promoted `assert_loyalty_points_balance` to `error` and taught the
+fixture to generate its chain in the ledger's canonical `(transaction_dt, pt_id)`
+order, so that warning is gone rather than tolerated: the same build now ends
+`PASS=1046 WARN=0 ERROR=0` (measured 2026-12-04). `SKIP=0` where the red run had
 `SKIP=14` is the build no longer halting mid-DAG.
 
 Two things this changed beyond the two red tests, both visible in the fixture
