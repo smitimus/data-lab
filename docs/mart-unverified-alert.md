@@ -154,7 +154,11 @@ current numbers.
 Case **9** pins where a DAG-level callback actually runs against the
 **installed** source — the dag processor's supervised parse child, which calls
 `block_orm_access()` before the callback, and the runtime context that carries
-`ti`/`task_instance`. The original case 9 read
+`ti`/`task_instance`. It also pins the SDK read the fallback arm depends on:
+the installed `RuntimeTaskInstance.get_task_states` is still a `staticmethod`
+(9j) and its signature still accepts `dag_id` and `run_ids` (9k), so an
+Airflow API rename goes red instead of silently restoring `state UNKNOWN`.
+The original case 9 read
 `airflow.models.dagrun.execute_dag_callbacks` (the `dag.test`-only path) and
 drew two false conclusions from it; see the follow-up below.
 
@@ -192,9 +196,10 @@ Verification of the fix (dev/106, 2026-12-05):
 
 | check | result |
 |---|---|
-| `tests/test_layer_verdict.py` in `airflow-dag-processor` (Airflow 3.3) | **87/87** |
+| `tests/test_layer_verdict.py` in `airflow-dag-processor` (Airflow 3.3) | **89/89** |
 | case 10: `block_orm_access()` in a child process, alert built there | ORM refused → `None`; SDK read → `test_failed`; body says `FAILED its own tests`; control with no `ti` still says `UNKNOWN` |
 | case 9e: the installed `_fork_main` still calls `block_orm_access()` | pinned, so the reason for the SDK read cannot silently disappear |
+| case 9j/9k: the installed `RuntimeTaskInstance.get_task_states` | still a `staticmethod` accepting `dag_id`/`run_ids` — the fallback arm's call shape |
 | live DAG-level callback, probe DAG with `dbt_test_marts` failing | body carries `mart FAILED its own tests`, no `UNKNOWN` |
 
 ## Scope and downstream impact
