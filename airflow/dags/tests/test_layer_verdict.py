@@ -568,6 +568,24 @@ def test_the_callback_runs_in_a_blocked_orm_child() -> None:
           and "Direct database access via the ORM is not allowed" in
           inspect.getsource(supervisor.BlockedDBSession))
 
+    # 9j/9k pin the INSTALLED API the callback path now depends on. Cases 10/11
+    # stub `get_task_states`, so without these an Airflow rename of `run_ids`
+    # (or dropping the staticmethod) would make _read_via_task_sdk raise, the
+    # ORM is still blocked in that child, fetch_states -> None -> "state
+    # UNKNOWN" — the exact defect this card exists for — with 89/89 green.
+    check("9j RuntimeTaskInstance.get_task_states is a staticmethod",
+          isinstance(inspect.getattr_static(task_runner.RuntimeTaskInstance,
+                                            "get_task_states"), staticmethod),
+          "layer_verdict calls it on the CLASS when the context has no ti")
+    try:
+        gts_params = set(inspect.signature(
+            task_runner.RuntimeTaskInstance.get_task_states).parameters)
+        sig_detail = f"parameters: {sorted(gts_params)}"
+    except (TypeError, ValueError) as exc:  # pragma: no cover - defensive
+        gts_params, sig_detail = set(), f"{type(exc).__name__}: {exc}"
+    check("9k it still accepts dag_id= and run_ids= — the two we send",
+          {"dag_id", "run_ids"} <= gts_params, sig_detail)
+
 
 # ---------------------------------------------------------------------------
 # 10. the CALLBACK PATH: the ORM blocked, the SDK read carrying the verdict

@@ -60,8 +60,9 @@ parse DAG files (`airflow/dag_processing/processor.py::_parse_file_entrypoint`
 → `_parse_file` → `_execute_callbacks` → `_execute_dag_callbacks`). When the
 request carries `ctx_from_server.last_ti`, that function builds the context from
 `RuntimeTaskInstance.get_template_context()` — which **does** contain
-`task_instance` and `ti`. Measured on dev/106 2026-12-05 (a real failing run):
-every delivered body carried `failing task: pkg, attempt 1`. So
+`task_instance` and `ti`. Measured on dev/106 2026-12-05 on a real failing run
+(delivered message `GGGvbj3hV6GX`): the body carried
+`failing task: dbt_test_marts, attempt 1`. So
 `pipeline_alerts._task_line` was not dead code, and this document's original
 claim that "there is no `task_instance` key" was reading the wrong function.
 
