@@ -41,26 +41,34 @@ alarm, so the two are separated rather than collapsed.
 
 ## Why the alert module could not do this already
 
-Airflow 3.3 builds the DAG-callback context as a literal
-(`airflow/models/dagrun.py::execute_dag_callbacks`):
+Two things were true, and the first version of this document got the second one
+wrong.
+
+Airflow 3.3's `dag.test` path builds the DAG-callback context as a literal
+(`airflow/models/dagrun.py::DagRun.execute_dag_callbacks`, whose own docstring
+says "Only needed for ``dag.test``"):
 
 ```python
 context = {"dag": dag, "run_id": self.run_id}
 context["reason"] = reason
 ```
 
-**There is no `task_instance` key**, and `produce_dag_callback` documents the
-minimal context as exactly `(dag, run_id, reason)`. But
-`pipeline_alerts._task_line` read `context.get("task_instance")` and
-`tests/test_pipeline_alerts.py` **stubbed that key** — so the shipped
-"the message names the failing task" assertion passed against a context Airflow
-never sends. That line was dead code in production, which is why no alert could
-distinguish a build failure from a test failure.
+That is **not** the production path. When the scheduler marks a run failed it
+hands a `DagCallbackRequest` to the executor's callback sink, and
+`airflow-dag-processor` executes it in the supervised child it already forks to
+parse DAG files (`airflow/dag_processing/processor.py::_parse_file_entrypoint`
+→ `_parse_file` → `_execute_callbacks` → `_execute_dag_callbacks`). When the
+request carries `ctx_from_server.last_ti`, that function builds the context from
+`RuntimeTaskInstance.get_template_context()` — which **does** contain
+`task_instance` and `ti`. Measured on dev/106 2026-12-05 (a real failing run):
+every delivered body carried `failing task: pkg, attempt 1`. So
+`pipeline_alerts._task_line` was not dead code, and this document's original
+claim that "there is no `task_instance` key" was reading the wrong function.
 
-`layer_verdict` (new, `airflow/dags/layer_verdict.py`) fetches the states
-itself, via Airflow's own session — no second connection string, no duplicated
-credential, no read that can disagree with the run being reported. Measured cost:
-**1.0 ms** per call, inside a callback that already does an HTTP POST.
+The read that genuinely does not work there is the **metadata DB through the
+ORM** — see the follow-up section at the end. `layer_verdict` now reads the
+states through the Task SDK (`ti.get_task_states`, the Execution API call
+`ExternalTaskSensor` makes); the ORM is only the offline fallback.
 
 ## What ships
 
@@ -115,6 +123,11 @@ Two bodies, two incidents, previously one string.
 
 ## Verification
 
+Numbers below are t_8136a725's (2026-10-04). The suite has since grown the
+callback-path cases 9–11, and the "cost of the extra query" line described the
+ORM read that turned out not to run in production — see the follow-up for the
+current numbers.
+
 | check | result |
 |---|---|
 | `tests/test_layer_verdict.py` in `airflow-dag-processor` (Airflow 3.3) | **63/63** |
@@ -137,9 +150,51 @@ Two bodies, two incidents, previously one string.
 - **5c/5d** assert the query is filtered on `dag_id` **and** `run_id`, and on
   *this* run's values. An unfiltered read mixes in other runs' states.
 
-Case **9** pins the Airflow context literal against the **installed** source
-rather than a stub, so if a future Airflow starts supplying `task_instance` the
-test says so instead of the two code paths silently disagreeing.
+Case **9** pins where a DAG-level callback actually runs against the
+**installed** source — the dag processor's supervised parse child, which calls
+`block_orm_access()` before the callback, and the runtime context that carries
+`ti`/`task_instance`. The original case 9 read
+`airflow.models.dagrun.execute_dag_callbacks` (the `dag.test`-only path) and
+drew two false conclusions from it; see the follow-up below.
+
+## Follow-up (t_d5ddfe9f): the read that worked in a shell and not in a callback
+
+The shipped classifier resolved the right verdicts when called from
+`docker exec … python3`, yet **every delivered alert said `state UNKNOWN`** —
+including runs whose `task_instance` rows were present the whole time (five
+messages on test/107 between 04:08Z and 12:07Z on 2026-12-05).
+
+Cause, measured inside a real DAG-level callback on dev/106 (probe DAG, real
+failing run, no stubs):
+
+| observation in the callback process | value |
+|---|---|
+| `_AIRFLOW_PROCESS_CONTEXT` | `client` (the supervised parse child) |
+| raw ORM read of `task_instance` | `RuntimeError: Direct database access via the ORM is not allowed in Airflow 3.0` |
+| `layer_verdict.fetch_states(...)` (pre-fix) | `None` → `unknown` |
+| `ti.get_task_states(dag_id=…, run_ids=[run])` | `{run: {dbt_test_marts: failed, dbt_test_staging: success, run_marts: upstream_failed}}` |
+
+`WatchedSubprocess._fork_main` calls `block_orm_access()` before running the
+DAG-parsing/callback target: it deletes `airflow.settings.Session`, replaces
+`settings.configure_orm` with a raiser and rewrites the DSN to
+`airflow-db-not-allowed:///`. A `docker exec` interpreter never runs that, which
+is exactly why the same module read the same rows fine one process over.
+
+The fix: `layer_verdict.fetch_states` reads through the Task SDK first —
+`context["ti"].get_task_states(...)`, or the `RuntimeTaskInstance` staticmethod
+when the context has no task instance (the supervisor channel is already open in
+that child). The ORM is kept as the offline/fallback reader (a `docker exec`
+probe, a unit test with an injected session). `unknown` still means unknown: with
+the SDK read failing *and* the ORM blocked the alert says `UNKNOWN`.
+
+Verification of the fix (dev/106, 2026-12-05):
+
+| check | result |
+|---|---|
+| `tests/test_layer_verdict.py` in `airflow-dag-processor` (Airflow 3.3) | **87/87** |
+| case 10: `block_orm_access()` in a child process, alert built there | ORM refused → `None`; SDK read → `test_failed`; body says `FAILED its own tests`; control with no `ti` still says `UNKNOWN` |
+| case 9e: the installed `_fork_main` still calls `block_orm_access()` | pinned, so the reason for the SDK read cannot silently disappear |
+| live DAG-level callback, probe DAG with `dbt_test_marts` failing | body carries `mart FAILED its own tests`, no `UNKNOWN` |
 
 ## Scope and downstream impact
 

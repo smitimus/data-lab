@@ -29,20 +29,42 @@ a run, so a mart layer carrying a whole previous generation of product ids
 (0 of 495 resolving) was never checked, and nothing said so. "A red test that
 never executes protects nothing."
 
-Why it reads the metadata DB itself
------------------------------------
-Airflow 3.3's DAG-level callback context is built at
-``airflow/models/dagrun.py::execute_dag_callbacks`` as a literal::
+How the states are read (and why the obvious way does not work)
+--------------------------------------------------------------
+The DAG-level callback runs in ``airflow-dag-processor``: the scheduler hands a
+``DagCallbackRequest`` to the executor's callback sink, and the dag processor
+executes it inside the supervised child it already forks to parse DAG files
+(``airflow/dag_processing/processor.py`` — ``_parse_file_entrypoint`` →
+``_parse_file`` → ``_execute_callbacks`` → ``_execute_dag_callbacks``). That
+child is a ``WatchedSubprocess``, and ``WatchedSubprocess._fork_main`` calls
+``airflow.sdk.execution_time.supervisor.block_orm_access()`` before it runs its
+target. ``block_orm_access`` deletes ``airflow.settings.Session``, replaces
+``configure_orm`` with a raiser and rewrites the SQLAlchemy DSN to
+``airflow-db-not-allowed:///``.
 
-    context = {"dag": dag, "run_id": self.run_id}
-    context["reason"] = reason
+So **the metadata DB is unreadable through the ORM in exactly the process that
+sends the alert**, while it is perfectly readable from ``docker exec <container>
+python3`` (no supervisor, no block). Measured on dev/106 2026-12-05 inside a
+real DAG-level callback: the raw query raised ``RuntimeError: Direct database
+access via the ORM is not allowed in Airflow 3.0``, ``fetch_states`` therefore
+returned ``None``, and every delivered alert said ``state UNKNOWN`` — including
+runs whose rows were in ``task_instance`` the whole time.
 
-**There is no ``task_instance`` in it.** So the states that distinguish case 1
-from case 2 are not in the callback's hands; this module fetches them. It uses
-Airflow's own session (``airflow.utils.session.create_session``) when running
-inside an Airflow process, so there is no second connection string to own, no
-credential to duplicate, and no read that could disagree with the run being
-reported.
+The sanctioned read is the Task SDK's own: ``ti.get_task_states(dag_id=...,
+run_ids=[run_id])`` → ``{run_id: {task_id: state}}``, which is the call
+``ExternalTaskSensor`` makes (``airflow/providers/standard/sensors/
+external_task.py::_poke_af3``). It is a staticmethod that sends ``GetTaskStates``
+over ``SUPERVISOR_COMMS`` to the supervisor, which answers from the Execution
+API — no metadata-DB connection, no credential of our own. Inside the callback
+the context carries a runtime task instance, and the supervisor comms are open
+in that child whether or not it does (``_parse_file_entrypoint`` sets
+``SUPERVISOR_COMMS`` before the callback runs), so the read works in both
+context shapes Airflow 3.3 can assemble.
+
+The ORM path is kept only as the offline/fallback reader: it is what a
+``docker exec … python3`` probe, a unit test with an injected session and a
+pre-``block_orm_access`` process use. It is tried only when the SDK read cannot
+run.
 
 What this module deliberately does NOT do
 -----------------------------------------
@@ -206,9 +228,58 @@ def classify(states: Mapping[str, str] | None,
 # Reading the states (the only I/O in this module)
 # ---------------------------------------------------------------------------
 
+def _normalise_sdk_states(payload: Any, run_id: str) -> dict[str, str]:
+    """``{task_id: state}`` out of ``TaskInstance.get_task_states``'s reply.
+
+    The SDK returns ``{run_id: {task_id: state}}`` and the states may be
+    ``TaskInstanceState`` members rather than strings, so both layers are
+    normalised here. A reply that does not mention this run is an EMPTY map, not
+    ``None``: the read succeeded and the run genuinely has no task instances
+    (``classify`` reports that as ``unverified``, which is what it means).
+    """
+    payload = payload or {}
+    run_states = payload.get(run_id) or {}
+    return {str(task_id): str(getattr(state, "value", state))
+            for task_id, state in run_states.items()}
+
+
+def _read_via_task_sdk(dag_id: str, run_id: str, ti: Any = None,
+                       sdk_reader: Callable[..., Any] | None = None) -> dict[str, str]:
+    """Read the run's states through the Task SDK — the only read that works in
+    the callback process. Raises if that is not possible here (no supervisor
+    comms, no task instance); the caller decides what to do with that.
+
+    Two ways in, because Airflow 3.3 assembles two callback contexts:
+
+    * ``ti.get_task_states(...)`` — the runtime task instance the callback
+      context carries when the scheduler supplied one. This is the call
+      ``ExternalTaskSensor`` makes.
+    * ``RuntimeTaskInstance.get_task_states(...)`` — the same staticmethod,
+      reached without a context object. ``_parse_file_entrypoint`` sets
+      ``SUPERVISOR_COMMS`` before any callback runs, so this arm works even for
+      the three-key literal context.
+    """
+    reader = sdk_reader or getattr(ti, "get_task_states", None)
+    if reader is None:
+        from airflow.sdk.execution_time import task_runner  # noqa: PLC0415
+
+        if getattr(task_runner, "SUPERVISOR_COMMS", None) is None:
+            raise RuntimeError(
+                "no Task SDK supervisor channel in this process, so the run's "
+                "task states cannot be read over the Execution API"
+            )
+        reader = task_runner.RuntimeTaskInstance.get_task_states
+
+    return _normalise_sdk_states(
+        reader(dag_id=dag_id, run_ids=[run_id]), run_id
+    )
+
+
 def fetch_states(dag_id: str, run_id: str,
                  session_factory: Callable[[], Any] | None = None,
-                 model: Any = None) -> dict[str, str] | None:
+                 model: Any = None,
+                 ti: Any = None,
+                 sdk_reader: Callable[..., Any] | None = None) -> dict[str, str] | None:
     """``{task_id: state}`` for one run, or ``None`` if it cannot be read.
 
     ``None`` means "do not know", and every caller must handle it as
@@ -216,12 +287,32 @@ def fetch_states(dag_id: str, run_id: str,
     allowed to escape: this runs inside Airflow's callback path, where raising
     replaces the alert with a traceback.
 
-    Uses Airflow's own session when available (correct connection, no duplicated
-    credential), and accepts injected ``session_factory`` / ``model`` so the
-    query and its failure path can be exercised hermetically without an Airflow
-    install or a database. Both default to the real thing; neither is a test
-    hook that changes behaviour in production.
+    Reader order, and why it is this order:
+
+    1. ``sdk_reader`` if the caller injected one, else the Task SDK read —
+       ``ti.get_task_states`` or its staticmethod twin. This is the only read
+       that works where the alert is actually sent: ``block_orm_access()`` has
+       already made the metadata DB unreachable through the ORM in the
+       dag-processor's callback child (measured: ``RuntimeError: Direct
+       database access via the ORM is not allowed in Airflow 3.0``).
+    2. Airflow's own ORM session, when the SDK read cannot run at all (a
+       ``docker exec … python3`` process, or a test that injects
+       ``session_factory``/``model``). Injected arguments mean "use this
+       reader": the ORM arm is taken directly so a test is never silently
+       answered by a different arm.
     """
+    if sdk_reader is not None:
+        try:
+            return _read_via_task_sdk(dag_id, run_id, ti=ti, sdk_reader=sdk_reader)
+        except Exception:  # noqa: BLE001 — unknown, never optimistic
+            return None
+
+    if session_factory is None and model is None:
+        try:
+            return _read_via_task_sdk(dag_id, run_id, ti=ti)
+        except Exception:  # noqa: BLE001 — not a callback process; try the ORM
+            pass
+
     if model is None:
         try:
             from airflow.models.taskinstance import TaskInstance  # noqa: PLC0415
@@ -252,17 +343,24 @@ def fetch_states(dag_id: str, run_id: str,
 def explain(context: Mapping[str, Any] | None = None,
             session_factory: Callable[[], Any] | None = None,
             gates: Sequence[tuple[str, str]] | None = None,
-            model: Any = None) -> RunVerdict:
+            model: Any = None,
+            sdk_reader: Callable[..., Any] | None = None) -> RunVerdict:
     """The whole operation: a callback context in, a verdict out.
 
     Tolerates every degenerate context Airflow can send (a bare dict, a missing
     dag, an unknown dag_id) because a callback must not raise. When the context
     cannot even name a DAG or run, the result is ``unknown`` — never ``ok``.
+
+    ``ti`` is passed down because it is the handle the SDK read needs; on
+    Airflow 3.3 both keys name the same runtime task instance, and a context
+    without either still works (the SDK read falls back to the supervisor
+    channel, the ORM read to its session).
     """
     context = context or {}
     dag = context.get("dag")
     dag_id = getattr(dag, "dag_id", None) or context.get("dag_id") or ""
     run_id = context.get("run_id") or ""
+    ti = context.get("ti") or context.get("task_instance")
 
     if not dag_id or not run_id:
         return RunVerdict(
@@ -273,5 +371,5 @@ def explain(context: Mapping[str, Any] | None = None,
         )
 
     states = fetch_states(dag_id, run_id, session_factory=session_factory,
-                          model=model)
+                          model=model, ti=ti, sdk_reader=sdk_reader)
     return classify(states, dag_id=str(dag_id), run_id=str(run_id), gates=gates)

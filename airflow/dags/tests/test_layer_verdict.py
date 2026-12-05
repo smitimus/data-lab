@@ -45,14 +45,21 @@ below are chosen to be falsifiable:
      ``layer_verdict`` in the same directory, and the alert module degrades to
      the original message if the import fails.
   8. **No secret leakage** in the verdict lines.
-  9. **The Airflow-3.3 context literal is pinned against the INSTALLED source.**
-     This is the case that makes the rest honest: ``pipeline_alerts`` reads
-     ``context['task_instance']`` and the pre-existing suite stubs that key, so
-     the shipped "names the failing task" assertion passes against a context
-     Airflow never sends. Case 9 reads the installed ``dagrun.py`` and requires
-     the literal to carry no ``task_instance`` — so if a future Airflow starts
-     supplying one, this test says so instead of the two paths silently
-     disagreeing.
+  9. **Where a DAG-level callback actually runs is pinned against the INSTALLED
+     source** — the dag processor's supervised parse child, which calls
+     ``block_orm_access()`` before the callback and assembles a context that
+     DOES carry a runtime task instance. The earlier version of this case read
+     ``airflow.models.dagrun.execute_dag_callbacks`` (used only by ``dag.test``)
+     and concluded the opposite on both counts.
+ 10. **The callback path is reproduced and the alert is built in it**: a child
+     process runs Airflow's own ``block_orm_access()`` and then asserts that
+     (a) the ORM read is refused, (b) the pre-fix read is therefore ``None``,
+     (c) the SDK read carries the real verdict, and (d) the same child with no
+     task instance still says ``UNKNOWN`` (the control that makes 10 honest).
+ 11. **The SDK reader's call shape is pinned**: ``dag_id`` + ``run_ids=[run]``
+     (never ``logical_dates``), ``TaskInstanceState`` normalised to its value,
+     a raising reader never optimistic, a reply for another run treated as an
+     empty map (``unverified``) rather than ``ok``.
 """
 from __future__ import annotations
 
@@ -498,37 +505,278 @@ def test_alert_body_carries_the_condition() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 9. pin the Airflow-3.3 callback context against the INSTALLED source
+# 9. pin WHERE a DAG-level callback runs, against the INSTALLED source
+#
+# The wrong function was pinned here before: airflow.models.dagrun.
+# execute_dag_callbacks, whose own docstring says it is "Only needed for
+# `dag.test`". Two false conclusions were drawn from it — that the callback
+# context never carries a task instance, and (implicitly) that the ORM is
+# readable there. In production the scheduler sends the callback to the
+# executor's callback sink and the dag processor runs it inside its supervised
+# parse child, where block_orm_access() has already fired.
 # ---------------------------------------------------------------------------
 
-def test_airflow_context_has_no_task_instance() -> None:
-    """The case that keeps the rest honest.
+def test_the_callback_runs_in_a_blocked_orm_child() -> None:
+    """Read the installed source and pin the process the callback runs in.
 
-    pipeline_alerts._task_line reads context['task_instance'], and the shipped
-    suite stubs that key — so "the message names the failing task" is proven
-    against a context Airflow does not send. If Airflow ever starts supplying
-    one, the two paths must not silently disagree, so read the installed source
-    and report what it actually assembles.
+    These assertions are what make cases 10/11 necessary rather than fussy: if
+    a future Airflow gives the callback child a working ORM session, 9e fails and
+    this module can go back to one reader.
     """
     try:
+        from airflow.dag_processing import processor as dp_processor  # noqa: PLC0415
         from airflow.models import dagrun  # noqa: PLC0415
+        from airflow.sdk.execution_time import supervisor, task_runner  # noqa: PLC0415
     except Exception as e:  # noqa: BLE001 — not inside the container
-        print(f"SKIP 9 airflow not importable here: {type(e).__name__}")
+        print(f"SKIP 9 airflow not importable here: {type(e).__name__}: {e}")
         return
 
-    src = inspect.getsource(dagrun)
-    i = src.find("def execute_dag_callbacks")
-    body = src[i:i + 3000] if i >= 0 else ""
+    cb_src = inspect.getsource(dp_processor._execute_dag_callbacks)
+    check("9a the DAG-level callback executes in airflow.dag_processing.processor",
+          "def _execute_dag_callbacks" in cb_src)
+    check("9b it prefers the runtime task instance the scheduler supplied",
+          "ctx_from_server.last_ti" in cb_src and "get_template_context()" in cb_src)
 
-    check("9a execute_dag_callbacks exists in the installed Airflow",
-          i >= 0, f"airflow.models.dagrun has no such function (version drift)")
-    check("9b it assembles the context from a literal dict",
-          "context = {" in body, "context keys are no longer inspectable here")
-    check("9c the context carries dag and run_id",
-          '"dag"' in body and '"run_id"' in body)
-    check("9d and NOT task_instance — the shipped stub-based test is vacuous",
-          '"task_instance"' not in body and "'task_instance'" not in body,
-          "Airflow now supplies task_instance; reconcile _task_line with it")
+    ctx_src = inspect.getsource(task_runner.RuntimeTaskInstance.get_template_context)
+    check("9c so the context carries BOTH 'ti' and 'task_instance'",
+          '"ti": self' in ctx_src and '"task_instance": self' in ctx_src,
+          "the failure alert names the failing task on the real path because of this")
+
+    check("9d the three-key literal is the fallback branch, not the only shape",
+          "context: Context = {" in cb_src and '"run_id": request.run_id' in cb_src)
+
+    fork_src = inspect.getsource(supervisor._fork_main)
+    check("9e the supervised child calls block_orm_access() before its target",
+          "block_orm_access()" in fork_src,
+          "if this disappears the ORM becomes a valid reader again")
+
+    entry_src = inspect.getsource(dp_processor._parse_file_entrypoint)
+    check("9f SUPERVISOR_COMMS is set before any callback can run",
+          "SUPERVISOR_COMMS" in entry_src,
+          "this is what makes the SDK read available without a task instance")
+    check("9g callbacks execute in that child (through _parse_file)",
+          "_execute_callbacks" in inspect.getsource(dp_processor._parse_file))
+
+    dr_src = inspect.getsource(dagrun.DagRun.execute_dag_callbacks)
+    check("9h dagrun.execute_dag_callbacks is the dag.test path, not the scheduler's",
+          "dag.test" in dr_src,
+          "pinning this function again would re-create the original false conclusion")
+
+    block_src = inspect.getsource(supervisor.block_orm_access)
+    check("9i block_orm_access replaces settings.Session with a raiser",
+          "BlockedDBSession" in block_src
+          and "Direct database access via the ORM is not allowed" in
+          inspect.getsource(supervisor.BlockedDBSession))
+
+
+# ---------------------------------------------------------------------------
+# 10. the CALLBACK PATH: the ORM blocked, the SDK read carrying the verdict
+#
+# Runs in a CHILD process because block_orm_access() is irreversible and would
+# wreck the rest of this suite. The child applies Airflow's own function — not a
+# stub that pretends to block — and then builds the real alert body.
+# ---------------------------------------------------------------------------
+
+CALLBACK_CHILD_FLAG = "--callback-child"
+CB_DAG = "grocery_dbt"
+CB_RUN = "manual__2026-12-05T13:20:25.875260+00:00"
+CB_STATES = {"dbt_test_marts": "failed", "dbt_test_staging": "success",
+             "run_marts": "upstream_failed"}
+
+
+class _SdkTi:
+    """A task instance whose only power is the SDK state read."""
+
+    def __init__(self, payload, raise_with=None):
+        self.payload = payload
+        self.raise_with = raise_with
+        self.calls = []
+
+    def get_task_states(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.raise_with is not None:
+            raise self.raise_with
+        return self.payload
+
+
+class _CbDag:
+    dag_id = CB_DAG
+
+
+def _callback_child() -> int:
+    """The child: block the ORM the way the dag processor does, then alert."""
+    lv = load_local("layer_verdict")
+    alerts = load_local("pipeline_alerts")
+
+    from airflow.sdk.execution_time.supervisor import block_orm_access  # noqa: PLC0415
+
+    block_orm_access()
+
+    # (a) the raw read the shipped code performed — refused, not silently empty
+    try:
+        from airflow.models.taskinstance import TaskInstance  # noqa: PLC0415
+        from airflow.utils.session import create_session  # noqa: PLC0415
+
+        with create_session() as session:
+            session.query(TaskInstance.task_id, TaskInstance.state).all()
+        check("10-child-1 the ORM is BLOCKED in this process", False,
+              "the query succeeded; block_orm_access did nothing")
+    except Exception as exc:  # noqa: BLE001
+        check("10-child-1 the ORM is BLOCKED in this process",
+              "not allowed" in str(exc), f"{type(exc).__name__}: {exc}")
+
+    # (b) so the pre-fix reader returns None here, which reads as UNKNOWN
+    check("10-child-2 the ORM reader yields None in the callback process",
+          lv.fetch_states(CB_DAG, CB_RUN) is None,
+          "a non-None answer means the ORM was readable after all")
+
+    ti = _SdkTi({CB_RUN: dict(CB_STATES)})
+
+    # (c) the SDK reader, through the task instance the context carries
+    got = lv.fetch_states(CB_DAG, CB_RUN, ti=ti)
+    check("10-child-3 the SDK reader returns the run's real states",
+          got == CB_STATES, str(got))
+
+    verdict = lv.explain({"dag": _CbDag(), "run_id": CB_RUN, "ti": ti})
+    check("10-child-4 the verdict is the real one, not UNKNOWN",
+          verdict.verdict == lv.VERDICT_TEST_FAILED, f"got {verdict.verdict}")
+
+    msg = alerts.build_message({"dag": _CbDag(), "run_id": CB_RUN,
+                                "reason": "task_failure",
+                                "task_instance": ti, "ti": ti})
+    check("10-child-5 the ALERT BODY carries the real verdict",
+          "FAILED its own tests" in msg, msg.replace("\n", " | "))
+    check("10-child-6 and no longer says state UNKNOWN",
+          "UNKNOWN" not in msg, msg.replace("\n", " | "))
+
+    # (d) CONTROL: the same blocked process, no task instance anywhere. The SDK
+    # read cannot run and the ORM is blocked, so the body MUST say UNKNOWN. If
+    # this passed with a real verdict, case 10 would be proving nothing.
+    msg_no_ti = alerts.build_message({"dag": _CbDag(), "run_id": CB_RUN,
+                                      "reason": "task_failure"})
+    check("10-child-7 CONTROL: without a task instance it still says UNKNOWN",
+          "state UNKNOWN" in msg_no_ti, msg_no_ti.replace("\n", " | "))
+
+    # (e) and if the SDK read itself fails here, the ORM cannot rescue it:
+    # unknown, never "the layer is fine".
+    msg_broke = alerts.build_message(
+        {"dag": _CbDag(), "run_id": CB_RUN, "reason": "task_failure",
+         "ti": _SdkTi(None, raise_with=RuntimeError("Execution API down"))})
+    check("10-child-8 an SDK read failure with the ORM blocked is UNKNOWN",
+          "state UNKNOWN" in msg_broke, msg_broke.replace("\n", " | "))
+
+    print(f"\n{len(PASS)} passed, {len(FAIL)} failed (callback child)")
+    return 0 if not FAIL else 1
+
+
+def test_callback_path_read() -> None:
+    """Run the blocked-ORM child and require it to pass every check."""
+    import subprocess  # noqa: PLC0415
+
+    env = dict(os.environ)
+    env["DAGS_DIR"] = DAGS_DIR
+    proc = subprocess.run(
+        [sys.executable, os.path.abspath(__file__), CALLBACK_CHILD_FLAG],
+        capture_output=True, text=True, env=env, timeout=300,
+    )
+    for line in proc.stdout.strip().splitlines():
+        print(f"  [child] {line}")
+    if proc.stderr.strip():
+        print(f"  [child stderr] {proc.stderr.strip()[-2000:]}")
+
+    child_failures = [ln for ln in proc.stdout.splitlines() if ln.startswith("FAIL ")]
+    check("10a the blocked-ORM callback child ran and passed",
+          proc.returncode == 0 and not child_failures,
+          f"exit={proc.returncode} failures={child_failures}")
+    for name in ("10-child-1 the ORM is BLOCKED in this process",
+                 "10-child-2 the ORM reader yields None in the callback process",
+                 "10-child-3 the SDK reader returns the run's real states",
+                 "10-child-4 the verdict is the real one, not UNKNOWN",
+                 "10-child-5 the ALERT BODY carries the real verdict",
+                 "10-child-7 CONTROL: without a task instance it still says UNKNOWN",
+                 "10-child-8 an SDK read failure with the ORM blocked is UNKNOWN"):
+        check(f"10b {name!r} really ran in the child",
+              any(ln.startswith("PASS " + name) for ln in proc.stdout.splitlines()),
+              "a skipped child check would otherwise look like a pass")
+
+
+# ---------------------------------------------------------------------------
+# 11. the SDK reader's shape and its degradation
+# ---------------------------------------------------------------------------
+
+class _EnumState:
+    """Stands in for TaskInstanceState: a str-valued enum member."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def __str__(self):  # pragma: no cover - only if normalisation is missing
+        return f"_EnumState({self.value})"
+
+
+def test_sdk_reader_shape() -> None:
+    lv = load_local("layer_verdict")
+
+    ti = _SdkTi({CB_RUN: {"dbt_test_marts": _EnumState("failed"),
+                          "dbt_test_staging": "success"}})
+    got = lv.fetch_states(CB_DAG, CB_RUN, ti=ti)
+    check("11a enum states are normalised to their value",
+          got == {"dbt_test_marts": "failed", "dbt_test_staging": "success"},
+          str(got))
+    check("11b the reader was called once", len(ti.calls) == 1, str(ti.calls))
+    call = ti.calls[0] if ti.calls else {}
+    check("11c it asks for THIS dag and THIS run only",
+          call.get("dag_id") == CB_DAG and call.get("run_ids") == [CB_RUN], str(call))
+    check("11d and never filters on logical_dates",
+          "logical_dates" not in call or call.get("logical_dates") is None, str(call))
+
+    v = lv.explain({"dag": _CbDag(), "run_id": CB_RUN, "ti": ti})
+    check("11e explain() reaches the SDK read through context['ti']",
+          v.verdict == lv.VERDICT_TEST_FAILED and v.states.get("dbt_test_marts") == "failed",
+          f"{v.verdict} {dict(v.states)}")
+
+    # A raising reader must never become a clean bill of health.
+    def _boom_session_11():
+        raise AssertionError("the ORM session must not be touched here")
+
+    class _StubModel11:
+        task_id = state = dag_id = run_id = None
+
+    broke = _SdkTi(None, raise_with=RuntimeError("the Execution API is down"))
+    check("11f a raising SDK reader with no other reader yields None",
+          lv.fetch_states(CB_DAG, CB_RUN, ti=broke,
+                          session_factory=_boom_session_11, model=_StubModel11) is None)
+    v_broke = lv.explain({"dag": _CbDag(), "run_id": CB_RUN, "ti": broke},
+                         session_factory=_boom_session_11, model=_StubModel11)
+    check("11g and the verdict is unknown, never ok", v_broke.verdict == lv.VERDICT_UNKNOWN,
+          f"got {v_broke.verdict}")
+
+    # ...and the ORM arm is a real fallback, not dead code: outside the callback
+    # process (where the SDK channel does not exist) it must still answer.
+    got_fallback = lv.fetch_states(
+        CB_DAG, CB_RUN, ti=broke,
+        session_factory=_states_session(CB_STATES), model=_StubModel11)
+    check("11g2 a failing SDK read falls back to the ORM outside the callback",
+          got_fallback == CB_STATES, str(got_fallback))
+
+    # A reply that does not mention this run is an EMPTY map: the read worked,
+    # the run has no task instances, and that means unverified (not ok).
+    other = _SdkTi({"manual__1999-01-01T00:00:00+00:00": {"dbt_test_marts": "success"}})
+    check("11h a reply for another run is an empty map, not None",
+          lv.fetch_states(CB_DAG, CB_RUN, ti=other) == {})
+    v_other = lv.explain({"dag": _CbDag(), "run_id": CB_RUN, "ti": other})
+    check("11i and an empty map is unverified, never ok",
+          v_other.verdict == lv.VERDICT_UNVERIFIED, f"got {v_other.verdict}")
+
+    # An injected sdk_reader wins over an injected session factory: the seam is
+    # usable without an Airflow install, which is how this file stays runnable.
+    def _boom_session():
+        raise AssertionError("the ORM session must not be touched here")
+
+    got_seam = lv.fetch_states(CB_DAG, CB_RUN, session_factory=_boom_session,
+                               sdk_reader=lambda **_kw: {CB_RUN: dict(CB_STATES)})
+    check("11j an injected sdk_reader is used in preference to the ORM",
+          got_seam == CB_STATES, str(got_seam))
 
 
 def main() -> None:
@@ -537,7 +785,9 @@ def main() -> None:
     test_degradation_is_loud()
     test_states_are_fetched()
     test_alert_body_carries_the_condition()
-    test_airflow_context_has_no_task_instance()
+    test_the_callback_runs_in_a_blocked_orm_child()
+    test_callback_path_read()
+    test_sdk_reader_shape()
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:
@@ -546,4 +796,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    if CALLBACK_CHILD_FLAG in sys.argv[1:]:
+        sys.exit(_callback_child())
     main()

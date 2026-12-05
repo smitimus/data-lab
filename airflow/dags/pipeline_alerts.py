@@ -34,14 +34,16 @@ What the message says about the layer, not just the DAG
 ------------------------------------------------------
 ``reason`` alone cannot distinguish "a check ran and said no" from "a layer was
 never checked", because Airflow reports both as ``task_failure``. On Airflow 3.3
-the DAG-callback context is literally ``{dag, run_id, reason}`` — so
+the DAG-callback context carries the dag, the run_id and (when the scheduler
+supplied one) the failing task's runtime instance — so
 ``build_message`` asks ``layer_verdict`` for the run's per-task states and, when
 a dbt layer gate never executed, says so in words: a dbt test only fires when
 its task runs, so an ``upstream_failed`` gate leaves the layer **unverified**
-while saying nothing. ``layer_verdict`` fetches those states from the metadata
-DB through Airflow's own session (1.0 ms, measured) and degrades to an explicit
-``unknown`` rather than to silence. Details and the full measurement:
-``docs/mart-unverified-alert.md``.
+while saying nothing. ``layer_verdict`` reads those states through the Task SDK
+(``ti.get_task_states``, the Execution API call ``ExternalTaskSensor`` makes),
+because the ORM is deliberately blocked in the dag-processor process that runs
+the callback; it degrades to an explicit ``unknown`` rather than to silence.
+Details, the measurement and the ORM trap: ``docs/mart-unverified-alert.md``.
 
 The known cost of DAG-level: when ``grocery_complete_pipeline`` fails, both it
 and the child DAG it triggered (``grocery_ingest_api`` or ``grocery_dbt``, both
@@ -199,21 +201,22 @@ def _as_text(value: Any) -> str:
 def _task_line(context: Mapping[str, Any]) -> str:
     """Name the task that failed, when the callback context carries one.
 
-    **On Airflow 3.3 this returns "" on every real callback.** The DAG-level
-    context is built as a literal in
-    ``airflow/models/dagrun.py::execute_dag_callbacks``::
+    The context does carry one on Airflow 3.3 — in the branch that matters.
+    The production path is ``airflow/dag_processing/processor.py::
+    _execute_dag_callbacks`` (the scheduler hands the callback to the executor's
+    callback sink and the dag processor runs it in its parse child). When the
+    scheduler supplied ``ctx_from_server.last_ti``, that function builds the
+    context from ``RuntimeTaskInstance.get_template_context()``, which contains
+    ``task_instance`` and ``ti`` — measured on dev/106 2026-12-05: every
+    delivered message carried ``failing task: <task>, attempt <n>``.
 
-        context = {"dag": dag, "run_id": self.run_id}
-        context["reason"] = reason
-
-    — there is no ``task_instance`` key, and ``produce_dag_callback`` documents
-    the minimal context as exactly ``(dag, run_id, reason)``. The key is still
-    honoured because it costs nothing and a task-level or older caller may
-    supply it, but the per-task states are now fetched from the metadata DB by
-    ``layer_verdict.explain`` instead of being read off the context. Do not
-    re-add a test that stubs ``task_instance`` and calls that coverage: it
-    proves the stub, not the production context (see tests/test_layer_verdict.py
-    case 9, which pins the literal against the installed Airflow source).
+    Only the other branch — no ``last_ti`` on the request — assembles the
+    three-key literal ``{dag, run_id, reason}``. ``DagRun.execute_dag_callbacks``
+    in ``airflow/models/dagrun.py`` still builds that literal, but it is used
+    only by ``dag.test``; reading it and concluding "the context never has a
+    task instance" is what made this docstring wrong before (tests/test_layer_verdict.py
+    case 9 pinned the wrong function). Hence both keys are honoured and an
+    absent one is simply no line, never a crash.
     """
     ti = context.get("task_instance")
     task_id = getattr(ti, "task_id", None) or context.get("task_id")
