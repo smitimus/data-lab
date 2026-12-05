@@ -218,7 +218,7 @@ select dag_id, count(*), count(distinct dag_hash) from serialized_dag
 docker exec airflow-worker python /opt/airflow/dags/tests/test_metadata_version_retention.py
 docker exec airflow-worker python /opt/airflow/dags/tools/prune_metadata_versions.py   # dry run
 docker exec airflow-apiserver airflow dags list | wc -l   # 1 header + one line per dag_id
-python3 airflow/dags/tools/check_dag_registry.py --dags-dir /opt/data-lab/airflow/dags --airflow
+python3 airflow/dags/tools/check_dag_registry.py --dags-dir /opt/data-lab/airflow/dags --airflow  # --dags-dir: the slot's deployed tree (CT107)
 # The scheduled path is the one that needs watching — `run_type` must be
 # `scheduled`, and the task log must show the BEFORE/AFTER table, not
 # "UNAVAILABLE: cannot reach the Airflow metadata DB". (Airflow 3 has no

@@ -71,6 +71,9 @@ Log out and back in for the group change to take effect.
 
 ### 2. Clone and configure
 
+The tree below is the **deployed copy on the host** — the slot, CT107 on this estate — not a
+working copy: commit to the repo and let the deploy path carry it into that tree.
+
 ```bash
 git clone https://github.com/smitimus/data-lab.git /opt/data-lab
 cd /opt/data-lab
@@ -147,7 +150,8 @@ always is: the first pipeline run is triggered by hand afterwards). Importing
 earlier would land charts whose datasets have no table behind them, which
 Superset answers with a cheerful `200 {"message": "OK"}`.
 
-Once the DAG has populated the marts, re-run just the import:
+Once the DAG has populated the marts, re-run just the import **on that host** (the
+deployed tree, not a working copy):
 
 ```bash
 bash /opt/data-lab/install.sh --dashboards-only
@@ -170,8 +174,8 @@ Manual alternative: Superset → Dashboards → ⋮ → Import, then select the 
 1. **Trigger the Airflow DAG:** Airflow → DAGs → `grocery_pipeline` → ▶ Trigger
    - Run the pipeline: trigger `grocery_ingest_api` → `grocery_dbt` (staging → marts → tests)
 2. **Check Superset dashboards** — data appears after the first successful DAG run
-3. **Re-run the bundled dashboard import** — it defers until the marts exist:
-   `bash /opt/data-lab/install.sh --dashboards-only`
+3. **Re-run the bundled dashboard import** — it defers until the marts exist; run it on
+   the host (the deployed tree): `bash /opt/data-lab/install.sh --dashboards-only`
 4. **Adopt stacks in Dockhand:** `bash setup.sh` (or follow prompts)
 5. **dbt Docs catalog** — browse model lineage and columns at `http://SERVER_IP:8082`
 

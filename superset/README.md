@@ -135,6 +135,7 @@ omitted from the layout. After the pipeline has run the serve DAG, re-run the se
 are created:
 
 ```bash
+# on the slot (CT107), from the deployed tree's root:
 docker compose -f /opt/data-lab/superset/compose.yaml up -d --force-recreate superset-setup
 ```
 
@@ -190,7 +191,7 @@ processes (plus a red control that reproduces the duplicate without it).
 - `stacks/superset/dashboards/` — Exported dashboard JSON files for import
 
 ## Usage Notes
-- **Dashboard import:** `install.sh` imports `superset/dashboards/*.zip` in the background once Superset is healthy — but only after the marts exist, because each bundled dataset needs its `mart` table. On a fresh install it defers (the first pipeline run has not happened yet); re-run it once the DAG has populated the marts with `bash /opt/data-lab/install.sh --dashboards-only`, which imports idempotently (`overwrite=true`) and reports per object. Manual import: Dashboards → ⋮ → Import → select the zip.
+- **Dashboard import:** `install.sh` imports `superset/dashboards/*.zip` in the background once Superset is healthy — but only after the marts exist, because each bundled dataset needs its `mart` table. On a fresh install it defers (the first pipeline run has not happened yet); re-run it once the DAG has populated the marts with `bash /opt/data-lab/install.sh --dashboards-only` (on the slot: the deployed tree's root), which imports idempotently (`overwrite=true`) and reports per object. Manual import: Dashboards → ⋮ → Import → select the zip.
 - **The bundle is a contract with the importer** (`superset/dashboards/`):
   - A dashboard's layout only survives an import into another instance because
     every CHART node carries `meta.uuid`. Superset's importer rebinds

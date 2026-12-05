@@ -1,8 +1,8 @@
 # The EDW superuser credential — where it lives, and the one rule about its line
 
-**One location:** `POSTGRES_USER` / `POSTGRES_PASSWORD` in `/opt/data-lab/global.env`
-(the slot's own copy — the file is site-local and is preserved byte-for-byte by
-`infra/scripts/refresh-slot-tree.sh`; the committed copy carries the shipped default).
+**One location — on the slot:** `POSTGRES_USER` / `POSTGRES_PASSWORD` in `/opt/data-lab/global.env`.
+That tree's copy is site-local and is preserved byte-for-byte by
+`infra/scripts/refresh-slot-tree.sh`; the committed copy carries the shipped default.
 
 Everything else is either a **copy** of that value or a **consumer** of it. Nothing
 else is allowed to be a second source of truth.
@@ -40,6 +40,7 @@ said `postgres` — they all agreed. What was wrong is that the **line meant two
 things**:
 
 ```
+# on the slot (CT107)
 docker run --rm --env-file /opt/data-lab/global.env … postgres:18
   POSTGRES_PASSWORD  len=59  contains '#'    -> pq: password authentication failed for user "postgres"
 comment-stripped (compose / global-env-sync.py):
@@ -92,7 +93,7 @@ contains no value (see *Python consumers* below). Do it in this order, on one sl
 at a time.
 
 ```bash
-cd /opt/data-lab
+cd /opt/data-lab      # on the slot (CT107)
 NEW='<the new password>'
 
 # 1. The database decides. Nothing else can accept the new value until this runs.
@@ -160,7 +161,7 @@ re-derived from the new file — on the monitoring pane that is the per-slot
 stripped:
 
 ```bash
-PW=$(sed -n 's/^POSTGRES_PASSWORD=//p' /opt/data-lab/global.env | head -1 | sed 's/[[:space:]]*#.*$//')
+PW=$(sed -n 's/^POSTGRES_PASSWORD=//p' /opt/data-lab/global.env | head -1 | sed 's/[[:space:]]*#.*$//')   # on the slot (CT107)
 printf 'DSN_GROCERY=postgresql://postgres:%s@postgres:5432/grocery?sslmode=require\n' "$PW" > /opt/pg-exporter/.env
 printf 'DSN_AIRFLOW=postgresql://postgres:%s@postgres:5432/airflow?sslmode=require\n' "$PW" >> /opt/pg-exporter/.env
 chmod 600 /opt/pg-exporter/.env

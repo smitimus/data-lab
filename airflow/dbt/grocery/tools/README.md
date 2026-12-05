@@ -13,7 +13,7 @@ Run from the repo root.
 # actually supports? Runs `dbt run --select staging` and classifies each guarded
 # model as real or degraded from its compiled SQL.
 python3 airflow/dbt/grocery/tools/probe_guarded_real_branches.py \
-  --project /opt/data-lab/airflow/dbt/grocery \
+  --project airflow/dbt/grocery \
   --dbt-project-dir /opt/airflow/dbt/grocery \
   --profiles-dir /opt/airflow/dbt
 ```

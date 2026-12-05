@@ -41,17 +41,17 @@ Airflow scheduler  ──►  airflow-dag-processor  ──►  DATA_LAB_ALERT_W
 The URL is a **credential** — an ntfy topic is only private because its URL is
 secret, and a Slack incoming-webhook URL is a bearer token. `global.env` ships
 the variable **empty** and each host fills it in. Never commit a real one (it is
-published to the GitHub mirror).
+published to the GitHub mirror). Run these on the slot (CT107) that hosts the stack:
 
 ```bash
-# 1. set it on THIS host only
+# 1. set it on the slot (CT107) only
 sed -i "s|^DATA_LAB_ALERT_WEBHOOK_URL=.*|DATA_LAB_ALERT_WEBHOOK_URL=https://ntfy.sh/<your-topic>|" \
   /opt/data-lab/global.env
 
 # 2. propagate to every service .env
 cd /opt/data-lab && python3 global-env-sync.py
 
-# 3. recreate the Airflow containers so they pick up the new env.
+# 3. recreate the Airflow containers so they pick up the new env (on the slot).
 #    (`stop.sh` takes no arguments — it stops every stack. For Airflow alone:
 #    docker compose -f /opt/data-lab/airflow/compose.yaml up -d --force-recreate)
 docker compose -f /opt/data-lab/airflow/compose.yaml up -d --force-recreate
@@ -753,11 +753,11 @@ The tasks were the right ones, but the parse path in every log line, the code vi
 and the `dag_code` snapshot all named a test file — the exact signal an operator
 reads to answer "did my deploy take?".
 
-Both shapes are gated:
+Both shapes are gated — run from the repo root (the checkout, or the slot's deployed tree):
 
 ```bash
-python3 /opt/data-lab/airflow/dags/tools/check_dag_registry.py            # static, no Airflow
-python3 /opt/data-lab/airflow/dags/tools/check_dag_registry.py --airflow  # + dag.fileloc per dag_id
+python3 airflow/dags/tools/check_dag_registry.py            # static, no Airflow
+python3 airflow/dags/tools/check_dag_registry.py --airflow  # + dag.fileloc per dag_id
 docker exec airflow-worker python /opt/airflow/dags/tests/test_dag_registry_guard.py   # 20 cases
 ```
 
@@ -767,10 +767,11 @@ the path, the `dag_id` and the tracked file it collides with; untracked files th
 a live `dag_id` without building a DAG are reported as `MENTION` and only promoted to a
 defect by `--strict`.
 
-Repair for a copy — `mv`, never `rm` (the copy is the evidence):
+Repair for a copy — `mv`, never `rm` (the copy is the evidence). On the slot (CT107), from
+the deployed tree's root:
 
 ```bash
-mv /opt/data-lab/airflow/dags/_t_b332c9f7 /tmp/retired_dags_$(date +%s)/
+mv airflow/dags/_t_b332c9f7 /tmp/retired_dags_$(date +%s)/
 docker exec airflow-scheduler airflow dags reserialize   # makes dag.fileloc current
 ```
 
@@ -1687,10 +1688,11 @@ Run it **from the checkout**, not from inside the container: the guard locates
 the docs by walking up from its own path, so when the file is executed at
 `/opt/airflow/dags/tests/` inside `airflow-worker` those docs are not reachable
 and it reports `SKIP no doc claims checked` — a green line that checked nothing.
-On a slot, run it against the deployed project from the checkout on the host:
+On a slot, run it from that tree's own root — a deployed tree is a checkout too, so both
+paths are repo-relative:
 
 ```bash
-python airflow/dags/tests/test_manifest_vs_docs.py --project /opt/data-lab/airflow/dbt/grocery
+python airflow/dags/tests/test_manifest_vs_docs.py --project airflow/dbt/grocery
 ```
 
 `e2e-testing/full-cycle.sh` runs exactly that command as **phase_verify 8a-vi**, on

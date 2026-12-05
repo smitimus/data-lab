@@ -173,7 +173,7 @@ LXC image stores.
 ## Operations
 
 ```bash
-# Start / stop (or use the repo-level start.sh / stop.sh)
+# Start / stop on the slot (CT107), from the deployed tree's root (or use the repo-level start.sh / stop.sh)
 cd /opt/data-lab && docker compose -f minio/compose.yaml up -d
 cd /opt/data-lab && docker compose -f minio/compose.yaml down
 

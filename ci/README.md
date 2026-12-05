@@ -300,8 +300,8 @@ root or a dbt project, because a deployed tree is the project with no
 
 **This is a slot guard, not a PR guard, so it is NOT wired into
 `.github/workflows/data-lab-ci.yml`.** That is a deliberate placement decision
-and the reason is in the design below, not an omission. Run it from whatever
-knows which commit main is at:
+and the reason is in the design below, not an omission. `--repo` names the **deployed
+tree on the slot** (CT107), which is where it runs — from that tree's root:
 
 ```bash
 python3 ci/check_slot_test_parity.py --repo /opt/data-lab --expect-main <sha>
@@ -394,6 +394,8 @@ gets disabled:
   a shared working copy; a guard that writes would destroy whoever is mid-deploy.
 
 ## `check_slot_tree_freshness.py` — is this slot's TREE the one shipped?
+
+`--repo` names the deployed tree on the slot (CT107); the guard reads it locally.
 
 ```
 python3 ci/check_slot_tree_freshness.py --repo /opt/data-lab --deployed <sha> \

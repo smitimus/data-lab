@@ -655,7 +655,8 @@ broke the slot" and invites "repairing" the one file that must never be touched.
 
 So the suite is slot-aware. When the working-tree `global.env` differs from the
 committed one it prints one explicit note and asserts the committed copy (the git
-index — what a commit right now would ship), which is what it guards:
+index — what a commit right now would ship), which is what it guards. On a slot (CT107)
+the run looks like this:
 
 ```
 $ bash /opt/data-lab/e2e-testing/test-secret-defaults.sh
@@ -713,7 +714,7 @@ not a directory, `committed` with no committed `global.env` to read).
 card, so the next refresh does not re-derive it (there is no card template — the
 acceptance text is written per card):
 
-> `bash /opt/data-lab/e2e-testing/test-secret-defaults.sh` reports
+> On the slot, `bash /opt/data-lab/e2e-testing/test-secret-defaults.sh` reports
 > `PASS (88 assertions)` on both slots. On a slot it also prints the one
 > "working-tree `global.env` differs from the committed one" note — expected,
 > because the slot's `global.env` is site-local (preserved byte-for-byte by the

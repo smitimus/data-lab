@@ -11,7 +11,7 @@
 The password is not in this file, and that is the point (t_29683062). It used to
 be documented here as `admin`, hardcoded in `compose.yaml`, and live on every
 host seeded from this tree — including a console with interactive SQL against the
-EDW superuser. To read it on a host:
+EDW superuser. To read it on the slot (CT107) — that host's own deployed tree:
 
 ```bash
 grep '^CB_ADMIN_PASSWORD=' /opt/data-lab/global.env
@@ -103,7 +103,7 @@ cd ${CONF}/cloudbeaver
 docker compose down
 rm -rf workspace/.data workspace/GlobalConfiguration   # discards auth + saved connections
 docker compose up -d
-bash /opt/data-lab/init.sh                             # reseed connections
+bash /opt/data-lab/init.sh                             # on the slot: reseed connections
 ```
 
 **What this costs:** everything under `workspace/`. Saved connections come back
