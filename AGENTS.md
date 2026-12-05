@@ -248,6 +248,136 @@ ingest loads has no row here, if a row here describes a relation the ingest does
 not load, or if the stated count disagrees with the table's own row count.
 **If a Verisim schema changes** (new column, renamed table), update the matching staging model in `/opt/data-lab/airflow/dbt/grocery/models/staging/` and the source definitions in `sources.yml`.
 
+## Support Source Tables Contract (verisim `support/` → dbt `support/`)
+
+The support pipeline is a **second dbt project** — `airflow/dbt/support/`, its own
+`support:` profile, the *same* `grocery` EDW database — fed by a second ingest DAG,
+`airflow/dags/support_ingest_api.py`. It expects 14 relations, and it lands them in
+**five raw schemas of its own**. The isolation boundary between the two industries is
+the raw SCHEMA, not the database, so read the raw-schema column below and never infer
+one from the grocery table above.
+
+| Source Schema | Table | Raw (support's own) | Load | dbt Staging Model | Notes |
+|---|---|---|---|---|---|
+| hr | locations | `raw_support.hr_locations` | full | `stg_support_hr_locations` | Contact-centre sites, not stores: carries `seat_capacity`, `timezone` |
+| hr | employees | `raw_support.hr_employees` | full | `stg_support_hr_employees` | Agents/staff; `skill_groups` (queue codes) + `aht_factor` staged |
+| support | queues | `raw_support.queues` | full | `stg_support_queues` | `sla_hours` is the per-queue SLA every ticket-SLA number measures against |
+| support | categories | `raw_support.categories` | full | `stg_support_categories` | Category reference list, joinable via `tickets.category_id` |
+| support | customers | `raw_support.customers` | full | `stg_support_customers` | `email` always carries an `@domain`; old rows repaired at source boot |
+| support | tickets | `raw_support.tickets` | delta | `stg_support_tickets` | `created_dt`/`first_response_dt`/`resolved_dt`/`closed_dt`, `reopen_count`, `touch_count`; mutated in place |
+| support | ticket_comments | `raw_support.ticket_comments` | full | `stg_support_ticket_comments` | `is_internal` splits agent note from customer-visible reply |
+| support | ticket_actions | `raw_support.ticket_actions` | full | `stg_support_ticket_actions` | The ONLY source of reassignment / escalation / SLA-breach |
+| voice | calls | `raw_voice.calls` | delta | `stg_support_voice_calls` | `offered_dt`→`connect_dt` is the answer time; `abandoned` + `disposition` |
+| chat | sessions | `raw_chat.sessions` | delta | `stg_support_chat_sessions` | `first_response_dt` is the source's claim, NULL when abandoned while waiting |
+| chat | messages | `raw_chat.messages` | delta | `stg_support_chat_messages` | `sender_type` is customer \| agent \| **system** — exclude system to count conversation |
+| survey | surveys | `raw_survey.surveys` | delta | `stg_support_surveys` | Whole relation, BOTH `is_complete` halves; `interaction_id` is a bare UUID with no FK |
+| training | courses | `raw_training.courses` | full | `stg_support_training_courses` | `is_active` is TRUE on every row (see 4 below) |
+| training | assignments | `raw_training.assignments` | delta | `stg_support_training_assignments` | `overdue` is a source SWEEP, not a state a row passes through |
+
+14 tables, one staging model each. The relation list, the raw schema per relation and
+the load strategy are asserted against `support_ingest_api.TABLE_CONFIGS` by
+`airflow/dags/tests/test_support_ingest_contract.py`, which is what keeps the loader
+and the support project in step. The table above is prose: check 10 of
+`check_project_yaml.py` machine-checks the **grocery** contract only — it counts every
+`| schema | table | stg_… |` row across this whole file — which is why this table names
+the **raw schema** in its third column rather than a staging model. A second
+`stg_`-shaped table here would inflate that count and fail the guard. Keep this section
+in step with `airflow/dbt/support/README.md`, the long-form reference for the same
+contract.
+
+### Five support properties that will mislead a grocery-only reader
+
+**1. `raw_hr` is NOT shared, and the HR relation names collide.** Support HR is
+`raw_support.hr_*`, deliberately. The two industries' HR relations are the same table
+names over **different value domains** (only `management` appears in both):
+
+| | grocery | support |
+|---|---|---|
+| `locations.location_type` | store \| warehouse | contact_center \| satellite |
+| `locations` extra cols | `store_sqft`, `num_aisles` | `seat_capacity`, `timezone` |
+| `employees.department` | bakery, deli, meat, produce, warehouse, transport, store, management | agent, team_lead, qa, training, management |
+
+Both industries load HR as a `full` reload, so a shared table would have the two
+pipelines **wipe each other's rows on every alternate run**, and dbt would resolve two
+projects' `source('raw_hr','employees')` onto one node where at least one project's
+value-domain test is wrong by construction. This is the single most expensive mistake
+available here: it fails silently, on a schedule, in both directions. Enforced by
+`test_support_hr_lands_in_raw_support_not_raw_hr`.
+
+**2. Six tables delta, eight reload fully — and the two clocks are not
+interchangeable.** `tickets`, `voice/calls`, `chat/sessions`, `chat/messages`,
+`surveys` and `training/assignments` are incremental. The other eight (HR ×2, queues,
+categories, customers, ticket comments, ticket actions, courses) are `full` because no
+route serves a clock for them. **Do not put a business timestamp in a watermark**:
+the generator backdates business time and mutates rows in place, so on 2026-10-04 a
+business-time watermark stranded 47.1%–100% of every interaction table on the second
+run (`chat.messages` 100.0% of 61,491, `voice.calls` 47.1% of 9,999). What makes a
+delta sound here is a server **insert** clock (`created_at`) *plus*, on the three
+tables whose rows are UPDATEd in place (`tickets`, `surveys`, `assignments`), a
+server **state** clock (`updated_at`). Neither alone is complete: the insert clock
+returns a row's CURRENT state and so never delivers a resolve, an answer or an
+assignment transition; and each watermark is taken from its OWN column's `MAX`, never
+the other's.
+
+**3. `survey.surveys` mirrors the whole relation; a RESPONDENT is a filter, not the
+table.** `raw_survey.surveys` holds both `is_complete` halves, so unanswered surveys
+are present with `nps_score` NULL. Anything that means "a respondent" filters on
+`has_nps`, and `mart_support_snps_trend.response_rate_pct` is **answered / sent**, not
+"surveys over contacts closed". This mattered: while only respondents were loaded the
+same denominator read ~100% and could not be sanity-checked, and an sNPS over
+respondents alone is the statistic that looks *best* exactly when service is worst.
+Measured after the fix (30-day backfill): chat 45.01%, ticket 22.34%, voice 29.94%
+against configured 0.45 / 0.22 / 0.30.
+
+**4. Five columns that used to be unserved are served — and one of them is a trap.**
+`hr.employees.skill_groups` and `hr.employees.aht_factor` are published by the support
+source only, under `_has_column` guards, so grocery/gas-station OMIT the keys rather
+than publishing NULLs (only the support project stages them). `tickets.category_id`
+and `tickets.description` are served and staged, with `category_id` carried into
+`int_support_interactions`. `training.courses.is_active` is served and staged **but is
+TRUE on every row** — no generator path writes FALSE — so a "retired courses" cut is
+*empty, not broken*. Do not read an empty result there as "no courses were retired".
+
+**5. Channel and clock traps that survive in the data.** An abandoned **voice** call
+has no agent (3,789 measured, 0 attributed), so voice abandonment is a QUEUE fact over
+OFFERED calls — do not build a per-agent voice abandon rate. Abandoned **chat**
+sessions are different and 991 of 2,805 do carry the agent, so the scorecard's
+`abandon_rate_pct` is `abandoned / handled` (numerator structurally inside its own
+denominator) while the voice measure is a separate column. Chat's first response must
+be derived from the transcripts (earliest `sender_type='agent'` message), never taken
+from `sessions.first_response_dt` and never "first row with a non-null `sender_id`",
+which would credit the system routing banner to an agent. On a ticket,
+`is_resolved` is `resolved_dt IS NOT NULL`, **not** `status`: the generator reopens a
+resolved ticket by setting `status='open'` AND `resolved_dt=NULL`, and auto-closes
+others to `'closed'` while KEEPING `resolved_dt`, so filtering on `status` counts
+reopened tickets as never-resolved and inflates the backlog.
+
+### Support mart definitions that carry a decision
+
+Stated once, in the model header, and asserted by a test — read them there rather than
+re-deriving them in a query.
+
+- **FCR is defined once**, in `int_support_interactions.is_first_contact_resolution`,
+  and every mart reads that column. It is a POSITIVE claim of resolution on the first
+  pass, so an open interaction falls to false rather than "not yet".
+- **Abandoned calls stay in the ASA denominator.** `avg_speed_of_answer_seconds`
+  (connected) and `avg_speed_of_answer_offered_seconds` (every offered call) are both
+  published, because ASA over answered calls alone improves as abandonment rises.
+- **The resolution pair is naive/strict over one denominator**:
+  `resolution_pct = (resolved + follow_up_ticket) / answered` and
+  `strict_resolution_pct = resolved / answered`. A raised follow-up ticket means the
+  customer had to come back, so strict is the honest one; the gap between them *is*
+  the follow-up rate and is never subtracted twice.
+- **sNPS aggregates on the CONTACT's day, not the survey's `sent_date`** — measured
+  lag put 5.4% of responses a day later, and `sent_date` aggregation produced
+  response rates of 122.09%. **`snps` is %promoters − %detractors**, never
+  `avg(nps_score)`, which compresses every score toward the middle; `avg_nps_score`
+  is published separately as a different quantity.
+- **Occupancy is deliberately absent** from the agent scorecard: no login/available
+  state exists in this source, so such a number could not be true. `handle_minutes`
+  is the honest effort measure, and `mart_support_voice_service_level` is where
+  service level lives.
+
 ## Grocery Data Model — Non-Obvious Business Logic
 
 These details come from the Verisim generator but are essential for dbt model work in this repo.
