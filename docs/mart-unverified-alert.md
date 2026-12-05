@@ -205,12 +205,12 @@ metric or dashboard impact. Staging and marts are untouched.
 
 ## Not fixed, and why
 
-- **`DATA_LAB_ALERT_WEBHOOK_URL` is UNSET on CT107.** Measured: `UNSET` in
-  `airflow-dag-processor`, `airflow-scheduler` and `airflow-worker`;
-  `compose.yaml:130` ships it as `${...:-}` and `global.env` carries the key
-  empty. All 50 failed runs therefore alerted **nowhere**, and this classifier
-  will stay silent until an operator sets it. That is an ops/infra step, not a
-  code change, and it is not routed around.
+- **`DATA_LAB_ALERT_WEBHOOK_URL` was UNSET on CT107 when this shipped.** Measured
+  then: `UNSET` in `airflow-dag-processor`, `airflow-scheduler` and
+  `airflow-worker`; `compose.yaml:130` ships it as `${...:-}` and `global.env`
+  carried the key empty. (Since wired on both slots by t_3f5d9304 — the URL is
+  site-local in `global.env` and never committed.) Until then all 50 failed runs
+  alerted **nowhere**, and this classifier stayed silent for the same reason.
 - **The pre-existing 4 `test_manifest_vs_docs.py` failures** (docs say 40–41
   custom tests, the project has 42) were verified identical on clean
   `origin/main` with my changes stashed — they come from two dbt tests added by
