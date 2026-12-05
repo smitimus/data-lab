@@ -71,8 +71,10 @@ Log out and back in for the group change to take effect.
 
 ### 2. Clone and configure
 
-The tree below is the **deployed copy on the host** — the slot, CT107 on this estate — not a
-working copy: commit to the repo and let the deploy path carry it into that tree.
+Run the block below **on the machine that will host the stack** (on this estate, the slot —
+CT107). `/opt/data-lab` there is the deployment, not the repo to edit: change source in a
+checkout and deploy it. The per-host configuration these steps write (`global.env`, each
+service's `.env`) is the exception — it is meant to be edited in place.
 
 ```bash
 git clone https://github.com/smitimus/data-lab.git /opt/data-lab
