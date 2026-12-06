@@ -359,10 +359,78 @@ fi
 #    No hard startup dependencies on other stacks.
 start_or_fail cloudbeaver
 
+# 8b. The dbt tree's two consumers must agree, and the tree must be writable by
+#     both (t_fe7e5f21).
+#
+#     airflow-worker and dbt-docs both mount ${STACKS}/airflow/dbt/grocery.
+#     dbt-docs' entrypoint runs `dbt deps`, which rmtree()s and re-extracts
+#     dbt_packages/<pkg>; deleting a directory entry needs write permission on
+#     its PARENT directory, not on the entry itself. Both containers run with
+#     gid 0, so group-write on the directories is the one handle the two uids
+#     share — "others" write must never be the fix.
+#
+#     Measured on CT107 (2026-12-06): the slot's airflow/.env and dbt-docs/.env
+#     carried no AIRFLOW_UID, so airflow ran as its fallback 50000 while
+#     dbt-docs ran as its own fallback 1000; the tree had just been restored
+#     50000-owned at mode 2755, `dbt deps` hit EACCES on dbt_packages/dbt_date,
+#     and the container crash-looped while :8082 answered 400 from the CSP
+#     sidecar. init.sh converges these dir modes too, but a RESTORE or a tree
+#     refresh is followed by start.sh, not by init.sh — so the convergence has
+#     to live here as well.
+#
+#     The refusal is deliberate. A mismatched pair cannot be fixed by waiting,
+#     and leaving dbt-docs restarting every few seconds buries the one useful
+#     line in a Python traceback. Converge the modes, stop the container, name
+#     the remedy, fail the stack.
+DBT_TREE="$STACKS/airflow/dbt/grocery"
+
+converge_dbt_tree_modes() { # same two finds as init.sh's "Restore dbt file modes"
+    [ -d "$DBT_TREE" ] || return 0
+    find "$DBT_TREE" -type d -exec chmod g+rwx,o-w {} + 2>/dev/null || true
+    find "$DBT_TREE" -type d -exec chmod g+s {} + 2>/dev/null || true
+}
+
+container_uid() { # container_uid NAME -> uid half of .Config.User ('' if unset)
+    docker inspect "$1" --format '{{.Config.User}}' 2>/dev/null | cut -d: -f1
+}
+
+assert_dbt_uid_agreement() {
+    local airflow_uid dbt_uid
+    airflow_uid="$(container_uid airflow-worker)"
+    dbt_uid="$(container_uid dbt-docs)"
+    # Both have to be set for the comparison to mean anything: an image-default
+    # user renders '' and is not what this gate is about.
+    if [ -z "$airflow_uid" ] || [ -z "$dbt_uid" ]; then
+        return 0
+    fi
+    if [ "$airflow_uid" = "$dbt_uid" ]; then
+        echo "  dbt tree: airflow-worker and dbt-docs both run as uid $airflow_uid"
+        return 0
+    fi
+    cat >&2 <<EOF
+ERROR: dbt-docs runs as uid $dbt_uid but airflow-worker runs as uid $airflow_uid.
+       Both mount $DBT_TREE, and dbt-docs runs 'dbt deps' at start-up: it
+       deletes and recreates dbt_packages/<pkg>, so on a tree the other uid owns
+       at mode 2755 it dies with PermissionError and restart-loops behind a 400
+       on :8082. Two different uid fallbacks caused this; state the uid once in
+       BOTH env files (compose interpolates each service's own .env):
+
+           grep -n '^AIRFLOW_UID=' $STACKS/airflow/.env $STACKS/dbt-docs/.env
+           # add or correct AIRFLOW_UID=$airflow_uid in dbt-docs/.env (and airflow/.env)
+           docker compose -f $STACKS/dbt-docs/compose.yaml up -d --force-recreate dbt-docs
+
+       dbt-docs is being STOPPED rather than left to crash-loop.
+EOF
+    docker compose -f "$STACKS/dbt-docs/compose.yaml" stop dbt-docs >/dev/null 2>&1 || true
+    return 1
+}
+
 # 9. dbt Docs — lightweight data catalog for dbt-managed models.
 #    Generates the dbt docs site (model lineage, columns, tests) and serves it.
 #    Started after airflow so the dbt project files are stable; needs postgres_network.
+converge_dbt_tree_modes
 start_or_fail dbt-docs
+assert_dbt_uid_agreement || fail_stack "dbt-docs / airflow-worker uid agreement" 1
 
 # 10. MinIO — S3-compatible object storage (data-lab#35 report export target).
 #     Standalone; joins postgres_network so airflow-worker reaches it at
