@@ -121,7 +121,10 @@ rm -rf "$d"
 
 # --- 8. a malformed digest fails ---------------------------------------------
 d="$(fresh)"
-sed -i 's|@sha256:643bd0be730d40f69d58028a55d1a896739333e8815786df42bc97f109ecbe61|@sha256:deadbeef|' "$d/homepage/compose.yaml"
+# Derive the digest rather than naming it: a hardcoded value turned this plant into
+# a no-op at the v2.9.1 re-pin (t_223fc97b) and the case reported a FALSE PASS on a
+# fixture it had never broken — the same trap the VDIGEST comment above records.
+plant "$d/homepage/compose.yaml" 's|\(ghcr.io/gethomepage/homepage@sha256:\)[0-9a-f]\{64\}|\1deadbeef|'
 expect "malformed (short) digest FAILS" fail "$(run "$d")"
 rm -rf "$d"
 

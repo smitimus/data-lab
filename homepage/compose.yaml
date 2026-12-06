@@ -13,6 +13,18 @@
 #          is upstream of the mount — homepage runs no user code and has no
 #          inbound write path — and the port is LAN-bound, not internet-facing.
 # 261001 - PINNED BY DIGEST (was `:latest`). Audit finding H6, card t_c7a88c03.
+# 261206 - BUMPED v2.4.0 -> v2.9.1 (card t_223fc97b). v2.4.0's root page exported
+#          `getStaticProps`, so `next build` PRERENDERED the image's own skeleton
+#          (`src/skeleton/services.yaml`) into `.next/server/pages/en.html`, and that
+#          artifact was served with `x-nextjs-cache: HIT` and
+#          `Cache-Control: s-maxage=31536000` for a year on both slots. The result:
+#          the dashboard listed "My First Group / My First Service / My Second Group"
+#          whatever `/app/config` held, while `/api/services` answered the real
+#          `Data` group — the page was rendering build-time props, and the client
+#          renders groups from those props without ever re-fetching `/api/services`.
+#          Upstream restored server-side rendering in v2.6.0 (`getServerSideProps`
+#          via `withPageAuth`); v2.9.1 is the current release and also carries the
+#          v2.6.0 GHSA fix. Never pin below v2.6.0 here.
 services:
   homepage:
     # PINNED BY DIGEST — do not put a floating tag back here.
@@ -22,13 +34,17 @@ services:
     # both slots run. It was still wrong, because "right today" is the property that
     # does not survive — a `:latest` pin is a promise about the past. The next
     # upstream release would land on both slots as an unreviewed change to the
-    # service that holds the docker.sock mount.
+    # service that holds the docker.sock mount. (The promise came due: v2.4.0 was
+    # itself the broken build — see 261206 above.)
     #
     # ghcr.io serves this digest anonymously (GET manifests/<digest> -> 200), so the
     # pin is re-resolvable on a fresh host. `missing` lets a host that already holds
     # the exact bytes start without a registry round trip; with a digest pin both
     # paths are the same image.
-    image: ghcr.io/gethomepage/homepage@sha256:643bd0be730d40f69d58028a55d1a896739333e8815786df42bc97f109ecbe61
+    #
+    # Digest resolved 2026-12-06 from the ghcr image-index manifest of tag v2.9.1
+    # (Docker-Content-Digest on /v2/gethomepage/homepage/manifests/v2.9.1).
+    image: ghcr.io/gethomepage/homepage@sha256:62d91aa40aaa6ce04facb0d378d683f0b1e1b55c5d529153ecf589d87e5fd35e
     pull_policy: missing
     container_name: homepage
     restart: unless-stopped

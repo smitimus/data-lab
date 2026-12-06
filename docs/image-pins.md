@@ -10,7 +10,7 @@ from decaying.
 Every `image:` line in this repo names **bytes**, not a name:
 
 ```yaml
-image: ghcr.io/gethomepage/homepage@sha256:643bd0be…   # v2.4.0
+image: ghcr.io/gethomepage/homepage@sha256:62d91aa4…   # v2.9.1
 ```
 
 - **No `:latest`** — ever, in any compose file. Not as a stopgap, not "temporarily
@@ -238,14 +238,14 @@ decision. Re-run the CVE scan whenever a bump happens — Trivy's database moves
 daily, so a scan result is a dated record, not a standing claim, and the committed
 `docs/cve-scan-*.md` files are that history.
 
-## Current state (2026-10-01)
+## Current state (2026-10-01; homepage re-pinned 2026-12-06)
 
 | image | pin | registry | CVE (CRIT/HIGH) |
 |---|---|---|---|
 | `$MINIO_REGISTRY/admin/minio` | `a1a8bd4ac40a…` | **reachable** (republished 261001) | 9 / 112 |
 | `$MINIO_REGISTRY/admin/mc` | `eb4ea9884b77…` | **reachable** (republished 261001) | 2 / 51 |
 | `fnsys/dockhand` | `63ffc7dd086f…` (v1.0.48) | reachable | 0 / 7 |
-| `ghcr.io/gethomepage/homepage` | `643bd0be730d…` (v2.4.0) | reachable | 2 / 18 |
+| `ghcr.io/gethomepage/homepage` | `62d91aa40aaa…` (v2.9.1) | reachable | outstanding (re-pinned 261206, `t_223fc97b`; the v2.4.0 bytes this table scanned read 2 / 18) |
 | `$VERISIM_IMAGE_PREFIX/verisim-grocery` | `39f53c449f3b…` | **reachable** (relocated 261001) | 1 / 117 |
 
 The registry host is written as the env indirection each compose file uses

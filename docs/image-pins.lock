@@ -100,11 +100,16 @@ ${MINIO_REGISTRY:-registry.invalid}/admin/mc@sha256:eb4ea9884b77704230e2423e9004
 # and is also published as tag v1.0.48.
 fnsys/dockhand@sha256:63ffc7dd086f5d10506ccf488bcb30ce40401975212fcc1bed9ec891243c9fb4	# v1.0.48 (2026-09-14) — what dev 106 and test 107 both ran on 2026-10-01
 
-# --- homepage: pinned 261001 ------------------------------------------------
-# `:latest` == v2.4.0 == the bytes both slots run. Not drifted, but a `:latest` pin
-# is a promise about the past: the next upstream release would land on both slots
-# as an unreviewed change to the service holding the docker.sock mount.
-ghcr.io/gethomepage/homepage@sha256:643bd0be730d40f69d58028a55d1a896739333e8815786df42bc97f109ecbe61	# v2.4.0 (2026-09-17) — also what :latest resolved to on 2026-10-01
+# --- homepage: pinned 261001, re-pinned 261206 -------------------------------
+# 261001: `:latest` == v2.4.0; pinned by digest (audit H6, t_c7a88c03) because a
+# floating tag would land the next upstream release on both slots unreviewed.
+# 261206: v2.4.0 -> v2.9.1 (t_223fc97b). v2.4.0 exports `getStaticProps` on the
+# root page, so `next build` baked the image's skeleton ("My First Group") into
+# .next/server/pages/en.html and served it with `s-maxage=31536000`; /app/config
+# never reached the rendered groups. Upstream restored `getServerSideProps` in
+# v2.6.0; v2.9.1 is the current release (and carries the v2.6.0 GHSA fix). Digest
+# resolved 2026-12-06 from the ghcr image-index manifest of tag v2.9.1.
+ghcr.io/gethomepage/homepage@sha256:62d91aa40aaa6ce04facb0d378d683f0b1e1b55c5d529153ecf589d87e5fd35e	# v2.9.1 (2026-12-02)
 
 # --- verisim-grocery: our own code, pinned 260921 ---------------------------
 # This one is a DATA CONTRACT, not just a service: the DAG ingests 32 named
