@@ -76,7 +76,15 @@ services:
     entrypoint:
       - bash
       - -c
-      - "dbt deps && until dbt debug --quiet 2>/dev/null; do sleep 5; done && dbt docs generate && dbt docs serve --host 0.0.0.0 --port 8080"
+      # `umask 002` is part of the uid contract, not cosmetics (t_fe7e5f21).
+      # `dbt deps` re-extracts dbt_packages/ INTO the tree airflow-worker also
+      # mounts. Under the default umask 022 those directories are created
+      # group-read-only (2755, since setgid is inherited); measured on CT107
+      # 2026-12-06 — 42 of the tree's directories were left without g+w by one
+      # `dbt deps`. That is the mode that makes any uid mismatch an EACCES on
+      # the next delete, so the writer must create group-writable entries
+      # rather than relying on start.sh to converge them afterwards.
+      - "umask 002; dbt deps && until dbt debug --quiet 2>/dev/null; do sleep 5; done && dbt docs generate && dbt docs serve --host 0.0.0.0 --port 8080"
     ports:
       # 261116 - LAN port served by csp-dbt-docs (audit H4, t_f4202b79).
       # Loopback-only here so the unheadered origin is not reachable from the LAN.
