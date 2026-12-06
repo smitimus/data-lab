@@ -52,6 +52,11 @@ Measured 2026-12-06 on dev/106 and test/107, homepage v2.9.1
   (`Airflow, CloudBeaver, dbt Docs, Dockhand, MinIO, PostgreSQL, Superset, Verisim Grocery`);
   `GET /` on a converged instance is `200`, 56 339 B, one `Data` group with eight tiles.
 
+Re-verified live on dev/106 and test/107 on 2026-12-06: `/` → `200`, 56 339 B, eight
+`service-name` tiles, one `service-group-name` (`Data`); `/api/services` → eight containers;
+`/api/healthcheck` → `up`; `/api/revalidate` → `{"revalidated":true}` and the next `/`
+rebuilds the full eight tiles.
+
 ## Why this is accepted (and not fixed here)
 
 The two candidate fixes both add machinery to a state this card should not perturb:
@@ -60,9 +65,9 @@ The two candidate fixes both add machinery to a state this card should not pertu
   revalidates when the `/api/services` set changes) is the real fix, but these slots are
   **ephemeral staging/test guests** (`slots.yaml` role `staging`, `backup: none`) rebuilt
   from template + repo. A host `systemd` unit would need cross-repo install plumbing in
-  `app-layer.sh` and dies on rebuild; a new sidecar container would break the "17
-  containers the stack is made of" accounting and its verification in
-  `infra/scripts/app-layer.sh`.
+  `app-layer.sh` and would not survive a rebuild; a new sidecar container would contradict
+  the "17 long-running containers the stack is made of" list in `infra/scripts/app-layer.sh`,
+  so that deploy-side count would need an infra-repo edit.
 - Those slots are also **70 commits behind `origin/main`** with an open refresh/deploy
   decision owned by another card (**t_a0d30e09**). Landing new boot machinery into that
   drift is a bigger, riskier change than this residual warrants right now.
