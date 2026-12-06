@@ -375,6 +375,31 @@ if [ "$FAILURES" -gt 0 ]; then
     echo ""
     exit 1
 fi
+
+# 11. Homepage's dashboard cache — invalidate it LAST, with every stack up.
+#     Homepage v2.9.x keeps the dashboard payload in-process: utils/config/dashboard.js
+#     caches `getDashboardData()` in memory-cache with NO TTL, and the cache is filled
+#     by the FIRST request to `/`. This script starts homepage at step 2 so the landing
+#     page is up while the rest comes online — so that first request (the container's
+#     own healthcheck) sees only the stacks already running, and the server-rendered
+#     page stays frozen at that subset. A browser re-fetches /api/services on load and
+#     sees all of them; curl, and a JS-less client, read the frozen subset. So ask the
+#     cache to drop once everything is up and let the next render rebuild it whole.
+#     (v2.4.0 had no in-process cache but prerendered the whole page at BUILD time —
+#     the "My First Group" defect, t_223fc97b — so this step is new with the re-pin.)
+echo ""
+echo "--- homepage: dashboard cache (all stacks are up) ---"
+HOMEPAGE_REVALIDATE_RC=0
+HOMEPAGE_REVALIDATE_OUT="$(docker exec homepage wget -qO- --header='Host: localhost' \
+    http://localhost:3000/api/revalidate 2>&1)" || HOMEPAGE_REVALIDATE_RC=$?
+if [ "$HOMEPAGE_REVALIDATE_RC" = "0" ]; then
+    echo "invalidated: $HOMEPAGE_REVALIDATE_OUT"
+else
+    echo "WARNING: could not invalidate homepage's dashboard cache: $HOMEPAGE_REVALIDATE_OUT" >&2
+    echo "         the served HTML may list only the stacks that were up at its first request." >&2
+    echo "         The browser re-fetches /api/services, so the DOM is unaffected." >&2
+fi
+
 echo "=== All stacks started ==="
 echo ""
 echo "Notes:"
