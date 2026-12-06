@@ -12,7 +12,10 @@ This is a header injector, plus a byte-for-byte tunnel for WebSocket upgrades.
 The HTTP path proxies the request upstream unchanged and rewrites only response
 headers, so it cannot alter a body or a status code -- the worst outcome of a
 too-strict policy is a browser refusing a resource, which is why it can run in
-report-only mode first without risk. The WebSocket path exists because stripping
+report-only mode first without risk. The corollary burned this file once: a
+proxy that does not decode a body MUST pass its Content-Encoding through
+untouched, because the header is what tells the client the bytes are
+compressed. See _HOP_BY_HOP. The WebSocket path exists because stripping
 `Upgrade` silently downgrades a socket to a plain GET (CloudBeaver's /api/ws
 answered 404 through the proxy and 101 directly); see _tunnel_websocket.
 
@@ -86,6 +89,16 @@ _EXTRA_HEADERS = {
 
 # Hop-by-hop headers that must not be copied from the upstream response
 # (RFC 9110 7.6.1) -- copying them corrupts keep-alive framing.
+#
+# `content-encoding` and `content-length` are DELIBERATELY ABSENT. Neither is
+# hop-by-hop, and this proxy relays the upstream body byte-for-byte without
+# decoding it -- so it must relay the Content-Encoding that describes those
+# bytes as well. Dropping it here (as an earlier version did, by lumping both
+# into this set) shipped gzip bytes with no encoding label to every
+# Accept-Encoding: gzip client: Homepage rendered as ~10 KB of mojibake on both
+# slots while curl, which sends no Accept-Encoding, saw perfect HTML and every
+# test that used http.client passed. Re-adding either name to this set is a
+# regression, not a tidy-up.
 _HOP_BY_HOP = {
     "connection",
     "keep-alive",
@@ -95,9 +108,11 @@ _HOP_BY_HOP = {
     "trailer",
     "transfer-encoding",
     "upgrade",
-    "content-encoding",
-    "content-length",
 }
+
+# Request-side only: the length forwarded is the one `body` actually has, so the
+# client's own value is dropped and http.client re-derives it.
+_REQUEST_DROP = _HOP_BY_HOP | {"content-length"}
 
 
 def build_policy(surface: str, report_only: bool) -> str:
@@ -249,7 +264,7 @@ class CspProxyHandler(BaseHTTPRequestHandler):
         headers = {
             k: v
             for k, v in self.headers.items()
-            if k.lower() not in _HOP_BY_HOP
+            if k.lower() not in _REQUEST_DROP
         }
         headers["X-Forwarded-For"] = self.client_address[0]
         headers["X-Forwarded-Proto"] = "http"
@@ -288,14 +303,30 @@ class CspProxyHandler(BaseHTTPRequestHandler):
 
         self.send_response(resp.status, resp.reason)
         csp_name, policy = self._policy_header()
+        upstream_length = None
         for k, v in resp.getheaders():
-            if k.lower() in _HOP_BY_HOP or k.lower() == "content-security-policy":
+            lk = k.lower()
+            if lk in _HOP_BY_HOP or lk == "content-security-policy":
                 continue
+            if lk == "content-length":
+                # Not forwarded as-is: the length is re-stated below from the
+                # bytes actually written, so a chunked upstream (no length
+                # arriving here) and a compressed one both stay framed.
+                upstream_length = v
+                continue
+            # Everything else goes through verbatim -- including
+            # Content-Encoding, which describes the untouched body below.
             self.send_header(k, v)
         for k, v in _EXTRA_HEADERS.items():
             self.send_header(k, v)
         self.send_header(csp_name, policy)
-        self.send_header("Content-Length", str(len(data)))
+        if self.command == "HEAD":
+            # No body is written for HEAD; the upstream's declared length is the
+            # only truthful value available, so echo it rather than "0".
+            if upstream_length is not None:
+                self.send_header("Content-Length", upstream_length)
+        else:
+            self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)

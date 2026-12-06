@@ -181,7 +181,9 @@ below; both harnesses were re-run against the deployed sidecars.
 /api/v2/dags             HTTP 401  csp YES  nosniff YES  X-Frame-Options SAMEORIGIN
 ```
 
-`/login` body **493 bytes, unchanged** — header-only, so it cannot corrupt a response. The 401 on
+`/login` body **493 bytes, unchanged** — header-only, so it cannot corrupt a response
+(the same claim was made of the sidecar and was wrong for compressed responses;
+see "The representation trap" below). The 401 on
 `/api/v2/dags` is the load-bearing one: it proves the middleware intercepts an
 **auth-rejecting** path, not just the happy ones.
 
@@ -193,6 +195,34 @@ which asserts both directions):
 | HomePage | 200, 49562 B | 200, 49562 B | **yes** | webpack JS 200, 8035 B |
 | CloudBeaver | 200, 6725 B | 200, 6725 B | **yes** | style CSS 200, 832891 B |
 | dbt-docs | 200, 1818461 B | 200, 1818461 B | **yes** | manifest.json 200, 2992347 B |
+
+### The representation trap: an unencoded request is not a proxy test
+
+Every comparison above is made with a client that sends **no `Accept-Encoding`**
+(`curl` and `http.client` both default to identity). The upstream then answers
+uncompressed, so "body identical" holds even for a proxy that corrupts the
+response for a real browser. That is exactly what happened, and it stayed
+invisible for two months:
+
+- `csp-proxy.py` listed `content-encoding` among its hop-by-hop response
+  headers, so it forwarded a gzip body with the label stripped. RFC 9110 does
+  not make `Content-Encoding` hop-by-hop, and a proxy that never decodes a body
+  is in no position to drop the header describing it.
+- HomePage is the only one of the three upstreams that compresses, which is why
+  the blast radius was one surface: measured 2026-12-06, `GET /` with
+  `Accept-Encoding: gzip` returned **13535 bytes of gzip with no
+  `Content-Encoding`** on :80, while CloudBeaver (:8978) and dbt-docs (:8082)
+  returned plain HTML and were unaffected.
+- `curl` saw perfect 49562-byte HTML, `/api/services` returned perfect JSON, and
+  `test-csp-proxy.py` passed — three green signals for a dashboard that rendered
+  ~10 KB of mojibake in both slots.
+
+So the harness now also fetches each public port with
+`Accept-Encoding: gzip` and requires the response to be self-describing: a body
+starting with the gzip magic must carry `Content-Encoding: gzip`, and it must
+inflate to the same bytes the direct upstream serves. Add an encoded case to any
+future comparison here — a header-only proxy's failure mode is precisely the
+header/body pairing, which an identity request cannot exercise.
 
 ### What a browser actually said (and the two bugs it found)
 

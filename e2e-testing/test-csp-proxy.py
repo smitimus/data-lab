@@ -19,6 +19,7 @@ loopback-bound port is asserted to be loopback-bound.
 Nothing is mutated. Exits non-zero on any failure.
 """
 
+import gzip
 import http.client
 import re
 import sys
@@ -33,9 +34,9 @@ SURFACES = [
 failures = []
 
 
-def fetch(port, path, host_header=None, method="GET"):
+def fetch(port, path, host_header=None, method="GET", extra_headers=None):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
-    headers = {}
+    headers = dict(extra_headers or {})
     if host_header:
         headers["Host"] = host_header
     conn.request(method, path, headers=headers)
@@ -90,6 +91,49 @@ for surface, public_port, direct_port, host_header in SURFACES:
                         f"({len(body_pub)} vs {len(body_dir)} bytes)")
     else:
         print(f"    body byte-identical through the proxy: YES")
+
+    # --- the same page the way a BROWSER asks for it -------------------------
+    # Neither http.client nor curl sends Accept-Encoding, so the upstream answers
+    # uncompressed and every comparison above is blind to a proxy that forwards
+    # compressed bytes while dropping the header that labels them. Measured
+    # 2026-12-06: /api/services returned perfect JSON, `curl` saw perfect HTML,
+    # this file passed -- and BOTH slots rendered Homepage as ~10 KB of mojibake
+    # in the browser. Ask for gzip explicitly, then require that whatever
+    # representation comes back is either labelled or absent.
+    st_gz = h_gz = body_gz = None
+    try:
+        st_gz, h_gz, body_gz = fetch(public_port, "/", host_header,
+                                     extra_headers={"Accept-Encoding": "gzip"})
+    except Exception as exc:
+        failures.append(f"{surface}: encoded GET through proxy failed: {exc}")
+    if st_gz is not None and body_gz is not None and h_gz is not None:
+        ce = h_gz.get("content-encoding")
+        gzip_magic = body_gz[:3] == b"\x1f\x8b\x08"
+        print(f"  encoded GET (Accept-Encoding: gzip)  HTTP {st_gz}  "
+              f"{len(body_gz)} bytes  Content-Encoding: {ce or 'MISSING'}")
+        if st_gz != 200:
+            failures.append(f"{surface}: encoded GET -> HTTP {st_gz}")
+        if gzip_magic and ce is None:
+            failures.append(
+                f"{surface}: proxy served gzip bytes with NO Content-Encoding — "
+                f"a browser renders this as mojibake (the 2026-12-06 Homepage bug)")
+        elif ce == "gzip":
+            try:
+                decoded = gzip.decompress(body_gz)
+            except Exception as exc:
+                failures.append(f"{surface}: Content-Encoding: gzip but the body "
+                                f"will not inflate: {exc}")
+            else:
+                if decoded != body_dir:
+                    failures.append(
+                        f"{surface}: inflated body != direct upstream "
+                        f"({len(decoded)} vs {len(body_dir)} bytes)")
+                else:
+                    print(f"    inflates to {len(decoded)} bytes; matches the "
+                          f"direct upstream body: YES")
+        elif body_gz != body_dir:
+            failures.append(f"{surface}: encoded GET body differs from the direct "
+                            f"body and no Content-Encoding explains the gap")
 
     # --- a real subresource must survive the proxy --------------------------
     # Parsed out of the served HTML rather than hardcoded: the old harness pinned
