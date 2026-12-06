@@ -74,6 +74,24 @@ services:
       # validation failed" to every LAN browser while the localhost health probe kept
       # reporting UP. ${HOMEPAGE_ALLOWED_HOSTNAMES} is per-slot, like ${IP}.
       - HOMEPAGE_ALLOWED_HOSTS=${IP},localhost,${HOMEPAGE_ALLOWED_HOSTNAMES}
+    # 261206 - KNOWN, ACCEPTED LIMITATION on the HOST-REBOOT path (card t_7c5a7a63).
+    # homepage keeps getDashboardData() in an in-process memory-cache with NO TTL
+    # (upstream src/utils/config/dashboard.js: cache.get/put, nothing expires it),
+    # filled by the FIRST request to `/`. start.sh step 11 clears it after the last
+    # stack starts, so a normal stop.sh -> start.sh cycle is correct. A host reboot
+    # does NOT run start.sh: containers return via `restart:`, and THIS healthcheck's
+    # `/` probe is then the first request -- at start_period 40s, before
+    # airflow/superset/dbt-docs are up. The server-rendered `/` then serves that frozen
+    # subset until /api/revalidate is called. A focused browser self-heals (it
+    # re-fetches the LIVE /api/services on load and on focus; measured with CDP), but
+    # curl and any JS-less client read the frozen page. Accepted for the reboot path on
+    # these ephemeral staging/test slots because nothing in the estate reads `/` for
+    # service presence; the boot-time convergence fix is deferred to the slot refresh
+    # (card t_a0d30e09). Full record: docs/homepage-dashboard-cache.md.
+    # CONTRACT: monitoring/automation reads /api/services (live) or /api/healthcheck
+    # (returns "up"), NEVER `/`, for service presence. Manual convergence:
+    #   docker exec homepage wget -qO- --header='Host: localhost' \
+    #     http://localhost:3000/api/revalidate
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:3000 > /dev/null 2>&1"]
       interval: 30s

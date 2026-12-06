@@ -30,3 +30,12 @@ socket the dashboard renders nothing. See `docs/accepted-docker-sockets.md`.
 - Descriptions include default credentials for quick reference
 - To add a new service: add `homepage.*` labels to its `compose.yaml` (no homepage restart needed)
 - If a tile is missing, check that the service's `compose.yaml` has all required homepage labels
+
+## Known limitation: the server-rendered `/` on a host reboot
+A host reboot does not run `start.sh`, so `start.sh` step 11's cache invalidation does not
+run. HomePage's healthcheck is then the first request to `/`, and it freezes the subset of
+services that were up at that instant (no-TTL in-process cache). A focused browser
+self-heals by re-fetching the live `/api/services`, but `curl`/JS-less clients read the
+frozen page. Accepted on these slots; monitoring must read `/api/services`, never `/`, for
+service presence. Mechanism, measurements and the manual `…/api/revalidate` command:
+`docs/homepage-dashboard-cache.md` (card t_7c5a7a63).
