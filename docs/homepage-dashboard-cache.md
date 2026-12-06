@@ -81,8 +81,10 @@ not an HTTP probe there.
 
 - **Service presence / inventory:** read **`/api/services`** — it is live per request.
   Parse the array of groups → services → `name`.
-- **Liveness:** read `/api/healthcheck` (returns `up`) or the `/api/ping` endpoint; both are
-  cache-neutral.
+- **Liveness:** read `/api/healthcheck` — it returns the literal `up` and does not touch the
+  dashboard cache. Do **not** use `/api/ping` as a health check: it is the per-service ICMP
+  endpoint (`?groupName=…&serviceName=…`, and the service needs a configured `ping:` host);
+  with no parameters it answers `400`.
 - **Do not** read `/` for service presence. It is a no-TTL server render on the reboot
   path and may be a frozen subset. A `200` from `/` proves the process answers; it does
   **not** prove every tile is present.
