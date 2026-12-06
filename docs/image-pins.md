@@ -245,7 +245,7 @@ daily, so a scan result is a dated record, not a standing claim, and the committ
 | `$MINIO_REGISTRY/admin/minio` | `a1a8bd4ac40a…` | **reachable** (republished 261001) | 9 / 112 |
 | `$MINIO_REGISTRY/admin/mc` | `eb4ea9884b77…` | **reachable** (republished 261001) | 2 / 51 |
 | `fnsys/dockhand` | `63ffc7dd086f…` (v1.0.48) | reachable | 0 / 7 |
-| `ghcr.io/gethomepage/homepage` | `62d91aa40aaa…` (v2.9.1) | reachable | outstanding (re-pinned 261206, `t_223fc97b`; the v2.4.0 bytes this table scanned read 2 / 18) |
+| `ghcr.io/gethomepage/homepage` | `62d91aa40aaa…` (v2.9.1) | reachable | 0 / 27 — [scan 2026-12-06](cve-scan-2026-12-06.md) (v2.4.0 read 2 / 18 on 2026-10-01; the new bytes are a newer Node base, and CRITICAL is now 0) |
 | `$VERISIM_IMAGE_PREFIX/verisim-grocery` | `39f53c449f3b…` | **reachable** (relocated 261001) | 1 / 117 |
 
 The registry host is written as the env indirection each compose file uses
