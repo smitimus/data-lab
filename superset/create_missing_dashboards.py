@@ -931,9 +931,15 @@ def _main():
             "key": "mart_fulfillment_pick_accuracy",
             "name": "Pick Accuracy (Fill Rate %)",
             "viz": "bar",
+            # mart_fulfillment_pick_accuracy is grained one row per fulfillment
+            # and carries NO warehouse_location_id (measured on CT107 2026-12-07):
+            # grouping by it made the chart 400 with "Columns missing in dataset"
+            # the moment the section was registered, which is how the tile had
+            # been invisible before — it was skipped, not empty. `picker_name` is
+            # the dimension this mart actually publishes.
             "params": {
                 "metrics": [make_metric("total_fill_rate_pct", "AVG")],
-                "groupby": ["warehouse_location_id"],
+                "groupby": ["picker_name"],
                 "row_limit": 20,
             },
         },

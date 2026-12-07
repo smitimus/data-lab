@@ -667,6 +667,34 @@ def main():
             chart_results.append((result["id"], result["slice_name"]))
     print(f"  Charts created: {len(chart_results)}/{len(CHARTS)}\n")
 
+    # A dashboard with NO charts is not a provisioned dashboard: the frontend
+    # renders an empty page and `superset/verify_seed.sh` [4c] fails it ("no
+    # charts placed in the layout") — correctly, but the cause was invisible
+    # because this script exited 0. That happens on a slot where the support
+    # domain has never run: the five `mart_support_*` relations do not exist, so
+    # `find_dataset_ids` cannot register them and every chart is skipped.
+    #
+    # Measured on test/107 2026-12-07: `support_dbt` and `support_ingest_api` are
+    # PAUSED there, there is no `raw_support`, and this seed happily shipped an
+    # empty "Contact Center Operations" through three wiped reseeds.
+    #
+    # Deferral is the honest end state (the dashboard appears on the next seed
+    # after the support pipeline has built its marts); a PARTIAL dashboard is a
+    # defect and fails the seed.
+    if len(chart_results) < len(CHARTS):
+        unresolved = sorted({ch["ds_key"] for ch in CHARTS
+                             if not ds_ids.get(ch["ds_key"])})
+        if not chart_results:
+            print("  DEFERRED: no support dataset resolves — the dashboard is NOT created")
+            print(f"            missing relations: {', '.join(unresolved)}")
+            print("            (the support pipeline has not built its marts on this slot;")
+            print("             re-run this seed once support_dbt/support_ingest_api have run)")
+            return 0
+        print(f"  ✗ only {len(chart_results)}/{len(CHARTS)} charts could be built — "
+              f"missing datasets: {', '.join(unresolved)}")
+        print("    A dashboard that is silently short tiles is a provisioning defect.")
+        raise SystemExit(1)
+
     print("Step 3: Creating dashboard...")
     dash = create_dashboard(token, args.superset_url, chart_results)
     if dash:
