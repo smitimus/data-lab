@@ -506,6 +506,11 @@ bash test-image-pins.sh         # the NEGATIVE tests for the checker above: ever
                                 # three releases (and by omission of a row) before
                                 # t_c5efef3b. A stale digest, a row with no lock entry
                                 # and a lock entry with no row each fail naming the row.
+                                # CI CALLER: the static job of
+                                # .github/workflows/data-lab-ci.yml runs this suite as
+                                # a blocking step (t_3b04b89a), so the doc↔lock drift
+                                # is caught on a push rather than when someone
+                                # remembers to type the command.
 
 bash cve-scan.sh [--host <t>] [--ssh-key <k>]   # Trivy CVE scan of the pinned image set (t_c7a88c03).
                                 # Reads docs/image-pins.lock — the reviewed set, not

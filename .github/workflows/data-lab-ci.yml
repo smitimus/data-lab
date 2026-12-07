@@ -58,6 +58,13 @@
 # (08:25:57) — 10 min 53 s, caught only because a worker ran the suite by hand.
 # Nothing in CI would have run it. See ci/README.md, "The EDW credential
 # guards".
+#
+# THE PIN RECORD IS GATED HERE TOO (t_3b04b89a). The next step runs
+# `e2e-testing/test-image-pins.sh`, whose cases 15-17 compare
+# `docs/image-pins.md` §Current state to `docs/image-pins.lock` in both
+# directions. Same defect class as the paragraph above: the comparison existed
+# (t_c5efef3b) but no automated caller did, so a stale table was detectable and
+# still went unnoticed. See ci/README.md, "The image-pin guard".
 name: Data Lab CI
 
 on:
@@ -118,6 +125,40 @@ jobs:
         run: |
           bash e2e-testing/test-edw-python-credential.sh
           bash e2e-testing/test-edw-credential.sh
+
+      # BLOCKING. The image-pin guard's negative cases plus the doc-table↔lock
+      # comparison (t_3b04b89a). `docs/image-pins.md` §Current state is the human
+      # record of which digest each stack runs; `docs/image-pins.lock` is the
+      # reviewed record the checker holds the tree to. NOTHING compared the two
+      # until t_c5efef3b added cases 15-17 to this suite, and by then the table
+      # had sat three releases behind the lock (verisim-grocery listed
+      # `39f53c44…` while the lock, and the running stack, were on 1.3.9).
+      # Detecting that drift is worth little while it runs nowhere automated:
+      # the two credential suites above are the only `e2e-testing/` guards in
+      # this workflow and `e2e-testing/full-cycle.sh` runs the `dags/tests`
+      # battery instead, so the assertion fired only when a human or an agent
+      # typed the command. The next pin bump could leave the table stale for
+      # weeks, which is exactly what this step stops.
+      #
+      # Offline by construction, like the guards above: no docker, no database,
+      # no network (the `--online` cases replace the registry probe with a
+      # record-and-answer stub) and every executing case copies the tree into a
+      # throwaway tmpdir, so a hosted runner exercises it exactly as a slot
+      # does. Measured 8.9 s on a warm tree and 18 s from a fresh clone carrying
+      # a copy of `.git` (the per-case `cp -r` takes it along) — well inside
+      # this job's timeout. The step is the suite's own output, so the verdict
+      # line `PIN NEGATIVE TESTS: PASS (26 cases)` is what a green run reports
+      # and a failure names the row it disagrees on. Never wrap it in `|| true`:
+      # that line IS the product.
+      #
+      # It is `-e`-safe, and that had to be fixed to wire it here (cases 16/17
+      # capture the non-zero rc they EXPECT in an `if`; as shipped, `bash -e`
+      # aborted at case 16 on a clean tree — 24 cases printed, no verdict, rc 1,
+      # i.e. a blocking step that could never pass). Run both directions before
+      # believing the step: clean tree -> rc 0 + the verdict line, grocery row
+      # mutated to `39f53c449f3b…` -> rc 1 naming the row.
+      - name: Image pin + doc-table guard (blocking)
+        run: bash e2e-testing/test-image-pins.sh
 
       # BLOCKING. `dbt deps` had one caller (dbt-docs' entrypoint) and dbt-docs
       # mounts grocery ONLY, so a slot that had never run the support domain

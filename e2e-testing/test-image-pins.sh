@@ -553,7 +553,11 @@ rm -rf "$d"
 d="$(fresh)"
 # shellcheck disable=SC2016  # the sed expression is deliberately single-quoted
 plant "$d/docs/image-pins.md" 's|`341c874bd6de|`39f53c449f3b|'
-out="$(table_vs_lock "$d")"; code=$?
+# `out="$(…)"` on its own line takes table_vs_lock's rc, and a caller running
+# with `set -e` (GitHub Actions runs every `run:` block as `bash -e {0}`) would
+# abort HERE — before the case can count itself, let alone print. The expected
+# result of this case is a non-zero return, so capture it in the `if`.
+if out="$(table_vs_lock "$d")"; then code=0; else code=$?; fi
 if [ "$code" != 0 ] && printf '%s\n' "$out" | grep -q 'MISMATCH for .*verisim-grocery.*table 39f53c449f3b'; then
   PASS=$((PASS+1)); printf '  %sok%s   a stale table digest FAILS naming the row (exit %s)\n' "$GREEN" "$OFF" "$code"
   printf '%s\n' "$out" | grep 'MISMATCH for' | sed 's/^/         /'
@@ -569,7 +573,8 @@ rm -rf "$d"
 d="$(fresh)"
 # shellcheck disable=SC2016  # the sed ADDRESS is deliberately single-quoted
 plant "$d/docs/image-pins.md" '/^| `python:3\.12-slim` |/d'
-out="$(table_vs_lock "$d")"; code=$?
+# Same `set -e` trap as case 16: this case EXPECTS table_vs_lock to return 1.
+if out="$(table_vs_lock "$d")"; then code=0; else code=$?; fi
 if [ "$code" != 0 ] && printf '%s\n' "$out" | grep -q "the lock entry 'python:3.12-slim'"; then
   PASS=$((PASS+1)); printf '  %sok%s   a lock entry with no table row FAILS naming it (exit %s)\n' "$GREEN" "$OFF" "$code"
   printf '%s\n' "$out" | grep 'has no table row' | sed 's/^/         /'
