@@ -1064,10 +1064,16 @@ Measured on the slot, 2026-12-07 01:46:40 EST — an off-schedule instant:
   would have taken **24** of them — 9 `raw_online.order_events`, 14
   `raw_online.order_items`, 1 `raw_online.orders`, i.e. the 00:00–01:47 prefix of the
   day — and left 2026-11-05 split, which is the incident this section opens with.
+  `--verify` afterwards reported every relation clean at the same day cutoff, and the
+  next `grocery_complete_pipeline` run was green end to end: 405 dbt nodes,
+  `ERROR=0`, `assert_timeclock_pairs` **PASS**.
 * a replay of the same relation copied into a scratch schema with a 20-day window
   shows the deletion both ways, on real rows: the day cutoff removed **3,056** rows
   across 21 whole days and kept all **284** punches of the boundary day (2026-11-17);
-  the instant cutoff removed **3,061** and left that day at **279**.
+  the instant cutoff removed **3,061** and left that day at **279**. The 20-day window
+  is what puts the boundary inside the live data (the CLI refuses below 32 by design);
+  the code path is `apply()` unchanged, so what differs between the two rows is only
+  the grain.
 
 ### 4. A relation that is not loaded yet is skipped, not a crash
 
