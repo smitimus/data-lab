@@ -440,6 +440,7 @@ smiti/verisim-support@sha256:480ffb6b859171dab969e52c7d5d845e75a22ff82b4a05260aa
 # A COUNT IS A DATED RECORD, not a standing claim: the Trivy DB moves daily, so do
 # not carry these numbers across a bump — re-run it, and record the new outcome:
 #   bash e2e-testing/cve-scan.sh --host root@192.168.3.7 --out docs/cve-scan-<date>.md
-# The trailing note on the pin line below was written before this scan; this block
-# is its outcome. The pin's digest text itself is untouched by this edit.
-python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b	# 3.12.16 — CSP sidecar interpreter for cloudbeaver/dbt-docs/homepage (cd58426, t_f4202b79); recorded 261116 by t_3ad51939; CVE scan outstanding
+# The trailing note on the pin line below was written before this scan (it recorded
+# the 261116 pin); it now names this record and its counts. The pin's digest text
+# itself is untouched by this edit.
+python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b	# 3.12.16 — CSP sidecar interpreter for cloudbeaver/dbt-docs/homepage (cd58426, t_f4202b79); recorded 261116 by t_3ad51939; CVE scan docs/cve-scan-2026-12-07.md (0 CRITICAL / 55 HIGH)
