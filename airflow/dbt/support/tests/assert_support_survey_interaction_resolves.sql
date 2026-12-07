@@ -23,7 +23,7 @@
 -- WINDOW condition, not a corruption. Measured 2026-12-07 07:53 EST on both slots
 -- with this file's own channel-typed predicate: 0 rows over 37,663 staged surveys
 -- on test/107 and 0 over 36,298 on dev/106, and `support_dbt` ran green over that
--- stage on both slots — 107 at `manual__2026-12-07T12:56:15Z` (07:56 EST), 106 at
+-- stage on both slots — 107 at `manual__2026-12-07T13:10:47Z` (08:11 EST), 106 at
 -- `manual_t_e2095aa8_dbt` (03:33 EST), `PASS=27 WARN=0 ERROR=0` in marts each.
 -- The source agrees: the same channel-typed join of `survey.surveys` in the source
 -- database `support` (service/host `verisim-support`, schema `survey`) with
