@@ -154,8 +154,9 @@ union all
 -- window stops healing, the build should stop with it.
 --
 -- The arm is exercised by `tools/check_customer_tests_are_live.py`, which seeds a
--- NULL-linked card alongside a populated dimension, so "0 rows" here is a
--- measurement and not a decorative assertion.
+-- NULL-linked card alongside a populated dimension and asserts that this arm's
+-- `card_without_household_while_dimension_is_populated` is among the rows it
+-- returns — so "0 rows" here is a measurement and not a decorative assertion.
 --
 -- It stays vacuous on a pre-card slot for two independent reasons, and both are
 -- load-bearing: `customer_id_available = true` excludes every row on a slot whose

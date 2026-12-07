@@ -4,14 +4,27 @@ SEMA-14 companion split out of them in t_7dfdbc73).
 
 A guard that cannot be shown to fail is not a guard. This runs each
 `assert_customer_*` against a purpose-built EDW state where the finding it
-exists to catch is actually present, and requires it to return rows.
+exists to catch is actually present, and requires it to return the rows it
+exists to catch — the exact `failure_kind` set, not just a non-empty result.
 
-ONE FILE, SEVERAL ARMS. A singular test can carry several `union all` branches,
-and a seed that fires one branch says nothing about the others — measured on
-`assert_customer_households_resolve` before t_4e95e354, where the seed returned
-exactly one row (HARD-29) while the card-with-no-household arm silently matched
-nothing. That seed now returns one row per arm and the control prints the
-`failure_kind` of each, so "this file is live" means every arm is.
+ONE FILE, SEVERAL ARMS — AND THE VERDICT IS PER ARM. A singular test can carry
+several `union all` branches, and a seed that fires one branch says nothing about
+the others. Measured on `assert_customer_households_resolve` before t_4e95e354:
+the seed returned exactly one row (HARD-29) while the card-with-no-household arm
+silently matched nothing, and the control still printed "OK". A non-empty result
+is not a live test. So every case below declares the `failure_kind` SET it must
+produce, and the control fails BOTH ways:
+
+  * a missing kind — that arm went dead (the t_4e95e354 defect, measured again:
+    with `and false` added to arm 3 the old check said "OK … returned 2 row(s)",
+    this one names the arm and exits 1);
+  * an unexpected kind — the seed drifted into an arm it was not written for, so
+    the case no longer isolates what it claims to isolate.
+
+It also counts the arms the file carries (`union all` + 1, comment lines
+stripped) and refuses to pass when that count differs from the number of kinds
+CASES expects for it — so ADDING an arm to a test cannot slip through
+unasserted. Every arm of all six tests is exercised: 3 + 2 + 1 + 3 + 4 + 6 = 19.
 
 THE STATE IT BUILDS. CT107 has no `pos.customers` (its source predates verisim
 t_2ffb43a0), so on the real slot every one of these tests is vacuous — which is
@@ -35,8 +48,9 @@ dependency of the ingest DAG):
     docker cp airflow/dbt/grocery/tools/check_customer_tests_are_live.py <slot>:/tmp/
     docker exec airflow-worker python3 /tmp/check_customer_tests_are_live.py
 
-Exit 0 = every test returned rows for the defect it exists to catch. Exit 1 = at
-least one returned nothing, which means that guard is decorative.
+Exit 0 = every case returned exactly its expected `failure_kind` set. Exit 1 =
+an arm returned nothing, returned a kind it should not have, a file's arm count
+no longer matches this control, or the test could not be run at all.
 
 It creates and drops its own `ctl_customers` / `ctl_members` / `ctl_households`
 relations and touches nothing else in the warehouse. The test sources are read
@@ -104,24 +118,95 @@ def load_edw():
         return module, str(path)
     return None, "no edw.py under " + ", ".join(str(p) for p in EDW_TOOLS_CANDIDATES)
 
-TESTS = {
-    # test name -> (source staging columns it selects, seed rows for the defect)
-    "assert_customer_households_resolve": "all three arms at once: a card naming "
-                                          "a household not in the dimension "
-                                          "(HARD-29), a card with no household "
-                                          "while the dimension is populated, and a "
-                                          "household with no card (SEMA-15)",
-    "assert_customer_household_size_is_not_card_count": "household_size (2) "
-                                                        "below its card count (5) (SEMA-14)",
-    "assert_customer_card_count_is_not_far_above_household_size":
+
+# (test, defect seed, what the seed builds, the failure_kind set it must return)
+#
+# A test with several arms appears once per state that fires a DIFFERENT arm:
+# `dimension_is_not_silently_empty` and `rollup_reconciles` need two states each,
+# and `household_grain_is_honest` needs one row per arm. The union of a test's
+# expected sets is the file's arm count, and `main()` checks that against the
+# file itself — so a new `union all` branch fails here until it is asserted.
+CASES = [
+    (
+        "assert_customer_households_resolve",
+        "card without a household",
+        "all three arms at once: a card naming a household not in the dimension "
+        "(HARD-29), a household with no card (SEMA-15), and a card with no "
+        "household while the dimension is populated",
+        {
+            "customer_id_unresolvable",
+            "household_without_any_card",
+            "card_without_household_while_dimension_is_populated",
+        },
+    ),
+    (
+        "assert_customer_household_size_is_not_card_count",
+        "household_size_is_not_card_count",
+        "household_size (2) below its card count (5) (SEMA-14), plus a household "
+        "with no card at all",
+        {"household_size_below_card_count", "household_without_cards"},
+    ),
+    (
+        "assert_customer_card_count_is_not_far_above_household_size",
+        "card count far above household size",
         "card count (9) more than 4x the household size (2) — the soft SEMA-14 "
         "arm, split out of the SEMA-14 test in t_7dfdbc73",
-    "assert_customer_dimension_is_not_silently_empty": "dimension EMPTY while "
-                                                       "cards carry households (failed load)",
-    "assert_customer_rollup_reconciles": "the rollup disagrees with the cards",
-    "assert_customer_household_grain_is_honest": "a household keyed on NULL "
-                                                 "(the anonymous-shopper mega-household)",
-}
+        {"card_count_far_above_household_size"},
+    ),
+    (
+        "assert_customer_dimension_is_not_silently_empty",
+        "dimension empty",
+        "dimension EMPTY while cards carry households (failed load)",
+        {
+            "dimension_empty_but_cards_attributed",
+            # With zero households, every attributed card is also unresolvable,
+            # so that summary branch is true in this state too.
+            "dimension_holds_fewer_households_than_cards_name",
+        },
+    ),
+    (
+        "assert_customer_dimension_is_not_silently_empty",
+        "dimension populated, no attributed cards",
+        "dimension POPULATED while the cards behind it are absent (partial load)",
+        {"households_without_any_attributed_card"},
+    ),
+    (
+        "assert_customer_rollup_reconciles",
+        "rollup disagrees",
+        "the rollup disagrees with the cards: a count and a first_signup_date",
+        {"card_count_disagrees", "first_signup_date_is_not_the_earliest_card"},
+    ),
+    (
+        "assert_customer_rollup_reconciles",
+        "household sets disagree",
+        "the household SET differs in both directions: a card naming a household "
+        "the dimension does not hold, and a household no card names",
+        {
+            "households_on_cards_absent_from_dimension",
+            "households_without_cards_in_dimension",
+        },
+    ),
+    (
+        "assert_customer_household_grain_is_honest",
+        "household keyed on NULL",
+        "a household keyed on NULL (the anonymous-shopper mega-household)",
+        {"household_keyed_on_null"},
+    ),
+    (
+        "assert_customer_household_grain_is_honest",
+        "one row per remaining grain arm",
+        "one row per remaining arm: claimed activity with no transaction, spend "
+        "with no activity, activity with no spend, a NULL dimension_present, and "
+        "more cards than people",
+        {
+            "activity_claimed_without_transactions",
+            "spend_claimed_without_activity",
+            "activity_without_a_spend_figure",
+            "dimension_present_is_not_a_boolean",
+            "household_holds_more_cards_than_people",
+        },
+    ),
+]
 
 # The two relations each test reads, rewritten to the control's scratch tables.
 REFS = {
@@ -143,6 +228,19 @@ def rewrite(sql: str) -> str:
     # `int_customer_household` is referenced by name only in the grain test; the
     # control supplies its own relation for it.
     return sql
+
+
+def arm_count(sql: str) -> int:
+    """How many `union all` branches the test carries: one, plus the unions.
+
+    Comment lines are stripped first: these headers argue over ten lines and one
+    of them says "every arm of the union has" in prose, which a regex over the
+    raw text would count as a branch.
+    """
+    code = "\n".join(
+        line for line in sql.splitlines() if not line.lstrip().startswith("--")
+    )
+    return len(re.findall(r"\bunion\s+all\b", code, re.I)) + 1
 
 
 DDL_MEMBERS = """
@@ -246,7 +344,8 @@ def seed(conn, defect: str):
     elif defect == "dimension empty":
         # The failed-load shape: cards attribute to households, the dimension
         # holds NONE of them. Branch 1 of
-        # assert_customer_dimension_is_not_silently_empty fires on this.
+        # assert_customer_dimension_is_not_silently_empty fires on this, and
+        # branch 3 (cards naming absent households) is true in the same state.
         cur.execute("""
             insert into ctl_members values
               ('m1', 'hh-real', true, date '2026-01-01', 'gold', 10, 'A', 'B',
@@ -254,11 +353,31 @@ def seed(conn, defect: str):
               ('m2', 'hh-ghost', true, date '2026-02-01', 'gold', 10, 'C', 'D',
                'c@d.e', 'C D', '2026-10-04')
         """)
+    elif defect == "dimension populated, no attributed cards":
+        # The partial-load shape for the OTHER direction: the dimension committed,
+        # the loyalty route did not. The one card is the documented pre-card
+        # degradation (`customer_id_available = false`), so it is excluded from
+        # `attributed_cards` and the branch 2 precondition holds exactly.
+        cur.execute("""
+            insert into ctl_customers values
+              ('hh-1', '25_34', 3, 'convenience', 0, date '2026-01-01',
+               true, 'pos.customers', '2026-10-04')
+        """)
+        cur.execute("""
+            insert into ctl_members values
+              ('m1', null, false, date '2026-01-01', 'gold', 10, 'A', 'B',
+               'a@b.c', 'A B', '2026-10-04')
+        """)
     elif defect == "household_size_is_not_card_count":
-        # SEMA-14: 2 people, 5 cards.
+        # SEMA-14: 2 people, 5 cards... plus a second household with NO card, so
+        # both arms of the file fire in one state. `hh-nocard` carries
+        # loyalty_member_count = 0 and the member rows below make the arm's
+        # "cards exist" guard true.
         cur.execute("""
             insert into ctl_customers values
               ('hh-big', '45_54', 2, 'value_seeker', 5, date '2026-01-01',
+               true, 'pos.customers', '2026-10-04'),
+              ('hh-nocard', '35_44', 3, 'family_stock_up', 0, date '2026-01-01',
                true, 'pos.customers', '2026-10-04')
         """)
         cur.execute("""
@@ -297,6 +416,25 @@ def seed(conn, defect: str):
               ('m2', 'hh-1', true, date '2026-05-01', 'gold', 10, 'C', 'D',
                'c@d.e', 'C D', '2026-10-04')
         """)
+    elif defect == "household sets disagree":
+        # The set-equality arms. `hh-1` is CONSISTENT (count 1, earliest signup
+        # 2026-01-01) so the count and date arms stay silent; `hh-extra` is in the
+        # dimension with no card, and `hh-ghost` is named by a card but absent from
+        # the dimension — one row each, one arm each.
+        cur.execute("""
+            insert into ctl_customers values
+              ('hh-1', '25_34', 3, 'convenience', 1, date '2026-01-01',
+               true, 'pos.customers', '2026-10-04'),
+              ('hh-extra', '35_44', 2, 'family_stock_up', 0, null,
+               true, 'pos.customers', '2026-10-04')
+        """)
+        cur.execute("""
+            insert into ctl_members values
+              ('m1', 'hh-1', true, date '2026-01-01', 'gold', 10, 'A', 'B',
+               'a@b.c', 'A B', '2026-10-04'),
+              ('m2', 'hh-ghost', true, date '2026-02-01', 'gold', 10, 'C', 'D',
+               'c@d.e', 'C D', '2026-10-04')
+        """)
     elif defect == "household keyed on NULL":
         cur.execute("""
             insert into ctl_households values
@@ -307,7 +445,43 @@ def seed(conn, defect: str):
                date '2026-02-01', date '2026-09-01', 3, 2, 90.00, 30.00,
                true, 3, true)
         """)
+    elif defect == "one row per remaining grain arm":
+        # One row per arm, each shaped so the OTHER arms stay silent:
+        #   hh-a  activity true + transaction_count 0     -> claimed activity
+        #   hh-b  activity true + lifetime_spend NULL     -> activity, no spend
+        #   hh-c  activity false + spend set              -> spend, no activity
+        #   hh-d  dimension_present NULL                  -> the flag itself
+        #   hh-e  cards (5) > people (2)                  -> the inherited SEMA-14
+        # Every row has a non-NULL customer_id, so the NULL-key arm stays silent.
+        cur.execute("""
+            insert into ctl_households
+              (customer_id, age_band, household_size, segment,
+               loyalty_member_count, first_signup_date, transaction_count,
+               lifetime_spend, avg_transaction_value, has_attributed_activity,
+               dimension_present)
+            values
+              ('hh-a', '25_34', 4, 'value_seeker', 1, date '2026-01-01', 0,
+               10.00, 10.00, true, true),
+              ('hh-b', '25_34', 4, 'value_seeker', 1, date '2026-01-01', 5,
+               null, null, true, true),
+              ('hh-c', '35_44', 4, 'family_stock_up', 1, date '2026-01-01', 0,
+               10.00, 10.00, false, true),
+              ('hh-d', '45_54', 4, 'convenience', 1, date '2026-01-01', 0,
+               null, null, false, null),
+              ('hh-e', '55_64', 2, 'premium', 5, date '2026-01-01', 0,
+               null, null, false, true)
+        """)
+    else:                                                   # pragma: no cover
+        raise SystemExit(f"unknown defect seed: {defect}")
     conn.commit()
+
+
+def expected_arms():
+    """test name -> every failure_kind CASES expects for it."""
+    arms = {}
+    for name, _defect, _what, expected in CASES:
+        arms.setdefault(name, set()).update(expected)
+    return arms
 
 
 def main() -> int:
@@ -316,6 +490,24 @@ def main() -> int:
         print(f"FAIL TESTS_DIR does not exist: {TESTS_DIR} — set it to the dbt "
               f"tests/ directory")
         return 1
+
+    # Static first, so a structural drift is named even when the EDW is
+    # unreachable: a file must carry exactly the arms CASES expects of it.
+    arms = expected_arms()
+    for name, expected in arms.items():
+        path = TESTS_DIR / f"{name}.sql"
+        if not path.is_file():
+            failures.append(f"{name}: no such test file under {TESTS_DIR}")
+            print(f"FAIL {name}: no such test file under {TESTS_DIR}")
+            continue
+        found = arm_count(path.read_text())
+        if found != len(expected):
+            failures.append(
+                f"{name}: the file carries {found} arm(s) but CASES expects "
+                f"{len(expected)} failure_kind(s) — assert the new arm")
+            print(f"FAIL {name}: the file carries {found} arm(s) but CASES "
+                  f"expects {len(expected)} failure_kind(s) — assert the new arm")
+
     edw, where = load_edw()
     if edw is None:
         print(f"FAIL the EDW credential owner is not reachable: {where}. Run this "
@@ -330,18 +522,9 @@ def main() -> int:
         return 1
     print(f"EDW connection resolved by {where}")
     try:
-        for name, what in TESTS.items():
-            defect = {
-                "assert_customer_households_resolve": "card without a household",
-                "assert_customer_household_size_is_not_card_count":
-                    "household_size_is_not_card_count",
-                "assert_customer_card_count_is_not_far_above_household_size":
-                    "card count far above household size",
-                "assert_customer_dimension_is_not_silently_empty": "dimension empty",
-                "assert_customer_rollup_reconciles": "rollup disagrees",
-                "assert_customer_household_grain_is_honest":
-                    "household keyed on NULL",
-            }[name]
+        for name, defect, what, expected in CASES:
+            if not (TESTS_DIR / f"{name}.sql").is_file():
+                continue                      # already failed the static check
             seed(conn, defect)
             sql = rewrite((TESTS_DIR / f"{name}.sql").read_text())
             try:
@@ -358,15 +541,24 @@ def main() -> int:
                 # connection usable after a failure so one bad case does not
                 # abort the rest of the control.
                 conn.rollback()
-            if rows:
-                print(f"OK   {name}: returned {len(rows)} row(s) for "
-                      f"{what}")
-                for r in rows[:3]:
-                    print(f"       {r[0]}  {r[-1]}")
+            got = {row[0] for row in rows}
+            missing = expected - got
+            extra = got - expected
+            if missing or extra:
+                detail = []
+                if missing:
+                    detail.append("MISSING " + ", ".join(sorted(missing)))
+                if extra:
+                    detail.append("UNEXPECTED " + ", ".join(sorted(extra)))
+                failures.append(f"{name} [{defect}]: " + "; ".join(detail))
+                print(f"FAIL {name}: {len(got)} of {len(expected)} expected "
+                      f"failure_kind(s) for {what}")
+                print(f"       {'; '.join(detail)}")
             else:
-                failures.append(f"{name}: returned 0 rows for {what} — "
-                                f"the guard is decorative")
-                print(f"FAIL {name}: returned 0 rows for {what}")
+                print(f"OK   {name}: {len(got)}/{len(expected)} expected "
+                      f"failure_kind(s), {len(rows)} row(s) for {what}")
+                for kind in sorted(got):
+                    print(f"       {kind}")
     finally:
         cur = conn.cursor()
         for t in ("ctl_members", "ctl_customers", "ctl_households"):
@@ -379,8 +571,10 @@ def main() -> int:
         for f in failures:
             print("FAIL " + f)
         return 1
-    print(f"all {len(TESTS)} customer tests are live "
-          f"(each returned rows for its defect)")
+    tests = len(arms)
+    print(f"all {tests} customer tests are live: every one of the "
+          f"{len(CASES)} case(s) returned exactly the failure_kind set it "
+          f"expects ({sum(len(v) for v in arms.values())} arms)")
     return 0
 
 

@@ -92,7 +92,9 @@ were found at all.)
 python3 airflow/dbt/grocery/tools/check_customer_branch_shape.py
 
 # live (needs the EDW): builds the defect each test exists to catch in scratch
-# `ctl_*` relations, re-points `ref()` at them, and requires a non-empty result
+# `ctl_*` relations, re-points `ref()` at them, and requires each case to return
+# exactly the `failure_kind` SET it declares (a non-empty result is not enough —
+# one arm firing while another silently matched nothing is the t_4e95e354 defect)
 docker cp airflow/dbt/grocery/tools/check_customer_tests_are_live.py <slot>:/tmp/
 docker exec airflow-worker python3 /tmp/check_customer_tests_are_live.py
 ```
