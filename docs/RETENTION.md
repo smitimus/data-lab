@@ -1050,7 +1050,7 @@ it per entry (`cutoff_for`), never once per run, which is the defect this closes
 **The cost: up to 23 hours of extra retention per relation.** The day the cutoff falls
 inside is kept whole rather than partly, so a relation retains between N and N+1 days.
 Measured on dev/106: the whole registry holds **2,623,476 rows** (1,977,188 dated plus
-646,288 in the six parent-mode children), and one day of the dated relations is
+646,288 in the five parent-mode children), and one day of the dated relations is
 **32,785 rows** on 2026-11-20 and **207,243 rows** on 2026-11-25 — a burst day, where
 `raw_inv.receipt_items` alone is 81,703. So the extra retention is at most one day's
 rows: 1.2–7.9 % of the raw layer over the measured range, against a 2.0 GB database,
@@ -1073,10 +1073,15 @@ differing only in `grain`. The `instant` copy must split the day (2 deleted, 2 l
 the `day` copy must take the wholly old day and leave the straddling day whole (1
 deleted, 3 left, oldest surviving row still the day's first microsecond). If the two
 arms agreed the fixture would prove nothing, so that inequality is asserted too. The
-source half runs the same control against typed `timestamptz` columns.
-`test_retention_registry.py` pins the cutoff's shape, the grain on every entry, the
-day grain of the four relations a dbt test groups by a day, and that the three
-operations resolve the cutoff per entry.
+source half runs the same control against typed `timestamptz` columns. The same
+two-entry registry also goes through `plan()` and `verify()` on the intact fixture:
+`plan()` must be able to see the difference before anything is deleted (1 row planned
+at the day cutoff, 2 at the instant one) and each row of both must carry its own
+entry's cutoff — a run-wide cutoff plans the same rows for both grains and is red
+there. `test_retention_registry.py` pins the cutoff's shape, the grain on every entry,
+the day grain of the four relations a dbt test groups by a day, and that
+`plan()`/`apply()`/`verify()` each call `cutoff_for` with the loop's own `item` as the
+fourth argument (parsed from the AST, so `registry[0]` is red).
 
 Measured on the slot, 2026-12-07 01:46:40 EST — an off-schedule instant:
 
