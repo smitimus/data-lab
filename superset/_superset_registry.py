@@ -123,9 +123,8 @@ def entries(path=None):
             f"{registry_path(path)} declares NO dashboards: its `dashboards:` "
             "list is empty. An empty contract would let the registry<->dashboard "
             "gate pass vacuously (every live dashboard unchecked, every declared "
-            "mart uncompared), so it is treated as an unreadable contract. The "
-            "shipped registry has 7 entries — restore them, or delete the file, "
-            "which also fails loudly."
+            "mart uncompared), so it is treated as an unreadable contract. "
+            "Restore the entries, or delete the file — which also fails loudly."
         )
     out = []
     for i, d in enumerate(doc["dashboards"]):
