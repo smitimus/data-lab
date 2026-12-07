@@ -172,6 +172,11 @@ RELATION_REGISTRY: tuple[dict, ...] = (
     {"rel": "raw_pos.loyalty_point_transactions", "mode": "parent",
      "parent": "raw_pos.transactions", "parent_key": "transaction_id",
      "parent_date_col": "transaction_dt",
+     # A CHAIN, not a bag of independent rows: `balance_after` is the running
+     # balance of the member's priced rows in `(transaction_dt, pt_id)` order, so
+     # deleting an INTERIOR row makes every surviving row after it unreconcilable
+     # forever (t_8c0c6bbf). See `chain_guard_sql`.
+     "chain": {"partition": "member_id", "tiebreak": "pt_id"},
      "note": "300 of 54,677 rows carry a NULL transaction_id (points earned "
              "without a purchase) and are therefore never deleted"},
     {"rel": "raw_pos.transactions", "date_col": "transaction_dt"},
@@ -764,21 +769,24 @@ def count_sql(item: dict, guard: bool = True,
     parent and makes the plan look like it is deleting nothing. `apply()` reports
     the row count the DELETE actually took, which is the audit number.
     """
-    typed = bool(item.get("typed_dates"))
-    alias = "t"
-    if is_parent_mode(item):
-        cond = (f"{alias}.{item['parent_key']} IN ("
-                f"  SELECT p.{item['parent_key']} FROM {item['parent']} p "
-                f"  WHERE {date_expr('p.' + item['parent_date_col'], typed)} < %(cutoff)s)")
-    else:
-        cond = f"{date_expr(alias + '.' + item['date_col'], typed)} < %(cutoff)s"
-    if guard:
-        cond += blocking_children_sql(item, alias)
-        cond += family_guard_sql(item, alias, registry)
-    return f"SELECT count(*) FROM {item['rel']} {alias} WHERE {cond}"
+    return _statement(item, "SELECT count(*)", guard=guard, registry=registry)
 
 
 def delete_sql(item: dict, registry: list[dict] | None = None) -> str:
+    return _statement(item, "DELETE", guard=True, registry=registry)
+
+
+# The parent's own alias, joined only for a CHAIN relation: the chain's order is
+# `(parent date column, tiebreak)`, so the row being judged needs its parent's date
+# as well as the sibling's. `DELETE` cannot JOIN — PostgreSQL takes `USING` there —
+# so `_statement` emits the link as a WHERE term in that case and as an ON in the
+# count. Same rows either way, which is what keeps plan == delete.
+PARENT_ALIAS = "tp"
+
+
+def _statement(item: dict, head: str, guard: bool,
+               registry: list[dict] | None = None) -> str:
+    """One statement, shared by the plan's count and the delete it authorises."""
     typed = bool(item.get("typed_dates"))
     alias = "t"
     if is_parent_mode(item):
@@ -787,9 +795,23 @@ def delete_sql(item: dict, registry: list[dict] | None = None) -> str:
                 f"  WHERE {date_expr('p.' + item['parent_date_col'], typed)} < %(cutoff)s)")
     else:
         cond = f"{date_expr(alias + '.' + item['date_col'], typed)} < %(cutoff)s"
-    cond += blocking_children_sql(item, alias)
-    cond += family_guard_sql(item, alias, registry)
-    return f"DELETE FROM {item['rel']} {alias} WHERE {cond}"
+    body = f"{head} FROM {item['rel']} {alias}"
+    if item.get("chain") and registry and item["rel"] in {e["rel"] for e in registry}:
+        # Inner join, so a row whose parent is absent (a payload row with a NULL
+        # transaction_id) is outside the chain and outside this statement — it is
+        # already outside the parent-mode predicate above.
+        link = (f"{PARENT_ALIAS}.{item['parent_key']}"
+                f" = {alias}.{item['parent_key']}")
+        if head == "DELETE":
+            body += f" USING {item['parent']} {PARENT_ALIAS}"
+            cond = f"{link} AND {cond}"
+        else:
+            body += (f" JOIN {item['parent']} {PARENT_ALIAS} ON {link}")
+    if guard:
+        cond += blocking_children_sql(item, alias)
+        cond += family_guard_sql(item, alias, registry)
+        cond += chain_guard_sql(item, alias, registry)
+    return f"{body} WHERE {cond}"
 
 
 def blocking_children_sql(item: dict, alias: str = "t") -> str:
@@ -1011,6 +1033,99 @@ def family_guard_sql(item: dict, alias: str = "t",
         clauses.append(
             f" AND NOT EXISTS (SELECT 1 FROM ({keys}) {fam}"
             f" WHERE {fam}.k = {alias}.{path[0]['fk_col']})")
+    return "".join(clauses)
+
+
+# --------------------------------------------------------------------------- #
+# The chain rule (t_8c0c6bbf)
+# --------------------------------------------------------------------------- #
+# The family rule makes a SET of rows atomic. Some relations are not sets — they are
+# SEQUENCES, and the identity a downstream test asserts holds only between
+# CONSECUTIVE rows. `raw_pos.loyalty_point_transactions` is the one that matters: its
+# `balance_after` is the member's running balance in `(transaction_dt, pt_id)` order,
+# so `balance_after[i] = balance_after[i-1] + earned[i] - redeemed[i]`
+# (`dbt/tests/assert_loyalty_points_balance.sql`, ERROR tier since t_0410bc7a).
+#
+# Deleting an INTERIOR row breaks that permanently: the value on every surviving row
+# after the hole still includes the deleted row's points, and nothing in the ledger
+# records what they were, so no later run can reconcile them. That is what happened
+# on dev/106 at 2026-12-07 00:02:46 — the source run deleted 1,261
+# `pos.transactions` and 495 `pos.loyalty_point_transactions`, and 92 of the 188
+# rows the staging test then reported were holes it left behind. The two rows either
+# side of a hole are inside the window; only the row between them was old, so the
+# per-relation and family predicates both said "delete". The family rule cannot see
+# this: the hole spans two DIFFERENT transactions of one member, which are siblings
+# in time, not in the FK graph.
+#
+# The rule, the exact analogue of "a family is deleted whole, or not at all":
+#
+#   a chain row is deleted only if NO OLDER ROW OF ITS CHAIN SURVIVES.
+#
+# A chain therefore ages out as a SUFFIX: the surviving rows are always a contiguous
+# tail, and the identity holds across all of them — the first surviving row has no
+# predecessor to be compared with, which is the same carve-out the test already
+# makes for a member's first priced row. `balance_after` needs no re-derivation.
+#
+# "Survives" is the row's OWN guard, which is why no fixpoint is needed: a row is
+# deleted iff its parent is old AND its parent's family has nothing inside the
+# window, so it survives iff its parent's key is in that family's recent-key set
+# (the parent's own row is a member of that set when it is itself recent). One
+# subquery over that set answers both questions.
+#
+# The price is the same as the family rule's and it converges the same way: while a
+# member's oldest survivable row is held by a recent return, that member's whole
+# older history is held with it, and the run after the blocker ages out takes the
+# block in one go. Measured on dev/106 (2026-12-07, 31-day window): the 495-row hole
+# is 1 day's expiry band of one member cohort, not a standing population.
+_CHAIN_FLOOR = "TIMESTAMPTZ '-infinity'"
+
+
+def chain_guard_sql(item: dict, alias: str = "t",
+                    registry: list[dict] | None = None) -> str:
+    """`AND NOT EXISTS (<an older row of this row's chain that survives>)`.
+
+    Empty for every relation without a `chain` descriptor, and for a call with no
+    graph (an entry on its own cannot see its family, so it cannot say what
+    survives — the same fail-open shape `family_guard_sql` uses for a relation it
+    cannot place).
+
+    The order is the ledger's ONE canonical order — the parent's date, then the
+    tiebreak column — and `pt_id` breaks ties only inside one instant. A NULL
+    instant sorts to `-infinity`, which is the source's own rule for a row that
+    names no transaction; here it only means "treat an unorderable sibling as
+    older", i.e. hold, which is the safe direction for a delete.
+    """
+    chain = item.get("chain")
+    if not chain or not registry or not is_parent_mode(item):
+        return ""
+    by_rel = {e["rel"]: e for e in registry}
+    if item["rel"] not in by_rel:
+        return ""
+    typed = bool(item.get("typed_dates"))
+    parent, key, date_col = item["parent"], item["parent_key"], item["parent_date_col"]
+    tie, partition = chain["tiebreak"], chain["partition"]
+
+    def instant(col: str) -> str:
+        return f"COALESCE({date_expr(col, typed)}, {_CHAIN_FLOOR})"
+
+    order = (f"ROW({instant('sp.' + date_col)}, s.{tie})"
+             f" < ROW({instant(PARENT_ALIAS + '.' + date_col)}, {alias}.{tie})")
+    aliases = _Aliases()
+    clauses: list[str] = []
+    for path in upward_paths(item["rel"], parents_of(registry)):
+        if path[-1]["rel"] not in by_rel:
+            continue
+        keys = _family_recent_keys_sql(path, by_rel, aliases)
+        if not keys:
+            continue
+        fam = aliases.next("c")
+        clauses.append(
+            f" AND NOT EXISTS (SELECT 1 FROM {item['rel']} s"
+            f" JOIN {parent} sp ON sp.{key} = s.{key}"
+            f" WHERE s.{partition} = {alias}.{partition}"
+            f"   AND {order}"
+            f"   AND EXISTS (SELECT 1 FROM ({keys}) {fam}"
+            f"                WHERE {fam}.k = sp.{key}))")
     return "".join(clauses)
 
 

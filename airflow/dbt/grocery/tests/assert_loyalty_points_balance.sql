@@ -65,6 +65,20 @@
 -- chain tail with no successor to strand; HARD-42 asserts the absolute form at
 -- source. Measure this class per dir rather than quoting a constant: it tracks
 -- the ingest window, not data quality.
+--
+-- THE OTHER CAUSE OF A BREAK IS RETENTION (t_8c0c6bbf), and it is the one to rule
+-- out first. `grocery_retention` prunes this ledger by its parent's age, and until
+-- the chain rule landed it could take an INTERIOR row: a return dated inside the
+-- window holds the transaction it refunds, so that row is held while the member's
+-- next purchase (in a wholly old family) is deleted. Measured on dev/106
+-- 2026-12-07: 495 rows taken, 188 reported here — 92 of them still in raw (the
+-- EDW's window is a day wider) and 96 from earlier nights. A break in this test is
+-- therefore either a real source break or a retention regression: check
+-- `ops.retention_runs` for a delete in the affected band and docs/RETENTION.md
+-- §3d before assuming the source is wrong. Once a hole exists it cannot be
+-- reconciled from the EDW — only the documented source repair
+-- (`verisim/grocery/scripts/fix_loyalty_balance_after_source.sql`) restores the
+-- reduction, because the chain is re-derived from the rows that remain.
 {{ config(severity='error') }}
 
 -- For each member's loyalty point transactions in chronological order,

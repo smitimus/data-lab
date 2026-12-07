@@ -458,6 +458,67 @@ def main() -> int:
              f"largest {worst} {sizes[worst]} chars, "
              f"every cutoff a %(cutoff)s parameter")
 
+    # 13e. the CHAIN rule (t_8c0c6bbf): a relation whose rows are a SEQUENCE (not a
+    #      set) may only be pruned as a suffix. `raw_pos.loyalty_point_transactions`
+    #      carries `balance_after`, the member's running balance in
+    #      `(transaction_dt, pt_id)` order: an INTERIOR delete leaves every later row
+    #      holding points whose rows are gone, and nothing can re-derive them. The
+    #      guard must be declared, must be on the ledger only, and must be in the
+    #      statement that deletes — a chain rule in the comment is not a chain rule.
+    chained = [e for e in graph if e.get("chain")]
+    chain_rel = "raw_pos.loyalty_point_transactions"
+    if not chained:
+        r.fail("a chain relation is declared", "no entry carries a `chain` descriptor")
+    elif [e["rel"] for e in chained] != [chain_rel]:
+        r.fail("a chain relation is declared",
+               f"only {chain_rel} is a sequence; found {[e['rel'] for e in chained]}")
+    elif set(chained[0]["chain"]) != {"partition", "tiebreak"}:
+        r.fail("a chain relation is declared",
+               f"descriptor keys {sorted(chained[0]['chain'])} — expected partition "
+               f"+ tiebreak")
+    else:
+        r.ok("a chain relation is declared",
+             f"{chain_rel}: {chained[0]['chain']}")
+    ledger_sql = ar.delete_sql(by_rel[chain_rel], graph)
+    ledger_guard = ar.chain_guard_sql(by_rel[chain_rel], "t", graph)
+    strangers = [e["rel"] for e in graph
+                 if e["rel"] != chain_rel and ar.chain_guard_sql(e, "t", graph)]
+    if "ROW(" not in ledger_guard or "NOT EXISTS" not in ledger_guard:
+        r.fail("the chain guard is in the delete statement",
+               f"chain_guard_sql={ledger_guard[:80]!r}")
+    elif ledger_guard not in ledger_sql:
+        r.fail("the chain guard is in the delete statement",
+               "chain_guard_sql is built but delete_sql does not carry it")
+    elif strangers:
+        r.fail("only the chain relation carries a chain guard", str(strangers))
+    else:
+        r.ok("the chain guard is in the delete statement",
+             f"{len(ledger_guard)} chars of {len(ledger_sql)}, and nowhere else")
+    # The guard compares the row's OWN position with an older sibling's, so both
+    # sides must be in the canonical order — parent instant, then tiebreak. A clause
+    # that ordered on `pt_id` alone (or on the stored balance, which the pre-t_063a3625
+    # header did) would sort by something the writer did not use.
+    if (ar.date_expr("sp.transaction_dt") not in ledger_guard
+            or "s.pt_id" not in ledger_guard
+            or "s.member_id = t.member_id" not in ledger_guard):
+        r.fail("the chain guard orders by the ledger's canonical (instant, pt_id)",
+               f"clause: {ledger_guard[:200]!r}")
+    else:
+        r.ok("the chain guard orders by the ledger's canonical (instant, pt_id)",
+             "member_id partition, parent instant, then pt_id")
+    # …and the plan's count must judge the same rows the delete takes, which for a
+    # chain means the same parent join — `DELETE … USING` vs the count's `JOIN`.
+    count_sql = ar.count_sql(by_rel[chain_rel], guard=True, registry=graph)
+    if ("JOIN raw_pos.transactions" not in count_sql
+            or "USING raw_pos.transactions" not in ledger_sql
+            or ledger_guard not in count_sql):
+        r.fail("the chain count and its delete judge the same rows",
+               "the guarded count and the delete disagree on the parent join")
+    else:
+        r.ok("the chain count and its delete judge the same rows",
+             f"count {len(count_sql)} chars / delete {len(ledger_sql)} chars, "
+             f"same guard")
+
     # 13c. a cycle and an off-registry edge are REFUSALS, not surprises.
     try:
         ar._annotate_and_order(

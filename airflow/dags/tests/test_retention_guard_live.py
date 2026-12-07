@@ -566,6 +566,257 @@ def check_family_source(ar, r: Result) -> None:
         src.close()
 
 
+CHAIN = "retention_chain"
+CHAIN_SRC = "retention_chain_src"
+# The relations the chain rule is about: a member's ledger and the transactions it
+# hangs from, plus the return that can outlive a sale and therefore hold one link of
+# the chain (which is how the hole got made in the first place).
+CHAIN_POS = ("raw_pos.transactions", "raw_pos.loyalty_point_transactions",
+             "raw_pos.returns")
+
+
+def _chain_fixture(days: int) -> dict:
+    """The measured shape: three consecutive ledger rows, the OLDEST held.
+
+    `t1` is held by a return dated inside the window; `t2` and `t3` are in wholly old
+    families and would be taken on their own — which is the interior hole. A second
+    member (`u1`, `u2`) has nothing recent at all: its chain must go, untouched by
+    the rule.
+    """
+    old, recent = stamp(days + 8), stamp(5)
+    return {
+        "transactions": [("t1", old), ("t2", old), ("t3", old),
+                         ("u1", old), ("u2", old)],
+        "returns": [("r1", "t1", recent)],
+        "ledger": [("p1", "M1", "t1", 10), ("p2", "M1", "t2", 20),
+                   ("p3", "M1", "t3", 30), ("q1", "M2", "u1", 5),
+                   ("q2", "M2", "u2", 7)],
+        "old": old,
+    }
+
+
+def check_chain_edw(ar, r: Result) -> None:
+    """The interior-hole shape, on the raw layer (t_8c0c6bbf).
+
+    Measured on dev/106, 2026-12-07 00:02:46: the source run deleted 495
+    `pos.loyalty_point_transactions` rows whose OLDER sibling survived — a return
+    dated inside the window had held that transaction, so its ledger row was held
+    while the next one's was taken. `balance_after` is the member's running balance,
+    so every surviving row after the hole then held points whose rows were gone:
+    `assert_loyalty_points_balance` reported 188 rows, 92 of them holes.
+
+    Before the chain rule the same statement takes `t2` and `t3` and leaves `t1` —
+    asserted here as the control, so a green run cannot mean the guard was asleep.
+    """
+    try:
+        conn = ar.connect(profiles_dir=ar.PROFILES_DIR, profile_name=ar.PROFILE_NAME)
+    except Exception as exc:                              # noqa: BLE001 - diagnostic
+        print(f"  SKIP  chain (EDW) — no EDW connection here ({type(exc).__name__})")
+        return
+    conn.autocommit = False
+    days = ar.DEFAULT_RAW_DAYS
+    tx, led, ret = (f"{CHAIN}.transactions", f"{CHAIN}.loyalty_point_transactions",
+                    f"{CHAIN}.returns")
+    registry, _ = _scratch_graph(ar, CHAIN, CHAIN_POS, "edw")
+    fixture = _chain_fixture(days)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"DROP SCHEMA IF EXISTS {CHAIN} CASCADE")
+            cur.execute(f"CREATE SCHEMA {CHAIN}")
+            cur.execute(f"CREATE TABLE {tx} (transaction_id text PRIMARY KEY, "
+                        f"transaction_dt text, subtotal numeric)")
+            cur.execute(f"CREATE TABLE {ret} (return_id text PRIMARY KEY, "
+                        f"transaction_id text, return_dt text)")
+            cur.execute(f"CREATE TABLE {led} (pt_id text PRIMARY KEY, "
+                        f"member_id text, transaction_id text, "
+                        f"points_earned int, points_redeemed int, "
+                        f"balance_after int)")
+            cur.executemany(f"INSERT INTO {tx} VALUES (%s, %s, 1.00)",
+                            fixture["transactions"])
+            cur.executemany(f"INSERT INTO {ret} VALUES (%s, %s, %s)",
+                            fixture["returns"])
+            cur.executemany(f"INSERT INTO {led} VALUES (%s, %s, %s, %s, 0, %s)",
+                            [(p, m, t, e, e) for p, m, t, e in fixture["ledger"]])
+            cur.execute(f"SELECT {ar.cutoff_sql(days)}")
+            cutoff = cur.fetchone()[0]
+        conn.commit()
+        print(f"  chain (EDW) — scratch schema {CHAIN}, window {days}d")
+
+        ledger = next(e for e in registry if e["rel"] == led)
+        # The control: the SAME statement with the chain clause removed is what this
+        # card is about. It takes `t2`/`t3` as well as M2's wholly-old pair, i.e. the
+        # two rows behind the held one; with the clause, only M2's pair goes.
+        unchained = dict(ledger)
+        unchained.pop("chain")
+        with conn.cursor() as cur:
+            cur.execute(ar.count_sql(unchained, guard=True, registry=registry),
+                        {"cutoff": cutoff})
+            would_take = cur.fetchone()[0]
+            cur.execute(ar.count_sql(ledger, guard=True, registry=registry),
+                        {"cutoff": cutoff})
+            will_take = cur.fetchone()[0]
+        if would_take != 4 or will_take != 2:
+            r.fail("the chain rule is what stops the hole",
+                   f"without it {would_take} row(s) (expected 4 = p2,p3 + M2's pair), "
+                   f"with it {will_take} (expected 2 = M2's pair only)")
+        else:
+            r.ok("the chain rule is what stops the hole",
+                 f"same statement: {would_take} rows without the clause (p2/p3 + "
+                 f"M2's pair), {will_take} with it (M2's pair) — the 2 rows behind "
+                 f"the held link are the hole")
+
+        rows = ar.apply(conn, registry, days, ar.DEFAULT_MAX_ROWS, family=registry,
+                        log=lambda *_: None)
+        left = {rel: _count(conn, rel) for rel in (tx, led, ret)}
+        ledger_row = next(x for x in rows if x["relation"] == led)
+        if left[led] != 3:
+            r.fail("a held link keeps the WHOLE older chain",
+                   f"{led} left={left[led]}, expected 3 (M1's p1..p3; M2's two went)")
+        elif left[tx] != 3 or left[ret] != 1:
+            r.fail("a held link holds its parent too",
+                   f"left={left} — a ledger row whose transaction was taken cannot "
+                   f"be joined, so the parent is held with it")
+        else:
+            r.ok("a held link keeps the whole older chain",
+                 f"{led}=3 (M1 held by the live return), {tx}=3, {ret}=1")
+        if ledger_row["planned"] - ledger_row["deleted"] != 3:
+            r.fail("the report says how many chain rows were held",
+                   f"planned={ledger_row['planned']} deleted={ledger_row['deleted']}")
+        else:
+            r.ok("the report says how many chain rows were held",
+                 f"{ledger_row['planned'] - ledger_row['deleted']} held of "
+                 f"{ledger_row['planned']}")
+
+        # ── age the blocker out: the chain goes as one block, plan == delete ──
+        with conn.cursor() as cur:
+            cur.execute(f"UPDATE {ret} SET return_dt = %s", [fixture["old"]])
+        conn.commit()
+        rows = ar.apply(conn, registry, days, ar.DEFAULT_MAX_ROWS, family=registry,
+                        log=lambda *_: None)
+        short = {x["relation"]: (x["planned"], x["deleted"])
+                 for x in rows if x["planned"] != x["deleted"]}
+        left = {rel: _count(conn, rel) for rel in (tx, led, ret)}
+        if short:
+            r.fail("once the blocker ages out, planned == deleted", f"{short}")
+        elif any(left.values()):
+            r.fail("once the blocker ages out, planned == deleted", f"left={left}")
+        else:
+            r.ok("once the blocker ages out, planned == deleted everywhere",
+                 f"{len(rows)} relation(s), every row taken in one run")
+    finally:
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"DROP SCHEMA IF EXISTS {CHAIN} CASCADE")
+            conn.commit()
+        except Exception as exc:                          # noqa: BLE001 - diagnostic
+            print(f"cleanup: could not drop {CHAIN} ({exc})")
+        conn.close()
+
+
+def check_chain_source(ar, r: Result) -> None:
+    """The same rule on the source DB, where the dates are TYPED (t_8c0c6bbf).
+
+    `date_expr` is a different SQL string on this half (no regex guard), so the clause
+    that holds `t2`/`t3` here is a second statement, not the one the EDW case proved.
+    Real foreign keys, so `apply_source_graph` derives the edges from the catalog.
+    """
+    try:
+        src = ar.connect(profiles_dir=ar.PROFILES_DIR, dsn=ar.source_dsn(),
+                         profile_name=ar.PROFILE_NAME)
+    except Exception as exc:                              # noqa: BLE001 - diagnostic
+        print(f"  SKIP  chain (source) — no source DB connection here "
+              f"({type(exc).__name__})")
+        return
+    src.autocommit = False
+    days = ar.DEFAULT_SOURCE_DAYS
+    fixture = _chain_fixture(days)
+    rel = {name: f"{CHAIN_SRC}.{name}" for name in
+           ("transactions", "returns", "loyalty_point_transactions")}
+    try:
+        with src.cursor() as cur:
+            cur.execute(f"DROP SCHEMA IF EXISTS {CHAIN_SRC} CASCADE")
+            cur.execute(f"CREATE SCHEMA {CHAIN_SRC}")
+            cur.execute(f"CREATE TABLE {rel['transactions']} ("
+                        f"transaction_id text PRIMARY KEY, "
+                        f"transaction_dt timestamptz NOT NULL, subtotal numeric)")
+            cur.execute(f"CREATE TABLE {rel['returns']} ("
+                        f"return_id text PRIMARY KEY, transaction_id text NOT NULL "
+                        f"REFERENCES {rel['transactions']}(transaction_id), "
+                        f"return_dt timestamptz NOT NULL)")
+            cur.execute(f"CREATE TABLE {rel['loyalty_point_transactions']} ("
+                        f"pt_id text PRIMARY KEY, member_id text NOT NULL, "
+                        f"transaction_id text "
+                        f"REFERENCES {rel['transactions']}(transaction_id), "
+                        f"points_earned int NOT NULL, points_redeemed int NOT NULL, "
+                        f"balance_after int NOT NULL)")
+            cur.executemany(f"INSERT INTO {rel['transactions']} VALUES (%s, %s, 1.00)",
+                            fixture["transactions"])
+            cur.executemany(f"INSERT INTO {rel['returns']} VALUES (%s, %s, %s)",
+                            fixture["returns"])
+            cur.executemany(
+                f"INSERT INTO {rel['loyalty_point_transactions']} "
+                f"VALUES (%s, %s, %s, %s, 0, %s)",
+                [(p, m, t, e, e) for p, m, t, e in fixture["ledger"]])
+        src.commit()
+
+        src_names = [ar.to_source_name(r_) for r_ in CHAIN_POS]
+        mapping = {s: f"{CHAIN_SRC}.{s.split('.')[1]}" for s in src_names}
+        entries = _rename([e for e in ar.resolve_registry("source")
+                           if e["rel"] in src_names], mapping)
+        graph = ar.apply_source_graph(src, entries)
+        print(f"  chain (source) — scratch schema {CHAIN_SRC}, window {days}d, "
+              f"order {[e['rel'].split('.')[1] for e in graph]}")
+        rows = ar.apply(src, graph, days, ar.DEFAULT_MAX_ROWS, family=graph,
+                        log=lambda *_: None)
+        left = {name: _count(src, target) for name, target in rel.items()}
+        if left["loyalty_point_transactions"] != 3:
+            r.fail("source: a held link keeps the whole older chain",
+                   f"ledger left={left['loyalty_point_transactions']}, expected 3 "
+                   f"(M2's wholly-old chain is the control: it must be gone)")
+        elif left["transactions"] != 3:
+            r.fail("source: a held link holds its parent too",
+                   f"transactions left={left['transactions']}, expected 3")
+        else:
+            r.ok("source: a held link keeps the whole older chain",
+                 "M1 p1..p3 held behind its live return; M2's two gone")
+        ledger_row = next(x for x in rows
+                          if x["relation"] == rel["loyalty_point_transactions"])
+        if ledger_row["planned"] - ledger_row["deleted"] != 3:
+            r.fail("source: the report says how many chain rows were held",
+                   f"planned={ledger_row['planned']} "
+                   f"deleted={ledger_row['deleted']}")
+        else:
+            r.ok("source: the report says how many chain rows were held",
+                 f"{ledger_row['planned'] - ledger_row['deleted']} held of "
+                 f"{ledger_row['planned']}")
+
+        with src.cursor() as cur:
+            cur.execute(f"UPDATE {rel['returns']} SET return_dt = %s",
+                        [fixture["old"]])
+        src.commit()
+        rows = ar.apply(src, graph, days, ar.DEFAULT_MAX_ROWS, family=graph,
+                        log=lambda *_: None)
+        short = {x["relation"]: (x["planned"], x["deleted"])
+                 for x in rows if x["planned"] != x["deleted"]}
+        left = sum(_count(src, target) for target in rel.values())
+        if short:
+            r.fail("source: once the blocker ages out, planned == deleted", f"{short}")
+        elif left:
+            r.fail("source: once the blocker ages out, planned == deleted",
+                   f"{left} row(s) left")
+        else:
+            r.ok("source: once the blocker ages out, planned == deleted everywhere",
+                 f"{len(rows)} relation(s), every row taken")
+    finally:
+        try:
+            with src.cursor() as cur:
+                cur.execute(f"DROP SCHEMA IF EXISTS {CHAIN_SRC} CASCADE")
+            src.commit()
+        except Exception as exc:                          # noqa: BLE001 - diagnostic
+            print(f"cleanup: could not drop {CHAIN_SRC} ({exc})")
+        src.close()
+
+
 def main() -> int:
     ar = load_tool()
     try:
@@ -739,6 +990,9 @@ def main() -> int:
     # ── 6. the family rule: a surviving parent keeps ALL of its children ──────
     check_family_edw(ar, r)
     check_family_source(ar, r)
+    # ── 7. the chain rule: a sequence may only be pruned as a SUFFIX ──────────
+    check_chain_edw(ar, r)
+    check_chain_source(ar, r)
 
     print()
     if r.failures:

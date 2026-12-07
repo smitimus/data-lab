@@ -843,6 +843,95 @@ instead of publishing a green mart. Two details worth knowing before touching it
   `1900-01-01`, 0 of them dated on or after 2026-10-30; 0 at all on test/107.** Set the
   var to `1900-01-01` on a clean slot, and on dev/106 once the band has cleared.
 
+### 3d. A chain is deleted as a SUFFIX (t_8c0c6bbf)
+
+The family rule above makes a *set* atomic. Some relations are not sets but
+**sequences**, and the identity the downstream tests assert holds only between
+consecutive rows. `raw_pos.loyalty_point_transactions` is the one that matters:
+`balance_after` is the member's running balance in `(transaction_dt, pt_id)` order, so
+
+```
+balance_after[i] = balance_after[i-1] + points_earned[i] - points_redeemed[i]
+```
+
+is asserted at `severity='error'` by `airflow/dbt/grocery/tests/assert_loyalty_points_balance.sql`.
+An **interior** delete breaks that permanently: every surviving row after the hole
+still carries the deleted row's points, and nothing in the ledger records what they
+were, so no later run can reconcile them.
+
+The family rule cannot see it, because the hole spans two DIFFERENT transactions of
+one member: siblings in time, not in the FK graph. Measured on **dev/106,
+2026-12-07 00:02:46** (source run `scheduled__2026-12-07T05:00:00+00:00`):
+
+| relation | deleted | of which created a hole |
+|---|---|---|
+| `pos.transactions` | 1,261 | 445 were HELD — so their 11-05 siblings went alone |
+| `pos.loyalty_point_transactions` | 495 | every one of them had a surviving OLDER row |
+
+A return dated inside the window holds the transaction it refunds (the family rule),
+so that transaction's ledger row is held; the member's NEXT purchase is in a wholly
+old family and goes. The staging suite then reported **188** rows, and the split says
+exactly where they came from: 92 involved a row the EDW's raw copy still had (its
+window is a day wider) and 96 were older holes whose rows had already aged out of
+both layers — including 65 at a member's newest row, which is the generator
+re-anchoring the chain (`settle_loyalty_ledger`) and thereby *exposing* the shift the
+hole left behind.
+
+**The rule.** The exact analogue of the family rule:
+
+> a chain row is deleted only if **no older row of its chain survives**.
+
+So a chain ages out as a suffix, and the identity holds across all of it — the first
+surviving row has no predecessor, which is the carve-out the test already makes for a
+member's first priced row. Nothing is re-derived by the delete.
+
+It needs no fixpoint: a row survives iff its parent's key is in the family's
+recent-key set the family guard already builds (the parent's own row is a member of
+that set when it is itself inside the window), so one subquery answers both
+questions. The statement joins the parent for the row being judged — `DELETE … USING`
+on one side, `JOIN` in the plan's count, same rows either way — and the registry
+declares the chain as `{"partition": "member_id", "tiebreak": "pt_id"}`.
+
+**The price, and how it converges.** While a member's oldest survivable ledger row is
+held by a live return, that member's whole older history is held with it, and the run
+after the blocker ages out takes the block in one go. Held ledger rows also hold their
+parent transaction (the FK/declared edge), which is correct: a ledger row whose
+transaction was deleted cannot be joined and is a hole of the other kind.
+
+**Repairing a ledger that already has holes.** The rows are gone, so the chain cannot
+be re-derived from them; `verisim/grocery/scripts/fix_loyalty_balance_after_source.sql`
+re-derives `balance_after` from the rows that REMAIN (and clamps a redemption the
+remaining chain cannot fund), which is exactly what the generator does after a forced
+backfill. Measured on dev/106 before/after: 193 pairwise breaks → 0, HARD-40/43 0,
+and a second pass writes nothing. The affected rows are the tail of each member's
+chain: **295 of 7,689 members** with ledger rows, 172 shifted by one constant (one
+hole) and 123 by more (several nights' holes), 7,394 untouched.
+
+Two things are needed to land that in the EDW, in this order:
+
+1. **Re-read the ledger with a parameter window.** Its incremental watermark is
+   `created_at`, which for every row is the generator's WRITE clock (the seed wrote
+   its whole backfill at one instant), so a normal delta read cannot see a repaired
+   row. The floor is the raw window (32 days), and every ledger row was written
+   inside it, so a 100-year window reads the whole table:
+   `airflow dags trigger grocery_ingest_api --conf '{"start_dt": "2000-01-01T00:00:00", "end_dt": "2100-01-01T00:00:00"}'`.
+2. **Drop the raw rows the source no longer has.** A wide re-read upserts; it cannot
+   remove the 495 rows the source deleted, and they are what re-creates the hole in
+   staging. They are below the source's cutoff, so `verify_raw_vs_source` reports them
+   and does not fail — but the dbt chain test sees them. Snapshot the ids, then delete
+   exactly those (`ops.raw_dead_ledger_20261207` on dev/106 holds the 46,614 ids the
+   source had on 2026-12-07; `DELETE 495`).
+
+**Proving the guard fires.** `airflow/dags/tests/test_retention_guard_live.py` builds a
+member whose oldest ledger row is held by a return dated inside the window and two
+newer rows in wholly old families. It asserts the control first — the same statement
+with the `chain` descriptor removed takes those two rows, which IS the hole — then that
+with it nothing behind the held row goes, that the held row's transaction is held too,
+and that the block goes as one unit once the blocker ages out. Both halves run it (the
+source's `date_expr` is a different string). `test_retention_registry.py` pins the
+descriptor, the canonical order in the clause, and that the plan's count and the delete
+judge the same rows.
+
 ### 4. A relation that is not loaded yet is skipped, not a crash
 
 Provisioning and the e2e both `drop schema raw_* cascade` and load again, and a slot on a
