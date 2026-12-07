@@ -22,10 +22,10 @@
 -- Held at `severity: warn` rather than error, because the second cause is a data
 -- WINDOW condition, not a corruption. Measured 2026-12-07 07:53 EST on both slots
 -- with this file's own channel-typed predicate: 0 rows over 37,663 staged surveys
--- on test/107 and 0 over 36,298 on dev/106. Both slots' latest support_dbt runs
--- passed this test over that stage too — 107 at `manual__2026-12-07T08:17:16Z`,
--- 106 at `manual_t_e2095aa8_dbt` (03:33 EST), `PASS=27 WARN=0 ERROR=0` in marts
--- each. The source agrees: joining `survey.surveys` (source DB verisim-support,
+-- on test/107 and 0 over 36,298 on dev/106, and `support_dbt` ran green over that
+-- stage on both slots — 107 at `manual__2026-12-07T12:56:15Z` (07:56 EST), 106 at
+-- `manual_t_e2095aa8_dbt` (03:33 EST), `PASS=27 WARN=0 ERROR=0` in marts each.
+-- The source agrees: joining `survey.surveys` (source DB verisim-support,
 -- schema `survey`) to `support.tickets` / `voice.calls` / `chat.sessions` on the
 -- same channel-typed key gives 0 unresolved of 37,702 on 107 and 0 of 36,332 on
 -- 106. That source relation is LIVE — the generator keeps writing to it — so those
