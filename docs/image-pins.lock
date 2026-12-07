@@ -222,7 +222,11 @@ ghcr.io/gethomepage/homepage@sha256:62d91aa40aaa6ce04facb0d378d683f0b1e1b55c5d52
 # COPY of the bytes, not a rebuild, so the digests did not move and NO PIN CHANGED.
 # Re-measured 261123 against the live registry, anonymously:
 #
-#   infra/verisim-grocery@sha256:45bdc612…   -> 200   (1.3.6, the pin below)
+#   infra/verisim-grocery@sha256:45bdc612…   -> 200   (1.3.6, the release pinned
+#                                                      when this was measured;
+#                                                      superseded since — the
+#                                                      current pin is the 1.3.10
+#                                                      line below)
 #   infra/verisim-grocery@sha256:b1589f84…   -> 200   (tag dev-2026-10-04-1011)
 #   infra/verisim-grocery@sha256:b19b86c1…   -> 200   (tag dev-2026-10-04-1541)
 #   the same digest at the old user-namespace path -> 404   (that path is gone)
@@ -243,8 +247,9 @@ ghcr.io/gethomepage/homepage@sha256:62d91aa40aaa6ce04facb0d378d683f0b1e1b55c5d52
 #
 # Still NOT changed by any of this: the Hub-only pin DEFAULT. The estate registry is
 # LAN-only (6/6 external probes time out, 0 self-hosted runners), so CI still cannot
-# publish there and a release still lands on Docker Hub only. See the 1.3.6 entry
-# below, corrected the same day.
+# publish there and a release still lands on Docker Hub only. The estate copy of
+# 1.3.6 is the evidence for that correction — it answers 200 by digest while the
+# old user-namespace path 404s (re-measured 261123, above).
 #
 # --- 261004 (PM): RE-PINNED AGAIN — the rule above was followed for the pin and
 # ---              missed for the NEXT release, 86 minutes later -------------------
@@ -326,16 +331,18 @@ ghcr.io/gethomepage/homepage@sha256:62d91aa40aaa6ce04facb0d378d683f0b1e1b55c5d52
 # debt t_8cc9976c retired for the running slots and left open at the fallback.
 # The 261204 note above stays as history — it was true when written (dev/106's `.env`
 # named 1.3.8 from 2026-12-04 until 2026-12-07T18:32Z) and is no longer the pin.
-# The line below is the reviewed record; it and compose.yaml move together or
-# verify-image-pins.sh fails (case D). Provenance, children, source commit, the
-# off-host controls and the estate-registry gap are in the note on that line.
+# The pin line at the end of the 261207 block below is the reviewed record; it and
+# compose.yaml move together or verify-image-pins.sh fails (case D). Provenance,
+# children, source commit, the off-host controls and the estate-registry gap are in
+# the note on that line.
 # --- 261207 (2): THE PIN CARRIES THE ONE-TIME-BOOTSTRAP SEED FIX — 1.3.10 ------
-# The 1.3.9 line below was accurate but PRE-fix for the price-history treadmill: its
-# `pos.seed_price_history` still re-created a pruned 90-day band on every generator
-# restart, so a slot whose retention apply had just succeeded went red again on
-# pos.price_history (t_58ba4f1d measured 4,455 rows below the 31-day cutoff on
-# test/107 after every successful apply). 4527b0f makes the seed a one-time
-# bootstrap: it runs only while pos.price_history is EMPTY.
+# The 1.3.10 pin below supersedes 1.3.9, whose line it replaced. 1.3.9 was
+# accurate but PRE-fix for the price-history treadmill: its `pos.seed_price_history`
+# still re-created a pruned 90-day band on every generator restart, so a slot whose
+# retention apply had just succeeded went red again on pos.price_history (t_58ba4f1d
+# measured 4,455 rows below the 31-day cutoff on test/107 after every successful
+# apply). 4527b0f makes the seed a one-time bootstrap: it runs only while
+# pos.price_history is EMPTY.
 #
 # Hub published 1.3.10 at 2026-12-07T21:19:44Z from GitHub `main` d6a25b6 — the
 # release commit (VERSION + pyproject.toml 1.3.9 -> 1.3.10) on top of 4527b0f, which
@@ -347,13 +354,26 @@ ghcr.io/gethomepage/homepage@sha256:62d91aa40aaa6ce04facb0d378d683f0b1e1b55c5d52
 #
 # Re-read 261207 from omarchy2/VM115, which holds no verisim image:
 # `docker manifest inspect docker.io/smiti/verisim-grocery@sha256:341c874b…` rc 0.
+#
+# SUPERSEDED RECORD, kept for the rollback path (t_8231ca84): 1.3.9 — verisim
+# 3127ef3 (1ee373a + 3 test/tooling files), release-gate run 47889958371, Docker Hub
+# 2026-12-07T18:30Z, digest `f05528c1c63b…`, amd64 child b4610138…, no arm64 — is
+# still on Hub, so a rollback is the 1.3.9 re-pin. 1.3.9 is also the FLOOR for this
+# pin: it is the first release carrying `pos.rechain_loyalty_ledger(uuid[])`
+# (migration 009) and the 5-key `control.generator_contract` incl.
+# `source_delete_requires_rederive`, which data-lab's re-enabled source prune calls
+# and fails CLOSED without (t_65c17e10). 1.3.8 (`ed2ada0f…`, verisim debfc45) has
+# neither — migrations at 008, contract at 4 keys — so it is NOT a rollback target
+# while that prune is on. Both slots ran 1.3.9 from 2026-12-07T18:32/18:33Z until
+# they were moved to 1.3.10 (test/107 started 21:23:46Z, dev/106 21:25:49Z); the
+# earlier pins remain as history in the 261204/261004 notes above.
 # CHANNEL: still Hub-only, and for the same reason — the estate mirror of 1.3.9 is
 # itself outstanding (t_1082970b), so `<estate>/infra/verisim-grocery@341c874b…` is
 # absent too and a slot pointing `$VERISIM_IMAGE_PREFIX` at the LAN registry has no
 # 1.3.10 to pull. 1.3.9 stays on Hub, so a rollback is a re-pin.
 # -----------------------------------------------------------------------------
 
-${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:341c874bd6dea4f5f6bc157288001762a4262bcbdb5e45bdcd852fcedc7789aa	# verisim 4527b0f / release 1.3.10 — 1.3.9 plus the one-time-bootstrap pos.price_history seed (t_a8d65c28, so a source retention prune survives a generator restart; the treadmill t_58ba4f1d measured on test/107). Published to Docker Hub 2026-12-07T21:19:44Z by grocery CI run 47919942947 from GitHub main d6a25b6 (VERSION+pyproject 1.3.9 -> 1.3.10; 4527b0f is its parent and the only code commit over 1.3.9). Tags `1.3.10`, `latest`, `d6a25b68c6c3…` all answer Docker-Content-Digest sha256:341c874b…; index children linux/amd64 sha256:bd18c437… plus one `unknown/unknown` attestation — NO arm64 child. Off-host control: `docker manifest inspect …@sha256:341c874b…` rc 0 from omarchy2/VM115, which holds no verisim image. CHANNEL: Hub-only, unchanged — `<estate>/infra/verisim-grocery@sha256:341c874b…` is absent, as 1.3.9's is (t_1082970b carries the mirror), so the Hub default stands and a rollback is the 1.3.9 re-pin (f05528c1…). CVE: not re-scanned at this bump — no base-image or dependency change (generator source only); the 2026-12-07 scan row for the shared base read 6 CRITICAL / 150 HIGH on 1.3.9.
+${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:341c874bd6dea4f5f6bc157288001762a4262bcbdb5e45bdcd852fcedc7789aa	# verisim 4527b0f / release 1.3.10 — 1.3.9 plus the one-time-bootstrap pos.price_history seed (t_a8d65c28, so a source retention prune survives a generator restart; the treadmill t_58ba4f1d measured on test/107). Published to Docker Hub 2026-12-07T21:19:44Z by grocery CI run 47919942947 from GitHub main d6a25b6 (VERSION+pyproject 1.3.9 -> 1.3.10; 4527b0f is its parent and the only code commit over 1.3.9). Tags `1.3.10`, `latest`, `d6a25b68c6c3…` all answer Docker-Content-Digest sha256:341c874b…; index children linux/amd64 sha256:bd18c437… plus one `unknown/unknown` attestation — NO arm64 child. Off-host control: `docker manifest inspect …@sha256:341c874b…` rc 0 from omarchy2/VM115, which holds no verisim image. CHANNEL: Hub-only, unchanged — `<estate>/infra/verisim-grocery@sha256:341c874b…` is absent, as 1.3.9's is (t_1082970b carries the mirror), so the Hub default stands and a rollback is the 1.3.9 re-pin (f05528c1…). CVE: 6 CRITICAL / 150 HIGH (251 MEDIUM) — scanned by image id on test 107 at 2026-12-07T21:46:52Z with trivy 0.75.0, row `verisim-grocery@341c874bd6de…` of docs/cve-scan-2026-12-07T2146Z.md. That row IS this digest: the earlier record docs/cve-scan-2026-12-07.md (20:33Z) holds the 1.3.9 row `f05528c1…` and NO row for 341c874b, so these numbers are a fresh measurement, not 1.3.9's carried forward. The equal 6/150/251 against 1.3.9 is measured too, not assumed: the trivy JSON for this digest, for 1.3.9 (`f05528c1…`) and for support (`480ffb6b…`) are three DISTINCT image ids whose sets of 671 (VulnerabilityID, PkgName, InstalledVersion) tuples hash identical (sha256 85ea0060… — the same control the support block below carries), i.e. same base plus the same Python package versions, which is what a generator-source-only change implies. The scanned image is the one test/107's container runs (started from this digest at 2026-12-07T21:23:46Z). A count is a DATED RECORD — the Trivy DB moves daily — so re-run `bash e2e-testing/cve-scan.sh --host root@192.168.3.7 --ssh-key ~/.ssh/hermes_migration --out docs/cve-scan-<date>.md` on the next bump and rewrite this clause.
 
 # --- smiti/verisim-support — the contact-centre stack's source (t_f335d8ce; re-pin t_15842d6f) -----
 # `verisim-support/compose.yaml` named a PLACEHOLDER TAG until this record: the
@@ -393,9 +413,11 @@ ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:341c874bd6dea4f5
 # `not-scanned: 0` on stdout at the end of that run (that line is cve-scan.sh's
 # output, not text written into the record file). One pin has moved since:
 # verisim-grocery was re-pinned to 1.3.10 (`341c874b…`, published
-# 2026-12-07T21:19:44Z) after the scan, so the grocery line above is now a
-# DIFFERENT digest that this record does NOT cover — the lock's one unscanned
-# entry at this commit, with the re-scan carried by t_8231ca84.
+# 2026-12-07T21:19:44Z) after the scan, so the grocery line above is a
+# DIFFERENT digest that this record does NOT cover. The lock as it now stands is
+# covered by docs/cve-scan-2026-12-07T2146Z.md — 7 of 7 pins, `not-scanned: 0`,
+# trivy 0.75.0 on test 107 — the re-scan t_8231ca84 ran; this record stays the one
+# that reads the lock as it stood at 20:33Z.
 # The 6/150/251 triplet is identical to the verisim-grocery 1.3.9 row in that
 # record (`f05528c1…`, the pin at scan time) and that is NOT a copy-paste —
 # re-measured 2026-12-07 off both trivy JSON reports: two DIFFERENT image ids
@@ -432,8 +454,9 @@ smiti/verisim-support@sha256:480ffb6b859171dab969e52c7d5d845e75a22ff82b4a05260aa
 # row `python:3.12-slim@5e2bdb1b0d54…` is this pin. It was scanned inside the lock
 # as it stood at 20:33Z — 7 of 7 rows, with `not-scanned: 0` the script's own
 # stdout from that run, not text in the record. The verisim-grocery pin has since
-# moved to 1.3.10 (`341c874b…`) and is the lock's one entry this record does not
-# cover at this commit (t_8231ca84 carries the re-scan). Zero CRITICAL is NOT
+# moved to 1.3.10 (`341c874b…`), the one entry this record does not cover; that
+# digest is in docs/cve-scan-2026-12-07T2146Z.md (7 of 7 rows, `not-scanned: 0`,
+# trivy 0.75.0 on test 107), the re-scan t_8231ca84 ran. Zero CRITICAL is NOT
 # "clean": 55 HIGH is a failing gate result and needs the decision the record's
 # own "Reading this" notes describe (patch, re-pin, or accept with a note in that
 # record).

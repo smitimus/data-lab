@@ -263,7 +263,7 @@ daily, so a scan result is a dated record, not a standing claim, and the committ
 | `$MINIO_REGISTRY/admin/mc` | `eb4ea9884b77…` | **reachable** (republished 261001) | 2 / 58 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
 | `fnsys/dockhand` | `63ffc7dd086f…` (v1.0.48) | reachable | 4 / 39 — [scan 2026-12-07](cve-scan-2026-12-07.md) (0 / 7 on 2026-10-01 against this same digest: the Trivy DB moved, the bytes did not) |
 | `ghcr.io/gethomepage/homepage` | `62d91aa40aaa…` (v2.9.1) | reachable | 0 / 27 — [scan 2026-12-07](cve-scan-2026-12-07.md) (v2.4.0 read 2 / 18 on 2026-10-01; the new bytes are a newer Node base, and CRITICAL is now 0) |
-| `$VERISIM_IMAGE_PREFIX/verisim-grocery` | `341c874bd6de…` (1.3.10) | **Docker Hub yes, estate registry NO** — `infra/verisim-grocery@sha256:341c874b…` and tag `1.3.10` answer 404 on 261207, as 1.3.9's `f05528c1…` still does, while the `ed2ada0f…` (1.3.8) and `45bdc612…` (1.3.6) controls answer 200; the estate mirror of both releases is carded as `t_1082970b` | not scanned at 1.3.10 — generator-source-only change over 1.3.9, which read 6 / 150 on 2026-12-07 ([that scan](cve-scan-2026-12-07.md)) |
+| `$VERISIM_IMAGE_PREFIX/verisim-grocery` | `341c874bd6de…` (1.3.10) | **Docker Hub yes, estate registry NO** — `infra/verisim-grocery@sha256:341c874b…` and tag `1.3.10` answer 404 on 261207, as 1.3.9's `f05528c1…` still does, while the `ed2ada0f…` (1.3.8) and `45bdc612…` (1.3.6) controls answer 200; the estate mirror of both releases is carded as `t_1082970b` | 6 / 150 — [scan 2026-12-07 21:46Z](cve-scan-2026-12-07T2146Z.md) (1.3.10's own bytes; the 20:33Z [scan](cve-scan-2026-12-07.md) carries the 1.3.9 row `f05528c1…` at the same 6 / 150 — generator-source-only change, measured not assumed) |
 | `smiti/verisim-support` | `480ffb6b8591…` (1.3.9) | **reachable** (Docker Hub, published 2026-12-07) | 6 / 150 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
 | `python:3.12-slim` | `5e2bdb1b0d54…` (3.12.16) | reachable (Docker Hub, re-measured 261207) | 0 / 55 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
 
@@ -273,9 +273,15 @@ published copy of this repository must not name the internal host. The digest is
 cross-registry identity, and `$VERISIM_IMAGE_PREFIX` defaults to Docker Hub — where
 this repo is fully functional and needs no internal host at all.
 
-Every count above is the count in the dated scan its row cites; the current one is
-[`cve-scan-2026-12-07.md`](cve-scan-2026-12-07.md) (Trivy 0.75.0 on test 107, all
-seven locked images scanned, none skipped).
+Every count above is the count in the dated scan its row cites. The newest record is
+[`cve-scan-2026-12-07T2146Z.md`](cve-scan-2026-12-07T2146Z.md) (Trivy 0.75.0 on test
+107, all seven locked images scanned, none skipped), taken after the 1.3.10 re-pin;
+[`cve-scan-2026-12-07.md`](cve-scan-2026-12-07.md) is the 20:33Z run of the same UTC
+day, which read the lock before that re-pin and so carries `f05528c1c63b…` (1.3.9) in
+the grocery row. Two records for one day is the cadence working — a bump is exactly
+when step 3 says to re-scan — and the older one is still cited by name for the 1.3.9
+bytes, so neither may be overwritten: a second same-day record takes its UTC hour in
+the name (`docs/cve-scan-2026-12-07T2146Z.md`), never the bare date.
 
 [`cve-scan-2026-10-01.md`](cve-scan-2026-10-01.md) is the earlier record of the same
 minio/mc/dockhand bytes — it reads lower because the Trivy database moves daily:
