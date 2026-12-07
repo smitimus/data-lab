@@ -267,6 +267,7 @@ this repo is fully functional and needs no internal host at all.
 Every count above is the count in the dated scan its row cites; the current one is
 [`cve-scan-2026-12-07.md`](cve-scan-2026-12-07.md) (Trivy 0.75.0 on test 107, all
 seven locked images scanned, none skipped).
+
 [`cve-scan-2026-10-01.md`](cve-scan-2026-10-01.md) is the earlier record of the same
 minio/mc/dockhand bytes — it reads lower because the Trivy database moves daily:
 dockhand is 0 / 7 there and 4 / 39 on the identical digest `63ffc7dd…`, which is
@@ -274,6 +275,12 @@ exactly why a count here is a dated record and not a property of the image. The 
 verisim rows read the same counts on two different image IDs; that was checked
 rather than assumed — same base image plus the same Python package versions, 671
 distinct (id, package, version) tuples in each scan and the sets identical.
+
+The table is asserted, not merely written: cases 15–17 of
+`e2e-testing/test-image-pins.sh` compare it to [`image-pins.lock`](image-pins.lock)
+in BOTH directions — a stale digest, a row with no lock entry, and a lock entry with
+no row each fail naming the offending row (t_c5efef3b). Before those cases existed
+this table sat three releases behind the lock and omitted a row, and nothing noticed.
 
 The three registry pins moved on 2026-10-01 and the CVE counts travelled with the bytes —
 same config digests (`14cea493…`, `a7fe349e…`), same 9/6 and 1 layers, same versions.

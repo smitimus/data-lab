@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # test-image-pins.sh — the NEGATIVE tests for verify-image-pins.sh (t_c7a88c03)
+#                      plus the doc-table↔lock check that no checker owns (t_c5efef3b)
 #
 # A pin checker that only ever reports PASS is not a checker. Every case below
-# deliberately breaks something and asserts the checker FAILS, because the finding
+# deliberately breaks something and asserts a gate FAILS — the checker, or for cases
+# 15-17 the doc-table comparison — because the finding
 # this card closes (H6) is precisely that a plausible-looking pin was never checked:
 # during development, re-pointing dockhand to a different but perfectly valid digest
 # left the checker reporting PASS. That regression is now a test case, so it cannot
@@ -377,7 +379,204 @@ grep -q "NOT PROBED" /tmp/pinout.$$ \
   || echo "         (a broken host is a failure, not a sentinel)"
 rm -rf "$d"
 
-rm -f /tmp/pinout.$$
+# --- the doc's Current-state table vs the lock (t_c5efef3b) -------------------
+# docs/image-pins.md §"Current state" is the human-facing summary of
+# docs/image-pins.lock, and nothing compared the two until cases 15-17 existed: the
+# table sat THREE RELEASES behind the lock (verisim-grocery 39f53c44… while the lock
+# named f05528c1…) and omitted the python:3.12-slim row entirely. Both were found by
+# hand during a review (t_ff9a299e), not by a gate. verify-image-pins.sh cannot own
+# this check — it compares the lock to the compose files, and a doc typo must not
+# fail the pin gate — so the assertion lives with the offline suite.
+#
+# Both sides are reduced the way verify-image-pins.sh reduces a ref: every
+# ${VAR:-default} group becomes its default, and the table's short `$VAR/` form is
+# normalised to the same token as the lock's `${VAR:-default}/` form, because both
+# name the slot-supplied registry. Only the first TWO cells of a row are read, so a
+# version clause like `(1.3.9)` or an explanatory sentence in a later cell cannot
+# break the parse. Every failure names the offending row and both digest prefixes.
+_tvl_reduce() { # ${VAR:-default} / ${VAR-default} groups -> their default
+  local s="$1" prev="" i=0
+  while [ "$s" != "$prev" ] && [ "$i" -lt 8 ]; do
+    prev="$s"
+    s="$(printf '%s' "$s" | sed -E 's/\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^}]*)\}/\1/g')"
+    i=$((i+1))
+  done
+  printf '%s' "$s"
+}
+
+_tvl_key() { # <repo text from a table cell or a lock key> -> comparable repo key
+  # The doc writes the slot-supplied registry as the short indirection ($VAR/…);
+  # the lock writes ${VAR:-default}/… . Both name the same pin, so the leading
+  # variable segment is replaced by ONE token that keeps the variable's NAME: the
+  # doc and the record must still agree on WHICH indirection is used (naming a
+  # different variable is a divergence, not a synonym). A literal registry is not
+  # equated with that token either — the doc's own rule is to write the indirection.
+  # Whether the group carries a default is verify-image-pins.sh's check D, not this
+  # one: here the question is only whether the two documents say the same thing.
+  local s="$1" var
+  # shellcheck disable=SC2016  # the `$` in these case patterns is literal text
+  case "$s" in
+    '${'*'}/'*)
+      # The name is the leading identifier run: a bracket expression cannot carry
+      # the `}` (bash ends the expansion at it), so strip from the first non-name
+      # character instead. Handles ${VAR} and ${VAR:-default} alike.
+      var="${s#\$\{}"; var="${var%%[!A-Za-z0-9_]*}"
+      s="<reg:${var}>/${s#*\}/}" ;;
+    '$'*'/'*)
+      var="${s#\$}"; var="${var%%[!A-Za-z0-9_]*}"
+      s="<reg:${var}>/${s#*/}" ;;
+  esac
+  s="$(_tvl_reduce "$s")"
+  case "$s" in
+    *'$'*) return 1 ;;   # an interpolation this cannot place (not a leading prefix)
+  esac
+  printf '%s' "$s"
+}
+
+table_vs_lock() { # <dir>; 0 = the Current-state table and the lock agree BOTH ways
+  # `local a="$1" b="$a/…"` would expand $a before the local assignment lands (and
+  # under `set -u` that is an unbound-variable abort), so assign on separate lines.
+  local dir="$1"
+  local doc="$dir/docs/image-pins.md" lock="$dir/docs/image-pins.lock"
+  local rowf="/tmp/tvl-rows.$$" lockf="/tmp/tvl-lock.$$"
+  local bad=0 rows=0 entries=0 key hex tname repo lhex n k
+  : > "$rowf"; : > "$lockf"
+
+  if [ ! -f "$doc" ]; then
+    echo "TABLE-VS-LOCK: FAIL — $dir/docs/image-pins.md is missing, so the table it carries cannot be compared"
+    rm -f "$rowf" "$lockf"; return 1
+  fi
+  if [ ! -f "$lock" ]; then
+    echo "TABLE-VS-LOCK: FAIL — $dir/docs/image-pins.lock is missing, so there is nothing to compare the table to"
+    rm -f "$rowf" "$lockf"; return 1
+  fi
+
+  # Table rows, first two cells only: <key> TAB <12-hex prefix> TAB <repo as written>
+  while IFS=$'\t' read -r tname tpin; do
+    [ -n "$tname" ] || continue
+    tname="${tname//\`/}"; tpin="${tpin//\`/}"
+    hex="${tpin%%[!0-9a-f]*}"
+    if ! key="$(_tvl_key "$tname")"; then
+      echo "TABLE-VS-LOCK: FAIL — the table row '$tname' cannot be reduced (an interpolation that is not a leading registry prefix)"
+      bad=$((bad+1)); continue
+    fi
+    printf '%s\t%s\t%s\n' "$key" "${hex:0:12}" "$tname" >> "$rowf"
+    rows=$((rows+1))
+  done < <(awk -F'|' '
+      /^## Current state/ { on=1; next }
+      on && /^## / { exit }
+      on && /^\|/ {
+        name=$2; pin=$3
+        gsub(/^[ \t]+/, "", name); gsub(/[ \t]+$/, "", name)
+        gsub(/^[ \t]+/, "", pin);  gsub(/[ \t]+$/, "", pin)
+        if (name == "image" || name ~ /^-+$/) next
+        print name "\t" pin
+      }' "$doc")
+
+  # Lock entries, comments stripped: <key> TAB <12-hex prefix> TAB <repo as written>
+  while IFS= read -r k; do
+    [ -n "$k" ] || continue
+    repo="${k%@sha256:*}"
+    hex="${k##*@sha256:}"
+    if ! key="$(_tvl_key "$repo")"; then
+      echo "TABLE-VS-LOCK: FAIL — the lock entry '$repo' cannot be reduced (an interpolation that is not a leading registry prefix)"
+      bad=$((bad+1)); continue
+    fi
+    printf '%s\t%s\t%s\n' "$key" "${hex:0:12}" "$repo" >> "$lockf"
+    entries=$((entries+1))
+  done < <(sed -E 's/[[:space:]]*#.*$//; s/[[:space:]]+$//' "$lock" | grep -E '@sha256:' || true)
+
+  # A vacuous green is the defect this whole file exists to prevent: nothing parsed
+  # means nothing was compared, and that must be red, not quiet.
+  if [ "$rows" -eq 0 ] || [ "$entries" -eq 0 ]; then
+    echo "TABLE-VS-LOCK: FAIL — parsed $rows table row(s) / $entries lock entr(ies) from $dir; nothing was compared"
+    rm -f "$rowf" "$lockf"; return 1
+  fi
+
+  # Forward: every table row matches exactly one lock entry, digest included.
+  while IFS=$'\t' read -r key hex tname; do
+    n="$(awk -F'\t' -v k="$key" '$1 == k' "$lockf" | wc -l | tr -d ' ')"
+    if [ "$n" -eq 0 ]; then
+      echo "TABLE-VS-LOCK: FAIL — the table row '$tname' has no lock entry ($key)"
+      bad=$((bad+1))
+    elif [ "$n" -gt 1 ]; then
+      echo "TABLE-VS-LOCK: FAIL — the table row '$tname' matches $n lock entries ($key)"
+      bad=$((bad+1))
+    else
+      lhex="$(awk -F'\t' -v k="$key" '$1 == k {print $2; exit}' "$lockf")"
+      if [ "$hex" != "$lhex" ]; then
+        echo "TABLE-VS-LOCK: FAIL — MISMATCH for '$tname': table ${hex:-<no 12-hex digest>}… vs lock $lhex…"
+        bad=$((bad+1))
+      fi
+    fi
+  done < "$rowf"
+
+  # Reverse: every lock entry has exactly one table row. The missing python row is
+  # why presence is asserted, not just the digest of the rows that happen to exist.
+  while IFS=$'\t' read -r key hex repo; do
+    n="$(awk -F'\t' -v k="$key" '$1 == k' "$rowf" | wc -l | tr -d ' ')"
+    if [ "$n" -eq 0 ]; then
+      echo "TABLE-VS-LOCK: FAIL — the lock entry '$repo' ($hex…) has no table row in docs/image-pins.md §Current state"
+      bad=$((bad+1))
+    elif [ "$n" -gt 1 ]; then
+      echo "TABLE-VS-LOCK: FAIL — $n table rows match the lock entry '$repo' ($key)"
+      bad=$((bad+1))
+    fi
+  done < "$lockf"
+
+  rm -f "$rowf" "$lockf"
+  if [ "$bad" -eq 0 ]; then
+    echo "TABLE-VS-LOCK: OK — $rows table rows / $entries lock entries, 0 disagreements"
+    return 0
+  fi
+  echo "TABLE-VS-LOCK: FAIL — $bad disagreement(s) between docs/image-pins.md §Current state and docs/image-pins.lock"
+  return 1
+}
+
+# --- 15. the Current-state table IS the lock, both directions -----------------
+d="$(fresh)"
+if out="$(table_vs_lock "$d")"; then
+  PASS=$((PASS+1)); printf '  %sok%s   Current-state table matches the lock (%s)\n' \
+    "$GREEN" "$OFF" "${out#TABLE-VS-LOCK: OK — }"
+else
+  FAIL=$((FAIL+1)); printf '  %sBAD%s  the Current-state table disagrees with the lock on an unmodified tree\n' "$RED" "$OFF"
+  printf '%s\n' "$out" | sed 's/^/        /'
+fi
+rm -rf "$d"
+
+# --- 16. a table row left on the OLD digest FAILS naming the row --------------
+# This IS the drift found by hand: the grocery row named 39f53c44… for three
+# releases while the lock named f05528c1…. Nothing caught it, so it is a case now.
+d="$(fresh)"
+# shellcheck disable=SC2016  # the sed expression is deliberately single-quoted
+plant "$d/docs/image-pins.md" 's|`f05528c1c63b|`39f53c449f3b|'
+out="$(table_vs_lock "$d")"; code=$?
+if [ "$code" != 0 ] && printf '%s\n' "$out" | grep -q 'MISMATCH for .*verisim-grocery.*table 39f53c449f3b'; then
+  PASS=$((PASS+1)); printf '  %sok%s   a stale table digest FAILS naming the row (exit %s)\n' "$GREEN" "$OFF" "$code"
+  printf '%s\n' "$out" | grep 'MISMATCH for' | sed 's/^/         /'
+else
+  FAIL=$((FAIL+1)); printf '  %sBAD%s  a stale table digest was not caught (exit %s)\n' "$RED" "$OFF" "$code"
+  printf '%s\n' "$out" | sed 's/^/        /'
+fi
+rm -rf "$d"
+
+# --- 17. a lock entry with NO table row FAILS naming the missing entry --------
+# The other half of the drift: the python:3.12-slim row was absent from the table
+# entirely, so a reader of the doc saw six images where the record holds seven.
+d="$(fresh)"
+# shellcheck disable=SC2016  # the sed ADDRESS is deliberately single-quoted
+plant "$d/docs/image-pins.md" '/^| `python:3\.12-slim` |/d'
+out="$(table_vs_lock "$d")"; code=$?
+if [ "$code" != 0 ] && printf '%s\n' "$out" | grep -q "the lock entry 'python:3.12-slim'"; then
+  PASS=$((PASS+1)); printf '  %sok%s   a lock entry with no table row FAILS naming it (exit %s)\n' "$GREEN" "$OFF" "$code"
+  printf '%s\n' "$out" | grep 'has no table row' | sed 's/^/         /'
+else
+  FAIL=$((FAIL+1)); printf '  %sBAD%s  a missing table row was not caught (exit %s)\n' "$RED" "$OFF" "$code"
+  printf '%s\n' "$out" | sed 's/^/        /'
+fi
+rm -rf "$d"
+
+rm -f /tmp/pinout.$$ /tmp/tvl-rows.$$ /tmp/tvl-lock.$$
 echo
 if [ "$FAIL" = 0 ]; then
   printf 'PIN NEGATIVE TESTS: PASS (%d cases)\n' "$PASS"

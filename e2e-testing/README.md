@@ -499,6 +499,13 @@ bash test-image-pins.sh         # the NEGATIVE tests for the checker above: ever
                                 # host still goes red, and a broken host is never
                                 # mistaken for a sentinel. A pin checker that has only
                                 # ever reported PASS is not a checker.
+                                # The last three cases are not about the checker at
+                                # all: they compare docs/image-pins.md §"Current state"
+                                # to docs/image-pins.lock in both directions, so the
+                                # table cannot drift from the record the way it did for
+                                # three releases (and by omission of a row) before
+                                # t_c5efef3b. A stale digest, a row with no lock entry
+                                # and a lock entry with no row each fail naming the row.
 
 bash cve-scan.sh [--host <t>]   # Trivy CVE scan of the pinned image set (t_c7a88c03).
                                 # Reads docs/image-pins.lock — the reviewed set, not
