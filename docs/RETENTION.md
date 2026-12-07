@@ -1272,9 +1272,9 @@ return dated on or after it** (one each, none dated before the cutoff), so their
 rows are family-held — the guarded candidate count is **0**, and every run after the
 fix took nothing. That is the policy working, not a regression: the re-enabled prune
 takes the rows whose sale AND whose returns have aged out, which at a 31-day window is
-a thin trickle. (A count of **434** appears in earlier notes: that is the old
-transactions whose return is already older than the 21-day refund horizon,
-`return_dt < now() − 21 days` — 445 minus the 11 returns dated 2026-11-16/17. The
+a thin trickle. (A count of **434** appears in earlier notes: it is the number of
+old transactions whose return is already older than the 21-day refund horizon,
+`return_dt < now() - 21 days` — 445 minus the 11 returns dated 2026-11-16/17. The
 family rule holds on `return_dt >= cutoff`, which is 445 of 445.)
 
 **The one measured boundary: a clamp to exactly zero.** If a prune leaves a redemption
