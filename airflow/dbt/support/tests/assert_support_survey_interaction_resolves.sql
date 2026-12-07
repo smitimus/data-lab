@@ -34,9 +34,11 @@
 --     therefore leaves raw holding that window alone while the full survey
 --     history is still there, and every survey of a contact outside the window
 --     is unresolved through no fault of the data.
---   * the mart already accepts that state by design: mart_support_snps_trend
---     INNER JOINs the interaction and publishes `surveys_sent_is_estimated` to
---     report a survey population reaching contacts the warehouse does not hold.
+--   * the mart does not break on that state: mart_support_snps_trend INNER
+--     JOINs the interaction, so an unresolved survey drops out of the day's
+--     counts — that loss is exactly what this test reports — and the model
+--     already publishes `surveys_sent_is_estimated` for a survey population
+--     reaching contacts the warehouse does not hold.
 --
 -- Failing the build for that would make the marts unbuildable on a partial
 -- history — the permanently-red gate this repo has ruled out. Grocery's
