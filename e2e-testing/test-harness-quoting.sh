@@ -107,8 +107,14 @@ fixture() {
 }
 
 run_engine() {
-  python3 "$ENGINE" "$1" >"$OUT" 2>&1
-  RC=$?
+  # `expect_*` cases feed the engine trees it must REJECT, so a non-zero exit is
+  # expected here; capture it in an `if` or the substitution's status would
+  # abort the run under an inherited `set -e`.
+  if python3 "$ENGINE" "$1" >"$OUT" 2>&1; then
+    RC=0
+  else
+    RC=$?
+  fi
 }
 
 expect_clean() { # expect_clean <name> <tree>

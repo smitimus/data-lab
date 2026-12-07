@@ -91,10 +91,16 @@ run_case() { # name expected_rc install_dir [extra VAR=VAL ...]
     seed-again) scenario="seed" ;;
   esac
   local out rc
-  out="$(env STUB_SCENARIO="$scenario" STUB_ZIP="$ZIP" STUB_SEED_LOG="$STUB_SEED_LOG" \
+  # Most cases here EXPECT the shipped installer to exit non-zero (a refusal is
+  # a verdict, and the rc is what `rc_is` reads). An assignment would adopt that
+  # status and abort the run under an inherited `set -e`.
+  if out="$(env STUB_SCENARIO="$scenario" STUB_ZIP="$ZIP" STUB_SEED_LOG="$STUB_SEED_LOG" \
         STUB_SEED_STATE="$STUB_SEED_STATE" STUB_REGISTRY_STATE="$STUB_REGISTRY_STATE" \
-        DASH_WAIT=0 INSTALL_DIR="$dir" "$@" bash "$SRC" --dashboards-only 2>&1)"
-  rc=$?
+        DASH_WAIT=0 INSTALL_DIR="$dir" "$@" bash "$SRC" --dashboards-only 2>&1)"; then
+    rc=0
+  else
+    rc=$?
+  fi
   printf '%s\n' "$out" > "$WORK/out.$name"
   echo "--- $name (exit $rc) ---"
   printf '%s\n' "$out" | sed 's/^/    /'
@@ -252,7 +258,7 @@ if [ -z "$PY" ]; then
 else
   gate_out() { "$PY" "$ROOT/superset/verify_registry_coverage.py" \
                  --registry-only --registry "$1" 2>&1; }
-  out="$(gate_out "$ROOT/reporting/registry.yml")"; rc=$?
+  if out="$(gate_out "$ROOT/reporting/registry.yml")"; then rc=0; else rc=$?; fi
   if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q "PyYAML is required"; then
     echo "  SKIP  PyYAML is not installed here (the gate refuses to run without it)"
   else
@@ -261,18 +267,18 @@ else
     absent registry-real "$out" "declares NO dashboards"
 
     printf 'dashboards: []\n' > "$WORK/registry-empty.yml"
-    out="$(gate_out "$WORK/registry-empty.yml")"; rc=$?
+    if out="$(gate_out "$WORK/registry-empty.yml")"; then rc=0; else rc=$?; fi
     rc_is registry-empty "$rc" 1
     contains registry-empty "$out" "declares NO dashboards"
 
     # A truncated file usually loses the whole list rather than emptying it.
     printf 'dashboards:\n' > "$WORK/registry-null.yml"
-    out="$(gate_out "$WORK/registry-null.yml")"; rc=$?
+    if out="$(gate_out "$WORK/registry-null.yml")"; then rc=0; else rc=$?; fi
     rc_is registry-null "$rc" 1
     contains registry-null "$out" "has no top-level"
 
     printf '# a stub tree that lost its contract\n' > "$WORK/registry-nokey.yml"
-    out="$(gate_out "$WORK/registry-nokey.yml")"; rc=$?
+    if out="$(gate_out "$WORK/registry-nokey.yml")"; then rc=0; else rc=$?; fi
     rc_is registry-nokey "$rc" 1
     contains registry-nokey "$out" "has no top-level"
   fi

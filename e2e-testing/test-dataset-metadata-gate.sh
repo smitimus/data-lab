@@ -51,8 +51,13 @@ mart_b|2
 EOF
 
 run() { # run <edw> <sup> <ds>  -> OUT, RC
-  OUT="$(EDW_LIST="$WORK/$1" SUP_LIST="$WORK/$2" SUP_DS_LIST="$WORK/$3" bash "$GATE" 2>&1)"
-  RC=$?
+  # Most cases here EXPECT the gate to exit non-zero; see the `if` note in
+  # test-cve-scan.sh — an assignment inherits the substitution's status.
+  if OUT="$(EDW_LIST="$WORK/$1" SUP_LIST="$WORK/$2" SUP_DS_LIST="$WORK/$3" bash "$GATE" 2>&1)"; then
+    RC=0
+  else
+    RC=$?
+  fi
 }
 
 echo "== a clean instance: every dataset matches, the unregistered mart is a note =="
@@ -114,7 +119,7 @@ echo "== an unreadable database must fail, never pass =="
 mkdir -p "$WORK/stub"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/stub/docker"
 chmod +x "$WORK/stub/docker"
-OUT="$(PATH="$WORK/stub:$PATH" bash "$GATE" 2>&1)"; RC=$?
+if OUT="$(PATH="$WORK/stub:$PATH" bash "$GATE" 2>&1)"; then RC=0; else RC=$?; fi
 rc_is unreadable "$RC" 2
 contains unreadable "$OUT" "✗ CANNOT READ the EDW, schema mart"
 

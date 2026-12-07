@@ -78,7 +78,13 @@ export PATH="$WORK/stub:$PATH"
 
 run_gate() { # run_gate <mode> [extra args...] -> OUT, RC
   export HEALTH_MODE="$1"; shift
-  OUT="$(bash "$GATE" "$@" 2>&1)"; RC=$?
+  # Cases expect the gate to FAIL for several modes; an assignment would adopt
+  # that status and abort under an inherited `set -e`.
+  if OUT="$(bash "$GATE" "$@" 2>&1)"; then
+    RC=0
+  else
+    RC=$?
+  fi
 }
 
 # --- 1. the fixed stack: the image's probe, unmodified ----------------------

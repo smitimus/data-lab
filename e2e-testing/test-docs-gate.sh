@@ -107,7 +107,7 @@ contains clean "$OUT" "exposures match reporting/registry.yml"
 # mart_b: fine. So each check must report exactly ONE model.
 { model mart_a - - 0; echo ","; model mart_b "d" "g" 1; } > "$WORK/n2.body"
 { echo '{ "nodes": {'; cat "$WORK/n2.body"; echo '}, "exposures": {'; cat "$WORK/e1.body"; echo '}, "sources": {} }'; } > "$WORK/undoc.json"
-OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/undoc.json" --registry "$WORK/reg_clean.yml" 2>&1)"; RC=$?
+if OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/undoc.json" --registry "$WORK/reg_clean.yml" 2>&1)"; then RC=0; else RC=$?; fi
 rc_is undocumented "$RC" 1
 contains undocumented "$OUT" "model description missing (1):"
 contains undocumented "$OUT" "config.meta.grain missing (1):"
@@ -117,13 +117,13 @@ contains undocumented "$OUT" "mart_a"
 # ------------------------------------------------- case 3: described but no grain
 { model mart_a "d" - 1; echo ","; model mart_b "d" "g" 1; } > "$WORK/n3.body"
 { echo '{ "nodes": {'; cat "$WORK/n3.body"; echo '}, "exposures": {'; cat "$WORK/e1.body"; echo '}, "sources": {} }'; } > "$WORK/nograin.json"
-OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/nograin.json" --registry "$WORK/reg_clean.yml" 2>&1)"; RC=$?
+if OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/nograin.json" --registry "$WORK/reg_clean.yml" 2>&1)"; then RC=0; else RC=$?; fi
 rc_is nograin "$RC" 1
 contains nograin "$OUT" "config.meta.grain missing (1):"
 
 # ----------------------------------- case 4: exposure drifts from the registry
 write_registry "$WORK/reg_drift.yml" alpha store_alpha mart_a
-OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/clean.json" --registry "$WORK/reg_drift.yml" 2>&1)"; RC=$?
+if OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/clean.json" --registry "$WORK/reg_drift.yml" 2>&1)"; then RC=0; else RC=$?; fi
 rc_is registry-drift "$RC" 1
 contains registry-drift "$OUT" "exposure depends_on != registry datasets_used"
 contains registry-drift "$OUT" "mart_b"
@@ -132,14 +132,14 @@ contains registry-drift "$OUT" "mart_b"
 { exposure superset_store_alpha "mart_a,mart_ghost"; } > "$WORK/e5.body"
 { echo '{ "nodes": {'; cat "$WORK/n1.body"; echo '}, "exposures": {'; cat "$WORK/e5.body"; echo '}, "sources": {} }'; } > "$WORK/ghost.json"
 write_registry "$WORK/reg_ghost.yml" alpha store_alpha mart_a,mart_ghost
-OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/ghost.json" --registry "$WORK/reg_ghost.yml" 2>&1)"; RC=$?
+if OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/ghost.json" --registry "$WORK/reg_ghost.yml" 2>&1)"; then RC=0; else RC=$?; fi
 rc_is ghost-model "$RC" 1
 contains ghost-model "$OUT" "exposure depends on a missing model"
 contains ghost-model "$OUT" "mart_ghost"
 
 # ------------------------------------- case 6: NO exposures at all is a failure
 { echo '{ "nodes": {'; cat "$WORK/n1.body"; echo '}, "exposures": {}, "sources": {} }'; } > "$WORK/noexp.json"
-OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/noexp.json" --registry "$WORK/reg_clean.yml" 2>&1)"; RC=$?
+if OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/noexp.json" --registry "$WORK/reg_clean.yml" 2>&1)"; then RC=0; else RC=$?; fi
 rc_is no-exposures "$RC" 1
 contains no-exposures "$OUT" "no exposures declared"
 
@@ -150,19 +150,19 @@ contains no-exposures "$OUT" "no exposures declared"
 {
   echo "dashboards: []"
 } > "$WORK/reg_empty.yml"
-OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/clean.json" --registry "$WORK/reg_empty.yml" 2>&1)"; RC=$?
+if OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/clean.json" --registry "$WORK/reg_empty.yml" 2>&1)"; then RC=0; else RC=$?; fi
 rc_is empty-registry "$RC" 1
 contains empty-registry "$OUT" "registry declares no dashboards"
 
 # ------------------------------- case 7: an unreadable manifest fails, never passes
-OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/does_not_exist.json" --registry "$WORK/reg_clean.yml" 2>&1)"; RC=$?
+if OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/does_not_exist.json" --registry "$WORK/reg_clean.yml" 2>&1)"; then RC=0; else RC=$?; fi
 rc_is no-manifest "$RC" 2
 contains no-manifest "$OUT" "CANNOT RUN: no manifest"
 
 # --------------------------- case 8: verify_docs.sh is a pass-through wrapper
 [ -f "$VERIFY" ] && ok "verify_docs.sh exists" || bad "verify_docs.sh missing"
 grep -qF 'docs_gate.py' "$VERIFY" && ok "verify_docs.sh runs the gate" || bad "verify_docs.sh does not run the gate"
-OUT="$(bash "$VERIFY" --project "$WORK" 2>&1 < /dev/null)"; RC=$?
+if OUT="$(bash "$VERIFY" --project "$WORK" 2>&1 < /dev/null)"; then RC=0; else RC=$?; fi
 # with no manifest under $WORK/target it must be loud, not silent
 if [ "$RC" = "2" ] || printf '%s' "$OUT" | grep -qF "CANNOT"; then
     ok "verify_docs.sh fails loudly when it cannot read a manifest"

@@ -119,7 +119,9 @@ case_run() {  # case_run <label> <kind> <WIPE> <want-argv|not-called> <want-init
   rm -f "$slot/argv.txt" "$slot/init.txt"
   out=$(STUB_OUT="$slot/argv.txt" STUB_INIT="$slot/init.txt" STUB_RC="$rc" \
         run_phase "$slot" "$wipe" 2>&1)
-  argv=$(sed -n 's/^argv=//p' "$slot/argv.txt" 2>/dev/null)
+  # a "not-called" case leaves argv.txt absent: `sed` exits 2 there, and an
+  # assignment would adopt that status and abort under an inherited `set -e`
+  argv=$(sed -n 's/^argv=//p' "$slot/argv.txt" 2>/dev/null || true)
   init_called=no; [ -f "$slot/init.txt" ] && init_called=yes
   if [ "$want_argv" = "not-called" ]; then
     [ -f "$slot/argv.txt" ] && fail "$label: generate-secrets.sh was called but must not be" \
@@ -266,7 +268,7 @@ echo "== B4b. a HALF-present MinIO pair is REFUSED, and nothing is written"
 # from global.env, so the run stops before any write and names the recovery.
 MIX1=$(make_fixture "$WORK/mixed1" postgres admin "$SENT_S3")
 M1BEFORE=$(keys_sha "$MIX1/global.env")
-OUT=$( (cd "$MIX1" && bash generate-secrets.sh --no-rotate) 2>&1 ); RC=$?
+if OUT=$( (cd "$MIX1" && bash generate-secrets.sh --no-rotate) 2>&1 ); then RC=0; else RC=$?; fi
 eq "published+absent: exit code" "$RC" 4
 eq "published+absent: three key lines byte-identical (nothing written)" \
    "$(keys_sha "$MIX1/global.env")" "$M1BEFORE"
@@ -285,7 +287,7 @@ hasnt "published+absent: no rotation is claimed" "$OUT" "rotating them"
 
 MIX2=$(make_fixture "$WORK/mixed2" postgres "$SENT_S3" adminadmin)
 M2BEFORE=$(keys_sha "$MIX2/global.env")
-OUT=$( (cd "$MIX2" && bash generate-secrets.sh --no-rotate) 2>&1 ); RC=$?
+if OUT=$( (cd "$MIX2" && bash generate-secrets.sh --no-rotate) 2>&1 ); then RC=0; else RC=$?; fi
 eq "absent+published: exit code" "$RC" 4
 eq "absent+published: three key lines byte-identical (nothing written)" \
    "$(keys_sha "$MIX2/global.env")" "$M2BEFORE"
@@ -311,7 +313,7 @@ eq "half-present control: exit code" "$RC" 0
 
 echo
 echo "== B5. argument handling: an unknown flag stops the run, --help explains it"
-(cd "$LIVE" && bash generate-secrets.sh --no-rotat >/dev/null 2>&1); RC=$?
+if (cd "$LIVE" && bash generate-secrets.sh --no-rotat >/dev/null 2>&1); then RC=0; else RC=$?; fi
 eq "unknown argument exits 2" "$RC" 2
 OUT=$( (cd "$LIVE" && bash generate-secrets.sh --help) 2>&1 ); RC=$?
 eq "--help exits 0" "$RC" 0

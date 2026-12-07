@@ -91,7 +91,9 @@ printf '%s\n' \
   'registry.invalid/admin/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2' \
   'registry.invalid/admin/mc@sha256:eb4ea9884b77704230e2423e9004d2fa738dc272876b9cc41a297d29443b8780' \
   > "$STUB_IMAGES"
-run_case false; rc=$?
+# start_or_fail is EXPECTED to refuse (non-zero) for the sentinel cases; capture
+# the status in an `if` — a bare call would abort the run under `set -e`.
+if run_case false; then rc=0; else rc=$?; fi
 OUT="$(cat "$WORK/out")"; CALLS="$(cat "$STUB_LOG")"
 check "sentinel: exit 1" "$([ "$rc" = 1 ] && echo 0 || echo 1)"
 contains "sentinel: names the reserved host" "$OUT" "registry.invalid"
@@ -119,7 +121,7 @@ printf '%s\n' \
   'gitea.example.net/admin/mc@sha256:eb4ea9884b77' \
   'registry.invalid/admin/minio@sha256:a1a8bd4ac40a' \
   > "$STUB_IMAGES"
-run_case false; rc=$?
+if run_case false; then rc=0; else rc=$?; fi
 CALLS="$(cat "$STUB_LOG")"
 check "mixed: exit 1" "$([ "$rc" = 1 ] && echo 0 || echo 1)"
 lacks "mixed: does not pull the resolvable ref first" "$CALLS" "docker pull"

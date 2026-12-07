@@ -178,7 +178,13 @@ STUB
 OUT_PASS="$(run_block 0 false 2>&1)"; RC_PASS=$?
 contains "gate exits 0: the boot continues"        "$OUT_PASS" 'REACHED_END'
 check   "gate exits 0: exit code 0"                "$([ "$RC_PASS" = 0 ] && echo 0 || echo 1)"
-OUT_FAIL="$(run_block 1 false 2>&1)"; RC_FAIL=$?
+# The failing arm is EXPECTED to exit non-zero: an assignment would adopt that
+# status and abort the run under an inherited `set -e`, before the check.
+if OUT_FAIL="$(run_block 1 false 2>&1)"; then
+  RC_FAIL=0
+else
+  RC_FAIL=$?
+fi
 lacks   "gate exits 1: the boot does NOT continue" "$OUT_FAIL" 'REACHED_END'
 check   "gate exits 1: non-zero exit (fail_stack with --continue-on-error off)" \
         "$([ "$RC_FAIL" != 0 ] && echo 0 || echo 1)"

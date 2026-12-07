@@ -129,12 +129,19 @@ DOCKER_UNDER_TEST="$(command -v docker)"
 run() { # run <mode> <args...>
   mode="$1"; shift
   : > "$CALLS"
-  LAST_OUT=$(RTB_TEST_MODE="$mode" bash "$SCRIPT" "$@" 2>&1)
+  # The script exits non-zero for several cases below (and is run for its
+  # output, never its rc here); an assignment would adopt that status and abort
+  # the run under an inherited `set -e`.
+  LAST_OUT=$(RTB_TEST_MODE="$mode" bash "$SCRIPT" "$@" 2>&1) || true
   echo "$LAST_OUT" | sed 's/^/      /'
 }
 exit_code() { # exit_code <args...>
-  RTB_TEST_MODE=unpaired bash "$SCRIPT" "$@" >/dev/null 2>&1
-  echo $?
+  # the unpaired run is EXPECTED to exit non-zero: capture it, don't inherit it
+  if RTB_TEST_MODE=unpaired bash "$SCRIPT" "$@" >/dev/null 2>&1; then
+    echo 0
+  else
+    echo $?
+  fi
 }
 
 echo "=== repair-timeclock-break-pairs.sh (offline)"

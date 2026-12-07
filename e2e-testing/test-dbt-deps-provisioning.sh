@@ -227,7 +227,10 @@ YML
 
 run_provision() { # MODE -> runs the shipped functions against the stub tree
     STUB_CALLS="$WORK/calls.$1"; : > "$STUB_CALLS"
-    ( set -uo pipefail
+    # Modes 'noop' and 'fail' are EXPECTED to make provision_dbt_packages exit
+    # non-zero; the caller reads the rc, so the substitution must not abort the
+    # run under an inherited `set -e`.
+    if ( set -uo pipefail
       export DBT_ROOT="$WORK/stacks/airflow/dbt"
       export DBT_ROOT_IN_CONTAINER="/opt/airflow/dbt"
       export STUB_STACKS="$WORK/stacks" STUB_CALLS STUB_MODE="$1"
@@ -236,7 +239,11 @@ run_provision() { # MODE -> runs the shipped functions against the stub tree
       eval "$(extract_fn "$START" converge_dbt_tree_modes)"
       eval "$(extract_fn "$START" provision_dbt_packages)"
       provision_dbt_packages
-    ) > "$WORK/out.$1" 2>&1
+    ) > "$WORK/out.$1" 2>&1; then
+        return 0
+    else
+        return $?
+    fi
 }
 
 echo
@@ -262,7 +269,7 @@ contains "  ...for every project" "$OUT" 'beta: 1 package(s) installed'
 echo
 echo "--- 7. TEETH: 'dbt deps' exit 0 with nothing installed FAILS the step ---"
 build_stub_tree
-run_provision noop; RC=$?
+if run_provision noop; then RC=0; else RC=$?; fi
 OUT="$(cat "$WORK/out.noop")"
 check "an empty dbt_packages after exit 0 is a failure" "$([ "$RC" != 0 ] && echo 0 || echo 1)"
 contains "  ...and the message names the real condition" "$OUT" "after 'dbt deps' exited 0"
@@ -270,7 +277,7 @@ contains "  ...and the message names the real condition" "$OUT" "after 'dbt deps
 echo
 echo "--- 8. TEETH: a failing 'dbt deps' FAILS the step and names the remedy ---"
 build_stub_tree
-run_provision fail; RC=$?
+if run_provision fail; then RC=0; else RC=$?; fi
 OUT="$(cat "$WORK/out.fail")"
 check "a non-zero 'dbt deps' is a failure" "$([ "$RC" != 0 ] && echo 0 || echo 1)"
 contains "  ...and it names the project" "$OUT" "'dbt deps' failed for airflow/dbt/alpha"

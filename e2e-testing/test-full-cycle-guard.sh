@@ -144,9 +144,15 @@ run_case() {  # run_case <name> <mode> <want_exit> <expect_substr> <forbid_subst
   # This file measures the script's CONTROL FLOW under a stubbed docker, so those
   # suites are out of scope here — and calling them would make every case depend
   # on whatever stack the host happens to have (t_bfa91143).
-  out=$(FC_TEST_MODE="$mode" CONTROL_BATTERY=0 PATH="$STUB:$PATH" LOG_DIR="$LOGS/$name" \
-        timeout 900 bash "$SCRIPT" --verify 2>&1)
-  rc=$?
+  # The cases below assert a non-zero exit for the refusal shapes; capture the
+  # status in an `if`, because an assignment would adopt it and abort the run
+  # under an inherited `set -e` (GitHub's `run:` shell) before `rc` is read.
+  if out=$(FC_TEST_MODE="$mode" CONTROL_BATTERY=0 PATH="$STUB:$PATH" LOG_DIR="$LOGS/$name" \
+        timeout 900 bash "$SCRIPT" --verify 2>&1); then
+    rc=0
+  else
+    rc=$?
+  fi
   echo "$out" | grep -vE '^\s*$' | tail -30 | sed 's/^/    | /'
   echo "  --- exit=$rc"
   if [ "$want" = "not3" ]; then [ "$rc" != 3 ]; else [ "$rc" = "$want" ]; fi

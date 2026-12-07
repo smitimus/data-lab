@@ -820,8 +820,12 @@ check "the shipped-default comments survive the patch" \
 # (t_eee5f92c). A set has no such baseline to get stale.
 cp "$GLOBAL" "$WORK/before.rest"
 cp "$WORK/patchdir/global.env" "$WORK/after.rest"
+# `diff` exits 1 when the files differ — the expected case here — and under
+# `set -o pipefail` that status would abort the run (GitHub runs a `run:` block
+# as `bash -e`) before the assertion below could count it. A real diff failure
+# still leaves CHANGED empty and fails the comparison.
 CHANGED="$(diff "$WORK/before.rest" "$WORK/after.rest" \
-  | sed -n 's/^[<>] \([A-Za-z_][A-Za-z_0-9]*\)=.*/\1/p' | sort -u | tr '\n' ' ')"
+  | sed -n 's/^[<>] \([A-Za-z_][A-Za-z_0-9]*\)=.*/\1/p' | sort -u | tr '\n' ' ' || true)"
 check_eq "the patch changes only the generated secrets (app keys + CB_ADMIN_* + EDW/MinIO + console)" \
   "$CHANGED" "$(for k in $KEYS_PATCHED; do printf '%s\n' "$k"; done | sort | tr '\n' ' ')"
 # the re-run promise: a value this host already owns must survive untouched
@@ -984,6 +988,12 @@ chmod 755 "$WORK/gp/global.env"          # what a fresh clone has (tracked 10075
   generate_cb_admin_name() { echo cb-fixture-user; }
   generate_cb_admin_password() { echo CbFixturePw99; }
   log() { :; }
+  # install.sh's own runtime defines these (install.sh:55-57) and the extracted
+  # block calls them; without them a warning path is a command-not-found (127),
+  # which an inherited `set -e` turns into a dead probe. A warning must stay a
+  # warning; `err` keeps install.sh's exit-1 contract.
+  warn() { echo "WARN: $*" >&2; }
+  err() { echo "ERROR: $*" >&2; exit 1; }
   # shellcheck disable=SC1090
   . "$WORK/patch-block.sh"
 ) > "$WORK/patch-block.log" 2>&1

@@ -78,9 +78,14 @@ run_case() {  # run_case <name> <mode> <want_exit> <expect_substr> <forbid_subst
   : > "$calls"
   echo
   echo "=========== case: $name (RESET_TEST_MODE=$mode, expecting exit $want)"
-  out=$(RESET_TEST_MODE="$mode" PATH="$STUB:$PATH" LOG_DIR="$LOGS/$name" \
-        STUB_LOG="$calls" timeout 120 bash "$SCRIPT" "$6" 2>&1)
-  rc=$?
+  # Cases 1/2/3 assert a REFUSAL (exit 3 / 5 / 1); an assignment would adopt the
+  # substitution's status and abort the run under an inherited `set -e`.
+  if out=$(RESET_TEST_MODE="$mode" PATH="$STUB:$PATH" LOG_DIR="$LOGS/$name" \
+        STUB_LOG="$calls" timeout 120 bash "$SCRIPT" "$6" 2>&1); then
+    rc=0
+  else
+    rc=$?
+  fi
   echo "$out" | grep -vE '^\s*$' | tail -14 | sed 's/^/    | /'
   echo "  --- exit=$rc"
   if [ "$want" = "not0" ]; then [ "$rc" != 0 ]; else [ "$rc" = "$want" ]; fi
@@ -97,8 +102,8 @@ run_case() {  # run_case <name> <mode> <want_exit> <expect_substr> <forbid_subst
 echo
 echo "=========== case: incapable-image (destructive phases must not run)"
 : > "$LOGS/nocap.calls"
-out=$(RESET_TEST_MODE=nocap PATH="$STUB:$PATH" LOG_DIR="$LOGS/nocap" \
-      STUB_LOG="$LOGS/nocap.calls" timeout 120 bash "$SCRIPT" 2>&1); rc=$?
+if out=$(RESET_TEST_MODE=nocap PATH="$STUB:$PATH" LOG_DIR="$LOGS/nocap" \
+      STUB_LOG="$LOGS/nocap.calls" timeout 120 bash "$SCRIPT" 2>&1); then rc=0; else rc=$?; fi
 echo "$out" | grep -vE '^\s*$' | tail -10 | sed 's/^/    | /'
 echo "  --- exit=$rc"
 [ "$rc" = 3 ]; check "exit code = 3 (not capable)" $?
@@ -116,8 +121,8 @@ run_case "probe-only" capable 0 "probe only, nothing was changed" "Phase 2" "--p
 echo
 echo "=========== case: load-in-flight (must fail before the reset)"
 : > "$LOGS/inflight.calls"
-out=$(RESET_TEST_MODE=inflight PATH="$STUB:$PATH" LOG_DIR="$LOGS/inflight" \
-      STUB_LOG="$LOGS/inflight.calls" timeout 120 bash "$SCRIPT" 2>&1); rc=$?
+if out=$(RESET_TEST_MODE=inflight PATH="$STUB:$PATH" LOG_DIR="$LOGS/inflight" \
+      STUB_LOG="$LOGS/inflight.calls" timeout 120 bash "$SCRIPT" 2>&1); then rc=0; else rc=$?; fi
 echo "$out" | grep -vE '^\s*$' | tail -12 | sed 's/^/    | /'
 echo "  --- exit=$rc"
 [ "$rc" = 5 ]; check "exit code = 5 (refused, distinct from a FAIL verdict)" $?
@@ -146,13 +151,13 @@ run_case "bad-usage" capable 2 "unknown arg" "" "--bogus"
 echo
 echo "=========== case: reset-failed (must not drop raw, must not rebuild)"
 : > "$LOGS/resetfail.calls"
-out=$(RESET_TEST_MODE=resetfail PATH="$STUB:$PATH" LOG_DIR="$LOGS/resetfail" \
-      STUB_LOG="$LOGS/resetfail.calls" timeout 120 bash "$SCRIPT" 2>&1); rc=$?
+if out=$(RESET_TEST_MODE=resetfail PATH="$STUB:$PATH" LOG_DIR="$LOGS/resetfail" \
+      STUB_LOG="$LOGS/resetfail.calls" timeout 120 bash "$SCRIPT" 2>&1); then rc=0; else rc=$?; fi
 echo "$out" | grep -vE '^\s*$' | tail -12 | sed 's/^/    | /'
 echo "  --- exit=$rc"
 [ "$rc" = 1 ]; check "exit code = 1 (phase failed)" $?
 printf '%s' "$out" | grep -qF "the reset did not take"; check "names the reset as the reason" $?
-printf '%s' "$out" | grep -qF "Phase 3"; if [ $? = 0 ]; then check "stopped before phase 3 (no raw drop)" 1
+if printf '%s' "$out" | grep -qF "Phase 3"; then check "stopped before phase 3 (no raw drop)" 1
 else check "stopped before phase 3 (no raw drop)" 0; fi
 if grep -q "drop schema" "$LOGS/resetfail.calls"; then
   echo "  BAD  the raw layer was dropped despite a failed reset:"

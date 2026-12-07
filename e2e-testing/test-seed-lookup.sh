@@ -314,7 +314,7 @@ open(path, "w").write(body.replace(
     '        if rows is None:\n'
     '            return []  # red control: a refused filter reads as "absent"\n'))
 PY
-NFB="$(PYTHONPATH="$WORK/no-fallback" python3 "$WORK/lookup_driver.py" "$WORK/no-fallback/_superset_lookup.py" 2>&1)"; NFBRC=$?
+if NFB="$(PYTHONPATH="$WORK/no-fallback" python3 "$WORK/lookup_driver.py" "$WORK/no-fallback/_superset_lookup.py" 2>&1)"; then NFBRC=0; else NFBRC=$?; fi
 rc_is no-fallback-control "$NFBRC" 1
 contains no-fallback-control "$NFB" "FAIL  every row with that exact name is returned"
 absent no-fallback-control "$NFB" "driver: all cases passed"
@@ -333,7 +333,7 @@ if needle not in body:
 open(path, "w").write(body.replace(
     needle, '    return list(rows)  # red control: trust whatever the server sent\n'))
 PY
-NRM="$(python3 "$WORK/lookup_driver.py" "$WORK/no-rematch/_superset_lookup.py" 2>&1)"; NRMRC=$?
+if NRM="$(python3 "$WORK/lookup_driver.py" "$WORK/no-rematch/_superset_lookup.py" 2>&1)"; then NRMRC=0; else NRMRC=$?; fi
 rc_is no-rematch-control "$NRMRC" 1
 contains no-rematch-control "$NRM" "FAIL  only the named row is returned, never the 230 others"
 absent no-rematch-control "$NRM" "driver: all cases passed"
@@ -363,7 +363,7 @@ for n, r in zip(needles, repl):
     body = body.replace(n, r)
 open(dst, "w").write(body)
 PY
-SETUPRED="$(PYTHONPATH="$ROOT/superset" python3 "$WORK/setup_driver.py" "$WORK/setup-newest.py" 2>&1)"; SRRC=$?
+if SETUPRED="$(PYTHONPATH="$ROOT/superset" python3 "$WORK/setup_driver.py" "$WORK/setup-newest.py" 2>&1)"; then SRRC=0; else SRRC=$?; fi
 rc_is setup-red-control "$SRRC" 1
 contains setup-red-control "$SETUPRED" "FAIL  the LOWEST id is kept for a duplicated name"
 contains setup-red-control "$SETUPRED" "FAIL  the LOWEST dataset id is kept for a duplicated key"

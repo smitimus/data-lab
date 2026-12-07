@@ -142,7 +142,7 @@ eq "the slot tree is untouched by the run" "$after" "$before"
 echo
 
 echo "== 4. the escape hatch: forced onto the working tree it still fails loudly"
-out="$(cd "$SLOT" && SECRET_DEFAULTS_SOURCE=worktree bash e2e-testing/test-secret-defaults.sh 2>&1)"; rc=$?
+if out="$(cd "$SLOT" && SECRET_DEFAULTS_SOURCE=worktree bash e2e-testing/test-secret-defaults.sh 2>&1)"; then rc=0; else rc=$?; fi
 rc_is "worktree mode" "$rc" 1
 has "worktree mode" "$out" "global.env: the working tree ($SLOT/global.env) — forced by SECRET_DEFAULTS_SOURCE=worktree"
 has "worktree mode" "$out" "BAD  global.env AIRFLOW_SECRET_KEY is the GENERATE_ME_SECRET sentinel"
@@ -189,7 +189,7 @@ RED="$(mk_tree red)"
 RED_VALUE="$(printf '%s\n' A B C D E F G H I J K L M N O P | sed 's/.*/&&&&/' | tr -d '\n')"
 ( cd "$RED" && sed -i "s|^AIRFLOW_SECRET_KEY=.*|AIRFLOW_SECRET_KEY=$RED_VALUE|" global.env \
   && git add global.env && git "${GITID[@]}" commit -qm "put a concrete value back (the b18088e shape)" ) >/dev/null 2>&1
-out="$(cd "$RED" && bash e2e-testing/test-secret-defaults.sh 2>&1)"; rc=$?
+if out="$(cd "$RED" && bash e2e-testing/test-secret-defaults.sh 2>&1)"; then rc=0; else rc=$?; fi
 rc_is "committed concrete value" "$rc" 1
 has "committed concrete value" "$out" "BAD  global.env AIRFLOW_SECRET_KEY is the GENERATE_ME_SECRET sentinel"
 has "committed concrete value" "$out" "len=64 sha256="
@@ -197,15 +197,15 @@ lacks "committed concrete value" "$out" "$RED_VALUE"
 echo
 
 echo "== 8. usage / environment errors exit 2"
-out="$(bash "$GUARD" --nope 2>&1)"; rc=$?
+if out="$(bash "$GUARD" --nope 2>&1)"; then rc=0; else rc=$?; fi
 rc_is "unknown argument" "$rc" 2
 has "unknown argument" "$out" "unknown argument '--nope'"
-out="$(bash "$GUARD" --root /nonexistent-tree 2>&1)"; rc=$?
+if out="$(bash "$GUARD" --root /nonexistent-tree 2>&1)"; then rc=0; else rc=$?; fi
 rc_is "--root that is not a directory" "$rc" 2
-out="$(cd "$ARCH" && SECRET_DEFAULTS_SOURCE=committed bash "$ARCH/e2e-testing/test-secret-defaults.sh" 2>&1)"; rc=$?
+if out="$(cd "$ARCH" && SECRET_DEFAULTS_SOURCE=committed bash "$ARCH/e2e-testing/test-secret-defaults.sh" 2>&1)"; then rc=0; else rc=$?; fi
 rc_is "committed mode with no git tree" "$rc" 2
 has "committed mode with no git tree" "$out" "not a git work tree holding global.env"
-out="$(cd "$SLOT" && SECRET_DEFAULTS_SOURCE=bogus bash e2e-testing/test-secret-defaults.sh 2>&1)"; rc=$?
+if out="$(cd "$SLOT" && SECRET_DEFAULTS_SOURCE=bogus bash e2e-testing/test-secret-defaults.sh 2>&1)"; then rc=0; else rc=$?; fi
 rc_is "unknown SECRET_DEFAULTS_SOURCE" "$rc" 2
 echo
 

@@ -570,7 +570,7 @@ if needle not in body:
 open(dst, "w").write(body.replace(
     needle, '            if False:  # red control: delete the duplicate, placement or not'))
 PY
-RED="$(SEEDLIB="$WORK/no-placement" python3 "$WORK/driver_reconcile.py" "$BASE" "$SUPERSET_DIR" 2>&1)"; RRC=$?
+if RED="$(SEEDLIB="$WORK/no-placement" python3 "$WORK/driver_reconcile.py" "$BASE" "$SUPERSET_DIR" 2>&1)"; then RRC=0; else RRC=$?; fi
 rc_is red-control "$RRC" 1
 contains red-control "$RED" "FAIL  a placed duplicate is reported as kept"
 absent red-control "$RED" "driver: all cases passed"
@@ -591,7 +591,7 @@ if needle not in body:
 open(dst, "w").write(body.replace(
     needle, '        keeper = rows[0]  # red control: lowest id wins, placement ignored'))
 PY
-RED2="$(SEEDLIB="$WORK/lowest-wins" python3 "$WORK/driver_reconcile.py" "$BASE" "$SUPERSET_DIR" 2>&1)"; RRC2=$?
+if RED2="$(SEEDLIB="$WORK/lowest-wins" python3 "$WORK/driver_reconcile.py" "$BASE" "$SUPERSET_DIR" 2>&1)"; then RRC2=0; else RRC2=$?; fi
 rc_is red-control-lowest "$RRC2" 1
 contains red-control-lowest "$RED2" "FAIL  the PLACED (higher-id) row is the one that survives"
 absent red-control-lowest "$RED2" "driver: all cases passed"

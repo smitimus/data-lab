@@ -325,8 +325,11 @@ check "record puts the key in the key ring" \
   "$(grep -Fxq "$KD" "$(KEYRING_OF "$FX")" && echo 0 || echo 1)"
 check "record never prints the key" \
   "$(printf '%s' "$OUT3" | grep -qF "$KD" && echo 1 || echo 0)"
-check_eq "record rejects a placeholder" \
-  "$(printf '%s\n' GENERATE_ME_SECRET | run_fixture "$FX" "$FX/scripts/superset-secret-key.sh" record >/dev/null 2>&1; echo $?)" 2
+# a placeholder refused with exit 2 is EXPECTED here; `set -o pipefail` makes the
+# pipeline's status that 2, which would abort the run under an inherited `set -e`
+ph_rc=0
+printf '%s\n' GENERATE_ME_SECRET | run_fixture "$FX" "$FX/scripts/superset-secret-key.sh" record >/dev/null 2>&1 || ph_rc=$?
+check_eq "record rejects a placeholder" "$ph_rc" 2
 echo
 
 # ---------------------------------------------------------------------------
@@ -424,8 +427,10 @@ rm -f "$FX/stub/container_key"
 python3 "$WORK/toycrypt.py" seed "$FX/stub/db_state" "$KA" "postgres"
 BEFORE="$(sha256sum "$FX/global.env" | cut -d' ' -f1)"
 BEFORE_LINE="$(grep "^$SK=" "$FX/global.env")"
-run_fixture "$FX" "$FX/generate-secrets.sh" > "$FX/gen.log" 2>&1
-check_eq "generate-secrets.sh refuses (exit 3)" "$?" 3
+# the refusal is the EXPECTED outcome (exit 3): capture it, don't inherit it
+gen_rc=0
+run_fixture "$FX" "$FX/generate-secrets.sh" > "$FX/gen.log" 2>&1 || gen_rc=$?
+check_eq "generate-secrets.sh refuses (exit 3)" "$gen_rc" 3
 check_eq "the refusal left the SUPERSET_SECRET_KEY line exactly as it was" \
   "$(grep "^$SK=" "$FX/global.env")" "$BEFORE_LINE"
 check_eq "global.env still holds the sentinel" \

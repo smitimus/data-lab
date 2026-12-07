@@ -321,7 +321,14 @@ run_arm() {  # run_arm <scenario> -> sets OUT, RC, FAILED, CALLS
   # FAILED that fail() appends to, which is half of what these cases assert.
   export FC_STUB_STATE="$WORK/$1"
   FAILED=""
-  phase_arm > "$FC_STUB_STATE/out.txt" 2>&1; RC=$?
+  # phase_arm's own status is a verdict, not a control-flow signal: it returns
+  # non-zero for the failure cases below, so capture it in an `if` or an
+  # inherited `set -e` would abort before OUT/FAILED/CALLS are read.
+  if phase_arm > "$FC_STUB_STATE/out.txt" 2>&1; then
+    RC=0
+  else
+    RC=$?
+  fi
   OUT="$(cat "$FC_STUB_STATE/out.txt")"
   CALLS="$(cat "$FC_STUB_STATE/unpaused" 2>/dev/null | paste -sd' ' -)"
 }

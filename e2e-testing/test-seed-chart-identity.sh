@@ -410,7 +410,7 @@ if needle not in body:
 open(dst, "w").write(body.replace(
     needle, 'if False:  # red control: name-only adoption, the pre-fix behaviour'))
 PY
-RED="$(SUPERSET_DIR="$(cd "$H/.." && pwd)/superset" python3 "$WORK/driver.py" "$WORK/seed-name-only.py" 2>&1)"; RRC=$?
+if RED="$(SUPERSET_DIR="$(cd "$H/.." && pwd)/superset" python3 "$WORK/driver.py" "$WORK/seed-name-only.py" 2>&1)"; then RRC=0; else RRC=$?; fi
 rc_is red-control "$RRC" 1
 contains red-control "$RED" "FAIL  the foreign row (id=18, ds=10) is not returned"
 absent red-control "$RED" "driver: all cases passed"
@@ -436,7 +436,7 @@ open(path, "w").write(body.replace(
     '        if rows is None:\n'
     '            return []  # red control: a refused filter reads as "absent"\n'))
 PY
-NOFB="$(SUPERSET_DIR="$WORK/no-fallback" python3 "$WORK/driver.py" "$SRC" 2>&1)"; NRC=$?
+if NOFB="$(SUPERSET_DIR="$WORK/no-fallback" python3 "$WORK/driver.py" "$SRC" 2>&1)"; then NRC=0; else NRC=$?; fi
 rc_is no-fallback-control "$NRC" 1
 contains no-fallback-control "$NOFB" "FAIL  the '&' chart is reused, not duplicated"
 contains no-fallback-control "$NOFB" "FAIL  no chart is POSTed for a name the filter cannot express"

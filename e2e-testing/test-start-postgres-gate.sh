@@ -77,7 +77,13 @@ run_gate() {  # run_gate <mode> <timeout_s> -> OUT/RC/ELAPSED
   : > "$PG_STUB_DIR/$1.calls"       # start each case from poll #1
   local start
   start=$(date +%s)
-  OUT="$(POSTGRES_READY_TIMEOUT_S="$2" wait_for_postgres 2>&1)"; RC=$?
+  # A non-ready postgres is EXPECTED to make the gate exit non-zero (case 3);
+  # an assignment would adopt that status and abort under `set -e`.
+  if OUT="$(POSTGRES_READY_TIMEOUT_S="$2" wait_for_postgres 2>&1)"; then
+    RC=0
+  else
+    RC=$?
+  fi
   ELAPSED=$(( $(date +%s) - start ))
 }
 
@@ -121,8 +127,13 @@ check "partial init (only postgres+airflow): FAILS" \
   fail_stack "postgres readiness" 1 >/dev/null 2>&1
   [ "$FAILURES" = 1 ] )
 check "--continue-on-error: a failed gate is counted, not fatal" "$?"
-( . "$WORK/fns.sh"; CONTINUE_ON_ERROR=false; fail_stack "postgres readiness" 1 >/dev/null 2>&1 )
-rc=$?
+# without the flag fail_stack calls exit, which is the non-zero exit this case
+# asserts — so it must not abort the run first under an inherited `set -e`.
+if ( . "$WORK/fns.sh"; CONTINUE_ON_ERROR=false; fail_stack "postgres readiness" 1 >/dev/null 2>&1 ); then
+  rc=0
+else
+  rc=$?
+fi
 check "without the flag: a failed gate exits non-zero (never reports success)" \
   "$([ "$rc" -ne 0 ] && echo 0 || echo 1)"
 

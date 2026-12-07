@@ -116,8 +116,13 @@ scenario() {  # scenario <name> -> creates an empty answer dir, prints its path
 
 run_drain() {  # run_drain <name> [args...] -> sets OUT/RC
   export FC_STUB_STATE="$WORK/$1"; shift
-  OUT="$(DRAINED_RUN_IDS="" COMPETING_RUNS="" drain_slot "$@" 2>&1)"
-  RC=$?
+  # The drain is expected to refuse (non-zero) in several cases below; an
+  # assignment would adopt that status and abort under an inherited `set -e`.
+  if OUT="$(DRAINED_RUN_IDS="" COMPETING_RUNS="" drain_slot "$@" 2>&1)"; then
+    RC=0
+  else
+    RC=$?
+  fi
 }
 
 # 1. a slot with nothing in flight is reported as exactly that — no invention of
@@ -240,7 +245,7 @@ check "competing runs: nothing competing → rc 0 and empty" \
 D=$(scenario compete-nodb)
 printf '%s\n' "__PSQL_ERROR__" > "$D/compete.txt"; : > "$D/resp.1"; : > "$D/rows.txt"
 export FC_STUB_STATE="$D"
-OUT="$(competing_dag_runs manual_fullcycle_1790029737)"; RC=$?
+if OUT="$(competing_dag_runs manual_fullcycle_1790029737)"; then RC=0; else RC=$?; fi
 check "competing runs: unreadable metadata db → rc 2 (unknown, not clean)" \
   "$([ "$RC" = 2 ] && echo 0 || echo 1)"
 
