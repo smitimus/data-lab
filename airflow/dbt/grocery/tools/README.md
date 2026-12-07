@@ -47,11 +47,22 @@ python3 airflow/dags/tools/check_ingest_registry.py
 python3 airflow/dags/tools/check_source_contract.py <data-lab-repo> <rev> <verisim>/grocery/generator/schema.sql [<verisim>/support/generator/schema.sql ...] [--api <verisim>/base/api/main.py]
 ```
 
-The two `pyyaml` checks read `AGENTS.md` two levels above the dbt project, so
-they need a FULL checkout (`<repo>/AGENTS.md`) and a Python with `pyyaml`:
-`uv run --with pyyaml` supplies the package. A slot's own `python3` does not have
-it, and `airflow-worker` is not a substitute — the mount is `/opt/airflow`, so the
-guard resolves `/opt/AGENTS.md` and refuses by design (measured, t_7e0a01f1).
+Of the two `pyyaml` checks, only `check_project_yaml.py` reads `AGENTS.md`, and it
+reads the repo-root copy: `PROJ.parents[2]` (`PROJ` is `airflow/dbt/grocery`, so
+`parents[0]` is `dbt/`, `[1]` `airflow/`, `[2]` the checkout — three levels above
+the project). It therefore needs a FULL checkout (`<repo>/AGENTS.md`) plus a
+Python with `pyyaml`; `uv run --with pyyaml` supplies the package. It cannot run
+in `airflow-worker`: the mount is `/opt/airflow`, so the guard resolves
+`/opt/AGENTS.md`, which is absent, and it refuses by design (measured,
+t_7e0a01f1). `check_project_shape.py` reads only the project tree (models, YAML,
+`packages.yml`) and needs no `AGENTS.md`, so it does run in the worker, whose
+Python already has `pyyaml`:
+
+    docker exec -w /opt/airflow/dbt/grocery airflow-worker python3 tools/check_project_shape.py
+    # rc 0, FAILURES: 0 (measured, t_7e0a01f1)
+
+A slot's own host `python3` has neither `pyyaml` (`ModuleNotFoundError: No module
+named 'yaml'`) nor `uv`, so run both checks from a full checkout on a workstation.
 
 | Tool | What it fails on |
 |---|---|
