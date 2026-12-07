@@ -562,13 +562,14 @@ def main(argv=None):
     if args.list_only:
         repo_marks = {}
         for name in REPO_TREE_FILES:
-            action, reason = repo_tree_problem(name)
-            if not action or not reason:
+            action, _reason = repo_tree_problem(name)
+            if not action:
                 repo_marks[name] = ""
             elif action == "skip":
-                repo_marks[name] = f"   [SKIPPED HERE: {reason.split(';')[0]}]"
+                repo_marks[name] = "   [SKIPPED HERE: no repo tree]"
             else:
-                repo_marks[name] = f"   [FAILS HERE: {reason.split(';')[0]}]"
+                repo_marks[name] = "   [FAILS HERE: repo tree has no " + \
+                                   f"{'/'.join(REPO_TREE_FILES[name])}]"
         for name in sorted(SUITES):
             tier, why = SUITES[name]
             mark = "" if name in on_disk else "   [MISSING ON DISK]"
