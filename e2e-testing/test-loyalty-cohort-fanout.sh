@@ -502,8 +502,18 @@ CONTRACT_CTL=$(q_num "select count(*) from $PROBE_SCHEMA.mart_loyalty_cohort c l
 info "3e contract-arm negative control (simulated coalesce) -> $CONTRACT_CTL breaches"
 check "3e the contract arm DETECTS the coalesce it exists to prevent" \
   "$([ "${CONTRACT_CTL:-0}" -gt 0 ] && echo 0 || echo 1)"
-check "3f the contract arm is exactly the no-events population" \
-  "$([ "${CONTRACT_CTL:-0}" -eq "${NO_TXN:-0}" ] && echo 0 || echo 1)"
+# 3f used to compare this count with NO_TXN ("members with no TRANSACTIONS"),
+# which is a DIFFERENT population: a member can have transactions and no ledger
+# events. Measured on CT106 2026-12-07 — 1,334 members with no ledger events vs
+# 1,330 with no transactions — so the assertion compared two sets and passed only
+# where they happened to coincide. Count the arm's real population independently
+# (members with no rows in the ledger) and compare against that.
+NO_EVENTS=$(q_num "select count(*) from staging.stg_pos_loyalty_members m
+                   where not exists (select 1 from staging.stg_pos_loyalty_point_transactions p
+                                     where p.member_id = m.member_id)" "3f no-event members")
+info "3f no-event members (independent count): ${NO_EVENTS:-?} (no-transaction members: ${NO_TXN:-?})"
+check_eq "3f the contract arm is exactly the no-events population" \
+         "${NO_EVENTS:-}" "${CONTRACT_CTL:-}"
 if [ "$FIX_GUARD_RC" -ne 0 ] || ! dbt_selected "$FIX_LOG"; then
   echo "--- guard output on the fix (this is the failure to read) ---"
   grep -E 'total_spend|lifetime_points|tier_upgrades|Got [0-9]+ results|FAIL|Nothing to do' \

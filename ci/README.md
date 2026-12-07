@@ -230,13 +230,18 @@ groups, and the reason matters more than the name:
 | reason | suites |
 |---|---|
 | **already wired** | `test-edw-python-credential.sh` + `test-edw-credential.sh` (first step), `test-dbt-deps-provisioning.sh`, `test-image-pins.sh` |
-| **needs a live slot / daemon** (refuses, or talks to a real service) | `test-rate-limits.sh` — **not offline**: it bursts HTTP at a live slot (its default host is the dev slot's LAN address, documented in `docs/rate-limiting.md`), and its `PASS (5/5 checks)` on the dev box was this host's LAN access; `test-freshness-history-guard.sh` (`docker cp … airflow-worker`); `test-column-profile.sh` (`SKIP: no postgres server binaries`, exit 3); `test-loyalty-cohort-fanout.sh`, `test-mart-probe.sh` and `test-staging-view-swap.sh` (a probe schema on the live EDW); `test-superset-csrf.sh` (a slot's `_conf/superset/pip-extra` plus a live postgres/superset) |
+| **needs a live slot / daemon** (refuses, or talks to a real service) — **wired into the slot release gate as `full-cycle.sh` phase 8d** (t_bfa91143) | `test-rate-limits.sh` — **not offline**: it bursts HTTP at a live slot (its default host is the dev slot's LAN address, documented in `docs/rate-limiting.md`), and its `PASS (5/5 checks)` on the dev box was this host's LAN access; it now takes the Superset credential from the slot's `global.env` (`SUPERSET_USER`/`SUPERSET_PASS`) instead of hardcoding the published default pair; `test-freshness-history-guard.sh` (`docker cp … airflow-worker`, and it now stages its own fresh copy of the deployed dags tree); `test-column-profile.sh` (a throwaway cluster — postgres server binaries **or** a `postgres:18` container; with neither it refuses exit 2, so it no longer skips with exit 3); `test-loyalty-cohort-fanout.sh` and `test-staging-view-swap.sh` (a probe schema on the live EDW, real dbt); `test-mart-probe.sh` (the shipped mart probe against the real `mart` schema); `test-superset-csrf.sh` (a slot's `_conf/superset/pip-extra` plus a live postgres/superset) |
 | **plain-green but aborts under `bash -e`** — the `out="$(expected-to-fail)"; rc=$?` idiom; needs a one-pass `-e`-safety fix before it can be wired (its own card) | `test-armed-dags.sh` (70.4 s), `test-cve-scan.sh`, `test-dataset-metadata-gate.sh`, `test-docs-gate.sh`, `test-full-cycle-drain.sh`, `test-full-cycle-guard.sh`, `test-full-cycle-no-wipe.sh`, `test-harness-quoting.sh`, `test-health-probe-gate.sh`, `test-repair-timeclock-break-pairs.sh`, **`test-secret-defaults.sh`** (4.3 s, 225 assertions) and **`test-secret-defaults-slot-aware.sh`** (38.1 s, `41 passed, 0 failed`), `test-seed-chart-identity.sh`, `test-seed-concurrent-writers.sh`, `test-seed-lookup.sh`, `test-start-postgres-gate.sh` (55.2 s), `test-start-registry-sentinel.sh`, `test-start-support-step.sh`, `test-superset-provisioning.sh`, `test-superset-secret-rotation.sh`, `test-verisim-reset-cycle.sh` |
 | **vacuous green** (exits 0 but proves almost nothing) | `test-dom-scan-guard.sh` — `DOM SCAN GUARD TESTS: PASS (1 assertions)`, and part 2 `SKIPPED (no host given; pass one or set DOM_SCAN_HOST)`. One assertion plus a skipped live half is not evidence |
 
 The `test-*.sh` suites that need the airflow image or the live EDW belong to the
 slot release gate (`e2e-testing/full-cycle.sh` and the `airflow/dags/tests`
 `worker`/`live` tiers), which is where the job boundary above says they run.
+Since t_bfa91143 the seven in the row above are called by `full-cycle.sh`
+**phase 8d** — inside the verify phase, so `--verify` reaches them too — and each
+one is read by exit code *and* its own verdict line, with exit 2/3 failing the
+phase (a refusal is not a pass). `CONTROL_BATTERY=0` disables the battery and
+prints a NOTE saying so; it exists only for the offline control-flow test.
 
 ### The dbt package contract — tracked lock, ignored workspace (t_b4420e33)
 

@@ -67,7 +67,11 @@ bye() {
   echo
   if [ "$FAILS" = 0 ]; then
     echo "COLUMN PROFILE TESTS: PASS ($CHECKS assertions)"
-    echo "scratch cluster: $D (stopped; no recursive delete unattended — safe to rm)"
+    if [ -n "${DOCKER_CT:-}" ]; then
+      echo "scratch cluster: $D (container $DOCKER_CT removed; no recursive delete unattended — safe to rm)"
+    else
+      echo "scratch cluster: $D (stopped; no recursive delete unattended — safe to rm)"
+    fi
     exit 0
   fi
   echo "COLUMN PROFILE TESTS: FAIL ($FAILS of $CHECKS assertions)"
@@ -480,9 +484,18 @@ check "full-cycle.sh calls column_profile.py" \
 check "it passes --json into the cycle's log directory" \
   "$(grep -qE 'column-profile.*\.json' "$FULL_CYCLE" && echo 0 || echo 1)"
 BLOCK="$D/phase8b.txt"
-sed -n '/# 8b-iii:/,/# 8c:/p' "$FULL_CYCLE" >"$BLOCK"
-check "the phase block is findable between the 8b-iii and 8c markers" \
+# The range must stop at the NEXT sub-phase (8b-iv), not at 8c. 8b-iv is the
+# live-tier battery and it calls fail() by design, so a 8b-iii..8c range would
+# report this phase as non-report-only for a failure that belongs to another
+# phase — the suite was red on main for exactly that reason until t_bfa91143
+# (it had never run: without a throwaway cluster it exited 3 before part C).
+# If the 8b-iv marker ever disappears the range widens again and this goes red,
+# which is the correct direction for a pin.
+sed -n '/# 8b-iii:/,/# 8b-iv:/p' "$FULL_CYCLE" >"$BLOCK"
+check "the phase block is findable between the 8b-iii and 8b-iv markers" \
   "$([ -s "$BLOCK" ] && echo 0 || echo 1)"
+check "the block stops at 8b-iv (not at 8c, where another phase's fail() lives)" \
+  "$(grep -q '# 8b-iv:' "$BLOCK" && echo 0 || echo 1)"
 check "the phase never calls fail() — it is report-only until the findings are cleared" \
   "$(grep -qE '(^|[^a-z_])fail[ ]' "$BLOCK" && echo 1 || echo 0)"
 check "the phase prints a single column-profile: summary line" \

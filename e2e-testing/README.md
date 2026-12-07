@@ -333,7 +333,7 @@ bash test-dbt-deps-provisioning.sh # offline tests for start.sh's dbt-package pr
 bash test-mart-probe.sh         # the mart row probe against a real EDW: adds one empty
                                 # mart relation and asserts the probe NAMES it instead of
                                 # dying (t_0675c2ca). Needs the stack up; creates and drops
-                                # mart.zz_probe_empty_tmp
+                                # mart.zz_probe_empty_tmp. Runs in full-cycle.sh phase 8d
 
 bash test-column-profile.sh     # proves every rule in data-tests/column_profile.py FIRES,
                                 # and that the harness cannot report a partial profile as
@@ -346,8 +346,14 @@ bash test-column-profile.sh     # proves every rule in data-tests/column_profile
                                 # view-sampling (TABLESAMPLE on a view) shapes, which must
                                 # exit 3 rather than report a clean profile — and a stub
                                 # that finds nothing. A mutation whose anchor line is gone
-                                # FAILS instead of skipping. Needs postgres server binaries
-                                # (initdb/pg_ctl); nothing outside a scratch dir is touched.
+                                # FAILS instead of skipping. The throwaway cluster comes
+                                # from postgres server binaries (initdb/pg_ctl) OR, on a
+                                # host that has only docker (a slot), a `postgres:18`
+                                # container; with neither it refuses (exit 2) because it
+                                # could not produce a verdict. Nothing outside a scratch
+                                # dir is touched. Runs in full-cycle.sh phase 8d as a GATE
+                                # — the profiler's rules must keep firing even though its
+                                # findings (8b-iii) stay report-only.
 
 bash test-superset-provisioning.sh # offline tests for install.sh's Superset provisioning
                                 # step: it WAITS for the marts and defers loudly without
@@ -592,6 +598,9 @@ bash test-superset-csrf.sh     # proves superset/superset_config.py really ENFOR
                                 # flips the flag off and REQUIRES the proof to fail.
                                 # Runs against a throwaway postgres on a scratch
                                 # network: the live metadata DB is never contacted.
+                                # Runs in full-cycle.sh phase 8d, with the slot's own
+                                # `_conf/superset/pip-extra` and the image the running
+                                # superset container names.
 
 bash repair-timeclock-break-pairs.sh [--apply] [--re-read] [--date YYYY-MM-DD]
                                 # not a test: the recovery for a live slot whose
@@ -1074,14 +1083,19 @@ dependent is gone, then one `dbt run --select staging` and a second one on the
 swap path with every staging relation still resolving and dbt's own
 `run_results.json` showing the dependency completed first. 20 assertions; run it
 on either slot (`--project-src` points it at a candidate tree, `--keep` leaves the
-schema behind). It needs a loaded raw layer.
+schema behind). It needs a loaded raw layer, and it runs in `full-cycle.sh`
+phase 8d.
 
 ## The freshness-history guard — `test-freshness-history-guard.sh` (t_c033bbf2)
 
 ```bash
-docker cp <tree>/airflow/dags airflow-worker:/tmp/t_c033bbf2_cand
 bash e2e-testing/test-freshness-history-guard.sh
 ```
+
+The pristine tree is staged by the suite itself — a FRESH copy of the deployed
+`/opt/airflow/dags` inside the container, on every run (`DEPLOYED_DAGS` and
+`BASE` override the two paths; a stale copy would patch code the slot no longer
+runs, and its anchors would stop matching). It runs in `full-cycle.sh` phase 8d.
 
 The **negative control** for `dags/tests/test_freshness_history.py`. The property
 guard itself needs no database; what needs proving is that the guard can go red,
@@ -1104,6 +1118,60 @@ version of this script fed its patches to the container on stdin, and plain
 while the script cheerfully reported "ALL MUTANTS CAUGHT" against a suite that
 had stayed green throughout. Status as of 2026-10-04 on CT107: baseline 23/23,
 and all five mutants drive their expected case red.
+
+## The slot-only control battery — `full-cycle.sh` phase **8d** (t_bfa91143)
+
+Seven `test-*.sh` suites are green on a slot and cannot run on a hosted runner:
+they burst HTTP at a live Superset, `docker cp` into the deployed worker, run
+dbt against the real landzone, build a throwaway cluster, or need the slot's
+`_conf/superset/pip-extra`. The CI static job wires the offline half of the
+suite (t_f8f7056d); **8d is the slot-side half**, and until it existed none of
+the seven had any automated caller — this README named them, `full-cycle.sh`
+named them in prose, and nothing invoked them.
+
+```
+  --- slot-only control battery: seven suites, every one a GATE ---
+```
+
+| suite | verdict line 8d quotes | why the slot |
+|---|---|---|
+| `test-column-profile.sh` | `COLUMN PROFILE TESTS: PASS (N assertions)` | throwaway cluster — host postgres binaries OR a `postgres:18` container (a slot host has only the latter) |
+| `test-mart-probe.sh` | `MART PROBE TESTS: PASS (N assertions)` | extracts `marts_populated()` from the shipped cycle and runs it against the REAL `mart` schema |
+| `test-freshness-history-guard.sh` | `NEGATIVE CONTROL: N passed, 0 failed` | mutates a copy of the DEPLOYED dags tree inside `airflow-worker` |
+| `test-staging-view-swap.sh` | `STAGING VIEW SWAP: PASS (N assertions)` | real dbt, real Postgres, scratch schema, `raw_*` loaded |
+| `test-loyalty-cohort-fanout.sh` | `LOYALTY FAN-OUT: PASS (N assertions)` | real dbt; the guard must fire on the pinned pre-fix model and pass on the fix |
+| `test-superset-csrf.sh` | `  PASS: the committed config enforces CSRF …` | the slot's `_conf/superset/pip-extra` + its own Superset image |
+| `test-rate-limits.sh` | `RESULT: PASS (5/5 checks)` | bursts real HTTP at the live Superset |
+
+**Every one is a GATE.** None is report-only: the report-only caller in this
+harness is 8b-iii's field-level column profile — its *findings* are open and
+must not fail a cycle — while `test-column-profile.sh` proves the profiler's
+*rule set* still fires, which has to go red when it breaks or 8b-iii's
+"`column-profile: N relations / N findings`" line is a green line that verified
+nothing.
+
+**What makes a suite's result usable** (`control_run()`): the exit code **and**
+the suite's own verdict line, echoed into the cycle log. Exit **2** (refused) and
+exit **3** (cannot run here) both FAIL the phase — on a slot the prerequisite
+exists, so "I did not run here" means the gate did not run, and a gate that did
+not run is not a pass. There is no `|| true` in the phase.
+
+`CONTROL_BATTERY=0` disables the battery and prints a loud NOTE saying the seven
+did not run (that is not a pass). It exists for ONE caller: the offline
+control-flow test `test-full-cycle-guard.sh`, which drives `full-cycle.sh
+--verify` under a stubbed docker and must not reach for a live slot.
+
+Cost, measured on CT106 2026-12-07 (warm images, live stack): **1 m 59 s for all
+seven** — `column-profile` ~10 s, `freshness-history-guard` ~14 s,
+`staging-view-swap` ~40 s, `loyalty-cohort-fanout` ~44 s, `superset-csrf` ~7 s,
+`mart-probe` ~1 s, `rate-limits` ~2 s.
+
+To run only the battery on a slot (no wipe, no pipeline), drive the shipped
+block verbatim:
+
+```bash
+DATALAB=/opt/data-lab bash e2e-testing/lib/drive_phase8d.sh
+```
 
 ## Test Phases
 

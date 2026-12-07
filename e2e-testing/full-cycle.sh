@@ -43,7 +43,11 @@
 #              --no-wipe run over a missing or EMPTY _conf/ has no credential to
 #              preserve, so it takes the ordinary path and generates fresh
 #              secrets — "start over without deleting the databases" still works.
-#   --verify   writes nothing: verification gates only.
+#   --verify   writes nothing to the stack's own data, config or metadata:
+#              verification gates only. (Phase 8d's control suites create and
+#              drop their OWN scratch schemas and a throwaway container, and
+#              assert the deployed layers' fingerprints are unchanged; the
+#              platform itself is measured, never written.)
 #
 # Exit 0 = every phase passed with no manual intervention. Exit 1 = failed
 # (see LOG_FILE for the failing phase). Exit 2 = bad usage, or the slot's role is
@@ -1442,6 +1446,8 @@ phase_verify() {
     # Superset. The suite's own default is the fallback.
     sc_image=$(docker inspect superset --format '{{.Config.Image}}' 2>/dev/null)
     sc_image="${sc_image:-apache/superset:4.1.2}"
+    [ -n "$sc_pw" ] || echo "  NOTE: no SUPERSET_ADMIN_PASSWORD in $DATALAB/global.env —" \
+                          "test-rate-limits.sh falls back to the pre-rotation default"
     echo "  --- slot-only control battery: seven suites, every one a GATE ---"
     control_run "column-profile.sh" '^COLUMN PROFILE TESTS: (PASS|FAIL)' \
       bash "$DATALAB/e2e-testing/test-column-profile.sh"

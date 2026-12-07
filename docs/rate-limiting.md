@@ -96,7 +96,12 @@ the burst allowance has to come from a single number that fits the workflow.
 the chain with 6 requests of headroom.
 
 `e2e-testing/test-rate-limits.sh` guards this: it fails if six sequential
-logins do not all return 200.
+logins do not all return 200. It runs inside the release gate as
+`full-cycle.sh` phase 8d (t_bfa91143), against the slot's own Superset; the
+admin credential is read from that slot's `global.env` (`SUPERSET_USER` /
+`SUPERSET_PASS`), because the password is generated per host since
+t_8bfb10c8 — the pre-rotation default pair only works on a slot that never
+rotated.
 
 ### Testing the SQL Lab path needs a bearer token
 
