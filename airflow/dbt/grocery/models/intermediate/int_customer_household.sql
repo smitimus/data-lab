@@ -68,6 +68,13 @@
 -- with no customer dimension, so a mart built here can label its own output as
 -- provisional rather than publishing it as a measurement. It is a constant per
 -- build, not per row — that is the point.
+--
+-- PROSE RULE — mechanical, not stylistic. tools/check_inlist_comment_hazards.py
+-- tracks how deep inside an opening parenthesis each line sits, and an unclosed
+-- one in a comment leaves every later comment line looking as though it sat
+-- inside a select list; the first apostrophe among them then fails that gate
+-- over a comment dbt never emits. So keep comment prose free of unmatched
+-- brackets — use an em dash where a parenthetical would read the same.
 
 {{ config(materialized='table') }}
 
@@ -148,10 +155,10 @@ household_activity as (
 -- measured against the same date. Same trick as mart_loyalty_rfm's `reference`
 -- CTE, and for the same reason: two models each computing "now" from their own
 -- fact stream disagree, and a recency figure is only comparable if both took the
--- same clock. Both clocks are BUSINESS clocks as of t_7b8b7610 (this model's is
--- max last_purchase_date from the POS transactions it already joins;
+-- same clock. Both clocks are BUSINESS clocks as of t_7b8b7610 — this model's is
+-- max last_purchase_date from the POS transactions it already joins, while
 -- mart_loyalty_rfm's is the newest parented transaction_date in the point
--- ledger), so the two recency figures stay comparable without either reading
+-- ledger — so the two recency figures stay comparable without either reading
 -- wall-clock now.
 snapshot as (
     select max(last_purchase_date) as snapshot_date
@@ -184,8 +191,8 @@ select
     a.avg_transaction_value,
     (a.transaction_count is not null)                 as has_attributed_activity,
     -- Days since the household last shopped, against the same KINDS of clock the
-    -- loyalty RFM mart uses (the newest BUSINESS day in the model's own fact
-    -- stream), so the two models' recency figures are comparable rather than each
+    -- loyalty RFM mart uses — the newest BUSINESS day in the model's own fact
+    -- stream — so the two models' recency figures are comparable rather than each
     -- computed against its own idea of "now". See t_7b8b7610.
     (s.snapshot_date - a.last_purchase_date)          as recency_days,
     -- FALSE on a slot whose source predates t_2ffb43a0. Carried onto every row
