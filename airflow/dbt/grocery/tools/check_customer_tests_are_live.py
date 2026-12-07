@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Negative control for the five t_40202f8f customer tests.
+"""Negative control for the customer tests (t_40202f8f's five plus the soft
+SEMA-14 companion split out of them in t_7dfdbc73).
 
 A guard that cannot be shown to fail is not a guard. This runs each
 `assert_customer_*` against a purpose-built EDW state where the finding it
@@ -14,6 +15,13 @@ re-written in-memory so `stg_pos_customers` becomes `ctl_customers` and
 `stg_pos_loyalty_members` becomes `ctl_members`, which the control populates
 with the defect. Nothing in the repo is modified.
 
+`{{ config(...) }}` IS STRIPPED. dbt renders the tier declaration itself and it
+never reaches the warehouse, but this control sends the file text straight to
+psycopg2 — `{{ config(severity='warn') }}` would be a syntax error there. The
+first test in this set to carry a config block was the split-out soft arm
+(t_7dfdbc73); `rewrite()` drops every config block before the ref substitution,
+so the control keeps testing the SQL and not the file's metadata.
+
 Run inside an airflow container that can reach the EDW (psycopg2 is already a
 dependency of the ingest DAG):
 
@@ -24,16 +32,17 @@ Exit 0 = every test returned rows for the defect it exists to catch. Exit 1 = at
 least one returned nothing, which means that guard is decorative.
 
 It creates and drops its own `ctl_customers` / `ctl_members` / `ctl_households`
-relations and touches nothing else in the warehouse. The five test sources are
-read from `TESTS_DIR`, which defaults to the dbt `tests/` directory relative to
+relations and touches nothing else in the warehouse. The test sources are read
+from `TESTS_DIR`, which defaults to the dbt `tests/` directory relative to
 this file — so run it from the repo, or override `TESTS_DIR`.
 """
 import importlib.util
 import os
 import pathlib
+import re
 import sys
 
-# The five test sources, found relative to this file rather than hard-coded to a
+# The test sources, found relative to this file rather than hard-coded to a
 # scratch path, so the control runs from the repo as committed. Overridable
 # because the container copy at /tmp/ has no repo around it.
 TESTS_DIR = pathlib.Path(os.environ.get("TESTS_DIR", "")) if os.environ.get(
@@ -94,6 +103,9 @@ TESTS = {
                                           "in the dimension (HARD-29)",
     "assert_customer_household_size_is_not_card_count": "household_size (2) "
                                                         "below its card count (5) (SEMA-14)",
+    "assert_customer_card_count_is_not_far_above_household_size":
+        "card count (9) more than 4x the household size (2) — the soft SEMA-14 "
+        "arm, split out of the SEMA-14 test in t_7dfdbc73",
     "assert_customer_dimension_is_not_silently_empty": "dimension EMPTY while "
                                                        "cards carry households (failed load)",
     "assert_customer_rollup_reconciles": "the rollup disagrees with the cards",
@@ -111,6 +123,10 @@ REFS = {
 
 def rewrite(sql: str) -> str:
     """Point every `ref()` at the control's scratch relations."""
+    # `config()` is dbt metadata and never reaches the warehouse, but this control
+    # sends the file text to psycopg2 verbatim — so the block has to go, or a test
+    # that declares its own severity is a syntax error here (t_7dfdbc73).
+    sql = re.sub(r"\{\{\s*config\(.*?\)\s*\}\}", "", sql, flags=re.S)
     for real, ctl in REFS.items():
         sql = sql.replace("{{ ref('%s') }}" % real, "ctl_%s" % ctl[4:])
         sql = sql.replace('{{ ref("%s") }}' % real, "ctl_%s" % ctl[4:])
@@ -235,6 +251,16 @@ def seed(conn, defect: str):
               ('m5', 'hh-big', true, date '2026-01-01', 'gold', 10, 'I', 'J',
                'i@j.k', 'I J', '2026-10-04')
         """)
+    elif defect == "card count far above household size":
+        # The soft arm: 2 people, 9 cards. Deliberately over the 4x bound and NOT
+        # over the load-bearing one, so only this arm can fire. `staging` carries
+        # the card count as a column of the customer row, so no member rows are
+        # needed for this predicate.
+        cur.execute("""
+            insert into ctl_customers values
+              ('hh-many', '25_34', 2, 'value_seeker', 9, date '2026-01-01',
+               true, 'pos.customers', '2026-10-04')
+        """)
     elif defect == "rollup disagrees":
         cur.execute("""
             insert into ctl_customers values
@@ -286,6 +312,8 @@ def main() -> int:
                 "assert_customer_households_resolve": "card without a household",
                 "assert_customer_household_size_is_not_card_count":
                     "household_size_is_not_card_count",
+                "assert_customer_card_count_is_not_far_above_household_size":
+                    "card count far above household size",
                 "assert_customer_dimension_is_not_silently_empty": "dimension empty",
                 "assert_customer_rollup_reconciles": "rollup disagrees",
                 "assert_customer_household_grain_is_honest":
