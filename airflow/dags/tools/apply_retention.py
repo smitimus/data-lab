@@ -284,10 +284,10 @@ RELATION_REGISTRY: tuple[dict, ...] = (
     # days of backdated rows whenever no row was older than 90 days — exactly the
     # state a 31-day prune leaves — so a restart undid the delete: measured on
     # dev/106 2026-12-07, 4,455 rows below the 2026-11-06 cutoff were deleted at
-    # 13:03, the container was recreated at 13:32 (first_run=0) and by 13:50 the
-    # same 4,455 were back (min(changed_at) 2026-09-08), and the audit table
-    # records the same 4,455 planned+deleted on 12-01, 12-05, 12-06 and three times
-    # on 12-07. verisim 4527b0f (PR #116, t_a8d65c28) seeds only when the table is
+    # 13:03, the container was recreated at 13:32 (first_run=0) and by 13:50 4,455
+    # rows were back (min(changed_at) 2026-09-08), and the audit table records
+    # 4,455 planned+deleted on 12-01, 12-05, 12-06 and three times on 12-07.
+    # verisim 4527b0f (PR #116, t_a8d65c28) seeds only when the table is
     # EMPTY, so the entry STAYS — the prune now holds, and the boot log says which
     # predicate the image carries. A pre-4527b0f image brings the treadmill back;
     # do not answer that with a SOURCE_HELD (§3f: the rows are re-created by the

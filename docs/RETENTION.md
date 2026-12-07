@@ -1403,10 +1403,10 @@ treadmill.
 was older than 90 days** — precisely the state a 31-day prune leaves. Measured on
 dev/106, 2026-12-07: the 13:03 source run deleted **4,455** rows older than the
 2026-11-06 cutoff (and 155 ledger rows, which did not return — §3f's re-derive); the
-container was recreated at 13:32 (`first_run=0`) and by **13:50** the same 4,455 were
-back, `min(changed_at)` **2026-09-08** (exactly 90 days) and nothing older. It was not
-one restart: the source DB's `ops.retention_runs` records the same **4,455 planned,
-4,455 deleted** on 2026-12-01, 12-05, 12-06 and three times on 12-07 (00:02, 07:13,
+container was recreated at 13:32 (`first_run=0`) and by **13:50** 4,455 rows were back
+with `min(changed_at)` **2026-09-08** (exactly 90 days) and nothing older. It was not
+one restart: the source DB's `ops.retention_runs` records **4,455 planned, 4,455
+deleted** on each of 2026-12-01, 12-05, 12-06 and three times on 12-07 (00:02, 07:13,
 13:03). And it was the only relation of the run that deleted at all — the dry run
 immediately before this card's apply planned **12,270 rows across 15 relations**,
 every other one held by §3c's family guard (0 deleted), while `pos.price_history` has
