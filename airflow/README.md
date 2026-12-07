@@ -178,8 +178,8 @@ that needed one of them reddens here and gets `worker` instead.
 expectations predate the retention fetch floor (`1c77828`, t_dcc91646: the
 loader now starts at `max(watermark − reach, now − retention)`), so it fails on
 every slot whose clock is past 2026-10-23. Nothing ran it between those two
-commits, which is the whole reason a battery exists; it is carded separately
-rather than fixed here.
+commits, which is the whole reason a battery exists; it is carded as
+**t_ef10217e** rather than fixed here.
 
 **Two rules the runner enforces, because both are this defect's neighbours:**
 
