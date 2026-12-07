@@ -141,9 +141,16 @@ merge past. Two of them keep their own CI steps and are skipped by the battery
 there, because those steps pass a flag the battery does not
 (`test_manifest_vs_docs.py --packages-only` — the dbt package contract — and
 `test_semantic_serve_spec.py`): `--skip` says so in the log rather than running
-them twice with different arguments. The `worker` and `live` tiers block a slot
-cycle instead, not a PR: a gate that cannot pass on the runner is not a gate
-(t_0d0162a3).
+them twice with different arguments.
+
+The `worker` and `live` tiers are the **slot battery**, not a PR gate: a hosted
+runner has no airflow image and no EDW, and a blocking step that cannot pass is
+not a gate (t_0d0162a3). They have no automatic caller yet — `--all` in
+`airflow-worker` is the documented command, and wiring it into
+`e2e-testing/full-cycle.sh` needs the slot's `airflow/dags` refreshed first (the
+dev slot's mount carries no `tests/` directory at all today, measured 2026-12-07).
+That gap is **t_9f0a2072**; until it lands, treat `--all` as a hand-run gate, not
+as something a cycle proves.
 
 **What it prints** (measured 2026-12-07 on CT106 in `airflow-worker`, Python
 3.12.13; the host gives the same static line with neither `airflow` nor
