@@ -854,6 +854,18 @@ def main() -> int:
     else:
         r.ok("the per-day relations are day-grained",
              f"{len(per_day)} pinned: " + ", ".join(sorted(per_day)))
+    # 24c. …and the SOURCE half carries the same grain. Its entries are built from
+    #      the EDW's by `resolve_registry`, and a source-half cutoff that silently
+    #      fell back to a default would be the same defect, on the other database.
+    src_grain = {e["rel"]: e.get("grain") for e in ar.resolve_registry("source")}
+    drift = [f"{rel} edw={grain} src={src_grain.get(ar.to_source_name(rel))}"
+             for rel, grain in ((e["rel"], e.get("grain")) for e in reg)
+             if src_grain.get(ar.to_source_name(rel)) != grain]
+    if drift:
+        r.fail("the source half carries the same grain", f"{drift}")
+    else:
+        r.ok("the source half carries the same grain",
+             f"{len(src_grain)} source entries, every one the EDW entry's grain")
 
     # ── 25. the cutoff's SHAPE: a truncated DAY, and the window still bound ───
     day_sql = ar.cutoff_sql(ar.DEFAULT_RAW_DAYS, ar.GRAIN_DAY)
