@@ -896,7 +896,8 @@ cannot keep an ABSOLUTE one: deleting a member's *oldest* row is a legitimate pr
 and every survivor keeps a `balance_after` that still counts it — so the chain is
 pairwise perfect and every row is wrong by the same constant. That is what verisim's
 HARD-42 (prefix sum from zero) and HARD-43 (`points_balance` = ledger total) assert,
-and it is why the source half no longer deletes this relation at all: **§3f**.
+and it is why the source half prunes this relation only together with verisim's own
+re-derive of the members it took: **§3f**.
 
 It needs no fixpoint: a row survives iff its parent's key is in the family's
 recent-key set the family guard already builds (the parent's own row is a member of
@@ -933,8 +934,9 @@ carves out each member's first surviving row, which is exactly the carve-out the
 rule relies on. The three checks were re-run on the source at 12:10Z with the generator's
 own harness (`python -m generator.tests.cross_schema_integrity`): 84/88, the four
 failures being HARD-42, HARD-43 and two unrelated classes (SEMA-33/SEMA-35, §3f's
-closing note). The conclusion is not "repair harder" — a delete at the source cannot be
-repaired from the rows that remain. **§3f** is the fix.
+closing note). The conclusion was not "repair harder": a delete at the source cannot be
+repaired from the rows that remain, so the repair has to be a source-side entry point
+that the delete calls — and it now is (**§3f**, verisim 1ee373a).
 
 Two things are needed to land that in the EDW, in this order:
 
@@ -1105,7 +1107,7 @@ Measured on the slot, 2026-12-07 01:46:40 EST — an off-schedule instant:
   the code path is `apply()` unchanged, so what differs between the two rows is only
   the grain.
 
-### 3f. A relation whose state is DERIVED elsewhere is not deleted at the source (t_0e8e2bc7)
+### 3f. A relation whose state is DERIVED elsewhere is pruned WITH its re-derive (t_0e8e2bc7 → t_65c17e10)
 
 Every rule above makes a row's **neighbourhood** atomic. None of them makes a
 **derivation** atomic, and one relation in this registry is derived:
@@ -1138,61 +1140,152 @@ relies on. A per-member constant shift is invisible to it *by construction*, so 
 pairwise green was never evidence about the absolute form. The drift was still there
 ~5.7 h later (re-measured 12:10Z; the delete's `01:26:12` is `06:26Z`).
 
-**Why the tool cannot fix it, and what it does instead.** There is no source-side
-re-derive entry point to call: measured, 0 functions in `pos`/`control`/`public`; the
-recompute lives in the generator (`settle_loyalty_ledger`), runs for the members a
-batch touches, and is reachable only through the generator. So `SOURCE_HELD` in
-`apply_retention.py` names the relation and the source half never deletes it:
+**The hold, and why it was necessary.** In 2026-12-07 there was NO source-side
+re-derive to call: measured, 0 functions in `pos`/`control`/`public`; the recompute
+lived in the generator (`settle_loyalty_ledger`), ran only for the members a batch
+touched, and was reachable only through the generator. So `SOURCE_HELD` in
+`apply_retention.py` named the relation and the source half never deleted it, at any
+grain or window: the contract read, the window refusal and the FK parent guard all
+still ran (a held child **keeps its transaction**, which is the source's own FK rule),
+every other relation was pruned as before, and the EDW half was unchanged — it prunes a
+mirror with no derived state over it. A run reported the hold in the log, the JSON
+report and `--verify` (`skipped — held at source`), and `--table <held> --target
+source` was a refusal. The price was **155** ledger rows and **149** `pos.transactions`
+rows older than a 31-day cutoff (14 MB of ledger in a 561 MB source).
 
-* the contract read, the window refusal and the FK parent guard all still run — a held
-  child **keeps its transaction**, which is the source's own FK rule, not a new one;
-* every other relation is pruned exactly as before;
-* the **EDW half is unchanged**: `raw_pos.loyalty_point_transactions` is still pruned
-  (measured 135 rows planned at a 32-day window on dev/106). The raw layer is a mirror
-  with no derived state over it, which is why the storage lever this tool exists for
-  is unaffected by the hold;
-* a run reports it in three places: the log line (`HELD at source — kept by policy`),
-  the JSON report (`source_held` with the reason, and `held`/`reason` on the relation's
-  own row), and `--verify`, which prints `skipped — held at source` instead of `clean`
-  so a green verify is never read as "the policy reached everywhere". The audit row in
-  `ops.retention_runs` is `planned = <rows older than the cutoff>, deleted = 0` — the
-  same shape a family-held parent has;
-* `--table pos.loyalty_point_transactions --target source` is a **REFUSAL** before
-  anything connects; the raw copy is pruned with `--target edw`.
+**The reversal (verisim 1ee373a, PR #114; t_fc63e4f3).** verisim now publishes the
+entry point and states the obligation in its contract, so the hold is gone:
 
-**The price, measured** (dev/106, 2026-12-07 12:15Z, 31-day window): **155** ledger
-rows and **149** `pos.transactions` rows older than the cutoff are now kept where they
-used to go. That is 14 MB of ledger (46,621 rows) in a 561 MB source database, growing
-by roughly the nightly delete rate — 495–2,150 ledger rows a night over the eight
-scheduled runs 11-30…12-07 (the nightly series is 495–5,635: 11-29, the earliest
-scheduled run, took 5,635).
+```sql
+SELECT rows_rechained, redemptions_reduced, members_rebalanced
+  FROM pos.rechain_loyalty_ledger(ARRAY[<member ids>]::uuid[]);
+```
 
-**Proving it.** `test_retention_registry.py` checks 26 pins the hold (the reason names
-HARD-42/43, the source registry marks exactly it, the EDW does not, all three
-operations branch before the delete is built, and `--table` is refused).
-`test_retention_guard_live.py`'s `check_source_hold` runs the REAL entry against typed
-source columns and asserts the CONTROL: with the hold the three-row +42 fixture is
-untouched (`0 deleted`), without it the same delete takes all three — so a green run
-cannot mean "there was nothing to take". Measured on dev/106 after the change: registry
-60/60, live 42/42 at the change's own commit (44/44 at HEAD, once t_b3ab4bc4 added its
-two per-entry checks), and a real `--target source --apply` deleted **0** rows with the
-ledger reporting `155 KEPT`, while HARD-40/42/43 read 0 before *and* after it.
+* it re-chains each named member's **surviving** rows from zero, in the ledger's one
+  canonical order `(COALESCE(transaction_dt, '-infinity'), pt_id)`, and **clamps** a
+  redemption the chain can no longer fund — the AMOUNT moves, so it can rewrite
+  `points_redeemed`;
+* it re-sets `pos.loyalty_members.points_balance` to the chain end, **0 when no row
+  remains** (so a member whose rows were ALL taken must be in the list), `updated_at`
+  only where the value changed; `tier` is deliberately untouched (a delete can only
+  lower a balance, and the generator's tier rule is raise-only);
+* set-based, **idempotent** (a second call writes 0/0/0), `SECURITY INVOKER`, delivered
+  by `schema.sql`, migration `009_loyalty_rechain.sql` and a boot-time ensure — i.e. by
+  the IMAGE, not by the data. `CONTRACT_VERSION` stays **1**: the key is additive and
+  the reader is a `key -> value` dict.
 
-**Repairing what already drifted.** `verisim/grocery/scripts/fix_loyalty_balance_after_source.sql`
-(verisim `3d5e184`, sha256 `0bb29240…`) re-derives the chain from the rows that remain
-for every member and re-sets `points_balance`; where the re-derived chain cannot fund a
-redemption, the vendor's rule cuts the **redemption amount** back rather than leaving a
-negative balance (HARD-40 wins over the amount). Applied to dev/106 on 2026-12-07 with a
-snapshot of the member's 77 ledger rows taken first (`ops.ledger_backup_20261207_t0e8e2bc7`):
-`UPDATE 3` ledger rows (2 `balance_after`, 1 `points_redeemed` −42), `UPDATE 0` member
-rows — the clamp preserved that member's 4,940 total — then HARD-40/42/43 all **0** and a
-second pass writing nothing. This is a **one-off repair, not a policy**: it cannot repair
-a delete that happens after it runs, which is why the delete is off.
+**What the tool does now.** The delete and its repair are ONE transaction
+(`apply_ledger_prune`):
 
-**What would lift the hold.** A callable source-side re-derive (a `pos` function or an
-API route that re-chains the members a delete touched and re-sets `points_balance`),
-plus a contract statement that an external delete requires it. Carded upstream; until
-then this relation is read-only at the source.
+1. `DELETE … RETURNING t.member_id`, deduped — the affected members come from the
+   statement that took the rows, not from a second scan that could disagree with it
+   (null member ids are dropped: they are not a chain anyone can re-derive). The
+   statement is `delete_sql(item, family)`, i.e. the SAME FK/family/chain-guarded
+   DELETE every other relation runs: the re-derive replaces the need to HOLD the
+   relation, not the need to respect its neighbours. `t.` is required — the DELETE
+   takes `USING pos.transactions`, which has a `member_id` of its own;
+2. `SELECT pos.rechain_loyalty_ledger(ARRAY[…])` **immediately after** the delete, on
+   the same cursor, same transaction — the function cannot commit on its own;
+3. verisim's own **HARD-40/42/43** predicates are asserted on the source (the bodies
+   are reproduced in `apply_retention.py` from
+   `grocery/generator/sql/check_cross_schema_integrity.sql`, because a harness in
+   another process cannot see this transaction's uncommitted rows) and the run commits
+   only when all three are 0 — otherwise the delete AND the re-derive are rolled back
+   together and the run refuses, quoting the offenders and the before-counts;
+4. the call is recorded in the run's audit row (`ops.retention_runs.detail`): the three
+   counts, every member id, the clamped rows, and the before/after invariant counts.
+   That is the only record of what the repair touched, and it is what a re-pull or a
+   re-run needs;
+5. when the function is **absent** — a slot whose image predates 1ee373a — `--apply`
+   **FAILS CLOSED** with a refusal naming
+   `control.generator_contract.source_delete_requires_rederive`. There is no fall-back
+   to a hold: a prune without the repair is exactly the stranded drift this section is
+   about. `SELECT to_regprocedure('pos.rechain_loyalty_ledger(uuid[])') IS NOT NULL`
+   is the pre-flight (true on dev/106; **false on test/107**, whose published 1.3.8
+   predates the function — retention there refuses, which is the designed answer).
+
+**The price, measured on dev/106 after the reversal** (2026-12-07, 31-day window, run
+`manual__t_65c17e10_first`): the ledger prune took the **155** rows §3f had been
+keeping, re-chained **115** members — `rows_rechained` **6,854**, `redemptions_reduced`
+**40**, `members_rebalanced` **80**, `clamped_rows_deleted` 0 — and left HARD-40/42/43
+at **0** both before and after it. The same run deleted 4,610 rows across all
+relations. `redemptions_reduced = 40` is the number to watch: it is the vendor's clamp
+rewriting a business amount (`points_redeemed`), and it only moves for members whose
+surviving chain can no longer fund every redemption. The card that published the
+function measured 0 on a 4-day scratch directory; on this 31-day window it is 40 rows
+of 46,807 (0.09 %).
+
+**Idempotent in production, not only in a fixture.** The next run planned **0** ledger
+rows (nothing older than the window) and deleted none — and a direct second call of the
+function for the same 115 member ids (read back out of the audit row) answered
+`0 / 0 / 0` with no `updated_at` and no row count moved. That is the property the
+function promises, measured on the slot.
+
+**Why the next nights will mostly plan 0.** The ledger is a child of `pos.transactions`,
+so §3c's family rule applies to it: a ledger row is held while ANY member of its family
+is inside the window, and a sale can be refunded up to 21 days after it. Measured on
+dev/106: of the 445 transactions older than the 31-day cutoff, **434 carry a return
+dated inside the window**, so their ledger rows are family-held — the guarded candidate
+count after the first run was **0**, and the run that followed took nothing. That is the
+policy working, not a regression: the re-enabled prune takes the rows whose sale AND
+whose returns have aged out, which at a 31-day window is a thin trickle.
+
+**The one measured boundary: a clamp to exactly zero.** If a prune leaves a redemption
+whose funding is entirely gone, the chain can fund 0 of it and the row becomes
+(0 earned, 0 redeemed) — which HARD-40 flags BY DEFINITION (one direction per row).
+Leaving it would be a permanent source-invariant violation that nothing would ever
+repair, so the run deletes those rows — only for the members it re-chained, only rows
+the call left all-zero — and records the count and ids as `clamped_rows_deleted` in the
+same audit `detail`. HARD-42/43 are untouched by that delete: a zero row contributes 0
+to both. Measured on the first real run: **0** such rows (40 redemptions were cut back,
+none to zero). A reviewer should read `redemptions_reduced` before concluding anything
+about HARD-40 from a scratch fixture.
+
+**Proving it.** `test_retention_registry.py`'s check 26 pins the reversal and the
+wiring: the hold is GONE (`SOURCE_HELD` and `held_count` absent, no entry carrying
+`source_hold`), the source registry marks **exactly** the ledger with the re-derive
+descriptor (contract key, function, call, member column, HARD-40/42/43), the asserted
+invariants are the source's own predicates, the EDW still prunes the ledger with its
+chain descriptor, `apply()` branches to `apply_ledger_prune` **before** it commits and
+the DELETE RETURNs member ids, the pure refusal names the contract key when the function
+is missing, `--table` narrowing keeps the re-derive, and a non-derived relation carries
+no descriptor. Measured on dev/106: **62/62**.
+
+`test_retention_guard_live.py`'s `check_source_rederive` runs the REAL entry through the
+REAL `apply()` against a scratch schema with a scratch function (the shipped one
+operates on `pos.*`, so pointing it at a fixture would be wrong at best): the shipped
+function is callable and answers `0/0/0` for an empty array; the source starts at
+HARD-40/42/43 = 0; the prune deletes 3 rows, passes **exactly the deleted member's
+uuid** to the function, and keeps the call's counts on the run's report; a second run
+deletes nothing and calls nothing; and the same entry pointed at a function that does
+not exist **REFUSES**, naming `source_delete_requires_rederive`, with the three rows
+still there. Measured on dev/106: **47/47**.
+
+**The `LIVE_KEYS` decision.** `CONTRACT_VERSION` stays `1` because the key is additive
+and the reader is a `key -> value` dict. `test_source_window_contract.py` gained
+`source_delete_requires_rederive` in `LIVE_KEYS` (and in its static `CONTRACT` literal)
+in the same commit that made `apply_retention.py` read it — so a publisher-side rename
+reds the suite instead of silently disabling the fail-closed check. Measured on
+dev/106 against the live 5-row table: **79/79**.
+
+**Repairing what already drifted, before the function existed.** The one-off
+`verisim/grocery/scripts/fix_loyalty_balance_after_source.sql` (verisim `3d5e184`,
+sha256 `0bb29240…`) re-chained every member's survivor rows from zero and re-set
+`points_balance`; where the chain could not fund a redemption it cut the **redemption
+amount** back rather than leaving a negative balance. Applied to dev/106 on 2026-12-07
+with a snapshot taken first (`ops.ledger_backup_20261207_t0e8e2bc7`): `UPDATE 3` ledger
+rows (2 `balance_after`, 1 `points_redeemed` −42), `UPDATE 0` member rows, then
+HARD-40/42/43 all **0** and a second pass writing nothing. It is no longer needed for
+this class: `pos.rechain_loyalty_ledger` IS that repair, scoped to the members a delete
+took, called by the delete. The script remains as the account of how the drift was
+healed while the delete was off.
+
+**What lifted the hold, in the end.** Exactly what this section asked for: a callable
+source-side re-derive (`pos.rechain_loyalty_ledger(uuid[])`, verisim 1ee373a / PR #114)
+plus a contract statement that an external delete requires it
+(`source_delete_requires_rederive`). The tool reads the key, calls the function, asserts
+the three invariants, and refuses when the function is absent — so the relation is
+prunable at the source again, on an image that carries the function, and nowhere else.
 
 **A note on the other source-side failures.** The same harness reports **SEMA-33**
 (60 transactions whose header no longer agrees with its surviving lines, 2026-10-24…29)

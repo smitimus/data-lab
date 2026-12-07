@@ -84,6 +84,11 @@ CONTRACT = {
     "backfill_window_days": "30",
     "backfill_floor_date": "2026-10-16",
     "min_source_retention_days": "31",
+    # Additive in contract_version 1 (verisim 1ee373a, t_65c17e10): the source-side
+    # function an external delete of a DERIVED-state relation has to call. Pinned
+    # here because `apply_retention.py` READS it — a rename on the publisher's side
+    # must red this suite rather than silently disable the repair's fail-closed check.
+    "source_delete_requires_rederive": "pos.rechain_loyalty_ledger(uuid[])",
 }
 
 #: The keys the PUBLISHED table carries, exactly as verisim's
@@ -92,7 +97,8 @@ CONTRACT = {
 #: a rename on either side is what "the reader and the publisher disagree" looks
 #: like from here.
 LIVE_KEYS = ("contract_version", "backfill_window_days",
-             "backfill_floor_date", "min_source_retention_days")
+             "backfill_floor_date", "min_source_retention_days",
+             "source_delete_requires_rederive")
 
 #: The table's shape this reader is written against. The publisher bumps it when the
 #: SHAPE or the MEANING of a key changes, and the reader here does not interpret it
@@ -175,7 +181,7 @@ def published_contract_checks(tool, r, contract, columns):
 
     absent_keys = [k for k in LIVE_KEYS if k not in contract]
     r.expect(not absent_keys,
-             "the table carries the four published keys, spelled as the reader "
+             "the table carries the five published keys, spelled as the reader "
              "and the publisher both spell them",
              f"missing {absent_keys}" if absent_keys
              else ", ".join(LIVE_KEYS))
@@ -436,6 +442,13 @@ def main() -> int:
              "the tool reads control.generator_contract from the source DB")
     r.expect("source_window_refusal(contract, days)" in src,
              "main() consults the contract")
+    # The 5th key is ADDITIVE in contract_version 1 and `apply_retention.py` reads it
+    # for the ledger prune's fail-closed check (t_65c17e10): the tool must name the
+    # key it depends on, and consult it from the same --apply branch as the window.
+    r.expect("source_delete_requires_rederive" in src
+             and "source_rederive_refusal(descriptor, present)" in src,
+             "the ledger prune consults source_delete_requires_rederive",
+             "the key names the repair a source delete of the ledger requires")
 
     # The refusal must be inside the `--apply` branch, and it must come BEFORE any
     # delete: a check that runs after `apply()` has already deleted everything it

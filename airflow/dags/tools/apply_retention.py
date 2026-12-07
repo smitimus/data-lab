@@ -110,35 +110,53 @@ the instant each relation was actually cut at. The price is at most 23 hours of 
 retention per relation and it is the safe direction: the day that is kept is kept
 whole.
 
-…and a relation whose DERIVED state lives in another table is not deleted at the
-source at all (t_0e8e2bc7). The three rules above make a row's neighbourhood atomic
-and the chain rule keeps the identity BETWEEN consecutive rows, but neither can keep
-an ABSOLUTE one. verisim DERIVES two things from `pos.loyalty_point_transactions`:
-each surviving row's `balance_after` (its HARD-42 — the member's running sum from
-zero) and `pos.loyalty_members.points_balance` (its HARD-43 — the member's ledger
-total). Delete a member's OLDEST row and every survivor keeps a balance that still
-counts it, and no later row records what was there. Measured on dev/106 2026-12-07
-after ONE row (42 points, `32453747-007c-4757-bab0-0f4500000001`) was taken by the
-`t_8c0c6bbf` proof run: HARD-42 **76** offenders (one member, constant delta +42) and
-HARD-43 **1** member (`84354ef6-…`: 4,940 against a ledger total of 4,898), still
-there ~5.7 h later (the 06:26Z delete against the 12:10Z re-measure) with every dbt
-test GREEN — `assert_loyalty_points_balance` is
-PAIRWISE and carves out each member's first surviving row, which is exactly the
-carve-out the chain rule relies on, so it cannot be evidence for the absolute form.
-There is NO source-side re-derive entry point to call (measured: 0 functions in
-`pos`, `control`, `public`); the recompute lives in the generator's batch writer, so
-a delete here is unrepairable by this tool. Meanwhile the nightly source half was
-taking 495–2,150 ledger rows a night over the eight scheduled runs 11-30…12-07
-(`ops.retention_runs` on the source; 11-29, the earliest scheduled run, took 5,635).
+…and a relation whose DERIVED state lives in another table is pruned only together
+with the source-side re-derive that repairs it (t_0e8e2bc7 → t_65c17e10). The three
+rules above make a row's neighbourhood atomic and the chain rule keeps the identity
+BETWEEN consecutive rows, but neither can keep an ABSOLUTE one. verisim DERIVES two
+things from `pos.loyalty_point_transactions`: each surviving row's `balance_after`
+(its HARD-42 — the member's running sum from zero) and
+`pos.loyalty_members.points_balance` (its HARD-43 — the member's ledger total). Delete
+a member's OLDEST row and every survivor keeps a balance that still counts it, and no
+later row records what was there. Measured on dev/106 2026-12-07 after ONE row (42
+points, `32453747-007c-4757-bab0-0f4500000001`) was taken by the `t_8c0c6bbf` proof
+run: HARD-42 **76** offenders (one member, constant delta +42) and HARD-43 **1**
+member (`84354ef6-…`: 4,940 against a ledger total of 4,898), still there ~5.7 h later
+with every dbt test GREEN — `assert_loyalty_points_balance` is PAIRWISE and carves out
+each member's first surviving row, which is exactly the carve-out the chain rule
+relies on, so it cannot be evidence for the absolute form. The relation was therefore
+HELD at the source (`SOURCE_HELD`, t_0e8e2bc7), because no source-side entry point
+existed to recompute either column.
 
-So `SOURCE_HELD` refuses the delete for that relation, for every grain and window:
-`--target source` still reads the contract, still holds the relation's PARENT rows
-through the real foreign key (a held child keeps its transaction — that is the FK's
-own rule, not a new one), and still prunes every other relation. The EDW's raw copy
-is UNCHANGED: it is a mirror with no derived state over it, so the storage lever this
-tool exists for is untouched. The price is what the source no longer drops — measured
-on dev/106 2026-12-07: 155 ledger rows and 149 transactions older than a 31-day
-cutoff, in a 561 MB source whose ledger is 14 MB at 46,621 rows.
+The hold is lifted. verisim 1ee373a (PR #114) publishes that entry point and states
+the obligation in `control.generator_contract`:
+
+    source_delete_requires_rederive = pos.rechain_loyalty_ledger(uuid[])
+
+So the source half prunes the ledger again, and every prune carries its repair:
+
+* the DELETE collects the affected members from the statement itself
+  (`RETURNING member_id`, deduped) — not a second scan, which could disagree with
+  what was actually taken;
+* `pos.rechain_loyalty_ledger(ARRAY[…])` runs in the SAME transaction, immediately
+  after the delete (the function cannot commit on its own). It re-chains each named
+  member's survivors from zero in `(COALESCE(transaction_dt, '-infinity'), pt_id)`
+  order, cuts back a redemption the chain can no longer fund — the AMOUNT moves, it
+  can rewrite `points_redeemed` — and re-sets `points_balance`, to 0 when no row
+  remains. Set-based and idempotent: a second call writes 0/0/0. The counts and the
+  member ids are recorded in the run's audit row (`detail`), because they are the
+  only record of what the repair touched;
+* the run then asserts verisim's own HARD-40/42/43 predicates on the source and
+  COMMITS only when all three are 0; otherwise the whole prune is rolled back. A
+  redemption the clamp cuts to exactly zero leaves a (0 earned, 0 redeemed) row that
+  HARD-40 flags BY DEFINITION (one direction per row) — so those rows, only for the
+  members this run re-chained and only rows the call left all-zero, are deleted in
+  the same transaction and recorded as `clamped_rows_deleted`. HARD-42/43 are
+  untouched by that delete: a zero row contributes 0 to both;
+* the function ships in the image, not the data: `to_regprocedure` answers false on
+  a source whose image predates 1ee373a, and there `--apply` FAILS CLOSED with a
+  refusal that names `source_delete_requires_rederive` instead of deleting and
+  leaving the drift. There is no silent fall-back to the old hold.
 """
 from __future__ import annotations
 
@@ -359,26 +377,35 @@ SOURCE_OVERRIDES: dict[str, dict] = {
                                    "parent_date_col": "delivery_date"},
 }
 
-# Relations the SOURCE half must never delete, whatever the window (t_0e8e2bc7).
-# Keyed by the EDW relation name, like the registry, and applied by
-# `resolve_registry` the same way `SOURCE_OVERRIDES` is — so the EDW entry stays
-# exactly as it is (the raw layer IS still pruned; see the module docstring).
+# THE SOURCE-SIDE RE-DERIVE a delete on a DERIVED-STATE relation must call
+# (t_65c17e10; verisim 1ee373a / PR #114 publishes the function and states the
+# obligation in `control.generator_contract`). Keyed by the EDW relation name, like
+# the registry, and applied by `resolve_registry` the same way `SOURCE_OVERRIDES` is —
+# so the EDW entry stays exactly as it is (a raw mirror has no derived state over it
+# and needs no re-derive).
 #
-# The test is not "does this table look dangerous" but "does something DERIVE a
-# value from the rows this delete would remove, and can that value be re-derived
-# afterwards". `pos.loyalty_point_transactions` fails it: verisim derives each
-# surviving row's `balance_after` and the member's `points_balance` from the whole
-# chain, there is no source-side entry point to recompute them (0 functions in
-# `pos`/`control`/`public`), and the recompute only happens for the members the
-# generator's NEXT batch touches — so a member that never shops again keeps the
-# drift forever. A chain-suffix rule keeps the identity between neighbours and is
-# still blind to a constant shift per member (that is what HARD-42/43 are).
-SOURCE_HELD: dict[str, str] = {
-    "raw_pos.loyalty_point_transactions": (
-        "verisim derives balance_after (HARD-42) and "
-        "pos.loyalty_members.points_balance (HARD-43) from the whole chain and has "
-        "no source-side re-derive entry point, so a delete here strands an absolute "
-        "drift nothing can repair (t_0e8e2bc7)"),
+# The test is not "does this table look dangerous" but "does something DERIVE a value
+# from the rows this delete would remove, and can that value be re-derived
+# afterwards". `pos.loyalty_point_transactions` fails the second half on its own —
+# verisim derives each surviving row's `balance_after` (HARD-42) and the member's
+# `points_balance` (HARD-43) from the whole chain, and a prefix delete shifts every
+# survivor by a constant that no later row records — and passes it only with the
+# published function: `apply_ledger_prune` collects the members from the DELETE's own
+# `RETURNING`, calls the function in the SAME transaction, and asserts HARD-40/42/43
+# before it commits. A source image without the function is a REFUSAL
+# (`source_rederive_refusal`), never a silent fall-back to a hold.
+SOURCE_REDERIVE: dict[str, dict] = {
+    "raw_pos.loyalty_point_transactions": {
+        "contract_key": "source_delete_requires_rederive",
+        "function": "pos.rechain_loyalty_ledger(uuid[])",
+        # The members travel as text and are cast per element: the delete's
+        # `RETURNING member_id` is a uuid, and a `text[] -> uuid[]` cast does not
+        # exist, so `unnest(...)::uuid` is the one place the conversion happens.
+        "call": ("pos.rechain_loyalty_ledger("
+                 "ARRAY(SELECT unnest(%(members)s::text[])::uuid))"),
+        "member_col": "member_id",
+        "invariants": ("HARD-40", "HARD-42", "HARD-43"),
+    },
 }
 
 
@@ -1543,13 +1570,12 @@ def resolve_registry(target: str, only: list[str] | None = None) -> list[dict]:
             entry["rel"] = to_source_name(entry["rel"])
             if is_parent_mode(entry):
                 entry["parent"] = to_source_name(entry["parent"])
-            # A held relation keeps its place in the graph (its FK still holds its
-            # parent) and loses its delete: see `SOURCE_HELD` and the held branch
-            # in `plan`/`apply`/`verify`. Set AFTER the mapping, because both
-            # `plan` and `apply` key off `item["rel"]`.
-            hold = SOURCE_HELD.get(item["rel"])
-            if hold:
-                entry["source_hold"] = hold
+            # A derived-state relation keeps its place in the graph AND its delete:
+            # what it gains is the repair that has to run with it. Set AFTER the
+            # mapping, because `plan`/`apply` key off `item["rel"]` (source names).
+            rederive = SOURCE_REDERIVE.get(item["rel"])
+            if rederive:
+                entry["rederive"] = dict(rederive)
 
             # The source DB's columns are REAL timestamp/date types, not the text
             # dlt lands. The regex-guarded cast below is for the EDW only; applied
@@ -1570,17 +1596,207 @@ def resolve_registry(target: str, only: list[str] | None = None) -> list[dict]:
     return out
 
 
-def held_count(cur, item: dict, cutoff) -> int:
-    """How many rows a HELD entry would have taken — the price of the policy.
+# --------------------------------------------------------------------------- #
+# The source-side invariants a ledger prune must leave at zero (t_65c17e10)
+# --------------------------------------------------------------------------- #
+# Verbatim from verisim's `grocery/generator/sql/check_cross_schema_integrity.sql`
+# (the file is GENERATED from `grocery/generator/tests/cross_schema_integrity.py`, so
+# the module is the source of truth and this is its published form). They are
+# reproduced here rather than shelled out for because they run inside the delete's
+# transaction, on the delete's own connection: a harness in another process cannot
+# see the rows this transaction has not committed yet, and `--apply` has to refuse
+# BEFORE it commits or the drift is permanent.
+#
+# `SOURCE_INVARIANTS` is the subset this tool is accountable for. Each body must be
+# a self-contained SELECT that returns one row per offending whatever; `count(*)`
+# over it is the number, and the rows themselves are what the refusal quotes.
+SOURCE_INVARIANTS: dict[str, str] = {
+    # One direction per row, and never a negative balance. A row that both earns and
+    # redeems double-counts the event; a (0, 0) row is the third shape — the one a
+    # clamp leaves when a redemption's funding is entirely gone — and it is a
+    # violation by definition, which is why `apply_ledger_prune` removes those rows.
+    "HARD-40": (
+        "SELECT pt_id, member_id, points_earned, points_redeemed, balance_after"
+        "  FROM pos.loyalty_point_transactions"
+        " WHERE (points_earned > 0) = (points_redeemed > 0)"
+        "    OR balance_after < 0"),
+    # `balance_after` is the member's prefix sum from zero, in the ledger's canonical
+    # order. The completed-day filter is the harness's own: a row's prefix is entirely
+    # in the past, so today's rows are excluded rather than checked against a chain
+    # realtime is still extending.
+    "HARD-42": (
+        "SELECT pt_id, member_id, balance_after, chain"
+        "  FROM ("
+        "    SELECT lpt.pt_id, lpt.member_id, lpt.balance_after,"
+        "           SUM(lpt.points_earned - lpt.points_redeemed) OVER ("
+        "               PARTITION BY lpt.member_id"
+        "               ORDER BY COALESCE(t.transaction_dt,"
+        "                                 TIMESTAMPTZ '-infinity'),"
+        "                        lpt.pt_id"
+        "               ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
+        "           ) AS chain"
+        "      FROM pos.loyalty_point_transactions lpt"
+        "      LEFT JOIN pos.transactions t"
+        "             ON t.transaction_id = lpt.transaction_id"
+        "     WHERE t.transaction_dt IS NULL"
+        "        OR t.transaction_dt < CURRENT_DATE"
+        "  ) s"
+        " WHERE balance_after <> chain"),
+    # `points_balance` is DERIVED — the member's ledger total, 0 when no row remains.
+    "HARD-43": (
+        "SELECT lm.member_id, lm.points_balance,"
+        "       COALESCE(l.total, 0) AS ledger_total"
+        "  FROM pos.loyalty_members lm"
+        "  LEFT JOIN ("
+        "      SELECT lpt.member_id,"
+        "             SUM(lpt.points_earned - lpt.points_redeemed)::INT AS total"
+        "        FROM pos.loyalty_point_transactions lpt"
+        "       GROUP BY lpt.member_id"
+        "  ) l ON l.member_id = lm.member_id"
+        " WHERE lm.points_balance <> COALESCE(l.total, 0)"),
+}
 
-    Reported so a held relation is visibly held rather than silently absent from
-    the plan: `0 planned` on its own reads as "nothing old enough", which is the
-    opposite of what is happening. Returns 0 for a relation the ingest has not
-    built yet (the same `absent` rule the rest of the tool uses).
+
+def source_rederive_present(cur, descriptor: dict) -> bool:
+    """Does the source image publish the re-derive the contract names?"""
+    cur.execute("SELECT to_regprocedure(%s) IS NOT NULL",
+                (descriptor["function"],))
+    return bool(cur.fetchone()[0])
+
+
+def source_rederive_refusal(descriptor: dict, present: bool | None) -> str | None:
+    """Why an `--apply` at the source may not proceed, or None when it may.
+
+    Fail-closed, and named after the CONTRACT KEY rather than after the table: the
+    operator's next step is to find out why the source does not carry a function its
+    own contract says it publishes (a stale image — the function ships with verisim
+    1ee373a, not with the data). Deleting first and reporting later is exactly the
+    stranded HARD-42/43 drift the function exists to repair.
     """
-    if not exec_or_absent(cur, count_sql(item, guard=False), {"cutoff": cutoff}):
-        return 0
-    return cur.fetchone()[0]
+    if present:
+        return None
+    key = descriptor["contract_key"]
+    return (
+        f"REFUSED: {descriptor['function']} does not exist in the source DB, and "
+        f"{CONTRACT_SCHEMA}.{CONTRACT_TABLE}.{key} names it as the repair this "
+        f"tool's ledger prune requires. Deleting `pos.loyalty_point_transactions` "
+        f"without it strands verisim's HARD-42 (`balance_after`) and HARD-43 "
+        f"(`points_balance`) drift with nothing able to re-derive it (measured on "
+        f"dev/106: ONE 42-point row left 76 HARD-42 offenders and 1 HARD-43 member). "
+        f"The function ships in the SOURCE IMAGE — verisim 1ee373a, PR #114 — so "
+        f"re-pin the image and re-run; docs/RETENTION.md §3f. Nothing was deleted.")
+
+
+def source_invariant_offenders(cur, limit: int = 20) -> dict:
+    """`{name: {'offenders': n, 'sample': [...]}}` for `SOURCE_INVARIANTS`.
+
+    `limit=0` counts without reading any rows (the before-picture); the sample is what
+    a refusal quotes, capped because a drift is usually one member and one constant.
+    """
+    found: dict[str, dict] = {}
+    for name, sql in SOURCE_INVARIANTS.items():
+        cur.execute(f"SELECT count(*) FROM ({sql}) o")
+        n = cur.fetchone()[0]
+        sample: list[list[str]] = []
+        if n and limit:
+            cur.execute(f"SELECT * FROM ({sql}) o LIMIT %s", (limit,))
+            sample = [[str(value) for value in row] for row in cur.fetchall()]
+        found[name] = {"offenders": n, "sample": sample}
+    return found
+
+
+def apply_ledger_prune(cur, item: dict, cutoff, planned: int, descriptor: dict,
+                       family: list[dict] | None = None, log=print) -> dict:
+    """DELETE the rows, re-chain the members it took, and assert the invariants.
+
+    Runs inside `apply`'s transaction on `apply`'s cursor, so the delete and the
+    re-derive commit or roll back together: a committed delete with no re-derive is
+    exactly the HARD-42/43 drift this path exists to prevent. The function cannot
+    commit on its own, and PostgreSQL's `WITH del AS (DELETE … RETURNING …) SELECT`
+    is how the affected member ids come from the statement that took them instead of
+    from a second scan that could disagree with it.
+
+    `family` is the graph the DELETE's own guards are built over — the FK parent guard,
+    the family rule (§3c) and the chain rule (§3d). It is NOT optional in production:
+    an unguarded delete here would take a row the family rule holds (its transaction
+    still has a live return or stockout event) and re-chain the survivor around a hole.
+    The statement is `delete_sql(item, family)`, the same one the generic path runs.
+
+    Returns the row `apply()` records — `deleted` is the window's own count;
+    `rederive` carries the call's counts, the member ids and the clamped rows, and is
+    written to `ops.retention_runs.detail`.
+    """
+    present = source_rederive_present(cur, descriptor)
+    refusal = source_rederive_refusal(descriptor, present)
+    if refusal:
+        raise SystemExit(refusal)
+
+    before = source_invariant_offenders(cur, limit=0)
+    member = descriptor["member_col"]
+    statement = delete_sql(item, family)
+    # `t.` is not decoration: a chain relation's DELETE takes `USING <parent>`, and
+    # `pos.transactions` carries a `member_id` of its own, so a bare `RETURNING
+    # member_id` is `AmbiguousColumn` (measured on dev/106 with the guards on).
+    cur.execute(
+        f"WITH del AS ({statement} RETURNING t.{member})"
+        f" SELECT count(*),"
+        f"        array_agg(DISTINCT {member}::text)"
+        f"          FILTER (WHERE {member} IS NOT NULL)"
+        f"   FROM del",
+        {"cutoff": cutoff})
+    deleted, members = cur.fetchone()
+    members = sorted(members or [])
+
+    counts = {"rows_rechained": 0, "redemptions_reduced": 0, "members_rebalanced": 0}
+    if members:
+        cur.execute(
+            "SELECT rows_rechained, redemptions_reduced, members_rebalanced"
+            f"  FROM {descriptor['call']}",
+            {"members": members})
+        counts = dict(zip(("rows_rechained", "redemptions_reduced",
+                           "members_rebalanced"), cur.fetchone()))
+
+    # A redemption the clamp cut to exactly zero is a (0,0) row, which HARD-40 flags
+    # by definition. Only the members this run re-chained are in scope, and only rows
+    # the call left all-zero — so this cannot reach a pre-existing offender, and
+    # HARD-42/43 are untouched (a zero row contributes 0 to both).
+    clamped: list[str] = []
+    if members:
+        cur.execute(
+            "DELETE FROM pos.loyalty_point_transactions lpt"
+            " WHERE lpt.member_id = ANY(ARRAY(SELECT unnest(%(members)s::text[])::uuid))"
+            "   AND lpt.points_earned = 0"
+            "   AND lpt.points_redeemed = 0"
+            "   AND lpt.balance_after = 0"
+            " RETURNING lpt.pt_id",
+            {"members": members})
+        clamped = sorted(str(row[0]) for row in cur.fetchall())
+
+    after = source_invariant_offenders(cur, limit=20)
+    dirty = {name: found for name, found in after.items() if found["offenders"]}
+    if dirty:
+        detail = "; ".join(
+            f"{name} {found['offenders']} offender(s) (before this run: "
+            f"{before[name]['offenders']}) e.g. {found['sample'][:3]}"
+            for name, found in sorted(dirty.items()))
+        raise SystemExit(
+            f"REFUSED: the ledger prune + {descriptor['function']} left the source "
+            f"breaking its own invariants — {detail}. The DELETE and the re-derive "
+            f"were rolled back together; nothing was committed. If a count was "
+            f"already non-zero BEFORE the run, this is a pre-existing source defect "
+            f"(the verisim harness is the reference: "
+            f"`python -m generator.tests.cross_schema_integrity <source-dsn>`).")
+
+    return {"relation": item["rel"], "cutoff": cutoff.isoformat(),
+            "grain": grain_of(item), "planned": planned, "deleted": deleted,
+            "rederive": {"function": descriptor["function"],
+                         "contract_key": descriptor["contract_key"],
+                         "member_count": len(members),
+                         "members": members,
+                         "counts": counts,
+                         "clamped_rows_deleted": clamped,
+                         "invariants": after,
+                         "invariants_before": before}}
 
 
 def plan(conn, registry: list[dict], days: int, log=print) -> list[dict]:
@@ -1592,24 +1808,6 @@ def plan(conn, registry: list[dict], days: int, log=print) -> list[dict]:
             # and split it (t_b3ab4bc4). `cutoff_for` keeps it to one statement per
             # distinct grain.
             cutoff = cutoff_for(cur, cutoffs, days, item)
-            if item.get("source_hold"):
-                # Held at the source: the rows older than the cutoff are KEPT, so
-                # this entry plans nothing by design (`SOURCE_HELD`, t_0e8e2bc7).
-                kept = held_count(cur, item, cutoff)
-                rows.append({
-                    "relation": item["rel"],
-                    "mode": item.get("mode", "date"),
-                    "by": item.get("date_col") or item.get("parent"),
-                    "grain": grain_of(item),
-                    "cutoff": cutoff.isoformat(),
-                    "planned": kept,
-                    "held": kept,
-                    "reason": item["source_hold"],
-                })
-                log(f"  {item['rel']:38s} {kept:>12,}  HELD at source — kept by "
-                    f"policy, never deleted")
-                continue
-
             # Unguarded: the plan is "what is older than the window", and a parent
             # held by a surviving child becomes deletable in the same run, once
             # that child is gone (children are processed first).
@@ -1649,19 +1847,6 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
         cutoffs: dict = {}
         for item in registry:
             cutoff = cutoff_for(cur, cutoffs, days, item)
-            if item.get("source_hold"):
-                # No DELETE is built for a held relation, let alone run: the row
-                # the plan would have taken is the one verisim cannot re-derive
-                # (`SOURCE_HELD`). Recorded with 0/0 so the audit keeps a line for
-                # every relation the policy has an opinion about.
-                kept = held_count(cur, item, cutoff)
-                rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
-                             "grain": grain_of(item),
-                             "planned": kept, "deleted": 0, "held": kept,
-                             "reason": item["source_hold"]})
-                log(f"  {item['rel']:38s} {kept:,} row(s) older than the cutoff "
-                    f"KEPT — held at source, never deleted")
-                continue
             # The candidate count (unguarded) is what `--max-rows` guards: it is
             # "everything older than the window on this relation", independent of
             # whether a child currently holds some of it.
@@ -1690,6 +1875,28 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
                     f"REFUSED: {item['rel']} would delete {planned:,} rows, over "
                     f"--max-rows {max_rows:,}. That is a window/threshold error, "
                     f"not a retention run. Nothing was deleted.")
+            if item.get("rederive"):
+                # A derived-state relation: the delete and the repair that has to
+                # run with it are ONE statement pair, committed together or not at
+                # all (`apply_ledger_prune`, t_65c17e10). `family` is passed because
+                # the DELETE carries the same FK/family/chain guards as every other
+                # relation — the repair replaces the need to HOLD the relation, not
+                # the need to respect its neighbours.
+                row = apply_ledger_prune(cur, item, cutoff, planned,
+                                         item["rederive"], family=family, log=log)
+                conn.commit()
+                rows.append(row)
+                rd = row["rederive"]
+                rc = rd["counts"]
+                log(f"  {item['rel']:38s} {row['deleted']:,} deleted, "
+                    f"re-chained {rc['rows_rechained']:,} row(s) for "
+                    f"{rd['member_count']} member(s) — "
+                    f"{rc['redemptions_reduced']:,} redemption(s) cut back, "
+                    f"{rc['members_rebalanced']:,} balance(s) re-set; "
+                    f"HARD-40/42/43 = 0"
+                    + (f", {len(rd['clamped_rows_deleted'])} clamped row(s) removed"
+                       if rd["clamped_rows_deleted"] else ""))
+                continue
             if not exec_or_absent(cur, delete_sql(item, family), {"cutoff": cutoff}):
                 rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
                              "grain": grain_of(item),
@@ -1739,18 +1946,6 @@ def verify(conn, registry: list[dict], days: int,
         cutoffs: dict = {}
         for item in registry:
             cutoff = cutoff_for(cur, cutoffs, days, item)
-            if item.get("source_hold"):
-                # Not clean and not dirty: held. Reported as `skipped` with the
-                # reason, exactly like an absent relation, so a green verify is
-                # never read as "the policy reached everywhere" — this relation has
-                # older rows ON PURPOSE (`SOURCE_HELD`, t_0e8e2bc7).
-                rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
-                             "grain": grain_of(item),
-                             "remaining_older_than_cutoff": 0,
-                             "skipped": "held at source — kept by policy",
-                             "held": held_count(cur, item, cutoff),
-                             "reason": item["source_hold"]})
-                continue
             if not exec_or_absent(cur, count_sql(item, registry=family),
                                   {"cutoff": cutoff}):
                 # Absent, not clean: report it as skipped so a green verify cannot
@@ -1781,8 +1976,14 @@ def ensure_audit_table(conn) -> None:
             "  window_days   integer     NOT NULL,"
             "  rows_planned  bigint      NOT NULL,"
             "  rows_deleted  bigint      NOT NULL,"
+            "  detail        jsonb,"
             "  recorded_at   timestamptz NOT NULL DEFAULT now()"
             ");"
+            # A slot whose audit table predates the re-derive (t_65c17e10) keeps its
+            # rows: `detail` is where the re-chain's counts and member ids live, and
+            # ADD COLUMN IF NOT EXISTS is the only migration this table has ever had.
+            f"ALTER TABLE {AUDIT_SCHEMA}.{AUDIT_TABLE} "
+            "  ADD COLUMN IF NOT EXISTS detail jsonb;"
             f"CREATE INDEX IF NOT EXISTS {AUDIT_TABLE}_recorded_at_idx "
             f"  ON {AUDIT_SCHEMA}.{AUDIT_TABLE} (recorded_at);"
         )
@@ -1796,9 +1997,12 @@ def record(conn, run_id: str, target: str, days: int, rows: list[dict]) -> None:
             cur.execute(
                 f"INSERT INTO {AUDIT_SCHEMA}.{AUDIT_TABLE} "
                 "(run_id, layer, target, relation, cutoff, window_days, "
-                " rows_planned, rows_deleted) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                " rows_planned, rows_deleted, detail) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (run_id, "raw", target, row["relation"], row["cutoff"], days,
-                 row.get("planned", 0), row.get("deleted", 0)),
+                 row.get("planned", 0), row.get("deleted", 0),
+                 json.dumps(row["rederive"], default=str)
+                 if row.get("rederive") else None),
             )
     conn.commit()
 
@@ -2004,16 +2208,6 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(refusal)
 
     registry = resolve_registry(args.target, args.table)
-    # A held relation has no delete to narrow: `--table` naming it is a request the
-    # policy refuses by design, and it is refused BEFORE anything connects so the
-    # answer is the same on a host with no driver (`SOURCE_HELD`, t_0e8e2bc7).
-    if args.target == "source" and args.table:
-        held_named = [e for e in registry if e.get("source_hold")]
-        if held_named:
-            raise SystemExit(
-                f"REFUSED: {held_named[0]['rel']} is not deleted at the source. "
-                f"{held_named[0]['source_hold']}. Its raw copy in the EDW is still "
-                f"pruned; run --target edw for that half. See docs/RETENTION.md §3f.")
 
     # The graph a relation's FAMILY is computed over (t_713d0342). It stays the
     # FULL registry — `--table` narrows what is deleted, not what is connected —
@@ -2183,17 +2377,36 @@ def main(argv: list[str] | None = None) -> int:
                 wanted = {e["rel"] for e in registry}
                 graph = [e for e in graph if e["rel"] in wanted]
             registry = graph
-            held = [e for e in registry if e.get("source_hold")]
-            if held:
-                # The delete order is what this run will DELETE in, so a held
-                # relation is not in it — it is in `source_held`, with its reason,
-                # where the report can say why a relation the registry lists is not
-                # pruned here (t_0e8e2bc7).
-                report["source_held"] = {e["rel"]: e["source_hold"] for e in held}
-                for e in held:
-                    print(f"held at source — {e['rel']}: {e['source_hold']}")
-            report["source_delete_order"] = [
-                e["rel"] for e in registry if not e.get("source_hold")]
+            # The source-side re-derive is part of the IMAGE, and the contract says so:
+            # check it BEFORE any delete, and refuse `--apply` when it is missing
+            # rather than pruning a derived-state relation and leaving the drift
+            # (`source_rederive_refusal`, t_65c17e10). A dry run reports the same fact
+            # and exits 0 — "what would a prune take" is still a legitimate question.
+            for entry in [e for e in registry if e.get("rederive")]:
+                descriptor = entry["rederive"]
+                cur = conn.cursor()
+                try:
+                    present = source_rederive_present(cur, descriptor)
+                finally:
+                    cur.close()
+                contract_value = (contract or {}).get(descriptor["contract_key"])
+                report["source_rederive"] = {
+                    "relation": entry["rel"],
+                    "function": descriptor["function"],
+                    "contract_key": descriptor["contract_key"],
+                    "contract_value": contract_value,
+                    "present": present,
+                    "invariants": list(descriptor["invariants"]),
+                }
+                print(f"source re-derive — {descriptor['function']}: "
+                      f"{'present' if present else 'ABSENT'}; "
+                      f"{descriptor['contract_key']} = {contract_value!r}")
+                if args.apply:
+                    refusal = source_rederive_refusal(descriptor, present)
+                    if refusal:
+                        report["refused"] = refusal
+                        raise SystemExit(refusal)
+            report["source_delete_order"] = [e["rel"] for e in registry]
             report["source_parent_guards"] = {
                 e["rel"]: [c["rel"] for c in e.get("blocking_children") or []]
                 for e in registry if e.get("blocking_children")}

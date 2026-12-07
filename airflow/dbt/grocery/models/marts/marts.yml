@@ -517,8 +517,10 @@ models:
       42-point prefix row left 76 survivors each 42 points high here (verisim
       HARD-42 = 76 rows, HARD-43 = 1 member) with the pairwise dbt test green,
       because a constant shift per member is exactly what the pairwise form carves
-      out. The source half no longer deletes that ledger at all — every grain,
-      every window (docs/RETENTION.md §3f).
+      out. The source half now prunes that ledger only together with verisim's own
+      re-derive of the members the delete took (`pos.rechain_loyalty_ledger`,
+      t_65c17e10), which re-chains them before the delete commits
+      (docs/RETENTION.md §3f).
     tests:
     - not_null
   - name: total_spend
@@ -2796,7 +2798,9 @@ models:
     The other thing that used to move this column was external: until t_0e8e2bc7
     the source half of retention deleted ledger rows, which left 76 survivors 42
     points high (verisim HARD-43 = 1 member) with the pairwise dbt test green. It
-    does not delete them at all now (docs/RETENTION.md §3f).
+    now deletes them only together with verisim's own re-derive, which re-chains
+    the members the prune took and re-sets points_balance before the delete
+    commits (t_65c17e10, docs/RETENTION.md §3f).
 
     WHICH CLOCK RECENCY IS MEASURED ON (t_7b8b7610): both ends are the BUSINESS
     clock. last_activity_date is int_loyalty_enriched.activity_date (the parent
@@ -2927,11 +2931,12 @@ models:
       the 'ALL' row, the tier total on a tier row. points_balance is DERIVED from
       the ledger (verisim t_4df9f782 / data-lab t_063a3625) — the source
       recomputes it as SUM(points_earned - points_redeemed) per member over the
-      member's whole chain after every batch — so this figure is the source's own
-      answer, not an estimate data-lab computes a second way. It cannot be
-      reconciled against a recount of the staging ledger: retention prunes that at
-      the raw window (32 days), so a recount is a LOWER BOUND and falls further
-      behind every night (docs/RETENTION.md §3f).
+      chain the member's ledger still holds, after every batch and after every
+      retention prune — so this figure is the source's own answer, not an estimate
+      data-lab computes a second way. It cannot be reconciled against a recount of
+      the staging ledger: both sides are pruned windows, and the raw window (32
+      days) is one day WIDER than the source's (31), so a recount can even exceed
+      it on that boundary day (docs/RETENTION.md §3f).
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1

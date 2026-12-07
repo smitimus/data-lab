@@ -969,96 +969,171 @@ def main() -> int:
         r.ok("every cutoff_sql consumer names its grain",
              "no consumer leans on the cutoff default")
 
-    # ── 26. a relation with DERIVED state is NOT deleted at the source ────────
-    #      (t_0e8e2bc7). verisim derives `balance_after` (HARD-42) and
-    #      `pos.loyalty_members.points_balance` (HARD-43) from the whole ledger and
-    #      publishes no source-side re-derive entry point, so a source delete
-    #      strands an absolute drift no later run can repair: measured on dev/106
-    #      2026-12-07, ONE deleted 42-point row left HARD-42 = 76 offenders and
-    #      HARD-43 = 1 member, with every dbt test green. The EDW's raw copy has no
-    #      derived state over it and stays in the policy.
-    held = dict(getattr(ar, "SOURCE_HELD", {}) or {})
-    if not held:
-        r.fail("the derived-state ledger is held at source",
-               "SOURCE_HELD is empty — the source delete that strands HARD-42/43 "
-               "is back on")
+    # ── 26. a relation with DERIVED state is pruned WITH its re-derive ────────
+    #      (t_0e8e2bc7 → t_65c17e10). verisim derives `balance_after` (HARD-42) and
+    #      `pos.loyalty_members.points_balance` (HARD-43) from the whole ledger, so a
+    #      source delete strands an absolute drift no later row records: measured on
+    #      dev/106 2026-12-07, ONE deleted 42-point row left HARD-42 = 76 offenders
+    #      and HARD-43 = 1 member, with every dbt test green. It was HELD until
+    #      verisim 1ee373a published `pos.rechain_loyalty_ledger(uuid[])` and the
+    #      contract key that requires it. The hold is gone and the delete is back:
+    #      what this check pins is that it cannot come back ALONE — the prune carries
+    #      the re-derive, and a source without the function is a refusal.
+    legacy = [name for name in ("SOURCE_HELD", "held_count") if hasattr(ar, name)]
+    lingering = sorted(e["rel"] for target in ("source", "edw")
+                       for e in ar.resolve_registry(target) if e.get("source_hold"))
+    if legacy or lingering:
+        r.fail("the derived-state hold is gone",
+               f"still present: {legacy + lingering} — the hold was lifted by "
+               f"t_65c17e10 and its repair is the re-derive, not a hold")
     else:
-        unknown = sorted(set(held) - {e["rel"] for e in reg})
-        thin = sorted(k for k, why in held.items() if not (why or "").strip())
-        mute = sorted(k for k, why in held.items()
-                      if "HARD-42" not in (why or "") or "HARD-43" not in (why or ""))
-        if unknown:
-            r.fail("every held relation names a registry entry", f"{unknown}")
-        elif thin:
-            r.fail("every held relation says why", f"{thin} carry no reason")
-        elif mute:
-            r.fail("the reason names the invariant it protects",
-                   f"{mute} do not name HARD-42/HARD-43 — the next reader has no "
-                   f"way to know what the hold is for")
-        else:
-            r.ok("the derived-state ledger is held at source",
-                 f"{len(held)} held: {sorted(held)} — reason names HARD-42/43")
-    marked = {e["rel"] for e in ar.resolve_registry("source") if e.get("source_hold")}
-    want = {ar.to_source_name(k) for k in held}
-    if marked != want:
-        r.fail("the source registry marks exactly the held relation",
-               f"marked={sorted(marked)} expected={sorted(want)}")
+        r.ok("the derived-state hold is gone",
+             "no SOURCE_HELD, no held_count, no entry carrying source_hold")
+    # …and the source registry marks exactly that relation with the descriptor that
+    # names the contract key, the function, and the invariants the run asserts.
+    src_reg = {e["rel"]: e for e in ar.resolve_registry("source")}
+    marked = sorted(rel for rel, e in src_reg.items() if e.get("rederive"))
+    want = [ar.to_source_name(k) for k in getattr(ar, "SOURCE_REDERIVE", {})]
+    ledger = src_reg.get(ar.to_source_name("raw_pos.loyalty_point_transactions"), {})
+    desc = ledger.get("rederive") or {}
+    problems = []
+    if marked != sorted(want):
+        problems.append(f"marked={marked} expected={sorted(want)}")
+    if not desc:
+        problems.append("the ledger entry carries no rederive descriptor")
     else:
-        r.ok("the source registry marks exactly the held relation",
-             f"{sorted(marked)} (source names)")
-    # …and the EDW half is deliberately UNCHANGED: it prunes a mirror, and the
-    # chain descriptor is still what keeps its neighbourhood atomic.
-    edw_held = [e["rel"] for e in ar.resolve_registry("edw") if e.get("source_hold")]
-    edw_ledger = next((e for e in ar.resolve_registry("edw")
+        if desc.get("contract_key") != "source_delete_requires_rederive":
+            problems.append(f"contract_key={desc.get('contract_key')!r}")
+        if desc.get("function") != "pos.rechain_loyalty_ledger(uuid[])":
+            problems.append(f"function={desc.get('function')!r}")
+        if "rechain_loyalty_ledger" not in (desc.get("call") or ""):
+            problems.append(f"call={desc.get('call')!r} does not call the function")
+        if desc.get("member_col") != "member_id":
+            problems.append(f"member_col={desc.get('member_col')!r} — the DELETE's "
+                            f"RETURNING must name a real column")
+        if tuple(desc.get("invariants") or ()) != ("HARD-40", "HARD-42", "HARD-43"):
+            problems.append(f"invariants={desc.get('invariants')!r}")
+    if problems:
+        r.fail("the source registry marks the ledger with its re-derive",
+               "; ".join(problems))
+    else:
+        r.ok("the source registry marks the ledger with its re-derive",
+             f"marked={marked}; contract_key=source_delete_requires_rederive; "
+             f"function=pos.rechain_loyalty_ledger(uuid[]); "
+             f"invariants=HARD-40/42/43")
+    # The invariants are verisim's own predicates, and they have to be the REAL ones:
+    # a body that names the wrong relation would pass here and prove nothing.
+    bodies = dict(getattr(ar, "SOURCE_INVARIANTS", {}) or {})
+    missing = [name for name in ("HARD-40", "HARD-42", "HARD-43") if name not in bodies]
+    thin = [name for name, sql in bodies.items()
+            if "pos.loyalty_" not in sql or "SELECT" not in sql.upper()]
+    if missing or thin:
+        r.fail("the asserted invariants are the source's own predicates",
+               f"missing={missing} thin={thin}")
+    else:
+        r.ok("the asserted invariants are the source's own predicates",
+             f"{sorted(bodies)} over pos.loyalty_point_transactions / "
+             f"pos.loyalty_members")
+    # The EDW half is deliberately UNCHANGED: it prunes a mirror, and the chain
+    # descriptor is still what keeps its neighbourhood atomic.
+    edw_reg = ar.resolve_registry("edw")
+    edw_rederive = [e["rel"] for e in edw_reg if e.get("rederive")]
+    edw_ledger = next((e for e in edw_reg
                        if e["rel"] == "raw_pos.loyalty_point_transactions"), {})
-    if edw_held:
-        r.fail("the EDW still prunes the ledger", f"held on the EDW too: {edw_held}")
+    if edw_rederive:
+        r.fail("the EDW still prunes the ledger", f"marked on the EDW too: {edw_rederive}")
     elif not edw_ledger.get("chain"):
         r.fail("the EDW still prunes the ledger",
                "raw_pos.loyalty_point_transactions lost its chain descriptor")
     else:
         r.ok("the EDW still prunes the ledger",
-             "no hold on the EDW; chain descriptor intact")
-    # The hold has to sit on the DELETE path, not next to it: a branch after the
-    # statement is built is a branch that never runs.
+             "no re-derive on the EDW; chain descriptor intact")
+    # The re-derive has to sit on the DELETE path, in the same transaction: a branch
+    # after the commit repairs nothing, and one that runs before the delete re-chains
+    # the rows the delete is about to remove.
+    apply_src = inspect.getsource(ar.apply)
+    prune_src = inspect.getsource(getattr(ar, "apply_ledger_prune", lambda: None))
     blind = []
-    for fn in (ar.plan, ar.apply, ar.verify):
-        src = inspect.getsource(fn)
-        if 'get("source_hold")' not in src:
-            blind.append(f"{fn.__name__}: no held branch")
-        elif fn is ar.apply and src.index('get("source_hold")') > src.index("delete_sql("):
-            blind.append("apply: the held branch runs AFTER delete_sql() is built")
+    if 'get("rederive")' not in apply_src:
+        blind.append("apply: no re-derive branch")
+    elif "apply_ledger_prune(" not in apply_src:
+        blind.append("apply: the branch does not call apply_ledger_prune()")
+    elif apply_src.index("apply_ledger_prune(") > apply_src.index("conn.commit()"):
+        blind.append("apply: the repair runs AFTER commit()")
+    if "RETURNING" not in prune_src:
+        blind.append("apply_ledger_prune: the DELETE does not RETURN member ids")
+    elif "RETURNING t.{member}" not in prune_src:
+        blind.append("apply_ledger_prune: the RETURNING is unqualified — the parent "
+                     "table has a member_id too, so the DELETE is AmbiguousColumn")
+    elif "source_invariant_offenders(" not in prune_src:
+        blind.append("apply_ledger_prune: the invariants are not asserted")
+    elif prune_src.index("source_invariant_offenders(") < prune_src.index("RETURNING"):
+        blind.append("apply_ledger_prune: the invariants are read BEFORE the delete")
+    # The re-derive replaces the need to HOLD the relation, not the need to respect
+    # its neighbours: the DELETE must be built with the family graph, or it takes a
+    # row the family/chain rules hold. Measured in review: `delete_sql(item)` (no
+    # graph) silently drops all three guard clauses.
+    if "family=family" not in apply_src:
+        blind.append("apply: apply_ledger_prune() is called without the family graph")
+    if "delete_sql(item, family)" not in prune_src:
+        blind.append("apply_ledger_prune: the DELETE is built without the registry "
+                     "graph (guard clauses would be empty)")
+    for fn in (ar.plan, ar.verify):
+        if "source_hold" in inspect.getsource(fn):
+            blind.append(f"{fn.__name__}: still branches on a hold")
     if blind:
-        r.fail("plan/apply/verify all stop at a held relation", "; ".join(blind))
+        r.fail("the prune and its re-derive are one transaction", "; ".join(blind))
     else:
-        r.ok("plan/apply/verify all stop at a held relation",
-             "each has the held branch, and apply's precedes delete_sql()")
-    # `--table <held>` is a REFUSAL, and it happens before anything connects, so a
-    # run cannot half-narrow itself into the one delete the policy forbids.
-    src_name = ar.to_source_name("raw_pos.loyalty_point_transactions")
-    try:
-        ar.main(["--target", "source", "--dry-run", "--table", src_name])
-    except SystemExit as exc:
-        text = str(exc)
-        if "REFUSED" in text and "not deleted at the source" in text:
-            r.ok("--table on a held source relation is refused",
-                 text[:64] + "…")
+        r.ok("the prune and its re-derive are one transaction",
+             "apply() branches before commit(), the DELETE RETURNs member ids, and "
+             "apply_ledger_prune asserts the invariants after the call")
+    # …and a source that does not publish the function FAILS CLOSED, naming the
+    # contract key. Pure function, so this needs no database: the live suite proves
+    # the same refusal on the real delete path (check_source_rederive).
+    refusal = getattr(ar, "source_rederive_refusal", None)
+    if refusal is None:
+        r.fail("a source without the re-derive is refused",
+               "apply_retention has no source_rederive_refusal()")
+    else:
+        allowed = refusal(desc or {"contract_key": "?",
+                                   "function": "pos.rechain_loyalty_ledger(uuid[])"},
+                          True)
+        text = refusal(desc or {"contract_key": "source_delete_requires_rederive",
+                                "function": "pos.rechain_loyalty_ledger(uuid[])"},
+                       False) or ""
+        if allowed is not None:
+            r.fail("a source without the re-derive is refused",
+                   f"a present function was refused too: {allowed!r}")
+        elif ("REFUSED" not in text
+              or "source_delete_requires_rederive" not in text
+              or "HARD-42" not in text):
+            r.fail("a source without the re-derive is refused",
+                   f"the refusal does not name the contract key and the invariant: "
+                   f"{text[:160]!r}")
         else:
-            r.fail("--table on a held source relation is refused", text[:200])
-    except Exception as exc:                              # noqa: BLE001 - a connect
-        r.fail("--table on a held source relation is refused",
-               f"reached the connection ({type(exc).__name__}) instead of refusing")
+            r.ok("a source without the re-derive is refused",
+                 "names control.generator_contract.source_delete_requires_rederive "
+                 "and HARD-42; a present function is allowed")
+    # …and `--table` narrowing does NOT drop the repair: a run narrowed to the ledger
+    # is exactly the run that most needs it.
+    narrowed = ar.resolve_registry("source", ["raw_pos.loyalty_point_transactions"])
+    if len(narrowed) != 1 or not narrowed[0].get("rederive"):
+        r.fail("--table narrowing keeps the re-derive",
+               f"narrowed={[e['rel'] for e in narrowed]} "
+               f"rederive={[bool(e.get('rederive')) for e in narrowed]}")
     else:
-        r.fail("--table on a held source relation is refused",
-               "the run was allowed to continue")
-    # …and the CONTROL: a source --table that is not held is not refused by it.
+        r.ok("--table narrowing keeps the re-derive",
+             f"{narrowed[0]['rel']} still carries "
+             f"{narrowed[0]['rederive']['function']}")
+    # …and the CONTROL: a relation that derives nothing carries no descriptor, so a
+    # green above cannot be "every entry marks one".
     other = ar.resolve_registry("source", ["raw_pos.transactions"])
-    if any(e.get("source_hold") for e in other):
-        r.fail("the refusal is specific to the held relation",
-               "raw_pos.transactions came back held")
+    if len(other) != 1 or other[0].get("rederive"):
+        r.fail("the re-derive is specific to the derived-state relation",
+               f"raw_pos.transactions came back with {other[0].get('rederive')!r}")
     else:
-        r.ok("the refusal is specific to the held relation",
-             f"{len(other)} entr(y/ies) for raw_pos.transactions, none held")
+        r.ok("the re-derive is specific to the derived-state relation",
+             "raw_pos.transactions carries no rederive descriptor")
 
     print()
     if r.failures:

@@ -26,7 +26,11 @@ The scenario is the measured one, in a scratch schema so it touches no real data
      nothing;
   5. a DAY that straddles the cutoff (t_b3ab4bc4), with the same control shape: the
      same fixture and the same statement with `grain="instant"` must SPLIT the day,
-     and with `grain="day"` must take it whole — or leave it wholly alone.
+     and with `grain="day"` must take it whole — or leave it wholly alone;
+  6. a derived-state prune (t_65c17e10): `apply()` on the real ledger entry must
+     DELETE with `RETURNING member_id`, call the re-derive with exactly those members
+     in the same transaction, keep the call's counts on the run's report, and REFUSE
+     — before deleting — when the function is absent.
 
 Why a scratch SCHEMA and not a scratch database: the tool's SQL is built from
 `rel` strings that name a schema, so remapping the two registry entries onto
@@ -300,12 +304,13 @@ def _rename(entries: list[dict], mapping: dict[str, str]) -> list[dict]:
         copy = dict(entry)
         copy["rel"] = mapping[entry["rel"]]
         copy.pop("blocking_children", None)
-        # A SOURCE_HOLD entry is a POLICY flag about the real source database, not
-        # a property of the chain SQL. This suite pins the chain rule on a scratch
-        # schema, so the flag is dropped here and the policy itself is pinned by
-        # `test_retention_registry.py` (checks 26) plus the slot measurement in
-        # t_0e8e2bc7. Leaving it on would delete nothing and assert the rule is
-        # vacuous — which is the opposite of what this suite exists to prove.
+        # The SOURCE-side re-derive descriptor (`SOURCE_REDERIVE`, t_65c17e10) is a
+        # property of the REAL source database — the function it names operates on
+        # `pos.*`, and this suite's fixture rows carry made-up member ids. So it is
+        # dropped on a scratch schema and the plumbing is pinned where it belongs:
+        # `check_source_rederive` below (a scratch function, real `apply()`) and
+        # `test_retention_registry.py`'s check 26 (the policy).
+        copy.pop("rederive", None)
         copy.pop("source_hold", None)
         if copy.get("parent") in mapping:
             copy["parent"] = mapping[copy["parent"]]
@@ -847,126 +852,258 @@ def check_chain_source(ar, r: Result) -> None:
         src.close()
 
 
-HOLD_SRC = "retention_hold_src"
+REDERIVE_SRC = "retention_rederive_src"
+# The member id the fixture's ledger rows carry. A REAL uuid, because the re-derive's
+# signature is `uuid[]` and the tool casts the DELETE's `RETURNING member_id` per
+# element — a made-up string would prove the call compiles, not that it runs.
+REDERIVE_MEMBER = "11111111-1111-4111-8111-111111111111"
 
 
-def check_source_hold(ar, r: Result) -> None:
-    """A relation whose state is DERIVED elsewhere is HELD at the source (t_0e8e2bc7).
+def _rederive_call(schema: str, function: str = "fake_rechain") -> str:
+    """The `call` string a descriptor points at, spelled the way the shipped one is."""
+    return (f"{schema}.{function}("
+            "ARRAY(SELECT unnest(%(members)s::text[])::uuid))")
 
-    The hold is a property of `--target source`, not of the chain SQL, so it is
-    proven the way the other rules are: the REAL registry entry, the source's own
-    typed columns, a real `plan` and `apply`, and the CONTROL — the same entry with
-    the hold removed must take the rows. Without the control a green run cannot
-    distinguish "held" from "there was nothing to take", and this is the one rule
-    whose whole point is that nothing is taken.
 
-    Measured shape: three consecutive ledger rows of one member, all older than the
-    window, so the unheld delete is a plain row delete with no family and no chain
-    in the way. The chain rule is deliberately not exercised here — it is
-    `check_chain_source`'s job, and it CANNOT see this defect anyway: it keeps the
-    identity between neighbours and is blind to the constant shift per member that a
-    deleted prefix leaves behind (HARD-42 = 76 offenders, HARD-43 = 1 member, from
-    ONE 42-point row on dev/106).
+def check_source_rederive(ar, r: Result) -> None:
+    """A derived-state prune calls the source's own re-derive (t_0e8e2bc7 → t_65c17e10).
+
+    `pos.loyalty_point_transactions` was HELD because nothing could repair the
+    HARD-42/43 drift a source delete strands. verisim now publishes
+    `pos.rechain_loyalty_ledger(uuid[])`, so the hold is gone and the delete is back —
+    and what this check pins is the WIRING, which nothing offline can: the real
+    registry entry, the real `apply()`, a DELETE that RETURNs the member ids it took,
+    a call made with exactly those ids, the call's counts landing in the run's report,
+    and a FAIL-CLOSED refusal when the function is absent.
+
+    The function used here is a SCRATCH one. The shipped function operates on `pos.*`
+    while this fixture lives in a scratch schema, so pointing the real function at it
+    would error at best and rewrite real rows at worst. The fake records the ids it
+    received — that is the half of the contract this tool owns; the function's own
+    arithmetic is verisim's suite (and the card's real slot apply).
+
+    Two controls, because either one alone can pass for the wrong reason: a SECOND run
+    over the emptied fixture must be a no-op (no call at all), and the same entry with
+    a function name that does not exist must refuse, naming the contract key, with the
+    three rows still there.
     """
     try:
         src = ar.connect(profiles_dir=ar.PROFILES_DIR, dsn=ar.source_dsn(),
                          profile_name=ar.PROFILE_NAME)
     except Exception as exc:                              # noqa: BLE001 - diagnostic
-        print(f"  SKIP  source hold — no source DB connection here "
+        print(f"  SKIP  source re-derive — no source DB connection here "
               f"({type(exc).__name__})")
         return
     src.autocommit = False
     days = ar.DEFAULT_SOURCE_DAYS
     old = stamp(days + 5)
-    rel = {name: f"{HOLD_SRC}.{name}" for name in
-           ("transactions", "loyalty_point_transactions")}
+    rel = {name: f"{REDERIVE_SRC}.{name}" for name in
+           ("transactions", "loyalty_point_transactions", "calls")}
+    ledger_rel = rel["loyalty_point_transactions"]
     try:
+        by_rel = {e["rel"]: e for e in ar.resolve_registry("source")}
+        real = dict(by_rel["pos.loyalty_point_transactions"])
+        descriptor = dict(real.get("rederive") or {})
+        if real.get("source_hold") or not descriptor:
+            r.fail("the source registry prunes the ledger WITH a re-derive",
+                   f"source_hold={real.get('source_hold')!r} "
+                   f"rederive={bool(descriptor)} — the prune either runs with no "
+                   f"repair (the t_0e8e2bc7 defect) or does not run at all")
+            return
+        print(f"  source re-derive — scratch schema {REDERIVE_SRC}, window {days}d")
+
+        # ── 1. the SHIPPED function is there, and a no-op on an empty list ────
         with src.cursor() as cur:
-            cur.execute(f"DROP SCHEMA IF EXISTS {HOLD_SRC} CASCADE")
-            cur.execute(f"CREATE SCHEMA {HOLD_SRC}")
+            present = ar.source_rederive_present(cur, descriptor)
+            noop = None
+            if present:
+                cur.execute("SELECT rows_rechained, redemptions_reduced, "
+                            "members_rebalanced FROM "
+                            "pos.rechain_loyalty_ledger(ARRAY[]::uuid[])")
+                noop = tuple(cur.fetchone())
+        if not present:
+            r.fail("the shipped re-derive is callable on this source",
+                   f"{descriptor.get('function')!r} does not resolve — this source's "
+                   f"image predates verisim 1ee373a, and the tool would refuse to "
+                   f"prune (correctly). A slot asked to prove the wiring needs an "
+                   f"image that carries it")
+        elif noop != (0, 0, 0):
+            r.fail("the shipped re-derive is callable on this source",
+                   f"an empty call answered {noop!r}, expected (0, 0, 0) — it is not "
+                   f"a no-op and this fixture must not run against it")
+        else:
+            r.ok("the shipped re-derive is callable on this source",
+                 f"{descriptor.get('function')} present; empty call = 0/0/0")
+
+        # ── 2. the source starts clean, so the in-run assertion means something ─
+        with src.cursor() as cur:
+            before = ar.source_invariant_offenders(cur, limit=0)
+        dirty = {name: found["offenders"] for name, found in before.items()
+                 if found["offenders"]}
+        if dirty:
+            r.fail("the source starts with HARD-40/42/43 at 0",
+                   f"{dirty} — the prune asserts the same predicates and would "
+                   f"REFUSE (correctly). That is a pre-existing source defect: "
+                   f"`python -m generator.tests.cross_schema_integrity <source-dsn>`")
+        else:
+            r.ok("the source starts with HARD-40/42/43 at 0",
+                 "the predicates the prune asserts read 0 before it runs")
+
+        # ── 3. a scratch ledger and a scratch function that RECORDS its argument ─
+        with src.cursor() as cur:
+            cur.execute(f"DROP SCHEMA IF EXISTS {REDERIVE_SRC} CASCADE")
+            cur.execute(f"CREATE SCHEMA {REDERIVE_SRC}")
             cur.execute(f"CREATE TABLE {rel['transactions']} ("
                         f"transaction_id text PRIMARY KEY, "
-                        f"transaction_dt timestamptz NOT NULL, subtotal numeric)")
-            cur.execute(f"CREATE TABLE {rel['loyalty_point_transactions']} ("
+                        f"transaction_dt timestamptz NOT NULL, subtotal numeric, "
+                        # `pos.transactions` carries a `member_id` of its own and the
+                        # chain relation's DELETE joins the parent, so the fixture
+                        # keeps the column that turns an UNQUALIFIED `RETURNING
+                        # member_id` into AmbiguousColumn (measured on dev/106).
+                        f"member_id text)")
+            cur.execute(f"CREATE TABLE {ledger_rel} ("
                         f"pt_id text PRIMARY KEY, member_id text NOT NULL, "
                         f"transaction_id text REFERENCES "
                         f"{rel['transactions']}(transaction_id), "
                         f"points_earned int NOT NULL, points_redeemed int NOT NULL, "
                         f"balance_after int NOT NULL)")
+            cur.execute(f"CREATE TABLE {rel['calls']} (seen uuid[])")
+            cur.execute(
+                f"CREATE FUNCTION {REDERIVE_SRC}.fake_rechain(member_ids uuid[])"
+                f" RETURNS TABLE(rows_rechained int, redemptions_reduced int,"
+                f"               members_rebalanced int)"
+                f" LANGUAGE plpgsql AS $fn$"
+                f" BEGIN"
+                f"   INSERT INTO {rel['calls']}(seen) VALUES (member_ids);"
+                f"   rows_rechained := 7;"
+                f"   redemptions_reduced := 3;"
+                f"   members_rebalanced := 1;"
+                f"   RETURN NEXT;"
+                f"   RETURN;"
+                f" END $fn$")
             cur.executemany(f"INSERT INTO {rel['transactions']} VALUES (%s, %s, 1.00)",
                             [(f"t{i}", old) for i in (1, 2, 3)])
-            # A +42 prefix: row 1 is the member's OLDEST, rows 2-3 keep balances that
-            # still count it. That is the measured defect verbatim.
+            # The measured +42 prefix: p1 is the member's OLDEST, p2/p3 keep balances
+            # that still count it. All three are older than the window.
             cur.executemany(
-                f"INSERT INTO {rel['loyalty_point_transactions']} "
-                f"VALUES (%s, 'M1', %s, %s, 0, %s)",
-                [("p1", "t1", 42, 42), ("p2", "t2", 0, 42), ("p3", "t3", 0, 42)])
+                f"INSERT INTO {ledger_rel} VALUES (%s, %s, %s, %s, 0, %s)",
+                [("p1", REDERIVE_MEMBER, "t1", 42, 42),
+                 ("p2", REDERIVE_MEMBER, "t2", 0, 42),
+                 ("p3", REDERIVE_MEMBER, "t3", 0, 42)])
         src.commit()
 
-        by_rel = {e["rel"]: e for e in ar.resolve_registry("source")}
-        entry = dict(by_rel["pos.loyalty_point_transactions"])
-        if not entry.get("source_hold"):
-            r.fail("the source registry holds the derived-state ledger",
-                   "resolve_registry('source') produced an entry with no "
-                   "source_hold — the delete this check exists to stop is "
-                   "enableable again")
-            return
-        entry["rel"] = rel["loyalty_point_transactions"]
+        entry = dict(real)
+        entry["rel"] = ledger_rel
         entry["parent"] = rel["transactions"]
         entry.pop("blocking_children", None)
-        entry.pop("chain", None)      # not under test here; see the docstring
+        # `chain` is KEPT: it is what makes the DELETE take `USING <parent>`, and the
+        # parent carries a `member_id` — the shape that caught an unqualified
+        # `RETURNING member_id` on the real database. The chain rule itself is
+        # `check_chain_source`'s subject, not this one's.
+        entry["rederive"] = dict(descriptor,
+                                 function=f"{REDERIVE_SRC}.fake_rechain(uuid[])",
+                                 call=_rederive_call(REDERIVE_SRC))
         registry = ar.apply_source_graph(src, [entry])
-        print(f"  source hold — scratch schema {HOLD_SRC}, window {days}d")
 
-        # ── the held entry plans nothing and takes nothing ──────────────────
-        # `planned` keeps its meaning everywhere else in this tool: the rows the
-        # DATE predicate selects. What a held entry changes is `deleted` (0) and
-        # the `held`/`reason` pair that says why — the same shape a family-held
-        # parent has, so the audit row is comparable across runs.
-        planned = next(x for x in ar.plan(src, registry, days, log=lambda *_: None)
-                       if x["relation"] == rel["loyalty_point_transactions"])
-        if planned["planned"] != 3 or planned.get("held") != 3:
-            r.fail("a held entry counts what it keeps",
-                   f"planned={planned['planned']} held={planned.get('held')!r} "
-                   f"(both must be 3: the predicate selects all three)")
-        elif "HARD-42" not in (planned.get("reason") or ""):
-            r.fail("a held entry carries its reason", f"{planned.get('reason')!r}")
-        else:
-            r.ok("a held entry counts what it keeps and carries its reason",
-                 f"planned=held=3, reason names HARD-42")
         rows = ar.apply(src, registry, days, ar.DEFAULT_MAX_ROWS,
                         family=registry, log=lambda *_: None)
-        deleted = sum(x["deleted"] for x in rows)
-        left = _count(src, rel["loyalty_point_transactions"])
-        if deleted or left != 3:
-            r.fail("apply() takes nothing from a held relation",
-                   f"deleted={deleted}, left={left}")
+        row = next(x for x in rows if x["relation"] == ledger_rel)
+        rd = row.get("rederive") or {}
+        left = _count(src, ledger_rel)
+        problems = []
+        if row["deleted"] != 3 or left != 0:
+            problems.append(f"deleted={row['deleted']} left={left} (expected 3/0)")
+        if rd.get("member_count") != 1:
+            problems.append(f"member_count={rd.get('member_count')!r}")
+        elif [str(v) for v in rd.get("members") or []] != [REDERIVE_MEMBER]:
+            problems.append(f"members={rd.get('members')!r}")
+        if (rd.get("counts") or {}) != {"rows_rechained": 7,
+                                        "redemptions_reduced": 3,
+                                        "members_rebalanced": 1}:
+            problems.append(f"counts={rd.get('counts')!r} — the call's own answer is "
+                            f"what the audit row has to carry")
+        if problems:
+            r.fail("the prune calls the re-derive with the members it deleted",
+                   "; ".join(problems))
         else:
-            r.ok("apply() takes nothing from a held relation",
-                 "0 deleted, all 3 ledger rows still there")
+            r.ok("the prune calls the re-derive with the members it deleted",
+                 "3 rows deleted, the deleted member's id passed, counts 7/3/1 "
+                 "recorded on the run")
+        # …and the ids really travelled: the scratch function recorded what it got.
+        # `::text` because the driver's array adaptation is not the thing under test
+        # (an unregistered uuid[] comes back as its literal), and a one-element
+        # literal is exactly as readable in a failure message.
+        with src.cursor() as cur:
+            cur.execute(f"SELECT seen::text FROM {rel['calls']}")
+            seen = [row[0] for row in cur.fetchall()]
+        if seen != ["{%s}" % REDERIVE_MEMBER]:
+            r.fail("the member ids reach the function",
+                   f"the function recorded {seen!r}, expected "
+                   f"'{{{REDERIVE_MEMBER}}}' — a count that arrived without its "
+                   f"members cannot be re-run")
+        else:
+            r.ok("the member ids reach the function",
+                 f"{REDERIVE_MEMBER} arrived in the call's argument")
 
-        # ── the CONTROL: the same entry without the hold takes them ─────────
-        unheld = dict(entry)
-        unheld.pop("source_hold", None)
-        control = ar.apply_source_graph(src, [unheld])
-        rows = ar.apply(src, control, days, ar.DEFAULT_MAX_ROWS,
-                        family=control, log=lambda *_: None)
-        deleted = sum(x["deleted"] for x in rows)
-        left = _count(src, rel["loyalty_point_transactions"])
-        if deleted != 3 or left != 0:
-            r.fail("without the hold the same delete takes all three", 
-                   f"deleted={deleted}, left={left} — the fixture cannot prove "
-                   f"the hold, or the hold is being applied to the wrong thing")
+        # ── 4. control A: a second run over the emptied fixture is a no-op ─────
+        rows = ar.apply(src, registry, days, ar.DEFAULT_MAX_ROWS,
+                        family=registry, log=lambda *_: None)
+        row = next(x for x in rows if x["relation"] == ledger_rel)
+        with src.cursor() as cur:
+            cur.execute(f"SELECT count(*) FROM {rel['calls']}")
+            call_count = cur.fetchone()[0]
+        if row["deleted"] or row.get("rederive") or call_count != 1:
+            r.fail("a second run neither deletes nor re-derives",
+                   f"deleted={row['deleted']} rederive={bool(row.get('rederive'))} "
+                   f"calls={call_count} (expected 0 / none / 1)")
         else:
-            r.ok("without the hold the same delete takes all three",
-                 "deleted=3, left=0 — the +42 prefix delete the hold prevents")
+            r.ok("a second run neither deletes nor re-derives",
+                 "0 deleted, no call — the repair is only for what a run took")
+
+        # ── 5. control B: a source WITHOUT the function refuses, before deleting ─
+        with src.cursor() as cur:
+            cur.executemany(
+                f"INSERT INTO {ledger_rel} VALUES (%s, %s, %s, %s, 0, %s)",
+                [("p1", REDERIVE_MEMBER, "t1", 42, 42),
+                 ("p2", REDERIVE_MEMBER, "t2", 0, 42),
+                 ("p3", REDERIVE_MEMBER, "t3", 0, 42)])
+        src.commit()
+        broken = dict(entry, rederive=dict(descriptor,
+                                          function=f"{REDERIVE_SRC}.no_such_rechain(uuid[])",
+                                          call=_rederive_call(REDERIVE_SRC,
+                                                              "no_such_rechain")))
+        graph = ar.apply_source_graph(src, [broken])
+        try:
+            ar.apply(src, graph, days, ar.DEFAULT_MAX_ROWS, family=graph,
+                     log=lambda *_: None)
+        except SystemExit as exc:
+            text = str(exc)
+            src.rollback()
+            still = _count(src, ledger_rel)
+            if ("REFUSED" in text
+                    and "source_delete_requires_rederive" in text
+                    and still == 3):
+                r.ok("a source without the re-derive fails closed",
+                     f"REFUSED naming source_delete_requires_rederive, 3 rows still "
+                     f"there — no silent fall-back to a hold")
+            else:
+                r.fail("a source without the re-derive fails closed",
+                       f"still={still} text={text[:160]!r}")
+        except Exception as exc:                          # noqa: BLE001 - diagnostic
+            src.rollback()
+            r.fail("a source without the re-derive fails closed",
+                   f"raised {type(exc).__name__}: {exc}")
+        else:
+            r.fail("a source without the re-derive fails closed",
+                   "the prune ran anyway — deleting without the repair is the "
+                   "t_0e8e2bc7 defect")
     finally:
         try:
             with src.cursor() as cur:
-                cur.execute(f"DROP SCHEMA IF EXISTS {HOLD_SRC} CASCADE")
+                cur.execute(f"DROP SCHEMA IF EXISTS {REDERIVE_SRC} CASCADE")
             src.commit()
         except Exception as exc:                          # noqa: BLE001 - diagnostic
-            print(f"cleanup: could not drop {HOLD_SRC} ({exc})")
+            print(f"cleanup: could not drop {REDERIVE_SRC} ({exc})")
         src.close()
 
 
@@ -1492,7 +1629,8 @@ def main() -> int:
     # ── 7. the chain rule: a sequence may only be pruned as a SUFFIX ──────────
     check_chain_edw(ar, r)
     check_chain_source(ar, r)
-    check_source_hold(ar, r)
+    # ── 7b. a derived-state prune carries its re-derive (t_65c17e10) ──────────
+    check_source_rederive(ar, r)
     # ── 8. a DAY is deleted whole, or not at all (an instant cutoff splits it) ─
     check_grain_edw(ar, r)
     check_grain_source(ar, r)
