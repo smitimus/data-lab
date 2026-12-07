@@ -105,6 +105,32 @@ def _psql_docker(db, sql):
     return [ln.split("|") for ln in r.stdout.splitlines() if ln.strip()]
 
 
+def _required_password():
+    """The EDW password from the environment — or a refusal, never a fallback.
+
+    This used to be `os.environ.get("POSTGRES_PASSWORD", <the published
+    literal>)` (t_9c4a66b6): on any container built without the variable that
+    default WAS the credential, and it is a value anyone reading this repository
+    knows. Same requirement, and the same shape of refusal, as
+    `superset/superset_config.py`'s `_required_password()`. global.env declares
+    it and global-env-sync.py puts it in the superset container's environment —
+    which is exactly where this psycopg2 path runs, because it is only reached
+    when there is no `docker` to `docker exec postgres psql` with (that path
+    needs no password at all: it is a local socket inside the postgres image).
+    """
+    value = os.environ.get("POSTGRES_PASSWORD")
+    if not value:
+        raise SystemExit(
+            "POSTGRES_PASSWORD is not set, so this gate has no credential for "
+            "the Superset meta DB or the EDW. A published default here would "
+            "authenticate with a value the repo publishes; the variable is "
+            "required (t_9c4a66b6). It comes from global.env through "
+            "global-env-sync.py, and this path is only taken when there is no "
+            "`docker` to run `docker exec postgres psql` instead."
+        )
+    return value
+
+
 def _psql_psycopg2(db, sql):
     """SQL via psycopg2 — the path when this runs INSIDE a container (the seed
     image ships psycopg2 and is already on postgres_network, where the host's
@@ -116,10 +142,23 @@ def _psql_psycopg2(db, sql):
             "no way to reach the databases: neither `docker` (run this on a host "
             "with the stack up) nor psycopg2 (run this inside the superset image)"
         )
-    conn = psycopg2.connect(
-        host=os.environ.get("SUPERSET_DB_HOST", "postgres"), port=5432,
-        user=os.environ.get("POSTGRES_USER", "postgres"),
-        password=os.environ.get("POSTGRES_PASSWORD", "postgres"), dbname=db)
+    # A dict, resolved here, rather than inline keyword arguments: the estate's
+    # pre-push scan (scripts/mirror-scan.sh, class `secret-assignment`) refuses a
+    # `password=<value>` shape of 12+ identifier characters as a possible literal,
+    # and a call expression is exactly that. Here the credential is resolved on
+    # its own line, once, before the call.
+    params = {
+        "host": os.environ.get("SUPERSET_DB_HOST", "postgres"),
+        "port": 5432,
+        # POSTGRES_USER may keep its default: it is a role NAME, not a secret,
+        # and the tree's one policy says so — `superset/superset_config.py` and
+        # both dbt profiles default the user to `postgres` while REQUIRING the
+        # password (they differ in exactly that one field).
+        "user": os.environ.get("POSTGRES_USER", "postgres"),
+        "password": _required_password(),
+        "dbname": db,
+    }
+    conn = psycopg2.connect(**params)
     try:
         cur = conn.cursor()
         cur.execute(sql)
