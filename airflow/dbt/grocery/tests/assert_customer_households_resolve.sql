@@ -149,7 +149,9 @@ union all
 -- `tools/check_customer_tests_are_live.py` carries a case for each side of it: a
 -- household created BEFORE the read still fires this branch, one created AT the
 -- read instant is suppressed (and its absence from the returned set is what that
--- case asserts).
+-- case asserts), and one whose `created_at` is NULL still fires — the fail-closed
+-- half, which that control also pins (removing the `is null` disjunct reds it with
+-- MISSING `household_without_any_card`).
 --
 -- TWO THINGS WERE ALSO WRONG HERE AND BOTH SURVIVED A READ-THROUGH. Caught by
 -- `dbt test` on CT107, not by reading it:

@@ -28,11 +28,17 @@ unasserted. Every arm of all six tests is exercised: 3 + 2 + 1 + 3 + 4 + 6 = 19.
 
 THE READ-ORDER BOUND GETS CASES OF ITS OWN (t_8307c108). Two tests bound one arm
 on `stg_pos_customers.created_at` against the cards route's `_extracted_at`, so a
-seed that only exercises the FIRING side would not prove the bound exists. Two
-extra cases seed a household created AT the cards route's read instant
-(`created_at` equal to the seeded `_extracted_at` of `ctl_members`) and require
-the bounded arm to stay silent while a neighbouring arm still fires — drop the
-bound and the run goes red with an UNEXPECTED kind instead of passing.
+seed that only exercises the FIRING side would not prove the bound exists. Each
+test therefore gets TWO extra states besides the ordinary firing seeds:
+
+  * a household created AT the cards route's read instant (`created_at` equal to
+    the seeded `_extracted_at` of `ctl_members`), which the bounded arm must NOT
+    report while a neighbouring arm still fires — drop the bound and the run goes
+    red with an UNEXPECTED kind instead of passing;
+  * a card-less household whose `created_at` is NULL, which the bounded arm MUST
+    report — the fail-closed half. Drop the `created_at is null or` disjunct and
+    this case reds with MISSING on both tests, so "an unreadable clock must not
+    silence a gate" is pinned rather than merely stated in the headers.
 
 THE STATE IT BUILDS. CT107 has no `pos.customers` (its source predates verisim
 t_2ffb43a0), so on the real slot every one of these tests is vacuous — which is
@@ -197,6 +203,14 @@ CASES = [
         {"customer_id_unresolvable"},
     ),
     (
+        "assert_customer_households_resolve",
+        "household with a NULL created_at",
+        "a card-less household whose `created_at` is NULL — the bound must keep "
+        "it in scope (an unreadable clock must not silence the gate), so arm 2 "
+        "still reports it",
+        {"household_without_any_card"},
+    ),
+    (
         "assert_customer_household_size_is_not_card_count",
         "household_size_is_not_card_count",
         "household_size (2) below its card count (5) (SEMA-14), plus a household "
@@ -250,6 +264,13 @@ CASES = [
         "any card — the in-flight read-order window, which the set-equality arm "
         "must NOT report and the card-side arm must still fire",
         {"households_on_cards_absent_from_dimension"},
+    ),
+    (
+        "assert_customer_rollup_reconciles",
+        "household with a NULL created_at",
+        "a card-less household whose `created_at` is NULL — the bound must keep "
+        "it in scope, so the household-side set-equality arm still reports it",
+        {"households_without_cards_in_dimension"},
     ),
     (
         "assert_customer_household_grain_is_honest",
@@ -534,6 +555,29 @@ def seed(conn, defect: str):
                'a@b.c', 'A B', '2026-10-04'),
               ('m2', 'hh-ghost', true, date '2026-02-01', 'gold', 10, 'C', 'D',
                'c@d.e', 'C D', '2026-10-04')
+        """)
+    elif defect == "household with a NULL created_at":
+        # THE FAIL-CLOSED HALF OF THE BOUND (t_8307c108). A household whose
+        # INSERT clock is unreadable must still be judged: silence from an
+        # unknown clock would let a dropped card page hide behind a NULL. Both
+        # bounded tests keep a NULL `created_at` in scope, and this state is the
+        # only one that distinguishes that disjunct from the bound itself —
+        # removing `created_at is null or` leaves the arm silent and both cases
+        # red with MISSING. `hh-nullclock` has no card and no rollup figures, so
+        # only the household-side set arm can see it; `hh-real` stays consistent
+        # (count 1, earliest signup 2026-01-01) and its card keeps the dimension
+        # populated and the card-side arms firing.
+        cur.execute("""
+            insert into ctl_customers values
+              ('hh-real', '25_34', 3, 'convenience', '2026-01-01', 1,
+               date '2026-01-01', true, 'pos.customers', '2026-10-04'),
+              ('hh-nullclock', '35_44', 2, 'family_stock_up', null, 0,
+               null, true, 'pos.customers', '2026-10-04')
+        """)
+        cur.execute("""
+            insert into ctl_members values
+              ('m1', 'hh-real', true, date '2026-01-01', 'gold', 10, 'A', 'B',
+               'a@b.c', 'A B', '2026-10-04')
         """)
     elif defect == "household keyed on NULL":
         cur.execute("""
