@@ -59,6 +59,23 @@ def stamp(days_ago: float) -> str:
     return (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
 
 
+def same_instant(cutoff_text: str, expected, seconds: float = 2.0) -> bool:
+    """Is `cutoff_text` the same instant as `expected`, to within a second or two?
+
+    The cutoff a run RECORDS and the one this suite COMPUTED are two `now()`
+    evaluations (the window is `now() - interval`), so they are never equal — they
+    are a few hundred ms apart. Comparing their second-truncated text made this
+    assertion fail whenever the two calls straddled a second boundary: measured on
+    dev/106, 2 of 5 consecutive runs red on the same code, and red for a reason that
+    has nothing to do with the grain under test. Compare the arrows, not the text.
+    """
+    try:
+        got = datetime.fromisoformat(cutoff_text)
+    except (TypeError, ValueError):
+        return False
+    return abs((got - expected).total_seconds()) <= seconds
+
+
 def load_tool():
     spec = importlib.util.spec_from_file_location("apply_retention", TOOL_PATH)
     if spec is None or spec.loader is None:                # pragma: no cover
@@ -1117,10 +1134,13 @@ def check_grain_edw(ar, r: Result) -> None:
                  f"instant {instant_row['deleted']} rows vs day "
                  f"{day_row['deleted']} — the grain is what changes the result")
         # 4. the audit shape: each relation records the cutoff it was cut at.
+        #    Compared as INSTANTS — the suite's `now()` and the statement's are two
+        #    evaluations, so second-truncated text equality is a flake (see
+        #    `same_instant`).
         if (day_row.get("grain") != ar.GRAIN_DAY
                 or instant_row.get("grain") != ar.GRAIN_INSTANT
-                or day_row["cutoff"][:19] != day_cutoff.isoformat()[:19]
-                or instant_row["cutoff"][:19] != instant_cutoff.isoformat()[:19]):
+                or not same_instant(day_row["cutoff"], day_cutoff)
+                or not same_instant(instant_row["cutoff"], instant_cutoff)):
             r.fail("each relation reports the cutoff it was cut at",
                    f"day={day_row.get('grain')} {day_row['cutoff']!r}, "
                    f"instant={instant_row.get('grain')} {instant_row['cutoff']!r}")
@@ -1128,6 +1148,15 @@ def check_grain_edw(ar, r: Result) -> None:
             r.ok("each relation reports the cutoff it was cut at",
                  f"{ar.GRAIN_DAY} {day_row['cutoff'][:19]} / "
                  f"{ar.GRAIN_INSTANT} {instant_row['cutoff'][:19]}")
+        # …and the tolerance is not a rubber stamp: the day row's cutoff is ~7 hours
+        # from the instant one, and must NOT be accepted as it.
+        if same_instant(day_row["cutoff"], instant_cutoff):
+            r.fail("the cutoff comparison can tell two instants apart",
+                   f"day cutoff {day_row['cutoff']!r} accepted as "
+                   f"{instant_cutoff.isoformat()!r}")
+        else:
+            r.ok("the cutoff comparison can tell two instants apart",
+                 "the day row's cutoff is ~7 h from the instant one and is rejected")
     finally:
         try:
             with conn.cursor() as cur:
