@@ -404,14 +404,24 @@ SOURCE_PARTIAL: set = set()
 # The events land, their parents never do, and dbt's `relationships` test fails a
 # perfectly healthy ingest.
 #
-# This list is exactly the cross-table `relationships` tests in
-# airflow/dbt/support/models/staging/staging.yml. `dags/tests/
-# test_support_load_order.py` fails when the two drift apart, which is deliberate:
-# the FK test is only assertable because this read order makes it true.
+# This list is every cross-table `relationships` test in
+# airflow/dbt/support/models/staging/staging.yml, plus the two `survey.surveys`
+# foreign keys that `stg_support_surveys` projects and the yml does not test
+# (customer_id -> support.customers, agent_id -> hr.employees; verisim
+# support/generator/schema.sql:234-235). `dags/tests/
+# test_support_load_order.py` fails when the list and the suite drift apart in
+# EITHER direction, which is deliberate: the FK test is only assertable because
+# this read order makes it true. It also holds each source-FK credit to the
+# column the child model exposes (checks 1b/1c/1g), so an edge nothing asserts
+# cannot become a standing exemption. Before t_e2095aa8 this comment named that
+# test and the test did not exist anywhere — while suite edges were already
+# undeclared.
 REFERENCING_ROUTES = [
     # child route (read first)          parent route (read after)
     ("support_ticket_comments",          "support_tickets"),
+    ("support_ticket_comments",          "hr_employees"),
     ("support_ticket_actions",           "support_tickets"),
+    ("support_ticket_actions",           "hr_employees"),
     ("support_categories",               "support_queues"),
     ("support_tickets",                  "support_queues"),
     ("support_tickets",                  "support_customers"),
@@ -419,8 +429,12 @@ REFERENCING_ROUTES = [
     ("voice_calls",                      "support_queues"),
     ("voice_calls",                      "hr_employees"),
     ("chat_sessions",                    "support_queues"),
+    ("chat_sessions",                    "hr_employees"),
     ("chat_messages",                    "chat_sessions"),
+    ("chat_messages",                    "hr_employees"),
     ("survey_surveys",                   "hr_employees"),
+    ("survey_surveys",                   "support_customers"),
+    ("hr_employees",                     "hr_locations"),
     ("training_assignments",             "training_courses"),
     ("training_assignments",             "hr_employees"),
 ]

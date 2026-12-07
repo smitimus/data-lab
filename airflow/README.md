@@ -1084,6 +1084,57 @@ the row it excludes has no children either — the item and its order are insert
 the same transaction, so an excluded order is excluded together with everything that
 references it.
 
+### The support pipeline's list is guarded the same way (t_e2095aa8)
+
+`support_ingest_api.REFERENCING_ROUTES` is the same declaration for the support
+stack, and it carried a comment claiming this repository's guard —
+`dags/tests/test_support_load_order.py` — had it. That file existed in no commit,
+so the comment WAS the guard, and the list had already drifted: five
+`relationships` edges asserted by
+`dbt/support/models/staging/staging.yml` had no declaring entry
+(`ticket_comments → hr_employees`, `ticket_actions → hr_employees`,
+`chat_sessions → hr_employees`, `chat_messages → hr_employees`,
+`hr_employees → hr_locations`), and one declared edge
+(`survey_surveys → hr_employees`) had no test behind it. An undeclared edge is
+ordered by task-creation luck: the child can be read after the employee it cites,
+and the orphan surfaces later as a `relationships_*` staging failure that reads
+like bad source data.
+
+The list now declares all 19 edges and the guard exists:
+
+```
+docker exec airflow-worker python /opt/airflow/dags/tests/test_support_load_order.py
+```
+
+It is `dags/tests/test_load_order.py`'s shape, adapted to a project with one
+staging yml and no as-of/snapshot cluster: **1a** every cross-model FK edge maps
+onto two ingest routes (an unmapped edge is reported, not dropped from coverage);
+**1b/1c** the yml and the declaration agree in BOTH directions; **1d–1f**
+duplicates, unknown routes, self-references; **2a–2d** every route is a DAG task,
+every declared pair is wired child-before-parent and never the reverse, and the
+graph is acyclic; **3a–3c** every referenced route takes exactly its children's
+read cut (`cut_from`), every cut provider is upstream of the route that uses it,
+and a route nothing references carries no cut; **4a/4b** the DAG comment still
+names this suite and the file it names is this one — the promise and the guard
+checked as one object, which is the defect this card was filed for.
+
+Two `survey.surveys` edges are credited from the SOURCE schema (check 1g)
+instead of from a `relationships` test: `stg_support_surveys` projects
+`customer_id` and `agent_id`, both real FKs at verisim
+`support/generator/schema.sql:234-235`, but the model's yml documents neither
+column and so tests neither. An entry is refused as soon as the yml gains the
+test or the model stops aliasing the column, so the credit cannot become a
+standing exemption (grocery's `SINGULAR_TEST_EDGES` is the same shape).
+
+Unlike the grocery suite there is no retention-registry coverage (1h/2e/2f) —
+`apply_retention.RAW_FK_EDGES` is grocery-only — and no run-state section (7a–7d);
+support's verify task is pinned by `dags/tests/test_support_ingest_contract.py`.
+Both suites add the dags root to `sys.path` themselves: Airflow's own processes
+get the bundle, but `python /opt/airflow/dags/tests/<suite>.py` puts only the
+`tests/` directory on the path and the DAG module's `from pipeline_dag import
+build_dag` then fails with `ModuleNotFoundError` (measured on CT106, 2026-12-07,
+including the documented invocation of `test_load_order.py`).
+
 ## Incremental loads, and forcing a full reload
 
 `TABLE_CONFIGS` gives every table one of two strategies. `full` TRUNCATEs the raw

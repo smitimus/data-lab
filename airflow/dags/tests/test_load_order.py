@@ -89,6 +89,16 @@ STAGING_YML = os.environ.get(
     "STAGING_YML",
     "/opt/airflow/dbt/grocery/models/staging/staging.yml",
 )
+
+# The DAG module imports its siblings by bare name (`from pipeline_dag import
+# build_dag`), and `python /opt/airflow/dags/tests/…` puts the TESTS directory on
+# sys.path, not the dags root. Airflow's own processes get the dags folder from
+# the bundle; this script has to add it, or the documented invocation dies with
+# `ModuleNotFoundError: No module named 'pipeline_dag'` before asserting anything
+# (measured on CT106, 2026-12-07 — the README's command had been broken since the
+# suite landed).
+if DAGS_DIR not in sys.path:
+    sys.path.insert(0, DAGS_DIR)
 SINGULAR_TESTS_DIR = os.environ.get(
     "SINGULAR_TESTS_DIR",
     # .../dbt/<project>/models/staging/staging.yml -> .../dbt/<project>/tests
