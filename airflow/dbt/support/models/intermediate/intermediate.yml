@@ -1,0 +1,86 @@
+version: 2
+
+# ── Intermediate layer ───────────────────────────────────────────────────────
+#
+# THIS FILE'S LOCATION IS LOAD-BEARING (t_d6241414). dbt binds a generic (yaml)
+# test to the yml file that declares it — the test node's fqn starts with that
+# file's path — so a test written here is selected by
+# `dbt test --select path:models/intermediate` and by no other layer's step.
+#
+# Measured on test/107 (2026-12-07, data-lab b40b334): every intermediate and
+# mart column test lived in models/staging/staging.yml, so the staging test step
+# selected all of them along with the staging ones — 146 nodes, and the 25 that
+# targeted a relation that layer had not built failed with `relation ... does not
+# exist`. `support_dbt` gates run_intermediate/run_marts behind that step, so a
+# slot holding only raw_* could never finish a run.
+#
+# One layer per directory is what makes a layer's test step unable to reach
+# another layer's tests. `dags/tests/test_dbt_layer_test_order.py` fails if a
+# model is documented outside its own layer's directory, or if a layer's test
+# step can select a test whose target model is not built when it runs.
+
+models:
+
+  - name: int_support_interactions
+    description: >
+      One row per contact, whatever channel it arrived on — the spine every mart
+      joins to, so "how fast do we answer, by channel" and "what is FCR" have ONE
+      definition each instead of three similar ones.
+
+      The three channels share a vocabulary but not a schema, and the ways of
+      measuring the same thing disagree. Time-to-first-response means something
+      different per channel: a call has no customer message, so its answer time is
+      speed_of_answer_seconds (offered_dt to connect_dt), while chat's is DERIVED from
+      the message interleaving (earliest agent message) rather than taken from
+      sessions.first_response_dt, which the source asserts but leaves NULL for a
+      session abandoned while waiting. Resolution is per channel too: voice has
+      disposition, chat has status, tickets have neither — and
+      `is_first_contact_resolution` applies the one stated definition to all three.
+
+      `is_first_contact_resolution` is the single definition of FCR in this project,
+      stated in the model header and applied here exactly once. It is a POSITIVE
+      claim of resolution on the first pass, so an open or cancelled interaction falls
+      through to false rather than to "not yet" — which is what keeps a backlog out of
+      the numerator.
+
+      `response_seconds` is NULL, never 0, when nobody responded. Coalescing an
+      unanswered contact to zero would put it at the front of every percentile.
+    config:
+      meta:
+        grain: >
+          one row per (interaction_type, interaction_id). interaction_id alone is NOT
+          unique across channels in principle — the UUIDs are generated per table —
+          which is why every join to this model is channel-typed.
+    columns:
+      - name: interaction_id
+        tests: [not_null]
+      - name: interaction_type
+        description: >
+          voice|chat|ticket. ALWAYS join with this column: a bare interaction_id join
+          is wrong for the same reason interaction_id needs a channel in
+          stg_support_surveys.
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['voice', 'chat', 'ticket']
+      - name: interaction_date
+        description: >
+          The business day of the contact. This is the date every mart aggregates on —
+          including the sNPS mart, which must NOT use the survey's sent_date (see that
+          model's header for the measured 1-day lag that made the difference between
+          100% and 122% response rates).
+        tests: [not_null]
+      - name: response_seconds
+        description: Per-channel answer time, NULL when nobody responded. Never coalesced to 0.
+      - name: is_first_contact_resolution
+        description: The one FCR definition. See the header.
+      - name: handoff_count
+        description: >
+          Times this contact passed to another queue, agent or channel — a
+          transferred call, a chat that became a ticket, a reassigned or escalated
+          ticket.
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: ['interaction_type', 'interaction_id']
+      - dbt_expectations.expect_table_row_count_to_be_between:
+          min_value: 1

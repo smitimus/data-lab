@@ -1,3 +1,7 @@
+{{ config(tags=['post_marts']) }}
+-- Tag: reads every mart_support_* model, so this must run AFTER run_marts. Both
+-- pre-mart test steps exclude the tag (t_d6241414).
+--
 -- Every percentage in the support marts must land inside [0, 100].
 --
 -- These are not decorative assertions. Each of these columns is a rate whose

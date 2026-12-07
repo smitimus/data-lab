@@ -1,3 +1,7 @@
+{{ config(tags=['post_marts']) }}
+-- Tag: reads mart_support_agent_scorecard, so this must run AFTER run_marts. Both
+-- pre-mart test steps exclude the tag (t_d6241414).
+--
 -- abandon_rate_pct has ONE definition, and this test pins the published column to it:
 --
 --     abandon_rate_pct = round(100 * interactions_abandoned / interactions_handled, 2)

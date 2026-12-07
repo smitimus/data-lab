@@ -1537,6 +1537,55 @@ Two guards:
   32 view models in ~1.8 s, and step 1 reproduces the loss with dbt's own
   `Applying DROP to: …stg_pos_products__dbt_backup` in the log.
 
+## A layer's test step cannot select another layer's tests (t_d6241414)
+
+`support_dbt` failed its first run on a virgin slot (test/107, 2026-12-07) in
+`dbt_test_staging`, and every error was `Database Error: relation … does not
+exist`. The models were fine: dbt selects a generic (yaml) test by the FILE that
+declares it — the test node's fqn starts with that yml's path — and support's
+`models/staging/staging.yml` documented the intermediate model and all five marts
+too. So `dbt test --select staging` selected the int and mart column tests, and
+those cannot pass before `run_intermediate`/`run_marts`, which that very step
+gates. The measured selection on the pre-fix tree: `--select path:models/staging`
+selected 146 test nodes, 25 of them targeting a relation the staging layer had
+not built.
+
+Two changes, because neither is sufficient alone:
+
+* **one layer per yml directory.** `models/staging/staging.yml` now holds only
+  `stg_*`; the intermediate entry moved to `models/intermediate/intermediate.yml`
+  and the marts to `models/marts/marts.yml`. Switching the selector to
+  `path:models/staging` on the old layout would have changed nothing — measured,
+  same 146 nodes.
+* **a tag per layer for the singular tests.** dbt's eager indirect selection
+  pulls a singular test in when ANY model it refs is selected, so the split alone
+  still let `assert_support_survey_interaction_resolves` (staging AND intermediate)
+  into the staging step. A singular test that reads a model above staging now
+  carries `tags=['post_intermediate']` or `tags=['post_marts']`, and each pre-mart
+  step excludes the tags above its own layer. Grocery uses one tag
+  (`post_marts`) for the same reason; support needs one per layer because it tests
+  three layers in sequence.
+
+`support_dbt` also gained a `dbt_test_intermediate` step: with the int tests out
+of `staging.yml`, nothing else selected them — `dbt_test_marts` selects the mart
+path and `marts+` reaches descendants, never ancestors.
+
+The guard is `dags/tests/test_dbt_layer_test_order.py`. It resolves every test
+step's selectors against the yml files, the singular tests and the task graph
+(no database, no manifest), and fails when a step could select a test whose
+target model is not built yet, when a model is documented outside its own layer's
+directory, when a layer yml is selected by no step or by two, or when a selector
+shape it cannot resolve appears (so a graph operator cannot slip past it):
+
+```bash
+docker exec airflow-worker python /opt/airflow/dags/tests/test_dbt_layer_test_order.py
+```
+
+Reverting the tree to the pre-fix single-file layout makes it fail on the
+documentation rule AND on the selection property, naming the int and mart
+entries; removing the `post_intermediate` exclusion makes it fail naming
+`assert_support_survey_interaction_resolves` and nothing else.
+
 ## A contended layer build fails fast instead of hanging (t_916f349c)
 
 The CASCADE loss above is a correctness bug. This one is a liveness bug, and it

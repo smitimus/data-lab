@@ -6,7 +6,8 @@ Transforms the support raw_* schemas → staging → intermediate → marts via 
 Task flow:
   check_source_freshness → dbt_test_sources      (raw-layer contract gate)
     → run_staging → dbt_test_staging
-    → run_intermediate → run_marts → dbt_test_marts
+    → run_intermediate → dbt_test_intermediate
+    → run_marts → dbt_test_marts
 
 Schedule: None — trigger manually, or via support_complete_pipeline once the
 support source is deployed as a stack.
@@ -63,7 +64,45 @@ DBT = (
 # grocery; support's staging layer has no staging→staging ref today (every staging
 # model is 1:1 with a source table, which is the layer's contract), so this is
 # prevention rather than a fix.
-STAGING_SELECT = "staging"
+#
+# LAYER SELECTION IS BY PATH, AND THAT IS LOAD-BEARING (t_d6241414)
+# -----------------------------------------
+# dbt binds a generic (yaml) test to the FILE that declares it: the test node's
+# fqn starts with that yml's directory. Every int and mart column test used to be
+# declared in models/staging/staging.yml, so `dbt test --select staging` selected
+# every test declared in that one file — measured on test/107 (2026-12-07,
+# data-lab b40b334): the int and mart column tests included, and every one of them
+# failed `Database Error: relation ... does not exist` on a slot whose marts were
+# not built. Because this DAG gates run_intermediate and run_marts behind that
+# step, such a slot could never finish a run. No count is typed here on purpose:
+# the dated measurement lives in the completion record, and a number in this file
+# would rot exactly the way the old `description=` did (t_3c8e36ba).
+#
+# Two changes together, because neither is sufficient alone:
+#   1. the schema yml is split per layer (models/staging/staging.yml for stg_*,
+#      models/intermediate/intermediate.yml, models/marts/marts.yml). Only the
+#      split can stop a path selector matching another layer's tests:
+#      `--select path:models/staging` against the old single-file layout still
+#      selected every test in the project (measured, same run).
+#   2. a singular test that reads a model ABOVE the staging layer carries a tag
+#      naming that layer (`post_intermediate` / `post_marts`) and a test step
+#      excludes every tag above its own layer. dbt's eager indirect selection
+#      pulls a singular test in when ANY model it refs is selected, so the split
+#      alone still let `assert_support_survey_interaction_resolves` (staging AND
+#      intermediate) into the staging step. Grocery documents the same mechanism
+#      for its mart-reading tests (airflow/dbt/grocery/AGENTS.md, "Cross-layer
+#      tests carry tags=['post_marts']"); support needs one tag per layer because
+#      it tests three layers in sequence.
+# `dags/tests/test_dbt_layer_test_order.py` is the guard: it resolves each test
+# step's selectors against the files on disk and the task graph, and fails if a
+# step can reach a model it has not built yet, if a layer's yml is selected by no
+# step at all, or if a step uses a selector shape it cannot resolve.
+LAYER = "path:models/{}"
+# Exclusions, one per pre-mart step: everything tagged with a layer the step has
+# not built yet. Written out rather than derived, because a dbt tag expression is
+# a string the guard has to be able to read back.
+EXCLUDE_ABOVE_STAGING = "--exclude tag:post_intermediate tag:post_marts"
+EXCLUDE_ABOVE_INTERMEDIATE = "--exclude tag:post_marts"
 
 default_args = {}
 
@@ -112,25 +151,44 @@ with build_dag(
     with TaskGroup(group_id="staging") as staging_group:
         BashOperator(
             task_id="run_staging",
-            bash_command=DBT.format(cmd=f"run --select {STAGING_SELECT}"),
+            bash_command=DBT.format(cmd="run --select " + LAYER.format("staging")),
             execution_timeout=timedelta(minutes=15),
         )
 
     t_test_staging = BashOperator(
         task_id="dbt_test_staging",
-        bash_command=DBT.format(cmd="test --select staging"),
+        # `path:models/staging` + the tag exclusions: only this layer's own tests,
+        # and no singular test that reads a layer this step has not built. See
+        # "LAYER SELECTION IS BY PATH" above (t_d6241414).
+        bash_command=DBT.format(
+            cmd="test --select " + LAYER.format("staging") + " "
+                + EXCLUDE_ABOVE_STAGING),
         execution_timeout=timedelta(minutes=10),
     )
 
     t_run_intermediate = BashOperator(
         task_id="run_intermediate",
-        bash_command=DBT.format(cmd="run --select intermediate"),
+        bash_command=DBT.format(cmd="run --select " + LAYER.format("intermediate")),
         execution_timeout=timedelta(minutes=15),
+    )
+
+    # The intermediate layer gets its OWN test step now that its column tests no
+    # longer live in staging.yml. Without this, splitting the yml would have
+    # silently dropped them from every selection: `dbt_test_marts` selects the mart
+    # path (and every singular test), and an int model is an ANCESTOR of the marts,
+    # not a descendant, so `marts+` never reached it. Running here is also where
+    # they belong — after run_intermediate, before anything reads the layer again.
+    t_test_intermediate = BashOperator(
+        task_id="dbt_test_intermediate",
+        bash_command=DBT.format(
+            cmd="test --select " + LAYER.format("intermediate") + " "
+                + EXCLUDE_ABOVE_INTERMEDIATE),
+        execution_timeout=timedelta(minutes=10),
     )
 
     t_run_marts = BashOperator(
         task_id="run_marts",
-        bash_command=DBT.format(cmd="run --select marts"),
+        bash_command=DBT.format(cmd="run --select " + LAYER.format("marts")),
         execution_timeout=timedelta(minutes=20),
     )
 
@@ -139,9 +197,10 @@ with build_dag(
     # assert_support_abandon_rate_definition landed and this comment went stale
     # (t_3c8e36ba). `dags/tests/test_manifest_vs_docs.py` now fails if a
     # singular test exists that is not named below, so a new test updates this
-    # list instead of silently outgrowing it. They span layers by design, which
-    # is why they cannot ride dbt_test_staging: the cross-layer ones would race
-    # the marts they inspect.
+    # list instead of silently outgrowing it. They span layers by design, so the
+    # ones that read a non-staging model carry `tags=['post_marts']` and the two
+    # pre-mart steps exclude that tag — which is what stops them being pulled
+    # into a step whose layer is not built yet (t_d6241414).
     #   assert_support_abandon_rate_definition             reads 1 mart (the scorecard)
     #   assert_support_mart_percentages_within_bounds      reads 5 marts
     #   assert_support_resolution_rates_ordered            reads 1 mart (the rate pair)
@@ -153,12 +212,18 @@ with build_dag(
     #   assert_support_customer_comments_have_no_employee  reads staging
     t_test_marts = BashOperator(
         task_id="dbt_test_marts",
-        bash_command=DBT.format(cmd="test --select marts+ path:tests"),
+        # After run_marts, so this is the one step allowed to select everything:
+        # the mart layer's own yml tests AND every singular test under tests/,
+        # tagged or not — `path:tests` is that whole directory.
+        bash_command=DBT.format(
+            cmd="test --select " + LAYER.format("marts") + " path:tests"),
         execution_timeout=timedelta(minutes=15),
     )
 
     # The dependency chain, in the order the layer contract requires:
     #   freshness → sources tested → staging built → staging tested
-    #             → intermediate → marts → marts tested
+    #             → intermediate built → intermediate tested
+    #             → marts built → marts tested
     t_freshness >> t_test_sources >> staging_group >> t_test_staging
-    t_test_staging >> t_run_intermediate >> t_run_marts >> t_test_marts
+    t_test_staging >> t_run_intermediate >> t_test_intermediate
+    t_test_intermediate >> t_run_marts >> t_test_marts

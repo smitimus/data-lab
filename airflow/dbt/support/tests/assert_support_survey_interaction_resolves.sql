@@ -1,3 +1,10 @@
+{{ config(tags=['post_intermediate']) }}
+-- Tag: reads int_support_interactions, so this must run AFTER run_intermediate.
+-- The staging test step excludes the tag: dbt's eager indirect selection would
+-- otherwise pull it in on the strength of its staging ref and run it against a
+-- relation that step has not built (t_d6241414). The marts step selects
+-- `path:tests`, so it still runs there too, tagged or not.
+--
 -- A survey's interaction_id must resolve to a real contact OF THE SURVEY'S OWN CHANNEL.
 --
 -- `interaction_id` is a bare UUID with NO foreign key (schema.sql:233 says so
