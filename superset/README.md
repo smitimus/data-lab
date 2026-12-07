@@ -211,6 +211,17 @@ processes (plus a red control that reproduces the duplicate without it).
   (`DASH_STRICT=0` downgrades to a warning). It is idempotent — each chart is
   looked up by name scoped to its own dataset and `PUT` over its existing row — so
   repeating it is how an instance heals.
+- **A dashboard whose marts do not exist is DEFERRED, never shipped empty.**
+  `create_support_ops_dashboard.py` can only register a dataset for a table that
+  exists, so on a slot where the support domain has never run (both support DAGs
+  paused, no `raw_support`) its 12 charts cannot be built. Until t_0f626849 it
+  created a "Contact Center Operations" dashboard with zero tiles and exited 0 —
+  an empty page that `verify_seed.sh` [4c] then failed ("no charts placed in the
+  layout") with no visible cause. It now prints `DEFERRED: no support dataset
+  resolves`, names the five missing `mart_support_*` relations, creates no
+  dashboard, and still exits 0; a PARTIAL dashboard fails the seed. Same rule in
+  `create_missing_dashboards.py`: a section whose dataset was never registered
+  aborts the seed rather than dropping a tile in silence.
 - **Why the bundle was retired** (it was real, measured damage, not tidiness):
   - the bundle shipped `query_context: null` on every chart, and because
     Superset's importer leaves an existing chart untouched, re-importing could
