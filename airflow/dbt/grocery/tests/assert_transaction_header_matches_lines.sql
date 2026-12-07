@@ -61,13 +61,18 @@
 --  * Rows dated before the `pos_header_lines_since` var (default 2026-10-30). Not a
 --    convenience: retired history on dev/106 dated 2026-10-24..29 predates the
 --    family-granularity fix (`3830a7b`) and was damaged by the pre-fix retention
---    path. Those 409 families are held residue that clears as each holding return
---    ages out (last band 2026-12-12, docs/RETENTION.md §3c) — re-asserting them
---    today would red the dev slot for a defect that is understood and on a
---    schedule. Measured 2026-11-30: 409 offenders at `1900-01-01` on dev/106, 0 on
---    test/107, and 0 defective families dated on or after 2026-10-30 on either
---    slot. Set the var to `1900-01-01` on a slot whose history is clean — test/107
---    after its repair — and to `1900-01-01` on dev/106 once the residue clears.
+--    path. Those families are held residue that clears as each holding return ages
+--    out — measured 2026-12-07: 60 headers left, one `pos.returns` each, dated
+--    2026-11-06..2026-11-11 (max 11-11 23:30:00-05), so the source's last run for
+--    the band is 2026-12-13 and the EDW's copy (32-day window) goes on the
+--    2026-12-14 run (docs/RETENTION.md §3c) — so re-asserting them today would red
+--    the dev slot for a defect that is understood and on a schedule. Measured
+--    2026-11-30: 409 offenders at `1900-01-01` on dev/106, 0 on test/107, and 0
+--    defective families dated on or after 2026-10-30 on either slot. Set the var to
+--    `1900-01-01` on a slot whose history is clean — test/107 after its repair —
+--    and on dev/106 only after the 2026-12-14 EDW retention run and only if this
+--    test reports 0 at `1900-01-01` (it reports 75 on 2026-12-07, so it is not gone
+--    yet). `dbt_project.yml` carries the full condition and the band composition.
 --  * Today (`transaction_date < current_date`). A day still being ingested can
 --    legitimately hold a header before its lines (dev/106 carried one such 11-30
 --    header, and no line for it in `raw_pos` either — ingest lag, not deletion), and

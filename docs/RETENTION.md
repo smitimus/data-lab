@@ -820,16 +820,33 @@ holds exactly the lines the source holds for every one of those headers (equal l
 counts, 0 rows missing), so the siblings the old run deleted exist nowhere any more
 (the EDW's `raw_pos` carries the same residue for the same families and ages out on the
 same clock). The 2026-10-29 band (35 families, 138 lines, every one 0.01-exact from
-`raw_pos`) is restorable and was deliberately not restored: **all 390 families are held
-by a return that is still inside the 31-day window**, so retention takes each family on
-the day its holding return ages out — the first at the 2026-12-01 run (their holding
-returns are dated 2026-10-30 and are already in that plan), the whole band by
-**2026-12-12** (last holding return 2026-11-11 + 31 days). Restoring
+`raw_pos`) is restorable and was deliberately not restored: **at 2026-11-30 all 390
+families were held by a return that was still inside the 31-day window**, so retention
+takes each family on the day its holding return ages out — the first at the 2026-12-01
+run (their holding returns are dated 2026-10-30 and are already in that plan), **the
+whole band by the 2026-12-13 source run**. Restoring
 10-29 would re-insert rows the family policy is about to retire, and a reseed would
 spend a single-writer full-cycle window on a residue that clears itself; neither is
 needed for correctness. The band also cannot hide a new defect: it is bounded by
 `transaction_dt < 2026-10-30`, so a new family-safety break shows up in a later date
 band. Do not re-file the 390, and do not rebuild 10-29 from raw without a reason.
+
+**When the band actually goes, and why 12-12 was a day early.** The date is not "last
+holding return + 31". The cutoff is truncated to local midnight (`cutoff_sql`,
+`America/New_York`) and the delete predicate is `< cutoff`, so a return at
+`2026-11-11 23:30:00-05` survives the 2026-12-12 run (cutoff `11-11 00:00`) and is
+deleted by the 2026-12-13 run (cutoff `11-12 00:00`): **a holding row dated X is deleted
+by the first run on or after X + 32 days at a 31-day window** — which is also why the
+10-30 returns went on 12-01 rather than 11-30. Measured on **dev/106, 2026-12-07**: the
+band has shrunk to **60 of the families** (60 transaction headers, 2026-10-24 … 10-29),
+each held by one `pos.returns` dated `2026-11-06 … 2026-11-11` (max
+`11-11 23:30:00-05`; 0 without a return, and no `inv.stockout_events` row that could
+hold them instead). The EDW's copy of those families is a day behind — its window is
+32 days — so `raw_pos` drops them on the **2026-12-14** run, and that is the run the
+`pos_header_lines_since` var waits for (`dbt_project.yml`). The **SEMA-35 punch-less
+band** that shares this history has a later clock: its holding returns run to
+`2026-11-17 23:30:00-05`, so it clears on the **2026-12-19** source run and the
+**2026-12-20** `raw_pos` run (the note on SEMA-33/SEMA-35 at the end of §3f).
 
 **The EDW now asserts the header against its lines (t_07b441e4).** The reason this
 defect was found by verisim's `SEMA-33` and not by data-lab is that the dbt project
@@ -1338,11 +1355,30 @@ prunable at the source again, on an image that carries the function, and nowhere
 **A note on the other source-side failures.** The same harness reports **SEMA-33**
 (60 transactions whose header no longer agrees with its surviving lines, 2026-10-24…29)
 and **SEMA-35** (13 days with sales and no punch stream, 2026-10-24…11-05). Both are
-residue from deletes made before the family (§3c) and day (§3e) rules landed: every
-offender is ≥32 days old, i.e. outside every current window, and the dbt side already
-quarantines the same band (`pos_header_lines_since` = 2026-10-30, §3c). They are not
-repaired by this change and are carded separately; HARD-40/42/43 are the checks this
-section is about.
+residue from deletes made before the family (§3c) and day (§3e) rules landed: the
+offenders' own dates are ≥32 days old, but each family is held by a `pos.returns` row
+still inside the window, and the dbt side quarantines the SEMA-33 half of the band
+(`pos_header_lines_since` = 2026-10-30, §3c). They are not repaired by this change and
+are carded separately; HARD-40/42/43 are the checks this section is about.
+
+Neither band is a standing population — both are on a clock. Measured on **dev/106,
+2026-12-07** with the source's own SQL, using the cutoff arithmetic in §3c (a holding
+row dated X goes on the first run on or after X + 32 days at the source's 31-day
+window, X + 33 in the EDW's 32-day one):
+
+| band | held rows | holding `pos.returns` | source clears | `raw_pos` clears |
+|---|---|---|---|---|
+| SEMA-33 | 60 headers, 2026-10-24…10-29 | 2026-11-06 … 2026-11-11 23:30-05 | **2026-12-13** | **2026-12-14** |
+| SEMA-35 | 445 POS rows over 13 days, 2026-10-24…11-05 | 2026-11-06 … 2026-11-17 23:30-05 | **2026-12-19** | **2026-12-20** |
+
+Every one of the 505 rows has such a return (0 rows without one in either band) and no
+`inv.stockout_events` row is newer than its return, so the returns are the only thing
+holding them. The dbt header test is a separate clock from both: it reads the EDW's own
+population, measured 2026-12-07 at var = `1900-01-01` as **75** offenders — 53 of the
+SEMA-33 60 plus 22 transaction ids the source no longer holds at all (raw residue with
+its own returns, which run only to 2026-11-09) — so it can go green on the 2026-12-12
+EDW run, before the source's last family goes. That is why its var's condition is a
+green run of the test rather than a date (`dbt_project.yml`).
 
 ### 4. A relation that is not loaded yet is skipped, not a crash
 

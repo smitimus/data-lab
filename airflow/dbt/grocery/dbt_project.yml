@@ -76,14 +76,29 @@ tests:
 vars:
   # The first business date on which a POS header must agree with its own lines
   # (t_07b441e4; verisim SEMA-33). dev/106's 2026-10-24..29 history was damaged by
-  # the pre-fix retention path, and those families are held residue on a schedule
-  # (they clear as each holding return ages out, last band 2026-12-12 —
-  # docs/RETENTION.md §3c), so a slot holding that history cannot satisfy
-  # tests/assert_transaction_header_matches_lines.sql before 2026-10-30.
+  # the pre-fix retention path, and those families are held residue that ages out
+  # with its holding returns (docs/RETENTION.md §3c): measured on dev/106 on
+  # 2026-12-07, 60 headers remain, one `pos.returns` each, dated 2026-11-06 ..
+  # 2026-11-11 (max `11-11 23:30:00-05`). The cutoff is local midnight and the
+  # delete is `< cutoff`, so the source's last run for the band is 2026-12-13 and
+  # the EDW's copy (32-day window) goes on the 2026-12-14 run. The SEMA-35
+  # punch-less band shares the history but not the clock — its returns run to
+  # 2026-11-17, so it clears on 2026-12-19 at the source and 2026-12-20 in raw —
+  # and it does not gate this var.
+  #
+  # WHEN IT MAY BE SET TO 1900-01-01: after the EDW retention run on 2026-12-14,
+  # run `dbt test --select assert_transaction_header_matches_lines` with this var
+  # at 1900-01-01 and require 0 rows; a non-zero answer means the band is not gone.
+  # Not hypothetical — on 2026-12-07 the same check reports 75 (53 of the 60 plus
+  # 22 transaction ids the source no longer holds, whose raw returns run only to
+  # 2026-11-09), so it can also go green on the 2026-12-12 EDW run. The test's own
+  # verdict is the condition, not a date. This file is repo state (dbt is invoked
+  # with no `--vars` override), so it is raised by the repo owner as an ordinary
+  # data-lab change once the check is green — not per slot and not per run.
+  #
   # Measured 2026-11-30: 409 offenders on dev/106 at 1900-01-01, 0 of them dated on
   # or after 2026-10-30; 0 at all on test/107 after its repair. Set it to
-  # 1900-01-01 on a slot whose history is clean, and on dev/106 once the residue
-  # has cleared.
+  # 1900-01-01 on a slot whose history is clean, and on dev/106 only as above.
   pos_header_lines_since: '2026-10-30'
 
   # The first business date the source can satisfy "a promotion tag carries the
