@@ -1100,7 +1100,12 @@ two-entry registry also goes through `plan()` and `verify()` on the intact fixtu
 `plan()` must be able to see the difference before anything is deleted (1 row planned
 at the day cutoff, 2 at the instant one) and each row of both must carry its own
 entry's cutoff — a run-wide cutoff plans the same rows for both grains and is red
-there. `test_retention_registry.py` pins the cutoff's shape, the grain on every entry,
+there. The two *different cutoffs* are compared EXACTLY, because one `plan()`/`verify()`
+call resolves both entries in one transaction and `now()` is the transaction clock;
+only the *is this the cutoff we expected?* comparison carries a `now()`-drift
+tolerance, since a tolerance wide enough to span the time-of-day cannot separate a day
+cutoff from an instant one in the first seconds of the local day (t_465c2d80).
+`test_retention_registry.py` pins the cutoff's shape, the grain on every entry,
 the day grain of the four relations a dbt test groups by a day, and that
 `plan()`/`apply()`/`verify()` each call `cutoff_for` with the loop's own `item` as the
 fourth argument (parsed from the AST, so `registry[0]` is red).

@@ -63,21 +63,68 @@ def stamp(days_ago: float) -> str:
     return (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
 
 
-def same_instant(cutoff_text: str, expected, seconds: float = 2.0) -> bool:
-    """Is `cutoff_text` the same instant as `expected`, to within a second or two?
+# `now()` drift: the cutoff this suite MEASURES and the one an operation RECORDS
+# are two evaluations of the transaction clock, and the suite commits between
+# measuring and exercising the operations, so they differ by however long the
+# statements in between took — measured on dev/106 at a few hundred milliseconds.
+# Two seconds of slack, no more: a tolerance is a statement about drift, not a
+# licence to treat different cutoffs as equal.
+CLOCK_DRIFT_SECONDS = 2.0
+
+# A cutoff this far from the day one must be REJECTED by `same_instant`. The
+# tolerance absorbs drift (seconds), so every sane value rejects ten minutes, and a
+# tolerance widened to minutes or hours is red on it. A literal on purpose: were it
+# derived from `CLOCK_DRIFT_SECONDS`, doctoring the tolerance would move the probe
+# with it and the control would prove nothing (t_465c2d80).
+TOLERANCE_PROBE_SECONDS = 600
+
+
+def same_instant(cutoff_text: str, expected, seconds: float = CLOCK_DRIFT_SECONDS) -> bool:
+    """Is `cutoff_text` the same instant as `expected`, to within `now()` drift?
 
     The cutoff a run RECORDS and the one this suite COMPUTED are two `now()`
-    evaluations (the window is `now() - interval`), so they are never equal — they
+    evaluations (the window is `now() - interval`, and the suite commits between
+    measuring it and exercising the operations), so they are never equal — they
     are a few hundred ms apart. Comparing their second-truncated text made this
     assertion fail whenever the two calls straddled a second boundary: measured on
     dev/106, 2 of 5 consecutive runs red on the same code, and red for a reason that
     has nothing to do with the grain under test. Compare the arrows, not the text.
+
+    This answers ONE question — "did the run use the cutoff we expected?" — and it
+    must not be used for the other one, "did the two entries resolve DIFFERENT
+    cutoffs?". The day cutoff is local midnight and the instant cutoff is midnight
+    plus the time-of-day, so early in the local day they are legitimately inside
+    this tolerance of each other: at 00:00:00.5 a 2 s tolerance cannot tell them
+    apart, and asserting that it can made three checks red on correct code
+    (t_465c2d80). Distinctness is exact — see `different_instants`.
     """
     try:
         got = datetime.fromisoformat(cutoff_text)
     except (TypeError, ValueError):
         return False
     return abs((got - expected).total_seconds()) <= seconds
+
+
+def different_instants(one: str, other: str) -> bool:
+    """Are these two cutoffs DIFFERENT instants — compared exactly, no tolerance?
+
+    The pair this is used on (`plan()`'s two rows, `verify()`'s two rows) is
+    resolved by ONE operation inside ONE transaction, and `now()` is the
+    transaction clock, so the two evaluations share an instant to the microsecond:
+    the day cutoff is local midnight, the instant cutoff is that plus the
+    time-of-day, and they differ by exactly that time-of-day. Zero drift means the
+    EXACT comparison is the honest one, and it is clock independent — which a
+    tolerance is not.
+
+    A run-wide cutoff (`cutoff_for(..., registry[0])`) hands both entries the SAME
+    value from `cutoff_for`'s per-grain cache, so this is False and the caller is
+    red at every wall clock, including the first second of the local day where no
+    tolerance can help.
+    """
+    try:
+        return datetime.fromisoformat(one) != datetime.fromisoformat(other)
+    except (TypeError, ValueError):
+        return False
 
 
 def load_tool():
@@ -1329,14 +1376,23 @@ def check_grain_edw(ar, r: Result) -> None:
         plan_instant = planned_by[f"{GRAIN}.events_{ar.GRAIN_INSTANT}"]
         differed = (plan_day["planned"], plan_instant["planned"]) == (1, 2)
         own_cutoff = (same_instant(plan_day["cutoff"], day_cutoff)
-                      and same_instant(plan_instant["cutoff"], instant_cutoff)
-                      and not same_instant(plan_day["cutoff"], instant_cutoff))
-        if not (differed and own_cutoff):
+                      and same_instant(plan_instant["cutoff"], instant_cutoff))
+        # The two entries must resolve DIFFERENT cutoffs, and that is compared
+        # EXACTLY: one `plan()` call, one transaction, one `now()`, so the pair
+        # carries no drift. Half a second after local midnight the two cutoffs are
+        # half a second apart — which `same_instant`'s drift tolerance calls "the
+        # same instant", and asserting otherwise was three red checks on correct
+        # code (t_465c2d80).
+        separated = different_instants(plan_day["cutoff"], plan_instant["cutoff"])
+        if not (differed and own_cutoff and separated):
             r.fail("plan() resolves the cutoff per entry",
                    f"planned day={plan_day['planned']} instant="
                    f"{plan_instant['planned']} (expected 1/2); cutoffs day="
-                   f"{plan_day['cutoff']!r} instant={plan_instant['cutoff']!r} — "
-                   f"a run-wide cutoff plans the same rows for both grains")
+                   f"{plan_day['cutoff']!r} instant={plan_instant['cutoff']!r}, "
+                   f"different={separated} (expected day="
+                   f"{day_cutoff.isoformat()!r} instant="
+                   f"{instant_cutoff.isoformat()!r}) — a run-wide cutoff hands both "
+                   f"entries the same cutoff and plans the same rows for both grains")
         else:
             r.ok("plan() resolves the cutoff per entry",
                  f"one registry, two grains: planned {plan_day['planned']} at "
@@ -1402,22 +1458,56 @@ def check_grain_edw(ar, r: Result) -> None:
             r.ok("each relation reports the cutoff it was cut at",
                  f"{ar.GRAIN_DAY} {day_row['cutoff'][:19]} / "
                  f"{ar.GRAIN_INSTANT} {instant_row['cutoff'][:19]}")
-        # …and the tolerance is not a rubber stamp: the day row's cutoff sits the
-        # time-of-day(now) away from the instant one, and must NOT be accepted as
-        # it. The gap is measured, not quoted: a hardcoded "~7 h" was only right
-        # for a run in the mid-afternoon.
-        if same_instant(day_row["cutoff"], instant_cutoff):
+        # 5. …and the tolerance is not a rubber stamp. TWO probes, because the wall
+        #    clock decides how much of this the cutoffs themselves can carry:
+        #
+        #    (a) a cutoff ten minutes off the day row's own one must never be
+        #        accepted. The tolerance exists to absorb `now()` drift — seconds —
+        #        so every sane value rejects it, and a tolerance widened to minutes
+        #        or hours is RED here. This is the falsifier that works at any
+        #        wall clock, which is why it is a fixed offset rather than one
+        #        derived from the tolerance.
+        #
+        #    (b) and WHENEVER the day and instant cutoffs are further apart than the
+        #        tolerance — every moment except the first couple of seconds after
+        #        local midnight — the day row's cutoff must also be rejected as the
+        #        INSTANT cutoff. That is the original assertion; inside that window
+        #        the two genuinely ARE the same instant to a tolerance that covers
+        #        drift, so no comparison can separate them and this half is not
+        #        exercised. The precondition is measured and printed, not assumed
+        #        (t_465c2d80: three checks were red there on correct code).
+        probe = day_cutoff + timedelta(seconds=TOLERANCE_PROBE_SECONDS)
+        misfires = []
+        if same_instant(day_row["cutoff"], probe):
+            misfires.append(f"accepted {probe.isoformat()!r} (ten minutes off) as the "
+                            f"day row's cutoff {day_row['cutoff']!r}")
+        try:
+            gap_s = abs((instant_cutoff - datetime.fromisoformat(
+                day_row["cutoff"])).total_seconds())
+        except (TypeError, ValueError):
+            # The check above already failed on this; measure nothing rather than
+            # raising out of the section and losing the rest of the report.
+            gap_s = None
+        if gap_s is None:
+            misfires.append(f"the day row's cutoff {day_row['cutoff']!r} is not an "
+                            f"instant")
+        separable = gap_s is not None and gap_s > CLOCK_DRIFT_SECONDS
+        if separable and same_instant(day_row["cutoff"], instant_cutoff):
+            misfires.append(f"accepted the instant cutoff "
+                            f"{instant_cutoff.isoformat()!r} for the day row "
+                            f"{day_row['cutoff']!r} ({gap_s:.3f}s apart)")
+        if misfires:
             r.fail("the cutoff comparison can tell two instants apart",
-                   f"day cutoff {day_row['cutoff']!r} accepted as "
-                   f"{instant_cutoff.isoformat()!r}")
+                   "; ".join(misfires))
         else:
-            gap_h = (instant_cutoff - datetime.fromisoformat(
-                day_row["cutoff"])).total_seconds() / 3600
             r.ok("the cutoff comparison can tell two instants apart",
-                 f"the day row's cutoff is {gap_h:.1f} h from the instant one and "
-                 f"is rejected")
+                 f"a cutoff {TOLERANCE_PROBE_SECONDS // 60} min off is rejected; the "
+                 f"day row's cutoff is {gap_s:.3f}s from the instant one — "
+                 + ("rejected" if separable else
+                    f"inside the {CLOCK_DRIFT_SECONDS:g}s tolerance, so not "
+                    f"separable (measured, not assumed)"))
 
-        # 5. and `verify()` reads the same per-entry cutoff, after the deletes. Both
+        # 6. and `verify()` reads the same per-entry cutoff, after the deletes. Both
         #    tables must be clean AT THEIR OWN grain; the assertion that matters is
         #    that the two rows were judged at different instants, so a run-wide
         #    cutoff (the instant table verified at the day's midnight) is red here.
@@ -1427,14 +1517,17 @@ def check_grain_edw(ar, r: Result) -> None:
                for x in ar.verify(conn, registry, days, family=registry)}
         ver_day = ver[f"{GRAIN}.events_{ar.GRAIN_DAY}"]
         ver_instant = ver[f"{GRAIN}.events_{ar.GRAIN_INSTANT}"]
+        ver_separated = different_instants(ver_day["cutoff"], ver_instant["cutoff"])
         if (ver_day.get("grain") != ar.GRAIN_DAY
                 or ver_instant.get("grain") != ar.GRAIN_INSTANT
                 or not same_instant(ver_day["cutoff"], day_cutoff)
                 or not same_instant(ver_instant["cutoff"], instant_cutoff)
-                or same_instant(ver_day["cutoff"], instant_cutoff)):
+                or not ver_separated):
             r.fail("verify() resolves the cutoff per entry",
                    f"day={ver_day.get('grain')} {ver_day['cutoff']!r}, "
-                   f"instant={ver_instant.get('grain')} {ver_instant['cutoff']!r}")
+                   f"instant={ver_instant.get('grain')} {ver_instant['cutoff']!r}, "
+                   f"different={ver_separated} — one `verify()` call, so the two "
+                   f"cutoffs are exactly comparable")
         elif (ver_day["remaining_older_than_cutoff"] != 0
               or ver_instant["remaining_older_than_cutoff"] != 0):
             r.fail("verify() resolves the cutoff per entry",
