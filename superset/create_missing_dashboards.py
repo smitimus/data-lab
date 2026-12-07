@@ -441,6 +441,12 @@ def _main():
         "mart_promotion_effectiveness",
         "mart_supply_chain_summary",
         # data-lab#26: POS & Sales + Promotions domain
+        # mart_daily_revenue is registered by setup.py for Grocery Overview, so
+        # `register_dataset` resolves the existing row; it must still be listed
+        # here or `ds` never carries it and pos_sections' Daily Revenue Trend is
+        # skipped (measured on a wiped meta DB, 2026-12-07 — the chart was absent
+        # and nothing said so). setup.py already sets its main_dttm_col.
+        "mart_daily_revenue",
         "mart_category_sales_performance",
         "mart_product_price_elasticity",
         "mart_promotion_redemption",
@@ -541,6 +547,28 @@ def _main():
     # ── Step 3: Create charts ────────────────────────────────────────────────
     print("--- Step 3: Create Charts ---")
 
+    # _bind SECTIONS CHARTS — create one chart per section and collect it.
+    #
+    # A section whose `key` is not in `ds` used to be skipped in SILENCE, and
+    # that is the exact defect that cost the Loyalty dashboard 7 of its 8 charts
+    # (260831 note above) — and, measured on a wiped CT107 meta DB 2026-12-07,
+    # the Daily Revenue Trend and Pick Accuracy tiles were missing the same way.
+    # A chart that cannot be built because its dataset was never registered is a
+    # PROVISIONING DEFECT, not a design choice: record it and fail the seed below
+    # rather than shipping a dashboard that is quietly short a tile.
+    skipped = []
+
+    def _bind(sections, bucket):
+        for sec in sections:
+            ds_id = ds.get(sec["key"])
+            if not ds_id:
+                skipped.append((sec["key"], sec["name"]))
+                continue
+            c = create_chart(token, args.superset_url, ds_id, sec["name"],
+                             sec["viz"], sec["params"])
+            if c:
+                bucket.append(c)
+
     # ═══ HR & LABOR DASHBOARD ════════════════════════════════════════════════
     hr_charts = []
 
@@ -635,12 +663,7 @@ def _main():
             },
         },
     ]
-    for sec in hr_sections:
-        ds_id = ds.get(sec["key"])
-        if ds_id:
-            c = create_chart(token, args.superset_url, ds_id, sec["name"], sec["viz"], sec["params"])
-            if c:
-                hr_charts.append(c)
+    _bind(hr_sections, hr_charts)
 
     # ═══ WORKFORCE / ATTENDANCE / LABOR COST DASHBOARD (data-lab#28) ════════
     # Re-uses existing HR/Labor datasets (mart_department_labor, mart_labor_efficiency,
@@ -718,12 +741,7 @@ def _main():
             },
         },
     ]
-    for sec in wf_sections:
-        ds_id = ds.get(sec["key"])
-        if ds_id:
-            c = create_chart(token, args.superset_url, ds_id, sec["name"], sec["viz"], sec["params"])
-            if c:
-                wf_charts.append(c)
+    _bind(wf_sections, wf_charts)
 
     # ═══ SHRINK & LOSS DASHBOARD ═════════════════════════════════════════════
     shrink_charts = []
@@ -791,17 +809,19 @@ def _main():
             },
         },
     ]
-    for sec in shrink_sections:
-        ds_id = ds.get(sec["key"])
-        if ds_id:
-            c = create_chart(token, args.superset_url, ds_id, sec["name"], sec["viz"], sec["params"])
-            if c:
-                shrink_charts.append(c)
+    _bind(shrink_sections, shrink_charts)
 
     # ═══ SUPPLY CHAIN DASHBOARD (data-lab#29) ══════════════════════════════
     # Register the new #29 marts as datasets and build charts for the dedicated
     # store_supply_chain dashboard (replacing the legacy supply-chain slug).
-    for t in ("mart_supply_chain_kpis", "mart_order_cycle_time", "mart_order_fulfillment_funnel"):
+    #
+    # mart_fulfillment_pick_accuracy belongs to this list: its Pick Accuracy tile
+    # is declared in supply_sections below, but with the mart absent from `ds` the
+    # chart was skipped in silence (measured on a wiped meta DB 2026-12-07 — the
+    # tile was missing and the seed still exited 0). The mart has no date column
+    # (grain: one row per fulfillment), so it needs no main_dttm_col entry.
+    for t in ("mart_supply_chain_kpis", "mart_order_cycle_time",
+              "mart_order_fulfillment_funnel", "mart_fulfillment_pick_accuracy"):
         if t not in ds:
             ds_id = register_dataset(token, args.superset_url, grocery_db_id, t)
             if ds_id:
@@ -927,12 +947,7 @@ def _main():
             },
         },
     ]
-    for sec in supply_sections:
-        ds_id = ds.get(sec["key"])
-        if ds_id:
-            c = create_chart(token, args.superset_url, ds_id, sec["name"], sec["viz"], sec["params"])
-            if c:
-                supply_charts.append(c)
+    _bind(supply_sections, supply_charts)
 
     # ═══ TRANSPORT & FLEET DASHBOARD (data-lab#30) ══════════════════════════
     transport_charts = []
@@ -1022,12 +1037,7 @@ def _main():
             },
         },
     ]
-    for sec in transport_sections:
-        ds_id = ds.get(sec["key"])
-        if ds_id:
-            c = create_chart(token, args.superset_url, ds_id, sec["name"], sec["viz"], sec["params"])
-            if c:
-                transport_charts.append(c)
+    _bind(transport_sections, transport_charts)
 
     print()
 
@@ -1114,12 +1124,7 @@ def _main():
             },
         },
     ]
-    for sec in loyalty_sections:
-        ds_id = ds.get(sec["key"])
-        if ds_id:
-            c = create_chart(token, args.superset_url, ds_id, sec["name"], sec["viz"], sec["params"])
-            if c:
-                loyalty_charts.append(c)
+    _bind(loyalty_sections, loyalty_charts)
 
     print()
 
@@ -1209,12 +1214,7 @@ def _main():
             },
         },
     ]
-    for sec in pos_sections:
-        ds_id = ds.get(sec["key"])
-        if ds_id:
-            c = create_chart(token, args.superset_url, ds_id, sec["name"], sec["viz"], sec["params"])
-            if c:
-                pos_charts.append(c)
+    _bind(pos_sections, pos_charts)
 
     # ═══ INVENTORY, STOCK & SHRINKAGE DASHBOARD (data-lab#27) ═══════════════
     inv_charts = []
@@ -1280,12 +1280,7 @@ def _main():
             },
         },
     ]
-    for sec in inv_sections:
-        ds_id = ds.get(sec["key"])
-        if ds_id:
-            c = create_chart(token, args.superset_url, ds_id, sec["name"], sec["viz"], sec["params"])
-            if c:
-                inv_charts.append(c)
+    _bind(inv_sections, inv_charts)
 
     # ═══ ONLINE ORDERS & FULFILLMENT DASHBOARD (t_93880d32) ════════════════
     # The pickup-vs-delivery comparison and the online funnel. Two design
@@ -1468,12 +1463,7 @@ def _main():
             },
         },
     ]
-    for sec in online_sections:
-        ds_id = ds.get(sec["key"])
-        if ds_id:
-            c = create_chart(token, args.superset_url, ds_id, sec["name"], sec["viz"], sec["params"])
-            if c:
-                online_charts.append(c)
+    _bind(online_sections, online_charts)
 
     # ═══ EXECUTIVE MASTER DASHBOARD (data-lab#32) ══════════════════════════
     # Top-line KPIs across all six domains on one screen. Reads the same marts
@@ -1530,6 +1520,17 @@ def _main():
                 exec_charts.append(c)
 
     print()
+
+    if skipped:
+        print(f"\n  ✗ {len(skipped)} chart(s) could NOT be built — their dataset was never registered:")
+        for key, name in skipped:
+            print(f"      {key:40} {name}")
+        print("      Add the mart to `new_tables` (or the section's own registration\n"
+              "      block) so the seed provably places every chart it declares.")
+        # A silent skip is what this guard exists to stop: the dashboard would
+        # still be created, still answer 200, and simply be missing a tile — and
+        # the registry<->dashboard gate would then be the only thing to notice.
+        raise SystemExit(1)
 
     # ── Step 4: Create dashboards ────────────────────────────────────────────
     print("--- Step 4: Create Dashboards ---")
