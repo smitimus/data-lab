@@ -17,7 +17,20 @@ H="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$H/.." && pwd)"
 CFG="${CFG:-$REPO/superset/superset_config.py}"
 IMG="${SUPERSET_IMAGE:-apache/superset:4.1.2}"
-PIP_EXTRA="${PIP_EXTRA:-$(cd "$REPO/.." 2>/dev/null && pwd)/_conf/superset/pip-extra}"
+PIP_EXTRA="${PIP_EXTRA:-}"
+# psycopg2 lives in the slot's rendered `_conf/superset/pip-extra`, not in the
+# image, and the two hosts that run this suite lay `_conf/` out differently: a
+# slot checkout is /opt/data-lab with /opt/data-lab/_conf, while the brain host's
+# checkout sits beside /opt (so `_conf` is the repo's PARENT). Prefer the
+# in-repo layout, fall back to the parent one, and let PIP_EXTRA override both —
+# the caller in full-cycle.sh phase 8d passes the slot's path explicitly.
+if [ -z "$PIP_EXTRA" ]; then
+  if [ -d "$REPO/_conf/superset/pip-extra" ]; then
+    PIP_EXTRA="$REPO/_conf/superset/pip-extra"
+  else
+    PIP_EXTRA="$(cd "$REPO/.." 2>/dev/null && pwd)/_conf/superset/pip-extra"
+  fi
+fi
 
 NEGATIVE=0
 [ "${1:-}" = "--negative" ] && NEGATIVE=1

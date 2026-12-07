@@ -990,6 +990,47 @@ raw_contract_gate() {
   fi
 }
 
+control_run() {  # control_run <label> <verdict-ERE> <cmd…>
+  # One slot-only suite. Three things are read and none of them is a `|| true`:
+  #   * the exit code — 0 needed, 2/3 mean "I did not run here" which is NOT a pass;
+  #   * the suite's OWN verdict line, echoed into the cycle log, because a suite
+  #     that exits 0 without one proved nothing (the t_c35090b5 rule, one level
+  #     down);
+  #   * the failing lines, so the cycle log says what went red without opening the
+  #     suite's own log.
+  local label=$1 verdict=$2; shift 2
+  local out rc line
+  out=$("$@" 2>&1); rc=$?
+  printf '%s\n' "$out" > "$LOG_DIR/control-${label%.sh}-$RUN_TAG.log"
+  line=$(printf '%s\n' "$out" | grep -E "$verdict" | tail -1)
+  case "$rc" in
+    3)
+      echo "  NOT RUN $label — the suite says it cannot run here (exit 3); that is not a pass"
+      printf '%s\n' "$out" | tail -3 | sed 's/^/          /'
+      fail "control-$label"
+      return ;;
+    2)
+      echo "  REFUSED $label — the suite refused (exit 2): nothing was certified"
+      printf '%s\n' "$out" | grep -E '^REFUSED|^         ' | head -3 | sed 's/^/          /'
+      fail "control-$label"
+      return ;;
+  esac
+  if [ "$rc" -ne 0 ]; then
+    echo "  RED     $label (exit $rc)"
+    [ -n "$line" ] && echo "  $line"
+    printf '%s\n' "$out" | grep -E '^(FAIL|  BAD|  BAD |REFUSED|FAIL:)' | head -5 | sed 's/^/          /'
+    fail "control-$label"
+    return
+  fi
+  if [ -z "$line" ]; then
+    echo "  NO VERDICT $label (exit 0, but its verdict line is missing) — not a pass"
+    fail "control-$label"
+    return
+  fi
+  echo "  $line"
+  pass "control $label"
+}
+
 phase_verify() {
   echo "=== Phase 8: VERIFY ==="
   # 8-pre: never emit a data verdict for a platform that is still moving, or one
@@ -1357,6 +1398,71 @@ phase_verify() {
   echo "            bash e2e-testing/dom-scan.sh $IP"
   echo "        exit 0 clean | 1 error tiles | 2 wrong page | 3 harness failure;"
   echo "        2 and 3 certify NOTHING. See e2e-testing/README.md, skill e2e-testing."
+
+  # --- 8d: the slot-only control battery (t_bfa91143) ------------------------
+  # Seven e2e-testing suites are green ON A SLOT and cannot run on a hosted
+  # runner: they burst HTTP at a live Superset, `docker cp` into the deployed
+  # worker, run dbt against the real landzone, build a throwaway cluster, or need
+  # the slot's `_conf/superset/pip-extra`. The CI static job wires the offline
+  # half of the suite (t_f8f7056d); this is the slot-side half. Until this phase
+  # existed NONE of the seven had an automated caller — `full-cycle.sh` named
+  # them only in prose — and a suite nothing runs rots while reading as coverage.
+  #
+  # Placement is deliberate:
+  #   * inside phase 8, so --verify reaches them: the gate must be reachable in
+  #     every mode, or a verify-only PASS claims less than it appears to;
+  #   * after 8c, because all seven need the services up and the endpoint sweep
+  #     above is what proves they are;
+  #   * no earlier than phase 4, because test-superset-csrf.sh needs the
+  #     `_conf/superset/pip-extra` that phase 3/4 writes.
+  #
+  # EVERY ONE IS A GATE. None is report-only: the report-only caller in this
+  # harness is 8b-iii's field-level column profile (its FINDINGS are open and
+  # must not fail a cycle), while test-column-profile.sh proves the profiler's
+  # rules still FIRE — a property of the tool, which has to go red when it
+  # breaks or 8b-iii's "N findings" line is a green line that verified nothing.
+  # control_run() therefore reads the exit code AND the suite's own verdict line;
+  # exit 2/3 ("I did not run here") fails the phase, because on a slot the
+  # prerequisite exists and a gate that did not run is not a pass.
+  if [ "${CONTROL_BATTERY:-1}" != 1 ]; then
+    echo "  NOTE: slot-only control battery DISABLED (CONTROL_BATTERY=$CONTROL_BATTERY)."
+    echo "        The seven e2e-testing suites did NOT run here, so their verdicts are"
+    echo "        absent from this log. That is not a pass — it exists for the offline"
+    echo "        control-flow test (test-full-cycle-guard.sh), never for a slot run."
+  else
+    local sc_user sc_pw sc_image
+    # The Superset admin credential is generated per host (t_8bfb10c8) and is
+    # declared in global.env; read it from there rather than leaning on the
+    # pre-rotation default, which a fresh reseed has already replaced.
+    sc_pw=$(sed -n 's|^SUPERSET_ADMIN_PASSWORD=||p' "$DATALAB/global.env" 2>/dev/null | head -1 | sed 's/[[:space:]]*#.*$//')
+    sc_user=$(sed -n 's|^SUPERSET_ADMIN_USERNAME=||p' "$DATALAB/global.env" 2>/dev/null | head -1 | sed 's/[[:space:]]*#.*$//')
+    sc_user="${sc_user:-admin}"
+    # Prove the CSRF suite against the image this slot actually runs, not a tag
+    # baked into the suite: a pinned-elsewhere image would test someone else's
+    # Superset. The suite's own default is the fallback.
+    sc_image=$(docker inspect superset --format '{{.Config.Image}}' 2>/dev/null)
+    sc_image="${sc_image:-apache/superset:4.1.2}"
+    echo "  --- slot-only control battery: seven suites, every one a GATE ---"
+    control_run "column-profile.sh" '^COLUMN PROFILE TESTS: (PASS|FAIL)' \
+      bash "$DATALAB/e2e-testing/test-column-profile.sh"
+    control_run "mart-probe.sh" '^MART PROBE TESTS: (PASS|FAIL)' \
+      bash "$DATALAB/e2e-testing/test-mart-probe.sh" "$DATALAB/e2e-testing/full-cycle.sh"
+    control_run "freshness-history-guard.sh" '^NEGATIVE CONTROL: [0-9]+ passed, [0-9]+ failed' \
+      bash "$DATALAB/e2e-testing/test-freshness-history-guard.sh"
+    control_run "staging-view-swap.sh" '^STAGING VIEW SWAP: (PASS|FAIL)' \
+      bash "$DATALAB/e2e-testing/test-staging-view-swap.sh"
+    control_run "loyalty-cohort-fanout.sh" '^LOYALTY FAN-OUT: (PASS|FAIL)' \
+      bash "$DATALAB/e2e-testing/test-loyalty-cohort-fanout.sh"
+    control_run "superset-csrf.sh" '^  (PASS|FAIL): ' \
+      env PIP_EXTRA="$DATALAB/_conf/superset/pip-extra" SUPERSET_IMAGE="$sc_image" \
+      bash "$DATALAB/e2e-testing/test-superset-csrf.sh"
+    # LAST on purpose: it deliberately exhausts the Superset login budget for this
+    # host's source address, so anything after it that needs a fresh login would
+    # measure the burst's own leftovers.
+    control_run "rate-limits.sh" '^RESULT: (PASS|FAIL)' \
+      env SUPERSET_USER="$sc_user" SUPERSET_PASS="$sc_pw" \
+      bash "$DATALAB/e2e-testing/test-rate-limits.sh" "$IP"
+  fi
 }
 
 # --- phase 9: arm the slot's full DAG set ----------------------------------

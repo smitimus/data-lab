@@ -139,7 +139,12 @@ run_case() {  # run_case <name> <mode> <want_exit> <expect_substr> <forbid_subst
   RUN_CASES=$((RUN_CASES + 1))
   echo
   echo "=========== case: $name (FC_TEST_MODE=$mode, expecting exit $want)"
-  out=$(FC_TEST_MODE="$mode" PATH="$STUB:$PATH" LOG_DIR="$LOGS/$name" \
+  # CONTROL_BATTERY=0: full-cycle's phase 8d runs seven e2e-testing suites that
+  # need a LIVE slot (HTTP, the deployed worker, a probe schema on the real EDW).
+  # This file measures the script's CONTROL FLOW under a stubbed docker, so those
+  # suites are out of scope here — and calling them would make every case depend
+  # on whatever stack the host happens to have (t_bfa91143).
+  out=$(FC_TEST_MODE="$mode" CONTROL_BATTERY=0 PATH="$STUB:$PATH" LOG_DIR="$LOGS/$name" \
         timeout 900 bash "$SCRIPT" --verify 2>&1)
   rc=$?
   echo "$out" | grep -vE '^\s*$' | tail -30 | sed 's/^/    | /'

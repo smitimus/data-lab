@@ -24,7 +24,16 @@
 # Read-only apart from rejected login attempts against the local default admin
 # account; reads no data and changes nothing.
 #
+# The credential is the host's, not a published default. The Superset admin
+# password is generated per host (t_8bfb10c8) and reaches this script through
+# $SUPERSET_PASS, exported by the caller that owns the slot's global.env
+# (e2e-testing/full-cycle.sh phase 8d). Without it a rotated slot answers 401 to
+# every login and this suite reports a FAIL that is really "no credential" — so
+# the pre-rotation pair stays only as the fallback for the old slot that still
+# runs it by hand.
+#
 #   bash e2e-testing/test-rate-limits.sh [HOST]     # default 192.168.3.6
+#   SUPERSET_USER=… SUPERSET_PASS=… bash …           # a rotated slot
 set -uo pipefail
 
 HOST="${1:-${IP:-192.168.3.6}}"
@@ -35,6 +44,7 @@ echo "=== inbound rate-limit check against ${HOST} ==="
 echo
 "$PY" - "$HOST" <<'PY'
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -42,8 +52,8 @@ import urllib.request
 from collections import Counter
 
 host = sys.argv[1]
-user = "admin"
-pw = "".join(["adm", "in"])
+user = os.environ.get("SUPERSET_USER") or "admin"
+pw = os.environ.get("SUPERSET_PASS") or "".join(["adm", "in"])
 HDRS = {"Content-Type": "application/json"}
 
 

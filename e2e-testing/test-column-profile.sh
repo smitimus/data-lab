@@ -35,8 +35,11 @@
 # would leave the rule unpinned, which is the defect class this file exists for.
 #
 # usage: bash test-column-profile.sh [path/to/column_profile.py]
-# Needs: postgres server binaries (initdb/pg_ctl) — mise's postgres install or
-#        /usr/lib/postgresql/*/bin. Nothing outside a scratch dir is touched.
+# Needs: a throwaway postgres cluster, from either postgres SERVER binaries
+#        (initdb/pg_ctl — mise's install or /usr/lib/postgresql/*/bin) or docker
+#        (`PG_IMAGE`, default postgres:18). Nothing outside a scratch dir is
+#        touched; with neither available the run refuses (exit 2) and certifies
+#        nothing.
 
 set -uo pipefail
 
@@ -75,32 +78,75 @@ bye() {
 [ -f "$PROFILE" ] || { echo "no such harness: $PROFILE"; exit 2; }
 
 # --- a throwaway cluster -----------------------------------------------------
+# Two ways to get one, because the hosts that can run this suite do not agree:
+#   * postgres SERVER binaries on the host (a workstation, a CI image);
+#   * a throwaway postgres CONTAINER, when docker is available (a slot host: it
+#     has docker and the image, but no initdb/pg_ctl/psql on the host — measured
+#     on CT106 2026-12-07, where the old code printed `SKIP … exit 3`).
+# The container path is what lets the release gate (full-cycle.sh phase 8d) call
+# this suite at all; without either, the run REFUSES (exit 2) rather than report
+# a verdict it could not produce.
 PGBIN=""
 for c in "${PGBIN:-}" /usr/lib/postgresql/*/bin "$HOME"/.local/share/mise/installs/postgres/*/bin; do
   [ -n "$c" ] || continue
   if [ -x "$c/initdb" ] && [ -x "$c/pg_ctl" ] && [ -x "$c/psql" ]; then PGBIN="$c"; break; fi
 done
-[ -n "$PGBIN" ] || { echo "SKIP: no postgres server binaries (initdb/pg_ctl/psql) found"; exit 3; }
-export PATH="$PGBIN:$PATH"
+PG_IMAGE="${PG_IMAGE:-postgres:18}"
+DOCKER_CT=""
+if [ -z "$PGBIN" ]; then
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    echo "REFUSED: no postgres server binaries (initdb/pg_ctl/psql) and no working docker."
+    echo "         This suite proves the profile harness's rules fire against a THROWAWAY"
+    echo "         cluster, so it needs one of the two; nothing was tested."
+    exit 2
+  fi
+fi
 
 D="$(mktemp -d "${TMPDIR:-/tmp}/column-profile-test.XXXXXX")" || exit 2
 SOCK="$D/sock"
 PORT=54329
-mkdir -p "$SOCK"
-trap 'pg_ctl -D "$D/pgdata" stop -m immediate >/dev/null 2>&1' EXIT
 
-initdb -D "$D/pgdata" -U postgres --auth=trust --no-sync -E UTF8 >"$D/initdb.log" 2>&1
-if ! pg_ctl -D "$D/pgdata" -o "-k $SOCK -p $PORT -c listen_addresses='' -c fsync=off" \
-        -l "$D/postgres.log" -w start >"$D/pg_ctl.log" 2>&1; then
-  echo "BAD: could not start a throwaway postgres cluster ($PGBIN)"; tail -5 "$D/postgres.log"; exit 2
+if [ -n "$PGBIN" ]; then
+  export PATH="$PGBIN:$PATH"
+  mkdir -p "$SOCK"
+  trap 'pg_ctl -D "$D/pgdata" stop -m immediate >/dev/null 2>&1' EXIT
+
+  initdb -D "$D/pgdata" -U postgres --auth=trust --no-sync -E UTF8 >"$D/initdb.log" 2>&1
+  if ! pg_ctl -D "$D/pgdata" -o "-k $SOCK -p $PORT -c listen_addresses='' -c fsync=off" \
+          -l "$D/postgres.log" -w start >"$D/pg_ctl.log" 2>&1; then
+    echo "BAD: could not start a throwaway postgres cluster ($PGBIN)"; tail -5 "$D/postgres.log"; exit 2
+  fi
+  createdb -h "$SOCK" -p "$PORT" -U postgres grocery || { echo "BAD: createdb failed"; exit 2; }
+  PSQL=(psql -h "$SOCK" -p "$PORT" -U postgres -d grocery -v ON_ERROR_STOP=1 -qtA)
+  PSQL_CMD="psql -h $SOCK -p $PORT -U postgres -d grocery"
+  CLUSTER_LINE="PostgreSQL $("$PGBIN/postgres" --version | awk '{print $3}') at $SOCK:$PORT (throwaway)"
+else
+  DOCKER_CT="column-profile-test-$$"
+  # POSTGRES_HOST_AUTH_METHOD=trust: a throwaway cluster on a private container
+  # network, no published port, removed on exit.
+  if ! docker run -d --name "$DOCKER_CT" -e POSTGRES_HOST_AUTH_METHOD=trust \
+        -e POSTGRES_DB=grocery "$PG_IMAGE" >"$D/docker.log" 2>&1; then
+    echo "BAD: could not start the throwaway postgres container ($PG_IMAGE)"; tail -5 "$D/docker.log"; exit 2
+  fi
+  trap 'docker rm -f "$DOCKER_CT" >/dev/null 2>&1' EXIT
+  ready=0
+  for _ in $(seq 1 60); do
+    if docker exec "$DOCKER_CT" pg_isready -U postgres -d grocery >/dev/null 2>&1; then ready=1; break; fi
+    sleep 1
+  done
+  if [ "$ready" != 1 ]; then
+    echo "BAD: the throwaway postgres container never became ready"
+    docker logs "$DOCKER_CT" 2>&1 | tail -5
+    exit 2
+  fi
+  PSQL=(docker exec -i "$DOCKER_CT" psql -U postgres -d grocery -v ON_ERROR_STOP=1 -qtA)
+  PSQL_CMD="docker exec -i $DOCKER_CT psql -U postgres -d grocery"
+  CLUSTER_LINE="PostgreSQL $(docker exec "$DOCKER_CT" postgres --version | awk '{print $3}') in $PG_IMAGE ($DOCKER_CT, throwaway)"
 fi
-createdb -h "$SOCK" -p "$PORT" -U postgres grocery || { echo "BAD: createdb failed"; exit 2; }
-PSQL=(psql -h "$SOCK" -p "$PORT" -U postgres -d grocery -v ON_ERROR_STOP=1 -qtA)
-PSQL_CMD="psql -h $SOCK -p $PORT -U postgres -d grocery"
 
 echo "=== column profile rule-fire test"
 echo "harness : $PROFILE"
-echo "cluster : PostgreSQL $("$PGBIN/postgres" --version | awk '{print $3}') at $SOCK:$PORT (throwaway)"
+echo "cluster : $CLUSTER_LINE"
 
 # --- fixtures ---------------------------------------------------------------
 # One relation per rule. Names are deliberately specific: rules.json's allow
@@ -179,7 +225,7 @@ SQL
   done
 } >"$D/fixtures.sql"
 
-if ! "${PSQL[@]}" -f "$D/fixtures.sql" >"$D/fixtures.out" 2>"$D/fixtures.err"; then
+if ! "${PSQL[@]}" -f - <"$D/fixtures.sql" >"$D/fixtures.out" 2>"$D/fixtures.err"; then
   echo "BAD: fixtures failed to load"; cat "$D/fixtures.err"; exit 2
 fi
 

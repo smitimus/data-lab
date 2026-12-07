@@ -27,13 +27,30 @@
 # Usage (from a host that can reach the slot):
 #   bash e2e-testing/test-freshness-history-guard.sh
 #   CONTAINER=airflow-worker bash ...     # override the container name
+#   DEPLOYED_DAGS=/path/in/container bash ...  # override the tree that is copied
 set -u
 
 CAND=/tmp/t_c033bbf2_neg
-# The pristine tree this control mutates. Stage it first if absent:
-#   docker cp <tree> airflow-worker:/tmp/t_c033bbf2_cand
-BASE=/tmp/t_c033bbf2_cand
+# The pristine tree this control mutates: a fresh COPY of the deployed dags tree,
+# staged from inside the container on every run. It used to be the caller's job
+# ("Stage it first if absent"), which is precisely how this suite ended up with no
+# caller at all: without a staged copy the first guard run dies on a missing
+# directory, and a stale copy silently patches code the slot no longer runs (its
+# anchors stop matching and a broken control reads like a caught mutant).
+BASE="${BASE:-/tmp/t_c033bbf2_cand}"
 CONTAINER="${CONTAINER:-airflow-worker}"
+DEPLOYED_DAGS="${DEPLOYED_DAGS:-/opt/airflow/dags}"
+
+if ! docker exec "$CONTAINER" true >/dev/null 2>&1; then
+  echo "REFUSED: container '$CONTAINER' is not running — this control mutates a copy"
+  echo "         of the DEPLOYED dags tree, which only a live slot has."
+  exit 2
+fi
+if ! docker exec "$CONTAINER" bash -c "rm -rf '$BASE' && cp -a '$DEPLOYED_DAGS' '$BASE'" >/dev/null 2>&1; then
+  echo "REFUSED: could not stage $DEPLOYED_DAGS as $BASE inside $CONTAINER"
+  exit 2
+fi
+echo "staged: $DEPLOYED_DAGS -> $CONTAINER:$BASE (fresh copy, every run)"
 
 PASSN=0
 FAILN=0

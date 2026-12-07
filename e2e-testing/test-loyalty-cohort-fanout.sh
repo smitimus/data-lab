@@ -32,7 +32,7 @@
 # never rebuilt either. `dbt run --select <model>` builds only the named models,
 # not their parents, which is what keeps that true.
 #
-# usage: bash test-loyalty-cohort-fanout.sh [--candidate-src <dir>] [--keep] [--dry-run]
+# usage: bash test-loyalty-cohort-fanout.sh [--candidate-src <dir>] [--defect-src <file>] [--keep] [--dry-run]
 #   --candidate-src  dbt project holding the candidate model + test, in
 #                    PATH-AS-SEEN-BY-THE-CONTAINER terms. Overlaid on a copy of the
 #                    deployed project, so a candidate tree can be probed without
@@ -41,6 +41,14 @@
 #                    ON THE HOST (e.g. this checkout's
 #                    airflow/dbt/grocery), not one inside airflow-worker.
 #                    Default: the deployed tree, i.e. this file's own repo copy.
+#   --defect-src     the PRE-FIX model file the guard must fire on, default
+#                    e2e-testing/fixtures/mart_loyalty_cohort.prefanout.sql — the
+#                    verbatim blob at d7fe953^ (sha256 pinned below). It has to be a
+#                    pinned fixture rather than "whatever is deployed": once the fix
+#                    shipped, the deployed model IS the fix, so step 1 on the deployed
+#                    copy would score the guard as failing to fail (t_bfa91143
+#                    measured exactly that premise). The fixture is overlaid on a
+#                    copy of the deployed project, so nothing installed is edited.
 #   --keep           leave the container-side project copy and the schema in place
 #   --dry-run        print the plan and exit (no dbt, no schema)
 #
@@ -50,6 +58,10 @@ set -uo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CANDIDATE_SRC="${CANDIDATE_SRC:-}"
+# The pre-fan-out model, pinned by content. d7fe953 rewrote mart_loyalty_cohort;
+# this is the blob immediately before it (65 lines, no member_txns CTE).
+DEFECT_SRC="${DEFECT_SRC:-$SCRIPT_DIR/fixtures/mart_loyalty_cohort.prefanout.sql}"
+DEFECT_SHA256="b30ff548d790a8d885db6b9b713579370cfa10fc2c34ec7047ab78b154a94e00"
 DEPLOYED="/opt/airflow/dbt/grocery"
 PROFILES_DIR="/opt/airflow/dbt"
 KEEP=0
@@ -58,6 +70,7 @@ DRY_RUN=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --candidate-src) CANDIDATE_SRC="$2"; shift 2 ;;
+    --defect-src)    DEFECT_SRC="$2"; shift 2 ;;
     --keep)          KEEP=1; shift ;;
     --dry-run)       DRY_RUN=1; shift ;;
     *) echo "unknown arg: $1"; exit 2 ;;
@@ -68,6 +81,17 @@ done
 # usual case (run from a checkout to prove what is being proposed).
 if [ -z "$CANDIDATE_SRC" ]; then
   CANDIDATE_SRC="$SCRIPT_DIR/../airflow/dbt/grocery"
+fi
+
+# The defect fixture is the evidence. Refuse (exit 2 — nothing was measured) rather
+# than probe some other model if it is missing or has been edited.
+[ -f "$DEFECT_SRC" ] || { echo "REFUSED: defect fixture not found: $DEFECT_SRC"; exit 2; }
+defect_sha=$(sha256sum "$DEFECT_SRC" | cut -d' ' -f1)
+if [ "$defect_sha" != "$DEFECT_SHA256" ]; then
+  echo "REFUSED: the defect fixture changed (sha256 $defect_sha, pinned $DEFECT_SHA256)."
+  echo "         It is the historical blob at d7fe953^; the pin and this suite's"
+  echo "         premise have to move together, so nothing was measured."
+  exit 2
 fi
 
 # A fresh schema per run: this suite must never be the reason a slot is dirty,
@@ -234,9 +258,13 @@ docker cp "$CANDIDATE_SRC/." "airflow-worker:$CAND_STAGED" 2>&1 | tail -2
 check "prep: the candidate tree is reachable from inside the container" \
   "$([ -n "$(docker exec airflow-worker ls $CAND_STAGED/models/marts/mart_loyalty_cohort.sql 2>/dev/null)" ] && echo 0 || echo 1)"
 
-# The DEFECT copy gets only the new TEST overlaid — the deployed (fanned) model is
-# left exactly as it is, so step 1 measures the real shipped code, not a copy of it
-# that I edited. The FIX copy gets the candidate model too.
+# The DEFECT copy gets the PINNED pre-fix model and the new TEST. It used to keep
+# the DEPLOYED model and rely on it being the fanned one — true when this suite was
+# written, false the moment the fix shipped (the deployed model is now the fix, so
+# step 1 would assert that the guard fails on a model it passes: measured red on
+# CT106 at dc6b2c96). The FIX copy gets the candidate model too.
+docker cp "$DEFECT_SRC" \
+  "airflow-worker:$DEPLOYED_WORK/grocery/models/marts/mart_loyalty_cohort.sql" 2>&1 | tail -2
 docker exec airflow-worker bash -lc "
   set -e
   cp $CAND_STAGED/tests/assert_loyalty_cohort_spend_reconciles.sql \
@@ -246,10 +274,15 @@ docker exec airflow-worker bash -lc "
 
 # Assert the overlay landed, per copy. `member_txns` is the fix's marker CTE: the
 # defect copy must NOT have it and the fix copy MUST, or the two steps measure the
-# same model and the whole comparison is void.
+# same model and the whole comparison is void. The defect copy's sha is then checked
+# against the pin, so "the fixture was copied" is a measurement of the bytes.
 DEF_HAS_FIX=$(docker exec airflow-worker grep -c 'member_txns' "$DEPLOYED_WORK/grocery/models/marts/mart_loyalty_cohort.sql" 2>/dev/null | tr -d '\r')
 FIX_HAS_FIX=$(docker exec airflow-worker grep -c 'member_txns' "$WORK/grocery/models/marts/mart_loyalty_cohort.sql" 2>/dev/null | tr -d '\r')
-check_eq "prep (defect): the model is the DEPLOYED fanned one (no pre-aggregation)" "0" "${DEF_HAS_FIX:-0}"
+check_eq "prep (defect): the pinned pre-fan-out model landed (no pre-aggregation)" "0" "${DEF_HAS_FIX:-0}"
+DEF_STAGED_SHA=$(docker exec airflow-worker sha256sum \
+  "$DEPLOYED_WORK/grocery/models/marts/mart_loyalty_cohort.sql" 2>/dev/null | cut -d' ' -f1 | tr -d '\r')
+check_eq "prep (defect): the copied model is byte-identical to the pinned fixture" \
+  "$DEFECT_SHA256" "$DEF_STAGED_SHA"
 check "prep (fix): the candidate model carries the pre-aggregation" \
   "$([ "${FIX_HAS_FIX:-0}" -ge 1 ] && echo 0 || echo 1)"
 DEF_HAS_TEST=$(docker exec airflow-worker ls "$DEPLOYED_WORK/grocery/tests/assert_loyalty_cohort_spend_reconciles.sql" 2>/dev/null)
