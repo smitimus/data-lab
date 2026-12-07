@@ -20,13 +20,19 @@
 -- Both are worth a row; neither should be silently averaged into an NPS.
 --
 -- Held at `severity: warn` rather than error, because the second cause is a data
--- WINDOW condition, not a corruption. Measured 2026-12-07 on test/107 (the slot
--- that runs this project) and on dev/106: this test returns 0 rows over 37,663
--- staged surveys on 107, and the source agrees — 0 unresolved of 37,667
--- `support.surveys` on 107, 0 of 36,298 on 106 (whose EDW has no surveys yet, so
--- it is vacuously green there). The strict reading therefore has no false
--- positive on a fully ingested slot. It is still not a build gate, because the
--- window condition is one an OPERATOR can create with no corruption anywhere:
+-- WINDOW condition, not a corruption. Measured 2026-12-07 07:53 EST on both slots
+-- with this file's own channel-typed predicate: 0 rows over 37,663 staged surveys
+-- on test/107 and 0 over 36,298 on dev/106. Both slots' latest support_dbt runs
+-- passed this test over that stage too — 107 at `manual__2026-12-07T08:17:16Z`,
+-- 106 at `manual_t_e2095aa8_dbt` (03:33 EST), `PASS=27 WARN=0 ERROR=0` in marts
+-- each. The source agrees: joining `survey.surveys` (source DB verisim-support,
+-- schema `survey`) to `support.tickets` / `voice.calls` / `chat.sessions` on the
+-- same channel-typed key gives 0 unresolved of 37,702 on 107 and 0 of 36,332 on
+-- 106. That source relation is LIVE — the generator keeps writing to it — so those
+-- two counts grow by tens per hour; the staged counts are what each slot's last
+-- ingest read. The strict reading therefore has no false positive on a fully
+-- ingested slot. It is still not a build gate, because the window condition is one
+-- an OPERATOR can create with no corruption anywhere:
 --
 --   * the interaction parents are INCREMENTAL, and a params-windowed load —
 --     `conf {"start_dt": ..., "end_dt": ...}` — takes the `not delta` branch in
@@ -43,9 +49,12 @@
 --
 -- Failing the build for that would make the marts unbuildable on a partial
 -- history — the permanently-red gate this repo has ruled out. Grocery's
--- `assert_e2e_fk_integrity` is `warn` for the same class (ingest lag, not
--- corruption). `warn` is not silent: dbt logs `WARN <n>` with this test's name
--- and the path to its compiled SQL and exits 0 (measured on the probe project:
+-- `assert_e2e_fk_integrity` is `warn` for a mixed class rather than a single one:
+-- of its 332 lpt orphans, 33 are ingest lag while the other 299 are a structural
+-- NULL-key floor (`reason='bonus'` opening rows with a NULL transaction_id) that
+-- no ingest will ever clear — reported either way, corruption in neither. `warn`
+-- is not silent: dbt logs `WARN <n>` with this test's name and the path to its
+-- compiled SQL, and exits 0 (measured on the probe project:
 -- `Done. PASS=0 WARN=1 ERROR=0`, exit 0, against `ERROR=1`/exit 1 at `error`), so
 -- the survey_ids behind a warning are one run of that query away — `warn`
 -- reports the count, not the rows. Promote this to `error` once the source
