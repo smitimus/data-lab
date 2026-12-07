@@ -134,17 +134,19 @@ jobs:
       # had sat three releases behind the lock (verisim-grocery listed
       # `39f53c44…` while the lock, and the running stack, were on 1.3.9).
       # Detecting that drift is worth little while it runs nowhere automated:
-      # the two credential suites above are the only `e2e-testing/` guards in
-      # this workflow and `e2e-testing/full-cycle.sh` runs the `dags/tests`
-      # battery instead, so the assertion fired only when a human or an agent
-      # typed the command. The next pin bump could leave the table stale for
-      # weeks, which is exactly what this step stops.
+      # no step in this workflow ran `test-image-pins.sh` (the three
+      # `e2e-testing/` guards here — the two credential suites above and
+      # `test-dbt-deps-provisioning.sh` below — are not this suite) and
+      # `e2e-testing/full-cycle.sh` runs the `dags/tests` battery instead, so the
+      # assertion fired only when a human or an agent typed the command. The next
+      # pin bump could leave the table stale for weeks, which is exactly what
+      # this step stops.
       #
       # Offline by construction, like the guards above: no docker, no database,
       # no network (the `--online` cases replace the registry probe with a
       # record-and-answer stub) and every executing case copies the tree into a
       # throwaway tmpdir, so a hosted runner exercises it exactly as a slot
-      # does. Measured 8.9 s on a warm tree and 18 s from a fresh clone carrying
+      # does. Measured 8-10 s on a warm tree and 18 s from a fresh clone carrying
       # a copy of `.git` (the per-case `cp -r` takes it along) — well inside
       # this job's timeout. The step is the suite's own output, so the verdict
       # line `PIN NEGATIVE TESTS: PASS (26 cases)` is what a green run reports

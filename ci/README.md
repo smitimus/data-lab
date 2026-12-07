@@ -9,7 +9,7 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 | Check | Script | Blocking? | Catches |
 |---|---|---|---|
 | EDW credential guards — python consumers + tracked dbt profiles | `e2e-testing/test-edw-python-credential.sh`, `e2e-testing/test-edw-credential.sh` | yes — the static job's first step after checkout | a `*.py` consumer that carries or re-resolves the EDW password (`file:line`), a tracked `profiles.yml` whose `password:` is not exactly `env_var('POSTGRES_PASSWORD', '')`, a `global.env` line docker and compose read differently, and `start.sh` losing its credential call site — see "The EDW credential guards" below |
-| Image pins + the `docs/image-pins.md` §Current-state table | `e2e-testing/test-image-pins.sh` | yes — static job, second step after checkout (t_3b04b89a) | a floating tag or an unreviewed re-point the lock does not carry, **and** the doc↔lock drift that cost three releases of silence: the Current-state table and `docs/image-pins.lock` are compared in both directions, so a stale row, a row with no lock entry and a lock entry with no row each fail naming the image — see "The image-pin guard" below |
+| Image pins + the `docs/image-pins.md` §Current-state table | `e2e-testing/test-image-pins.sh` | yes — static job, second blocking step (the job's fourth step: checkout, setup-python, the EDW guards, then this; t_3b04b89a) | a floating tag or an unreviewed re-point the lock does not carry, **and** the doc↔lock drift that cost three releases of silence: the Current-state table and `docs/image-pins.lock` are compared in both directions, so a stale row, a row with no lock entry and a lock entry with no row each fail naming the image — see "The image-pin guard" below |
 | dbt package contract — tracked, committed `package-lock.yml`, ignored `dbt_packages/` | `airflow/dags/tests/test_manifest_vs_docs.py --packages-only` | yes — static job, before anything is installed | a project under `airflow/dbt/` that declares packages in `packages.yml` with no **tracked and committed** lock (a fresh clone resolves the latest), or a `dbt_packages/` that no **tracked, committed `.gitignore`** rule covers (every `dbt deps` dirties the tree; an untracked, local-only or non-`.gitignore` rule protects no clone) — see "The dbt package contract" below |
 | dbt package **provisioning** — `start.sh` runs `dbt deps` for every project that declares packages | `e2e-testing/test-dbt-deps-provisioning.sh` | yes — static job, offline | a project under `airflow/dbt/` that nothing installs on a slot: `dbt-docs`' entrypoint is the only other `dbt deps` caller and it mounts grocery only, so a virgin slot's first `support_dbt` run died with `found 3 package(s) specified in packages.yml, but only 0 package(s) installed` (t_138e198c). Also the step's postcondition — `dbt deps` exiting 0 with an empty `dbt_packages/` is a **failure** — and that every project's `dbt_packages/` stays git-ignored, so provisioning leaves `git status` clean |
 | `dags/tests` battery — the `static` tier | `airflow/dags/tests/run_all.py` | yes — static job, after PyYAML | two of the 34 suites in `airflow/dags/tests/` had a caller and there was no runner, so a suite that asserted nothing was indistinguishable from one that passed: `test_support_ingest_contract.py` was pytest-style with no `__main__`, exited 0 and printed nothing (t_bddc7add). The battery runs the 11 hermetic suites behind one entrypoint and prints `N passed, M failed`; it FAILS on a `test_*.py` its registry does not name (so a 35th suite cannot repeat the defect) and on any suite that exits 0 **without printing anything**. Its `worker`/`live` tiers need the airflow image / a live EDW, so they gate a slot cycle rather than a PR — see `airflow/README.md`, "Running the tests in `airflow/dags/tests`" |
@@ -91,7 +91,8 @@ hosted-runner claim.
 ### The image-pin guard — the doc↔lock assertion (t_3b04b89a)
 
 `e2e-testing/test-image-pins.sh` runs as the static job's second blocking step,
-immediately after the credential guards and before anything is installed. It is
+immediately after the credential guards and before the job installs any
+dependency. It is
 the negative-case suite for `e2e-testing/verify-image-pins.sh` **plus** cases
 15–17 (t_c5efef3b), which compare `docs/image-pins.md` §Current state to
 `docs/image-pins.lock` in both directions.
@@ -99,43 +100,54 @@ the negative-case suite for `e2e-testing/verify-image-pins.sh` **plus** cases
 * **Why it needed a CI step at all.** The assertion is what makes the pin record
   checkable — three releases of silence went by with the table naming
   `39f53c44…` for verisim-grocery while the lock and the running stack were on
-  1.3.9 — but until this step it ran **nowhere automated**: the two credential
-  suites above are the only `e2e-testing/` guards in this workflow, and
-  `e2e-testing/full-cycle.sh` runs the `airflow/dags/tests` battery, not the
-  `e2e-testing/test-*.sh` guards. A guard whose only caller is a human typing
-  the command is a habit, not a gate.
+  1.3.9 — but until this step it ran **nowhere automated**: no step in this
+  workflow ran `test-image-pins.sh` (before this commit the static job ran three
+  `e2e-testing/` guards — the two credential suites, and
+  `test-dbt-deps-provisioning.sh` further down this job — and none of them is
+  this suite), and `e2e-testing/full-cycle.sh` runs the `airflow/dags/tests`
+  battery, not the `e2e-testing/test-*.sh` guards. A guard whose only caller is
+  a human typing the command is a habit, not a gate.
 * **Offline by construction, measured not assumed.** No docker, no database, no
   network: the `--online` cases replace the registry probe with a
   record-and-answer stub, and every executing case copies the tree into a
   throwaway `mktemp -d` so one case's edit cannot explain the next one's result.
-  Measured at `b5b3c5e`: `unshare -rn bash -e e2e-testing/test-image-pins.sh`
-  (a network namespace with no interfaces) exits **0** with the verdict line.
-  Timing: 8.9 s on a warm tree, 18 s from a fresh clone carrying a copy of
-  `.git` (the per-case `cp -r "$SRC/."` takes it along). Both are far inside the
-  static job's 10-minute timeout.
+  With the tree **and** the suite at `81d4da2`: `unshare -rn bash -e
+  e2e-testing/test-image-pins.sh` (a network namespace with no interfaces) exits
+  **0** with `PIN NEGATIVE TESTS: PASS (26 cases)`, and the mutated tree exits 1
+  under the same namespace naming the row (matrix below). The same command with
+  the suite **as shipped at `b5b3c5e`** exits 1 with 24 cases and no verdict —
+  the `-e` defect next, not a network dependency. Timing: 8–10 s on a warm tree,
+  18 s from a fresh clone carrying a copy of `.git` (the per-case
+  `cp -r "$SRC/."` takes it along). Both are far inside the static job's
+  10-minute timeout.
 * **`-e`-safe, and that had to be fixed to wire it here.** GitHub runs every
   `run:` block as `bash -e {0}`, and as shipped (t_c5efef3b) cases 16 and 17 did
   `out="$(table_vs_lock "$d")"; code=$?` — an assignment from a function that
   deliberately returns 1, which aborts the shell before the case counts itself.
-  Measured on a clean tree: 24 of 26 cases printed, **no verdict line, rc=1**,
-  i.e. a blocking step that could never pass. Both call sites now capture the
-  expected non-zero rc in an `if`, and the suite is green under `bash -e`,
-  `bash -euo pipefail` and plain `bash` alike.
+  Measured on a clean `b5b3c5e` tree with **that tree's own (pre-fix) suite**:
+  24 of 26 cases printed, **no verdict line, rc=1**, i.e. a blocking step that
+  could never pass. Both call sites now capture the expected non-zero rc in an
+  `if`, and the suite is green under `bash -e`, `bash -euo pipefail` and plain
+  `bash` alike.
 * **What a failure looks like.** The suite prints every case, so a red run names
   the image and both sides — `TABLE-VS-LOCK: FAIL — MISMATCH for
   '$VERISIM_IMAGE_PREFIX/verisim-grocery': table 39f53c449f3b… vs lock
   341c874bd6de…` — and a green run reports its own verdict line
   `PIN NEGATIVE TESTS: PASS (26 cases)`. That line IS the product; never wrap
   the step in `|| true`.
-* **Measured both directions** (2026-12-07, the step body run as GitHub runs it,
-  in a fresh `--depth 1` clone of `main` at `b5b3c5e`):
+* **Measured both directions** (2026-12-07, `bash -e`, the shell GitHub uses for
+  `run:`). Each row names the tree **and** the suite it ran, because the pre-fix
+  suite fails on a *clean* tree and a row that omits its script reproduces
+  neither way:
 
-| tree | step result |
-|---|---|
-| unmodified `main` (`b5b3c5e`) | **rc=0** — `PIN NEGATIVE TESTS: PASS (26 cases)` |
-| the grocery row of `docs/image-pins.md` mutated to `39f53c449f3b…` | **rc=1** — `TABLE-VS-LOCK: FAIL — MISMATCH for '$VERISIM_IMAGE_PREFIX/verisim-grocery': table 39f53c449f3b… vs lock 341c874bd6de…` |
-| the same mutation, with the shipped (pre-fix) suite and `bash -e` | **rc=1** — 23 cases printed, **no verdict line** |
-| the **clean** tree, with the shipped (pre-fix) suite and `bash -e` | **rc=1** — 24 of 26 cases printed, **no verdict line**: the blocking step could never have passed, which is why the `if` capture is part of this commit |
+| tree | suite | step result |
+|---|---|---|
+| `main` @ `81d4da2`, unmodified | as shipped at `81d4da2` (carries the `-e` fix) | **rc=0** — `PIN NEGATIVE TESTS: PASS (26 cases)` |
+| `b5b3c5e`, unmodified | as shipped at `81d4da2` (the fix applied to the older tree) | **rc=0** — `PIN NEGATIVE TESTS: PASS (26 cases)` |
+| `main` @ `81d4da2`, grocery row of `docs/image-pins.md` mutated to `39f53c449f3b…` | as shipped at `81d4da2` | **rc=1** — `TABLE-VS-LOCK: FAIL — MISMATCH for '$VERISIM_IMAGE_PREFIX/verisim-grocery': table 39f53c449f3b… vs lock 341c874bd6de…`; verdict `PIN NEGATIVE TESTS: FAIL (2 of 27 cases failed)` (the mutated positive case, plus `plant changed nothing` because the fixture is already the mutant) |
+| `main` @ `81d4da2`, the same mutation, under `unshare -rn` | as shipped at `81d4da2` | **rc=1** — the same mismatch line: the comparison needs no network |
+| `b5b3c5e`, unmodified | as shipped at `b5b3c5e` (pre-fix) | **rc=1** — 24 of 26 cases printed, **no verdict line**: the blocking step could never have passed, which is why the `if` capture is part of this commit |
+| `b5b3c5e`, the same mutation | as shipped at `b5b3c5e` (pre-fix) | **rc=1** — 23 cases printed, **no verdict line** |
 
 A commit merged on Gitea is gated by this workflow only once the mirror publish
 carries it (up to a month on the cron, or the next manual
