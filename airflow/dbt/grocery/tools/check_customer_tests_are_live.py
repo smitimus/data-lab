@@ -26,6 +26,14 @@ stripped) and refuses to pass when that count differs from the number of kinds
 CASES expects for it — so ADDING an arm to a test cannot slip through
 unasserted. Every arm of all six tests is exercised: 3 + 2 + 1 + 3 + 4 + 6 = 19.
 
+THE READ-ORDER BOUND GETS CASES OF ITS OWN (t_8307c108). Two tests bound one arm
+on `stg_pos_customers.created_at` against the cards route's `_extracted_at`, so a
+seed that only exercises the FIRING side would not prove the bound exists. Two
+extra cases seed a household created AT the cards route's read instant
+(`created_at` equal to the seeded `_extracted_at` of `ctl_members`) and require
+the bounded arm to stay silent while a neighbouring arm still fires — drop the
+bound and the run goes red with an UNEXPECTED kind instead of passing.
+
 THE STATE IT BUILDS. CT107 has no `pos.customers` (its source predates verisim
 t_2ffb43a0), so on the real slot every one of these tests is vacuous — which is
 correct behaviour but proves nothing about whether they can fail. To make them
@@ -140,6 +148,14 @@ CASES = [
         },
     ),
     (
+        "assert_customer_households_resolve",
+        "household created at the cards route read",
+        "a household created AT the cards route's read instant and not named by "
+        "any card — the in-flight read-order window, which arm 2 must NOT report "
+        "and the other two arms must still fire around",
+        {"customer_id_unresolvable"},
+    ),
+    (
         "assert_customer_household_size_is_not_card_count",
         "household_size_is_not_card_count",
         "household_size (2) below its card count (5) (SEMA-14), plus a household "
@@ -185,6 +201,14 @@ CASES = [
             "households_on_cards_absent_from_dimension",
             "households_without_cards_in_dimension",
         },
+    ),
+    (
+        "assert_customer_rollup_reconciles",
+        "household created at the cards route read",
+        "a household created AT the cards route's read instant and not named by "
+        "any card — the in-flight read-order window, which the set-equality arm "
+        "must NOT report and the card-side arm must still fire",
+        {"households_on_cards_absent_from_dimension"},
     ),
     (
         "assert_customer_household_grain_is_honest",
@@ -267,6 +291,11 @@ create table ctl_customers (
     age_band text,
     household_size integer,
     segment text,
+    -- The INSERT clock, and the read-order bound's operand (t_8307c108): a
+    -- household created at or after the cards route's extraction instant was
+    -- invisible to that read. Text here so a seed can write '2026-10-04' and
+    -- exercise the test's own cast.
+    created_at text,
     loyalty_member_count bigint,
     first_signup_date date,
     source_relation_available boolean,
@@ -324,13 +353,16 @@ def seed(conn, defect: str):
         #
         # `hh-real` exists and holds `m1` so the "no household" arms are judged
         # against a POPULATED dimension: with an empty dimension the whole test is
-        # vacuous by design, which is the FIRST version's mistake.
+        # vacuous by design, which is the FIRST version's mistake. `hh-orphan` is
+        # created BEFORE the cards route read ('2026-10-04' is the seeded
+        # `_extracted_at`), so arm 2 reports it — the other side of that boundary
+        # is the separate "household created at the cards route read" case.
         cur.execute("""
             insert into ctl_customers values
-              ('hh-real', '35_44', 4, 'family_stock_up', 1, date '2026-01-01',
-               true, 'pos.customers', '2026-10-04'),
-              ('hh-orphan', '25_34', 2, 'value_seeker', 0, date '2026-01-01',
-               true, 'pos.customers', '2026-10-04')
+              ('hh-real', '35_44', 4, 'family_stock_up', '2026-01-01', 1,
+               date '2026-01-01', true, 'pos.customers', '2026-10-04'),
+              ('hh-orphan', '25_34', 2, 'value_seeker', '2026-01-01', 0,
+               date '2026-01-01', true, 'pos.customers', '2026-10-04')
         """)
         cur.execute("""
             insert into ctl_members values
@@ -360,8 +392,8 @@ def seed(conn, defect: str):
         # `attributed_cards` and the branch 2 precondition holds exactly.
         cur.execute("""
             insert into ctl_customers values
-              ('hh-1', '25_34', 3, 'convenience', 0, date '2026-01-01',
-               true, 'pos.customers', '2026-10-04')
+              ('hh-1', '25_34', 3, 'convenience', '2026-01-01', 0,
+               date '2026-01-01', true, 'pos.customers', '2026-10-04')
         """)
         cur.execute("""
             insert into ctl_members values
@@ -375,10 +407,10 @@ def seed(conn, defect: str):
         # "cards exist" guard true.
         cur.execute("""
             insert into ctl_customers values
-              ('hh-big', '45_54', 2, 'value_seeker', 5, date '2026-01-01',
-               true, 'pos.customers', '2026-10-04'),
-              ('hh-nocard', '35_44', 3, 'family_stock_up', 0, date '2026-01-01',
-               true, 'pos.customers', '2026-10-04')
+              ('hh-big', '45_54', 2, 'value_seeker', '2026-01-01', 5,
+               date '2026-01-01', true, 'pos.customers', '2026-10-04'),
+              ('hh-nocard', '35_44', 3, 'family_stock_up', '2026-01-01', 0,
+               date '2026-01-01', true, 'pos.customers', '2026-10-04')
         """)
         cur.execute("""
             insert into ctl_members values
@@ -400,14 +432,14 @@ def seed(conn, defect: str):
         # needed for this predicate.
         cur.execute("""
             insert into ctl_customers values
-              ('hh-many', '25_34', 2, 'value_seeker', 9, date '2026-01-01',
-               true, 'pos.customers', '2026-10-04')
+              ('hh-many', '25_34', 2, 'value_seeker', '2026-01-01', 9,
+               date '2026-01-01', true, 'pos.customers', '2026-10-04')
         """)
     elif defect == "rollup disagrees":
         cur.execute("""
             insert into ctl_customers values
-              ('hh-1', '25_34', 3, 'convenience', 7, date '2026-06-01',
-               true, 'pos.customers', '2026-10-04')
+              ('hh-1', '25_34', 3, 'convenience', '2026-01-01', 7,
+               date '2026-06-01', true, 'pos.customers', '2026-10-04')
         """)
         cur.execute("""
             insert into ctl_members values
@@ -423,14 +455,41 @@ def seed(conn, defect: str):
         # the dimension — one row each, one arm each.
         cur.execute("""
             insert into ctl_customers values
-              ('hh-1', '25_34', 3, 'convenience', 1, date '2026-01-01',
-               true, 'pos.customers', '2026-10-04'),
-              ('hh-extra', '35_44', 2, 'family_stock_up', 0, null,
+              ('hh-1', '25_34', 3, 'convenience', '2026-01-01', 1,
+               date '2026-01-01', true, 'pos.customers', '2026-10-04'),
+              ('hh-extra', '35_44', 2, 'family_stock_up', '2026-01-01', 0, null,
                true, 'pos.customers', '2026-10-04')
         """)
         cur.execute("""
             insert into ctl_members values
               ('m1', 'hh-1', true, date '2026-01-01', 'gold', 10, 'A', 'B',
+               'a@b.c', 'A B', '2026-10-04'),
+              ('m2', 'hh-ghost', true, date '2026-02-01', 'gold', 10, 'C', 'D',
+               'c@d.e', 'C D', '2026-10-04')
+        """)
+    elif defect == "household created at the cards route read":
+        # THE READ-ORDER BOUND (t_8307c108), exercised from BOTH sides in one
+        # state. `hh-inflight` has no card and `created_at` EQUAL to the seeded
+        # cards `_extracted_at` ('2026-10-04'), so the cards route could not have
+        # seen it: arm 2 of assert_customer_households_resolve and the
+        # `households_without_cards_in_dimension` arm of the rollup must NOT
+        # report it. Every household that must fire is created BEFORE the read,
+        # and the card naming `hh-ghost` keeps the card-side arms firing, so a
+        # run whose bound has been dropped returns an UNEXPECTED
+        # `household_without_any_card` (or `households_without_cards_in_dimension`)
+        # instead of passing. `hh-inflight` is also consistent for the rollup:
+        # count 0 and a NULL first_signup_date, joined to no cards, so the two
+        # rollup arms stay silent on it for reasons other than the bound.
+        cur.execute("""
+            insert into ctl_customers values
+              ('hh-real', '25_34', 3, 'convenience', '2026-01-01', 1,
+               date '2026-01-01', true, 'pos.customers', '2026-10-04'),
+              ('hh-inflight', '35_44', 2, 'family_stock_up', '2026-10-04', 0,
+               null, true, 'pos.customers', '2026-10-04')
+        """)
+        cur.execute("""
+            insert into ctl_members values
+              ('m1', 'hh-real', true, date '2026-01-01', 'gold', 10, 'A', 'B',
                'a@b.c', 'A B', '2026-10-04'),
               ('m2', 'hh-ghost', true, date '2026-02-01', 'gold', 10, 'C', 'D',
                'c@d.e', 'C D', '2026-10-04')

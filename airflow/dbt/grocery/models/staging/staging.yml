@@ -506,6 +506,17 @@ models:
                 - health_conscious
                 - premium_enthusiast
                 - budget_constrained
+      - name: created_at
+        description: >
+          The household's INSERT clock at the source. Carried for one consumer:
+          the read-order bound in assert_customer_households_resolve.sql arm 2
+          and assert_customer_rollup_reconciles.sql, which must not report a
+          household created after the cards route was read (t_8307c108). A FULL
+          reload stamps every row with the current `_extracted_at`, so this is
+          the only column that distinguishes an in-flight household from one
+          whose card load is short. Cast to timestamptz because the landzone
+          stores TEXT and the two relations format their clocks with different
+          offsets.
       - name: loyalty_member_count
         description: >
           How many loyalty CARDS the household holds — COMPUTED by the LEFT JOIN

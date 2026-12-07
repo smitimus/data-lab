@@ -158,12 +158,30 @@ cards as (
 -- the join to stg_pos_loyalty_members.customer_id is text-to-text rather than a
 -- uuid cast that would fail on a null.
 --
--- `created_at` / `updated_at` are not selected: the route's SELECT covers
--- customer_id through created_at, and the freshness contract for this relation is
--- the raw landzone's own `_sdc_extracted_at` exactly as for every other source —
--- which is the ingest clock, and the honest one to judge staleness on anyway, since
--- it records when data-lab last read the source rather than when the generator
--- wrote the household row.
+-- `created_at` IS SELECTED (t_8307c108) and it is the one column here that exists
+-- to answer a question about READ ORDER rather than about the household. The
+-- ingest reads the cards route (`pos_loyalty_members`) BEFORE this one
+-- (`REFERENCING_ROUTES`, child-then-parent), so a household created between the
+-- two reads is legitimately absent from the card snapshot: the dimension holds it,
+-- no card names it, and `assert_customer_households_resolve.sql` arm 2 would
+-- otherwise report a healthy generator tick as a partial load. The household's
+-- INSERT clock is the only column that can tell those apart — the raw landzone's
+-- `_sdc_extracted_at` cannot, because this route is a FULL load, so every row
+-- carries the CURRENT read instant (measured dev/106 2026-12-07: created_at
+-- spans 2026-11-23 .. 2026-12-07 07:16 while `_sdc_extracted_at` is one instant,
+-- 07:32:26 -05, for all 7,599 rows). The arm keeps a household only when its
+-- `created_at` is STRICTLY BEFORE the cards route's read instant.
+--
+-- Cast to `timestamptz`, not carried as text: the landzone stores TEXT and the
+-- two relations do not format their clocks the same way — `created_at` lands as
+-- `...-05:00` while the cards' `_sdc_extracted_at` lands as `...+00:00` — so a
+-- lexicographic text comparison would be comparing different offsets. Measured
+-- 2026-12-07 on dev/106: all 7,599 values cast cleanly.
+--
+-- `updated_at` stays out: nothing reads it, and the ingest freshness contract is
+-- still the raw landzone's own `_sdc_extracted_at` exactly as for every other
+-- source — the ingest clock, which records when data-lab last read the source
+-- rather than when the generator wrote the row.
 --
 -- The dimension is joined to its cards here, NOT in the final select, so that a
 -- household with no card loaded yet still appears. `stg_pos_customers` must never
@@ -216,6 +234,7 @@ renamed as (
         -- a source that outgrew its own constraint.
         c.household_size::int                     as household_size,
         c.segment,
+        c.created_at::timestamptz                 as created_at,
         -- The two computed rollups, coalesced so a household whose card row has
         -- not landed yet reads 0 rather than NULL. 0 is the honest count for "no
         -- card in the EDW", and it is what

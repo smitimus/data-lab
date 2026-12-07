@@ -16,6 +16,33 @@
 -- 0 rows, and no `assert_customer_*` test has FAILed or WARNed in the 99
 -- `grocery_dbt` runs that slot retains (2026-11-16 .. 2026-12-07), so the hard
 -- tier has never made a run red here.
+--
+-- ARM 2 TAKES A BOUND, NOT A DEMOTION (t_8307c108). Arm 2 below asserted the
+-- household set equality as if no read-order window existed, but one does: the
+-- ingest reads the CARDS route (`pos_loyalty_members`) BEFORE the customers
+-- route (`REFERENCING_ROUTES`, the documented child-then-parent rule), so a
+-- household created between the two reads is present in the dimension while the
+-- card snapshot cannot name it. That reading was called "the branch that catches
+-- a partial load" and the same reading is produced by a healthy generator tick.
+-- Three options were on the table — accept the window at `error`, bound it, or
+-- demote to `warn`. It is BOUNDED and stays `error`:
+--
+--   * a household is judged only when its `created_at` is STRICTLY BEFORE
+--     `max(_extracted_at)` of `stg_pos_loyalty_members`, the instant the cards
+--     route read the source. Anything created at or after that instant was
+--     invisible to the card read by construction, so it is in flight, not
+--     missing;
+--   * `warn` was rejected because the bound removes the only legitimate cause of
+--     a card-less household. What remains is a genuine load defect — a dropped
+--     page, a truncated card load — and that must stop the build;
+--   * `stg_pos_customers.created_at` is carried for this bound (t_8307c108); the
+--     raw landzone's `_sdc_extracted_at` cannot serve it, because the customers
+--     route is a FULL load and stamps every row with the CURRENT read instant.
+--
+-- The sibling `assert_customer_rollup_reconciles.sql` asserts the same set
+-- equality through `households_without_cards_in_dimension` and carries the SAME
+-- clock bound. Bounding one file and not the other would leave the gate red on
+-- the in-flight window, which is exactly what the card asked to avoid.
 {{ config(severity='error') }}
 
 -- WHAT THE SOURCE GUARANTEES. `pos.loyalty_members.customer_id` is a real FK to
@@ -43,12 +70,15 @@ with cards as (
         member_id,
         customer_id,
         customer_id_available,
-        signup_date
+        signup_date,
+        _extracted_at
     from {{ ref('stg_pos_loyalty_members') }}
 ),
 
 households as (
-    select customer_id
+    select
+        customer_id,
+        created_at
     from {{ ref('stg_pos_customers') }}
 ),
 
@@ -92,8 +122,37 @@ union all
 -- household with no attributed TRANSACTION, which is legitimate and is what
 -- `has_attributed_activity` in int_customer_household records.
 --
--- TWO THINGS WERE WRONG HERE AND BOTH SURVIVED A READ-THROUGH. Caught by `dbt
--- test` on CT107, not by reading it:
+-- THE TWO READINGS OF A CARD-LESS HOUSEHOLD, AND WHICH ONE THIS ARM JUDGES
+-- (t_8307c108). A dropped page or a truncated card load leaves a household in
+-- the dimension with none of its cards in the warehouse — a defect whose rollup
+-- reads 0 and which every household-size comparison then measures as a gap. The
+-- SAME reading is produced by a healthy generator tick that lands between the
+-- ingest's two route reads. The cards route reads first, by the documented
+-- child-then-parent rule (`REFERENCING_ROUTES` in `airflow/README.md`); the
+-- customers route reads ~2.5 s later, and a household created inside that gap
+-- cannot be named by any card the earlier read returned. Measured on dev/106
+-- 2026-12-07: `raw_pos.loyalty_members` was extracted at
+-- 12:32:23.916567+00 and `raw_pos.customers` at 12:32:26.474843+00, 2.56 s
+-- apart, cards first.
+--
+-- So the arm does not judge a household the cards route could not have seen. It
+-- keeps a household only when its INSERT clock is STRICTLY BEFORE the cards route
+-- read instant. That clock is `stg_pos_customers.created_at`, added for this
+-- bound in t_8307c108; the instant is `max(_extracted_at)` of
+-- `stg_pos_loyalty_members`. A household with a NULL `created_at` is kept, not
+-- dropped: an unreadable clock must not silence a gate. Both sides are cast to
+-- `timestamptz` because the landzone stores TEXT and the two relations format
+-- their clocks with different offsets — `-05:00` for created_at, `+00:00` for
+-- the extraction clock — so a text comparison would compare different offsets.
+--
+-- The bound is what makes `error` defensible instead of a tolerated flake, and
+-- `tools/check_customer_tests_are_live.py` carries a case for each side of it: a
+-- household created BEFORE the read still fires this branch, one created AT the
+-- read instant is suppressed (and its absence from the returned set is what that
+-- case asserts).
+--
+-- TWO THINGS WERE ALSO WRONG HERE AND BOTH SURVIVED A READ-THROUGH. Caught by
+-- `dbt test` on CT107, not by reading it:
 --
 --   1. it selected `c.customer_id` and `c.resolved_customer_id` — but `c` is the
 --      `cards` CTE, which has no `resolved_customer_id` (that column exists only
@@ -121,6 +180,12 @@ where not exists (
           and c.customer_id_available = true
     )
   and (select count(*) from cards where customer_id_available = true) > 0
+  -- Read-order bound: judge only households the cards route could have seen.
+  and (
+        h.created_at is null
+        or h.created_at::timestamptz
+            < (select max(_extracted_at::timestamptz) from cards)
+      )
 
 union all
 

@@ -1,3 +1,20 @@
+-- SEVERITY: `error`, declared here rather than left to `dbt_project.yml`'s
+-- `tests: +severity: error` default, so the tier travels with the file and cannot
+-- quietly follow a project-wide change (the convention the sibling customer files
+-- adopted in t_4e95e354; this file was the remaining one still inheriting it).
+--
+-- ONE ARM IS CLOCK-BOUNDED (t_8307c108). `households_without_cards_in_dimension`
+-- asserts the same set equality as `assert_customer_households_resolve.sql` arm 2,
+-- so it inherits the same read-order race: the ingest reads the cards route BEFORE
+-- the customers route, and a household created between the two reads is present
+-- in the dimension while the card snapshot cannot name it. That arm therefore
+-- judges only households whose `created_at` is STRICTLY BEFORE the cards route's
+-- read instant (`max(_extracted_at)` of `stg_pos_loyalty_members`). The other
+-- three arms need no bound — a card naming an absent household cannot be produced
+-- by the window (the parent read after the child always contains it), and the two
+-- rollup arms join households to cards they actually hold.
+{{ config(severity='error') }}
+
 -- The computed rollups are a MEASUREMENT, so they get reconciled against the cards.
 --
 -- `loyalty_member_count` and `first_signup_date` are deliberately NOT columns of
@@ -34,7 +51,8 @@ with households as (
     select
         customer_id,
         loyalty_member_count,
-        first_signup_date
+        first_signup_date,
+        created_at
     from {{ ref('stg_pos_customers') }}
 
 ),
@@ -59,6 +77,17 @@ named_by_cards as (
 
     select customer_id, card_count, first_signup_date
     from cards_by_household
+
+),
+
+-- The instant the CARDS route read the source, from the raw landzone clock the
+-- staging model forwards. This is the read-order bound's clock: the ingest reads
+-- `pos_loyalty_members` before `pos.customers`, so any household created at or
+-- after this instant was invisible to the card read by construction.
+cards_read as (
+
+    select max(_extracted_at::timestamptz) as read_at
+    from {{ ref('stg_pos_loyalty_members') }}
 
 )
 
@@ -153,6 +182,14 @@ union all
 -- This branch does NOT need a card-count precondition: it iterates `households`,
 -- which is empty on a pre-card slot, so `having count(*) > 0` suppresses the row
 -- and the degradation stays silent for the right reason.
+--
+-- IT DOES NEED THE READ-ORDER BOUND (t_8307c108). A household created between the
+-- two route reads is in this dimension and cannot be named by a card the earlier
+-- read returned; that is a healthy generator tick, not a missing card. So a
+-- household is counted only when `created_at` is STRICTLY BEFORE the cards route's
+-- read instant. A NULL `created_at` is kept — an unreadable clock must not silence
+-- a gate. Both sides are cast to `timestamptz` because the landzone stores TEXT
+-- and the two relations format their clocks with different offsets.
 select
     'households_without_cards_in_dimension',
     'aggregate',
@@ -164,4 +201,8 @@ from households h
 where not exists (
         select 1 from cards_by_household c where c.customer_id = h.customer_id
     )
+  and (
+        h.created_at is null
+        or h.created_at::timestamptz < (select read_at from cards_read)
+      )
 having count(*) > 0
