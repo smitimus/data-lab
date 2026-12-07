@@ -6,6 +6,13 @@ A guard that cannot be shown to fail is not a guard. This runs each
 `assert_customer_*` against a purpose-built EDW state where the finding it
 exists to catch is actually present, and requires it to return rows.
 
+ONE FILE, SEVERAL ARMS. A singular test can carry several `union all` branches,
+and a seed that fires one branch says nothing about the others — measured on
+`assert_customer_households_resolve` before t_4e95e354, where the seed returned
+exactly one row (HARD-29) while the card-with-no-household arm silently matched
+nothing. That seed now returns one row per arm and the control prints the
+`failure_kind` of each, so "this file is live" means every arm is.
+
 THE STATE IT BUILDS. CT107 has no `pos.customers` (its source predates verisim
 t_2ffb43a0), so on the real slot every one of these tests is vacuous — which is
 correct behaviour but proves nothing about whether they can fail. To make them
@@ -99,8 +106,11 @@ def load_edw():
 
 TESTS = {
     # test name -> (source staging columns it selects, seed rows for the defect)
-    "assert_customer_households_resolve": "card names a household that is not "
-                                          "in the dimension (HARD-29)",
+    "assert_customer_households_resolve": "all three arms at once: a card naming "
+                                          "a household not in the dimension "
+                                          "(HARD-29), a card with no household "
+                                          "while the dimension is populated, and a "
+                                          "household with no card (SEMA-15)",
     "assert_customer_household_size_is_not_card_count": "household_size (2) "
                                                         "below its card count (5) (SEMA-14)",
     "assert_customer_card_count_is_not_far_above_household_size":
@@ -203,14 +213,25 @@ def seed(conn, defect: str):
     cur.execute(DDL_HOUSEHOLDS)
 
     if defect == "card without a household":
-        # HARD-29: a card whose customer_id is NOT in the dimension. `hh-real`
-        # exists; `hh-ghost` does not. `hh-real` is needed because the branch
-        # that also fires (`card_without_household_while_dimension_is_populated`)
-        # requires the dimension to be populated — with an empty dimension the
-        # whole test is vacuous by design, which is the FIRST version's mistake.
+        # ALL THREE ARMS OF ONE FILE, so the control proves the file and not just
+        # its first branch. Measured before t_4e95e354: this seed returned 1 row
+        # (`customer_id_unresolvable`) because the comment here CLAIMED the
+        # card-with-no-household arm "also fires" while no seeded card had a NULL
+        # customer_id — an assertion nobody exercised. Each row below names one arm:
+        #
+        #   m2 -> hh-ghost  card names a household the dimension does not hold
+        #   m3 -> NULL      card with no household, dimension populated (the arm
+        #                   the file used to call "reported rather than failed")
+        #   hh-orphan       household in the dimension with no card at all
+        #
+        # `hh-real` exists and holds `m1` so the "no household" arms are judged
+        # against a POPULATED dimension: with an empty dimension the whole test is
+        # vacuous by design, which is the FIRST version's mistake.
         cur.execute("""
             insert into ctl_customers values
               ('hh-real', '35_44', 4, 'family_stock_up', 1, date '2026-01-01',
+               true, 'pos.customers', '2026-10-04'),
+              ('hh-orphan', '25_34', 2, 'value_seeker', 0, date '2026-01-01',
                true, 'pos.customers', '2026-10-04')
         """)
         cur.execute("""
@@ -218,7 +239,9 @@ def seed(conn, defect: str):
               ('m1', 'hh-real', true, date '2026-01-01', 'gold', 10, 'A', 'B',
                'a@b.c', 'A B', '2026-10-04'),
               ('m2', 'hh-ghost', true, date '2026-02-01', 'gold', 10, 'C', 'D',
-               'c@d.e', 'C D', '2026-10-04')
+               'c@d.e', 'C D', '2026-10-04'),
+              ('m3', null, true, date '2026-03-01', 'gold', 10, 'E', 'F',
+               'e@f.g', 'E F', '2026-10-04')
         """)
     elif defect == "dimension empty":
         # The failed-load shape: cards attribute to households, the dimension

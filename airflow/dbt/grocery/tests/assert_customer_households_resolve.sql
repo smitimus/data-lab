@@ -1,6 +1,23 @@
 -- HARD-29 + SEMA-15, dbt side: every loyalty card that claims a household
--- resolves to one, and every card either resolves or is honestly NULL.
+-- resolves to one, every household in the dimension has at least one card, and a
+-- card with no household fails the build once the dimension is populated.
 --
+-- SEVERITY: `error`, declared below rather than left to `dbt_project.yml`'s
+-- `tests: +severity: error` default, so the tier travels with the file and cannot
+-- quietly follow a project-wide change. ALL THREE arms below are load-bearing, and
+-- the third — a card with no household — is `error` even though the state is
+-- TRANSIENT by construction while a card's household assignment is in flight. That
+-- arm's own comment carries the measurement that decides it; the short version is
+-- that a card the dimension cannot reach drops its transactions out of every
+-- segment report, so a non-zero reading is a hole in the mart's spine and not a
+-- note. The prose used to call that arm "reported rather than failed" while the
+-- file inherited `error` from the project — a claim that was simply false, which
+-- is what t_4e95e354 was filed for. Measured on dev/106 on 2026-12-07 it returns
+-- 0 rows, and no `assert_customer_*` test has FAILed or WARNed in the 99
+-- `grocery_dbt` runs that slot retains (2026-11-16 .. 2026-12-07), so the hard
+-- tier has never made a run red here.
+{{ config(severity='error') }}
+
 -- WHAT THE SOURCE GUARANTEES. `pos.loyalty_members.customer_id` is a real FK to
 -- `pos.customers(customer_id)` (verisim schema.sql), and the generator's backfill
 -- assigns every card to a household, so verisim's own harness asserts HARD-29
@@ -107,11 +124,47 @@ where not exists (
 
 union all
 
--- The mirror of the same fact, stated on the cards: on a slot where the dimension
--- IS served, a card with no household is expected only while its backfill is in
--- flight. This is reported rather than failed — but only when the dimension is
--- demonstrably populated, because on a pre-card slot "every card is NULL" is the
--- documented degradation and not 68,576 findings.
+-- The mirror of the same fact, stated on the cards: a card with no household.
+-- This FAILS the build (`severity: error`, declared at the top of this file). It
+-- used to say "reported rather than failed" while carrying no `config()` at all,
+-- so the project default gated it — prose and behaviour disagreed (t_4e95e354).
+-- The prose was the part that was wrong: a card with no `customer_id` cannot reach
+-- a segment, so its transactions silently drop out of every segment report. That is
+-- the hole verisim's own harness names on the source side — "a card with no
+-- customer is a hole in the mart's spine"
+-- (grocery/generator/tests/test_customers_dimension.py) — and the source asserts
+-- `unlinked == 0` after its backfill, so the EDW state is meant to be zero.
+--
+-- THE STATE IS TRANSIENT BY CONSTRUCTION AND THE TIER IS STILL `error`. verisim
+-- writes a new card in the POS batch and links it to a household one step later:
+-- `models/pos.py` inserts into `pos.loyalty_members` with no `customer_id` and
+-- COMMITS that batch, then `main.py` calls `customers.backfill_customers`, which
+-- creates the household and sets the link and COMMITS again. A reader landing
+-- between the two commits sees exactly this arm's condition on a fully populated
+-- dimension, and the next tick heals it.
+--
+-- WHAT DECIDED IT WAS THE MEASUREMENT, NOT THE SHAPE OF THE RACE. Measured
+-- 2026-12-07 on dev/106: 0 rows here over 7,599 households / 9,023 cards; raw
+-- `pos.loyalty_members` carries 0 NULL and 0 blank `customer_id`; the source at
+-- that instant held 9,031 cards with 0 unlinked. Across the 99 `grocery_dbt` runs
+-- the slot retains (2026-11-16 .. 2026-12-07) no `assert_customer_*` test has
+-- FAILed or WARNed. A gate that has never fired on a live generator is not the
+-- "permanently red for a race that heals" shape (t_e8dd729a), so demoting it would
+-- cost the only assertion that catches a card nothing can attribute. The day the
+-- window stops healing, the build should stop with it.
+--
+-- The arm is exercised by `tools/check_customer_tests_are_live.py`, which seeds a
+-- NULL-linked card alongside a populated dimension, so "0 rows" here is a
+-- measurement and not a decorative assertion.
+--
+-- It stays vacuous on a pre-card slot for two independent reasons, and both are
+-- load-bearing: `customer_id_available = true` excludes every row on a slot whose
+-- API does not serve the column (the 68,576 typed NULLs measured on CT107
+-- 2026-10-04 are the documented degradation, not findings), and
+-- `(select count(*) from households) > 0` keeps a *populated* card table against an
+-- EMPTY dimension out of this arm — that state is
+-- assert_customer_dimension_is_not_silently_empty.sql's finding, and "a card with
+-- no household" cannot be judged while there is no dimension to be absent from.
 --
 -- Two things this arm got wrong on its first run, both caught by `dbt test` on
 -- CT107 rather than by reading it, and both left here so the next author does not
@@ -122,7 +175,8 @@ union all
 --     (which has no such column), so Postgres raised `column
 --     c.resolved_customer_id does not exist` at PARSE time and dbt reported
 --     ERROR — a test that cannot run is not a vacuous test, it is a red build.
---     The offending id here is `h.customer_id`, the household being examined.
+--     The offending id in THIS arm is `c.member_id`, the card with no household;
+--     `h.customer_id` belongs to the household-side arm above.
 --   * it carried the household count in via `cross join (select count(*) as n)`
 --     as `hh.n`. A scalar subquery is used instead so every arm of the union has
 --     the same FROM surface and the same column names, which is what makes the
