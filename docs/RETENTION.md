@@ -1162,8 +1162,8 @@ batch touches, and is reachable only through the generator. So `SOURCE_HELD` in
 rows and **149** `pos.transactions` rows older than the cutoff are now kept where they
 used to go. That is 14 MB of ledger (46,621 rows) in a 561 MB source database, growing
 by roughly the nightly delete rate — 495–2,150 ledger rows a night over the eight
-scheduled runs 11-30…12-07 (the audit's whole history is 495–5,635: 11-29, its earliest
-run, took 5,635).
+scheduled runs 11-30…12-07 (the nightly series is 495–5,635: 11-29, the earliest
+scheduled run, took 5,635).
 
 **Proving it.** `test_retention_registry.py` checks 26 pins the hold (the reason names
 HARD-42/43, the source registry marks exactly it, the EDW does not, all three

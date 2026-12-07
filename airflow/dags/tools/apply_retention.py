@@ -129,7 +129,7 @@ There is NO source-side re-derive entry point to call (measured: 0 functions in
 `pos`, `control`, `public`); the recompute lives in the generator's batch writer, so
 a delete here is unrepairable by this tool. Meanwhile the nightly source half was
 taking 495–2,150 ledger rows a night over the eight scheduled runs 11-30…12-07
-(`ops.retention_runs` on the source; 11-29, its earliest run, took 5,635).
+(`ops.retention_runs` on the source; 11-29, the earliest scheduled run, took 5,635).
 
 So `SOURCE_HELD` refuses the delete for that relation, for every grain and window:
 `--target source` still reads the contract, still holds the relation's PARENT rows
