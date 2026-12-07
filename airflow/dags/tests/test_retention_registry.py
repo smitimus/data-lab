@@ -33,6 +33,7 @@ execute on every parse.
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import re
 import sys
@@ -68,6 +69,223 @@ def load_tool():
         sys.path.insert(0, tools_dir)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _call_name(node) -> str:
+    """The bare name of a call target: `cur.execute` -> "execute", `f` -> "f"."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return ""
+
+
+def _arg_name(node) -> str:
+    return node.id if isinstance(node, ast.Name) else ""
+
+
+def _calls(node, name: str) -> list:
+    """Every `<name>(...)` call under `node`, in source order."""
+    return sorted((n for n in ast.walk(node)
+                   if isinstance(n, ast.Call) and _call_name(n.func) == name),
+                  key=lambda n: (n.lineno, n.col_offset))
+
+
+def _passes_graph(call) -> bool:
+    """`delete_sql(item, family)` — the registry graph, positional or by keyword."""
+    if len(call.args) >= 2 and _arg_name(call.args[1]) == "family":
+        return True
+    return any(k.arg == "registry" and _arg_name(k.value) == "family"
+               for k in call.keywords)
+
+
+def _mentions_source_hold(fn) -> bool:
+    """Does this function's CODE still mention `source_hold` (docstring excluded)?
+
+    The old pin grepped `inspect.getsource`, so a docstring explaining the hold
+    would have failed it. Prose should not be able to red a pin any more than it
+    should be able to satisfy one.
+    """
+    import inspect
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    top = tree.body[0] if tree.body else None
+    body = top.body if isinstance(top, ast.FunctionDef) else []
+    for node in body:
+        if (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            continue                      # the docstring is not code
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Attribute) and sub.attr == "source_hold":
+                return True
+            if isinstance(sub, ast.Name) and sub.id == "source_hold":
+                return True
+            if (isinstance(sub, ast.Constant) and isinstance(sub.value, str)
+                    and "source_hold" in sub.value):
+                return True
+    return False
+
+
+def prune_wiring_problems(source: str) -> list[str]:
+    """Every way the ledger's delete and its re-derive can come apart, from the AST.
+
+    WHY THE AST. The first version of check 26 matched substrings on
+    `inspect.getsource(...)`, and `apply_ledger_prune`'s DOCSTRING names
+    `delete_sql(item, family)` and `RETURNING`. Measured in review (round 1 of
+    t_65c17e10): mutating the code back to the unguarded `delete_sql(item)` — the
+    defect that took 155 family-held rows on dev/106 — still printed
+    "All 62 … passed", and moving the invariant read above the DELETE passed too.
+    Prose is not code: this parses the module and matches nodes, so a docstring can
+    neither satisfy a pin nor hide a mutation. `prune_wiring_controls()` feeds it the
+    mutations and requires each to be reported.
+
+    The contract in one sentence: the DELETE is the guarded one, it RETURNs the
+    member column it took, the re-derive runs after it on the same cursor, and the
+    invariants are READ AFTER the repair and RAISED on, all before `apply` commits.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:                        # pragma: no cover - diagnostic
+        return [f"apply_retention.py does not parse: {exc}"]
+
+    funcs = {n.name: n for n in ast.walk(tree)
+             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    prune, apply_fn = funcs.get("apply_ledger_prune"), funcs.get("apply")
+    problems: list[str] = []
+    if prune is None:
+        problems.append("apply_retention has no apply_ledger_prune()")
+    if apply_fn is None:
+        problems.append("apply_retention has no apply()")
+    if problems:
+        return problems
+    assert prune is not None and apply_fn is not None      # narrowed above
+
+    def sql_of(call) -> str:
+        return ast.unparse(call.args[0]) if call.args else ""
+
+    def cursor_of(call):
+        target = call.func.value if isinstance(call.func, ast.Attribute) else None
+        return target.id if isinstance(target, ast.Name) else None
+
+    # 1. the DELETE is built WITH the registry graph (its FK/family/chain clauses).
+    dels = _calls(prune, "delete_sql")
+    if not dels:
+        problems.append("apply_ledger_prune: never builds a DELETE (no delete_sql call)")
+    elif not all(_passes_graph(c) for c in dels):
+        problems.append(
+            "apply_ledger_prune: the DELETE is built without the registry graph — "
+            "delete_sql's second argument is not `family`, so the FK (§3b), family "
+            "(§3c) and chain (§3d) clauses are empty (the defect that took 155 rows "
+            "the family rule holds)")
+
+    # 2. it RETURNs a QUALIFIED member id (the chain DELETE joins the parent, and
+    #    `pos.transactions` has a `member_id` of its own).
+    executes = _calls(prune, "execute")
+    prune_exec = [c for c in executes if "WITH del AS" in sql_of(c)]
+    if len(prune_exec) != 1:
+        problems.append(
+            f"apply_ledger_prune: expected one `WITH del AS (...) RETURNING` DELETE, "
+            f"found {len(prune_exec)}")
+    elif "RETURNING t." not in sql_of(prune_exec[0]):
+        problems.append(
+            "apply_ledger_prune: the DELETE's RETURNING is unqualified — the chain "
+            "relation's DELETE takes `USING pos.transactions`, which has a "
+            "`member_id` of its own, so `RETURNING member_id` is AmbiguousColumn")
+
+    # 3. the call runs AFTER the delete, on the SAME cursor (one transaction).
+    rechain = [c for c in executes if "descriptor['call']" in sql_of(c)]
+    if len(rechain) != 1:
+        problems.append(
+            "apply_ledger_prune: expected exactly one execute of the descriptor's "
+            f"`call`, found {len(rechain)} — the re-derive is not on the delete path")
+    elif prune_exec and rechain[0].lineno <= prune_exec[0].lineno:
+        problems.append(
+            "apply_ledger_prune: the re-derive runs BEFORE the delete — it would "
+            "re-chain rows the delete then removes, and commit the drift")
+    elif prune_exec and cursor_of(rechain[0]) != cursor_of(prune_exec[0]):
+        problems.append(
+            "apply_ledger_prune: the delete and the re-derive do not share a cursor "
+            "— they are not provably one transaction")
+
+    # 4. invariants read BEFORE (so a refusal can name a pre-existing defect) and
+    #    AFTER the repair, with a raise on the after-read.
+    reads = _calls(prune, "source_invariant_offenders")
+    if prune_exec:
+        delete_line = prune_exec[0].lineno
+        if not any(c.lineno < delete_line for c in reads):
+            problems.append(
+                "apply_ledger_prune: no invariant read before the DELETE — a "
+                "pre-existing defect could not be told apart from this run's")
+        repair_line = rechain[0].lineno if rechain else delete_line
+        after = [c for c in reads if c.lineno > repair_line]
+        if not after:
+            problems.append(
+                "apply_ledger_prune: the invariants are not read AFTER the "
+                "re-derive — the transaction would commit the drift")
+        else:
+            raises = [n for n in ast.walk(prune) if isinstance(n, ast.Raise)]
+            if not any(n.lineno > max(c.lineno for c in after) for n in raises):
+                problems.append(
+                    "apply_ledger_prune: the after-read is not acted on — no raise "
+                    "follows it, so a non-zero answer would commit")
+
+    # 5. apply(): the branch calls apply_ledger_prune WITH the run's family graph,
+    #    and commits after it.
+    branch = next((n for n in ast.walk(apply_fn)
+                   if isinstance(n, ast.If) and "rederive" in ast.unparse(n.test)), None)
+    if branch is None:
+        problems.append("apply: no branch on the entry's `rederive` descriptor")
+    else:
+        pcalls = _calls(branch, "apply_ledger_prune")
+        if not pcalls:
+            problems.append(
+                "apply: the re-derive branch does not call apply_ledger_prune()")
+        else:
+            if not any(k.arg == "family" and _arg_name(k.value) == "family"
+                       for c in pcalls for k in c.keywords):
+                problems.append(
+                    "apply: apply_ledger_prune() is called without family=<the run's "
+                    "graph> — the DELETE's guard clauses would be empty")
+            commits = _calls(branch, "commit")
+            if not any(c.lineno > pcalls[0].lineno for c in commits):
+                problems.append(
+                    "apply: the re-derive branch does not commit after the repair")
+    return problems
+
+
+def prune_wiring_controls(source: str) -> list[str]:
+    """Feed `prune_wiring_problems` the mutations this pin exists for.
+
+    Each control is a one-token edit of the SHIPPED source, and the edit is applied
+    to a copy — the file on disk is never touched. The return value is empty only if
+    EVERY edit made the validator report the defect it names, so a pin that cannot
+    fire fails this check instead of passing quietly. The first two are the exact
+    mutations review measured against the old substring version.
+    """
+    def mutate(old: str, new: str) -> str:
+        if source.count(old) != 1:
+            raise LookupError(f"the control's anchor appears {source.count(old)}× "
+                              f"in apply_retention.py: {old!r}")
+        return source.replace(old, new)
+
+    controls = [
+        ("the unguarded DELETE", "registry graph",
+         mutate("statement = delete_sql(item, family)", "statement = delete_sql(item)")),
+        ("the call without the family graph", "without family=",
+         mutate("family=family, log=log", "family=None, log=log")),
+        ("the unqualified RETURNING", "RETURNING is unqualified",
+         mutate("RETURNING t.{member}", "RETURNING {member}")),
+        ("the invariants read before the repair", "not read AFTER",
+         mutate("    after = source_invariant_offenders(cur, limit=20)\n",
+                "    after = before\n")),
+    ]
+    missed = []
+    for name, needle, mutated in controls:
+        found = prune_wiring_problems(mutated)
+        if not any(needle in problem for problem in found):
+            missed.append(f"{name} → {found or 'nothing reported'}")
+    return missed
 
 
 def dbt_fk_edges() -> tuple[set, dict]:
@@ -1050,43 +1268,33 @@ def main() -> int:
              "no re-derive on the EDW; chain descriptor intact")
     # The re-derive has to sit on the DELETE path, in the same transaction: a branch
     # after the commit repairs nothing, and one that runs before the delete re-chains
-    # the rows the delete is about to remove.
-    apply_src = inspect.getsource(ar.apply)
-    prune_src = inspect.getsource(getattr(ar, "apply_ledger_prune", lambda: None))
-    blind = []
-    if 'get("rederive")' not in apply_src:
-        blind.append("apply: no re-derive branch")
-    elif "apply_ledger_prune(" not in apply_src:
-        blind.append("apply: the branch does not call apply_ledger_prune()")
-    elif apply_src.index("apply_ledger_prune(") > apply_src.index("conn.commit()"):
-        blind.append("apply: the repair runs AFTER commit()")
-    if "RETURNING" not in prune_src:
-        blind.append("apply_ledger_prune: the DELETE does not RETURN member ids")
-    elif "RETURNING t.{member}" not in prune_src:
-        blind.append("apply_ledger_prune: the RETURNING is unqualified — the parent "
-                     "table has a member_id too, so the DELETE is AmbiguousColumn")
-    elif "source_invariant_offenders(" not in prune_src:
-        blind.append("apply_ledger_prune: the invariants are not asserted")
-    elif prune_src.index("source_invariant_offenders(") < prune_src.index("RETURNING"):
-        blind.append("apply_ledger_prune: the invariants are read BEFORE the delete")
-    # The re-derive replaces the need to HOLD the relation, not the need to respect
-    # its neighbours: the DELETE must be built with the family graph, or it takes a
-    # row the family/chain rules hold. Measured in review: `delete_sql(item)` (no
-    # graph) silently drops all three guard clauses.
-    if "family=family" not in apply_src:
-        blind.append("apply: apply_ledger_prune() is called without the family graph")
-    if "delete_sql(item, family)" not in prune_src:
-        blind.append("apply_ledger_prune: the DELETE is built without the registry "
-                     "graph (guard clauses would be empty)")
+    # the rows the delete is about to remove. Read from the AST — the first version
+    # matched `inspect.getsource` strings, and `apply_ledger_prune`'s DOCSTRING names
+    # `delete_sql(item, family)` and `RETURNING`, so mutating the code back to the
+    # unguarded DELETE still passed (review round 1, t_65c17e10).
+    tool_src = TOOL_PATH.read_text()
+    blind = prune_wiring_problems(tool_src)
     for fn in (ar.plan, ar.verify):
-        if "source_hold" in inspect.getsource(fn):
+        if _mentions_source_hold(fn):
             blind.append(f"{fn.__name__}: still branches on a hold")
     if blind:
         r.fail("the prune and its re-derive are one transaction", "; ".join(blind))
     else:
         r.ok("the prune and its re-derive are one transaction",
-             "apply() branches before commit(), the DELETE RETURNs member ids, and "
-             "apply_ledger_prune asserts the invariants after the call")
+             "apply() branches to apply_ledger_prune(family=family) before commit; "
+             "the DELETE is delete_sql(item, family) with `RETURNING t.<member>`; "
+             "the call runs after it on the same cursor; the invariants are read "
+             "after the repair and raised on")
+    # …and the pin can FAIL. Every mutation review measured against the old version
+    # is fed to the same validator and must be reported: a pin that cannot fire is
+    # not a pin.
+    missed = prune_wiring_controls(tool_src)
+    if missed:
+        r.fail("the one-transaction pin has teeth", "; ".join(missed))
+    else:
+        r.ok("the one-transaction pin has teeth",
+             "4 code mutations reported: the unguarded DELETE, family=None, an "
+             "unqualified RETURNING, and the invariants read before the repair")
     # …and a source that does not publish the function FAILS CLOSED, naming the
     # contract key. Pure function, so this needs no database: the live suite proves
     # the same refusal on the real delete path (check_source_rederive).

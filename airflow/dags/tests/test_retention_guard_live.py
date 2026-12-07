@@ -857,6 +857,11 @@ REDERIVE_SRC = "retention_rederive_src"
 # signature is `uuid[]` and the tool casts the DELETE's `RETURNING member_id` per
 # element — a made-up string would prove the call compiles, not that it runs.
 REDERIVE_MEMBER = "11111111-1111-4111-8111-111111111111"
+# A second member whose ONLY row is held by the family rule (§3c): its transaction is
+# OLD, but the transaction's RETURN is inside the window. It is the behavioural half of
+# the pin on `delete_sql(item, family)` — an unguarded DELETE takes this row too, so the
+# difference shows up as a row count (and as a second id reaching the function).
+REDERIVE_HELD_MEMBER = "22222222-2222-4222-8222-222222222222"
 
 
 def _rederive_call(schema: str, function: str = "fake_rechain") -> str:
@@ -874,7 +879,9 @@ def check_source_rederive(ar, r: Result) -> None:
     and what this check pins is the WIRING, which nothing offline can: the real
     registry entry, the real `apply()`, a DELETE that RETURNs the member ids it took,
     a call made with exactly those ids, the call's counts landing in the run's report,
-    and a FAIL-CLOSED refusal when the function is absent.
+    a row the FAMILY rule holds (a sale whose return is inside the window, so an
+    unguarded DELETE shows up as a row count), and a FAIL-CLOSED refusal when the
+    function is absent.
 
     The function used here is a SCRATCH one. The shipped function operates on `pos.*`
     while this fixture lives in a scratch schema, so pointing the real function at it
@@ -898,7 +905,7 @@ def check_source_rederive(ar, r: Result) -> None:
     days = ar.DEFAULT_SOURCE_DAYS
     old = stamp(days + 5)
     rel = {name: f"{REDERIVE_SRC}.{name}" for name in
-           ("transactions", "loyalty_point_transactions", "calls")}
+           ("transactions", "returns", "loyalty_point_transactions", "calls")}
     ledger_rel = rel["loyalty_point_transactions"]
     try:
         by_rel = {e["rel"]: e for e in ar.resolve_registry("source")}
@@ -967,6 +974,16 @@ def check_source_rederive(ar, r: Result) -> None:
                         f"{rel['transactions']}(transaction_id), "
                         f"points_earned int NOT NULL, points_redeemed int NOT NULL, "
                         f"balance_after int NOT NULL)")
+            # §3c reads recency from ANY date-carrying relation in the family, so the
+            # held control needs the sibling with a clock: a RETURN dated inside the
+            # window. That is the real shape (434 of the 445 old transactions on
+            # dev/106 carry an in-window return), not a recent transaction — a recent
+            # parent is already excluded by the parent-mode predicate and would make
+            # an unguarded DELETE look correct.
+            cur.execute(f"CREATE TABLE {rel['returns']} ("
+                        f"return_id text PRIMARY KEY, transaction_id text NOT NULL "
+                        f"REFERENCES {rel['transactions']}(transaction_id), "
+                        f"return_dt timestamptz NOT NULL)")
             cur.execute(f"CREATE TABLE {rel['calls']} (seen uuid[])")
             cur.execute(
                 f"CREATE FUNCTION {REDERIVE_SRC}.fake_rechain(member_ids uuid[])"
@@ -982,14 +999,21 @@ def check_source_rederive(ar, r: Result) -> None:
                 f"   RETURN;"
                 f" END $fn$")
             cur.executemany(f"INSERT INTO {rel['transactions']} VALUES (%s, %s, 1.00)",
-                            [(f"t{i}", old) for i in (1, 2, 3)])
+                            [(f"t{i}", old) for i in (1, 2, 3, 4)])
+            # t4 is OLD like the rest; it is the RETURN that is inside the window, so
+            # §3c holds p4 (the family-held control, REDERIVE_HELD_MEMBER) while the
+            # parent-mode predicate still counts it — exactly the shape that made the
+            # guarded take 0 on dev/106.
+            cur.execute(f"INSERT INTO {rel['returns']} VALUES (%s, %s, %s)",
+                        ("r4", "t4", stamp(1)))
             # The measured +42 prefix: p1 is the member's OLDEST, p2/p3 keep balances
-            # that still count it. All three are older than the window.
+            # that still count it. All four rows are older than the window.
             cur.executemany(
                 f"INSERT INTO {ledger_rel} VALUES (%s, %s, %s, %s, 0, %s)",
                 [("p1", REDERIVE_MEMBER, "t1", 42, 42),
                  ("p2", REDERIVE_MEMBER, "t2", 0, 42),
-                 ("p3", REDERIVE_MEMBER, "t3", 0, 42)])
+                 ("p3", REDERIVE_MEMBER, "t3", 0, 42),
+                 ("p4", REDERIVE_HELD_MEMBER, "t4", 5, 5)])
         src.commit()
 
         entry = dict(real)
@@ -1003,7 +1027,19 @@ def check_source_rederive(ar, r: Result) -> None:
         entry["rederive"] = dict(descriptor,
                                  function=f"{REDERIVE_SRC}.fake_rechain(uuid[])",
                                  call=_rederive_call(REDERIVE_SRC))
-        registry = ar.apply_source_graph(src, [entry])
+        # The PARENT and the date-carrying SIBLING are in the graph too, because §3c
+        # needs them there: a family clause is built from the relations' own business
+        # dates, so a graph without `pos.transactions`/`pos.returns` has nothing to
+        # compare p4's family against (and an unguarded DELETE would look correct).
+        txn_entry = dict(next(e for e in ar.resolve_registry("source")
+                              if e["rel"] == "pos.transactions"))
+        txn_entry["rel"] = rel["transactions"]
+        txn_entry.pop("blocking_children", None)
+        returns_entry = dict(next(e for e in ar.resolve_registry("source")
+                                  if e["rel"] == "pos.returns"))
+        returns_entry["rel"] = rel["returns"]
+        returns_entry.pop("blocking_children", None)
+        registry = ar.apply_source_graph(src, [txn_entry, returns_entry, entry])
 
         rows = ar.apply(src, registry, days, ar.DEFAULT_MAX_ROWS,
                         family=registry, log=lambda *_: None)
@@ -1011,10 +1047,22 @@ def check_source_rederive(ar, r: Result) -> None:
         rd = row.get("rederive") or {}
         left = _count(src, ledger_rel)
         problems = []
-        if row["deleted"] != 3 or left != 0:
-            problems.append(f"deleted={row['deleted']} left={left} (expected 3/0)")
+        # 3 of 4: p4's sale has a RETURN inside the window, so §3c holds it. An
+        # UNGUARDED DELETE (`delete_sql(item)` — the defect that took 155 held rows on
+        # dev/106) deletes 4 and reports a second member, which is the row-count
+        # difference this fixture exists to make visible.
+        if row["deleted"] != 3 or left != 1:
+            problems.append(f"deleted={row['deleted']} left={left} (expected 3/1: "
+                            f"the family-held row must survive)")
+        if rd.get("held") != 1:
+            problems.append(f"held={rd.get('held')!r} — the audit detail must say the "
+                            f"family rule kept one row (planned {row['planned']})")
+        elif not any("transactions" in rel_ for rel_ in (rd.get("held_by") or [])):
+            problems.append(f"held_by={rd.get('held_by')!r} — the parent relation "
+                            f"is what held it")
         if rd.get("member_count") != 1:
-            problems.append(f"member_count={rd.get('member_count')!r}")
+            problems.append(f"member_count={rd.get('member_count')!r} — only the "
+                            f"members whose rows were TAKEN may be re-chained")
         elif [str(v) for v in rd.get("members") or []] != [REDERIVE_MEMBER]:
             problems.append(f"members={rd.get('members')!r}")
         if (rd.get("counts") or {}) != {"rows_rechained": 7,
@@ -1044,24 +1092,43 @@ def check_source_rederive(ar, r: Result) -> None:
         else:
             r.ok("the member ids reach the function",
                  f"{REDERIVE_MEMBER} arrived in the call's argument")
+        # …and the row §3c holds is still THERE, untouched — the behavioural proof
+        # that the DELETE took `delete_sql(item, family)`. A count alone could be
+        # right for the wrong reason; naming the survivor is not.
+        with src.cursor() as cur:
+            cur.execute(f"SELECT pt_id, member_id::text FROM {ledger_rel}")
+            survivors = sorted(cur.fetchall())
+        if survivors != [("p4", REDERIVE_HELD_MEMBER)]:
+            r.fail("the family rule still holds a ledger row",
+                   f"survivors={survivors!r}, expected [('p4', "
+                   f"'{REDERIVE_HELD_MEMBER}')] — an unguarded DELETE takes it")
+        else:
+            r.ok("the family rule still holds a ledger row",
+                 "p4 survives because its sale's RETURN is inside the window; only "
+                 "the deleted member reached the function")
 
-        # ── 4. control A: a second run over the emptied fixture is a no-op ─────
+        # ── 4. control A: a second run deletes nothing and calls nothing ────────
         rows = ar.apply(src, registry, days, ar.DEFAULT_MAX_ROWS,
                         family=registry, log=lambda *_: None)
         row = next(x for x in rows if x["relation"] == ledger_rel)
+        rd = row.get("rederive") or {}
         with src.cursor() as cur:
             cur.execute(f"SELECT count(*) FROM {rel['calls']}")
             call_count = cur.fetchone()[0]
-        if row["deleted"] or row.get("rederive") or call_count != 1:
+        if row["deleted"] or rd.get("member_count") or call_count != 1:
             r.fail("a second run neither deletes nor re-derives",
-                   f"deleted={row['deleted']} rederive={bool(row.get('rederive'))} "
-                   f"calls={call_count} (expected 0 / none / 1)")
+                   f"deleted={row['deleted']} "
+                   f"member_count={rd.get('member_count')!r} calls={call_count} "
+                   f"(expected 0 / 0 / 1)")
         else:
             r.ok("a second run neither deletes nor re-derives",
-                 "0 deleted, no call — the repair is only for what a run took")
+                 "0 deleted, 0 members re-chained, no call — the repair is only "
+                 "for what a run took")
 
         # ── 5. control B: a source WITHOUT the function refuses, before deleting ─
         with src.cursor() as cur:
+            cur.executemany(f"INSERT INTO {rel['transactions']} VALUES (%s, %s, 1.00)",
+                            [(f"t{i}", old) for i in (1, 2, 3)])
             cur.executemany(
                 f"INSERT INTO {ledger_rel} VALUES (%s, %s, %s, %s, 0, %s)",
                 [("p1", REDERIVE_MEMBER, "t1", 42, 42),
@@ -1080,12 +1147,14 @@ def check_source_rederive(ar, r: Result) -> None:
             text = str(exc)
             src.rollback()
             still = _count(src, ledger_rel)
+            # 4 rows: the three just re-inserted, plus p4 (family-held, never went).
             if ("REFUSED" in text
                     and "source_delete_requires_rederive" in text
-                    and still == 3):
+                    and still == 4):
                 r.ok("a source without the re-derive fails closed",
-                     f"REFUSED naming source_delete_requires_rederive, 3 rows still "
-                     f"there — no silent fall-back to a hold")
+                     f"REFUSED naming source_delete_requires_rederive, 4 rows still "
+                     f"there (3 re-inserted + the held row) — no silent fall-back "
+                     f"to a hold")
             else:
                 r.fail("a source without the re-derive fails closed",
                        f"still={still} text={text[:160]!r}")

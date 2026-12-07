@@ -1787,6 +1787,12 @@ def apply_ledger_prune(cur, item: dict, cutoff, planned: int, descriptor: dict,
             f"(the verisim harness is the reference: "
             f"`python -m generator.tests.cross_schema_integrity <source-dsn>`).")
 
+    # How many candidates the guards HELD. §3c holds a ledger row whose sale has a
+    # return inside the window, which at a 31-day window is the common case, so
+    # `planned - deleted` would otherwise be an unexplained shortfall. Recorded in the
+    # audit detail (the same fact every other relation reports as `held`/`held_by`).
+    held_by = sorted({c["rel"] for c in item.get("blocking_children") or []}
+                     | set(family_roots(item["rel"], family or [])))
     return {"relation": item["rel"], "cutoff": cutoff.isoformat(),
             "grain": grain_of(item), "planned": planned, "deleted": deleted,
             "rederive": {"function": descriptor["function"],
@@ -1795,6 +1801,8 @@ def apply_ledger_prune(cur, item: dict, cutoff, planned: int, descriptor: dict,
                          "members": members,
                          "counts": counts,
                          "clamped_rows_deleted": clamped,
+                         "held": planned - deleted,
+                         "held_by": held_by,
                          "invariants": after,
                          "invariants_before": before}}
 
@@ -1894,6 +1902,8 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
                     f"{rc['redemptions_reduced']:,} redemption(s) cut back, "
                     f"{rc['members_rebalanced']:,} balance(s) re-set; "
                     f"HARD-40/42/43 = 0"
+                    + (f", {rd['held']:,} HELD by a surviving family member "
+                       f"({', '.join(rd['held_by'])})" if rd.get("held") else "")
                     + (f", {len(rd['clamped_rows_deleted'])} clamped row(s) removed"
                        if rd["clamped_rows_deleted"] else ""))
                 continue

@@ -1193,7 +1193,9 @@ SELECT rows_rechained, redemptions_reduced, members_rebalanced
    only when all three are 0 — otherwise the delete AND the re-derive are rolled back
    together and the run refuses, quoting the offenders and the before-counts;
 4. the call is recorded in the run's audit row (`ops.retention_runs.detail`): the three
-   counts, every member id, the clamped rows, and the before/after invariant counts.
+   counts, every member id, the clamped rows, how many candidates the guards HELD
+   (`held`, `held_by` — §3c holds a ledger row whose sale has an in-window return), and
+   the before/after invariant counts.
    That is the only record of what the repair touched, and it is what a re-pull or a
    re-run needs;
 5. when the function is **absent** — a slot whose image predates 1ee373a — `--apply`
@@ -1204,16 +1206,38 @@ SELECT rows_rechained, redemptions_reduced, members_rebalanced
    is the pre-flight (true on dev/106; **false on test/107**, whose published 1.3.8
    predates the function — retention there refuses, which is the designed answer).
 
-**The price, measured on dev/106 after the reversal** (2026-12-07, 31-day window, run
-`manual__t_65c17e10_first`): the ledger prune took the **155** rows §3f had been
-keeping, re-chained **115** members — `rows_rechained` **6,854**, `redemptions_reduced`
-**40**, `members_rebalanced` **80**, `clamped_rows_deleted` 0 — and left HARD-40/42/43
-at **0** both before and after it. The same run deleted 4,610 rows across all
-relations. `redemptions_reduced = 40` is the number to watch: it is the vendor's clamp
-rewriting a business amount (`points_redeemed`), and it only moves for members whose
-surviving chain can no longer fund every redemption. The card that published the
-function measured 0 on a 4-day scratch directory; on this 31-day window it is 40 rows
-of 46,807 (0.09 %).
+**The price the design charges is a trickle; the 155-row run was a DEFECT.** The
+first `--apply` run after the reversal (`manual__t_65c17e10_first`, 2026-12-07,
+31-day window) deleted **155** ledger rows and re-chained **115** members —
+`rows_rechained` **6,854**, `redemptions_reduced` **40**, `members_rebalanced`
+**80**, `clamped_rows_deleted` 0 — and left HARD-40/42/43 at **0** before and
+after. **That run is not what the guarded design does, and its numbers are not the
+policy's price.** The first deployed `apply_ledger_prune` called
+`delete_sql(item)` with no registry, so `_statement` emitted no FK, no family
+(§3c) and no chain (§3d) clause: it took 155 rows the family rule holds. Measured:
+all 155 have a transaction that is family-recent — of the 445 transactions older
+than the cutoff, **434 carry a return dated inside the window** — so the guarded
+candidate count at this window is **0**.
+
+* **Damage, measured.** 155 ledger rows (0.33 % of 46,807) removed one window
+  early (transaction dates **2026-10-30…11-05** against a **2026-11-06** cutoff),
+  40 redemption amounts clamped early and 80 member balances re-set early. Derived
+  state stayed consistent (HARD-40/42/43 = 0/0/0, no FK orphan, no dbt identity
+  broken): the absolute form is what HARD-42/43 assert, and the re-derive ran.
+* **Recoverable.** The EDW raw mirror holds **156** `pt_id`s absent from the
+  source ledger, **155** of them dated 2026-10-30…11-05 (25/38/10/20/8/34/20 per
+  day, +1 on 11-06), with `points_earned`/`points_redeemed`/`balance_after`
+  intact. Restoring them on a dev slot is a policy call; nothing depends on it.
+* **Fixed in the same commit.** `delete_sql(item, family)` — plus
+  `RETURNING t.member_id`, the `AmbiguousColumn` the unguarded version had masked
+  (the DELETE takes `USING pos.transactions`, which has a `member_id` of its own).
+  Both are pinned by check 26's AST assertions and their red controls, and by the
+  live suite's family-held row.
+
+The `redemptions_reduced = 40` above is the vendor clamp rewriting a business
+amount (`points_redeemed`); it only moves for members whose surviving chain can no
+longer fund every redemption. The card that published the function measured 0 on a
+4-day scratch directory; on this 31-day window it is 40 rows of 46,807 (0.09 %).
 
 **Idempotent in production, not only in a fixture.** The next run planned **0** ledger
 rows (nothing older than the window) and deleted none — and a direct second call of the
@@ -1226,40 +1250,64 @@ so §3c's family rule applies to it: a ledger row is held while ANY member of it
 is inside the window, and a sale can be refunded up to 21 days after it. Measured on
 dev/106: of the 445 transactions older than the 31-day cutoff, **434 carry a return
 dated inside the window**, so their ledger rows are family-held — the guarded candidate
-count after the first run was **0**, and the run that followed took nothing. That is the
-policy working, not a regression: the re-enabled prune takes the rows whose sale AND
-whose returns have aged out, which at a 31-day window is a thin trickle.
+count is **0**, and every run after the fix took nothing. That is the policy working,
+not a regression: the re-enabled prune takes the rows whose sale AND whose returns have
+aged out, which at a 31-day window is a thin trickle.
 
 **The one measured boundary: a clamp to exactly zero.** If a prune leaves a redemption
 whose funding is entirely gone, the chain can fund 0 of it and the row becomes
 (0 earned, 0 redeemed) — which HARD-40 flags BY DEFINITION (one direction per row).
 Leaving it would be a permanent source-invariant violation that nothing would ever
-repair, so the run deletes those rows — only for the members it re-chained, only rows
-the call left all-zero — and records the count and ids as `clamped_rows_deleted` in the
-same audit `detail`. HARD-42/43 are untouched by that delete: a zero row contributes 0
-to both. Measured on the first real run: **0** such rows (40 redemptions were cut back,
-none to zero). A reviewer should read `redemptions_reduced` before concluding anything
-about HARD-40 from a scratch fixture.
+repair, so the run deletes those rows and records the count and their ids as
+`clamped_rows_deleted` in the same audit `detail`.
+
+The predicate is deliberately **wider** than "the rows the call left all-zero": it is
+`member_id IN (the members this run re-chained) AND points_earned = 0 AND
+points_redeemed = 0 AND balance_after = 0`, so it also removes a pre-existing all-zero
+row of one of those members, whether the call touched it or not. **That is an explicit
+policy decision this tool makes** — the card mandates the re-derive and the clamp, not
+the deletion of the zeroed row, and verisim's review of
+`pos.rechain_loyalty_ledger` flagged the clamp's (0,0) output as exactly such a call —
+and it is bounded to the members the run re-chained. HARD-42/43 are untouched by it: a
+zero row contributes 0 to both. Measured on the first real run: **0** such rows (40
+redemptions were cut back, none to zero). A reviewer should read `redemptions_reduced`
+before concluding anything about HARD-40 from a scratch fixture.
 
 **Proving it.** `test_retention_registry.py`'s check 26 pins the reversal and the
 wiring: the hold is GONE (`SOURCE_HELD` and `held_count` absent, no entry carrying
 `source_hold`), the source registry marks **exactly** the ledger with the re-derive
 descriptor (contract key, function, call, member column, HARD-40/42/43), the asserted
 invariants are the source's own predicates, the EDW still prunes the ledger with its
-chain descriptor, `apply()` branches to `apply_ledger_prune` **before** it commits and
-the DELETE RETURNs member ids, the pure refusal names the contract key when the function
-is missing, `--table` narrowing keeps the re-derive, and a non-derived relation carries
-no descriptor. Measured on dev/106: **62/62**.
+chain descriptor, `apply()` branches to `apply_ledger_prune(family=family)` **before**
+it commits, the DELETE is `delete_sql(item, family)` and RETURNs a **qualified**
+member id, the re-derive runs **after** it on the **same cursor**, and the invariants
+are read after the repair and raised on; the pure refusal names the contract key when
+the function is missing, `--table` narrowing keeps the re-derive, and a non-derived
+relation carries no descriptor.
+
+The wiring is read from the **AST**, not from `inspect.getsource` substrings. The
+first version matched substrings, and `apply_ledger_prune`'s docstring names
+`delete_sql(item, family)` and `RETURNING` — so mutating the code back to the
+unguarded `delete_sql(item)` (the defect above) still printed "all passed", and so did
+moving the invariant read above the DELETE. `prune_wiring_problems()` parses the
+module and matches nodes; `prune_wiring_controls()` then feeds it **four mutations**
+of the shipped source (unguarded DELETE, `family=None` at the call, unqualified
+RETURNING, `after = before`) and fails unless each is reported. A pin that cannot fire
+is not a pin. Measured on dev/106: **63/63**.
 
 `test_retention_guard_live.py`'s `check_source_rederive` runs the REAL entry through the
 REAL `apply()` against a scratch schema with a scratch function (the shipped one
 operates on `pos.*`, so pointing it at a fixture would be wrong at best): the shipped
 function is callable and answers `0/0/0` for an empty array; the source starts at
 HARD-40/42/43 = 0; the prune deletes 3 rows, passes **exactly the deleted member's
-uuid** to the function, and keeps the call's counts on the run's report; a second run
-deletes nothing and calls nothing; and the same entry pointed at a function that does
-not exist **REFUSES**, naming `source_delete_requires_rederive`, with the three rows
-still there. Measured on dev/106: **47/47**.
+uuid** to the function, records the call's counts on the run, and **leaves the fourth
+row alone** — a second member whose transaction is OLD but whose RETURN is inside the
+window, which §3c holds and which an unguarded DELETE would take (so the guard is
+visible as a row count, not only as code); a second run deletes nothing, re-chains
+nobody and calls nothing; and
+the same entry pointed at a function that does not exist **REFUSES**, naming
+`source_delete_requires_rederive`, with all four rows still there. Measured on dev/106:
+**48/48**.
 
 **The `LIVE_KEYS` decision.** `CONTRACT_VERSION` stays `1` because the key is additive
 and the reader is a `key -> value` dict. `test_source_window_contract.py` gained
