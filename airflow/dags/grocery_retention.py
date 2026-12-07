@@ -54,9 +54,10 @@ Rows with `window_days = 0` are orphan prunes (see `prune_orphans` below), not
 window deletes.
 
 `detail` (jsonb) is where a relation's own REPAIR is recorded: a ledger prune carries
-the re-derive's counts, every member id it re-chained, the rows a clamp zeroed and the
-before/after invariant counts (t_65c17e10, docs/RETENTION.md §3f). Query it as
-`detail -> 'members'` / `detail -> 'counts'`.
+the re-derive's counts, every member id it re-chained, the rows a clamp zeroed, the
+rows the family rule held (`held` / `held_by`) and the before/after invariant counts
+(t_65c17e10, docs/RETENTION.md §3f). Query it as
+`detail -> 'members'` / `detail -> 'counts'` / `detail -> 'held_by'`.
 
 The source half is safe to schedule because the generator BOUNDS ITSELF (verisim
 t_6bd8199e): it never backfills a day older than `today - backfill_window_days`,
