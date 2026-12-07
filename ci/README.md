@@ -185,6 +185,11 @@ all of them (a tree invariant drifted) and the whole set costs 8.9 s.
 
 Measured 2026-12-07 in a fresh clone of `fe0a73b`, each suite run **individually**
 (there is no cross-suite state to thank) under `unshare -rn` **and** `bash -e`.
+The whole step body — the nine `bash` lines exactly as the YAML carries them, run
+as `bash -e` — exits 0 in 9.3 s and prints all nine verdicts. For scale: the last
+green hosted static job (`0870352`, run 47451601386) took **37 s** in total, so
+the pin step (~10 s) plus this one (~9 s) leaves the 10-minute budget almost
+untouched.
 
 **Offline is proven, not inferred.** `unshare -rn` gives the suite a network
 namespace whose only interface is loopback, DOWN (`ip addr` shows
