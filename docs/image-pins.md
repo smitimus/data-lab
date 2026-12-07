@@ -206,6 +206,14 @@ the only moment a scan is worth running.
 bash e2e-testing/cve-scan.sh --host root@192.168.3.7 --out docs/cve-scan-$(date -u +%F).md
 ```
 
+Read the summary before you commit the record: `scanned: <N>` must account for every
+entry in the lock, and the table must hold one row per entry, in lock order. The
+script enforces that now — a run that accounts for fewer entries than the lock has
+exits 2 instead of writing a record whose header still claims the whole set
+(`t_aaee8d1d`: the `--host` arm used to scan the first image only, because the ssh
+inside the loop ate the loop's own stdin). `bash e2e-testing/test-cve-scan.sh` is
+the offline guard for that.
+
 **4. Edit BOTH files in ONE commit** — the `image:` line in the stack's
 `compose.yaml` **and** the matching line in `docs/image-pins.lock` — and put the
 why in the commit message. The lock's per-line comment should carry the version and

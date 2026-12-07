@@ -506,7 +506,20 @@ bash cve-scan.sh [--host <t>]   # Trivy CVE scan of the pinned image set (t_c7a8
                                 # docs/cve-scan-YYYY-MM-DD.md. Needs trivy where the
                                 # images are: pass --host for minio, whose bytes exist
                                 # only on the slots. A missing trivy is exit 2, never
-                                # a clean result. See docs/image-pins.md.
+                                # a clean result. The record holds ONE ROW PER LOCK
+                                # ENTRY; a run that accounts for fewer entries than the
+                                # lock has is exit 2, never a short record (t_aaee8d1d).
+                                # See docs/image-pins.md.
+
+bash test-cve-scan.sh           # offline guard for cve-scan.sh's image loop
+                                # (t_aaee8d1d). Its ssh stub DRAINS STDIN exactly as
+                                # the real one does — which is what silently cut the
+                                # --host scan to 1 of 7 rows — and it asserts one row
+                                # per lock entry in lock order in BOTH modes, a skip
+                                # that does not end the loop, the NOT SCANNED row, and
+                                # exit 0/1/2. A self-check re-plants the pre-fix loop
+                                # and requires the guard to catch it. No trivy, no
+                                # docker, no ssh, no network (~2 s).
 
 bash e2e-test.sh                # data-correctness checks against a running stack
 
