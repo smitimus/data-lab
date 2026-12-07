@@ -203,8 +203,17 @@ docker run --rm <repo>@<new-digest> --version
 the only moment a scan is worth running.
 
 ```bash
-bash e2e-testing/cve-scan.sh --host root@192.168.3.7 --out docs/cve-scan-$(date -u +%F).md
+bash e2e-testing/cve-scan.sh --host root@192.168.3.7 \
+  --ssh-key ~/.ssh/hermes_migration --out docs/cve-scan-$(date -u +%F).md
 ```
+
+`--ssh-key` is passed as `-i` to every ssh the scan makes, with
+`IdentitiesOnly=yes` so that key is the only identity offered. Without it the command
+depends on ambient ssh auth (an agent, or running on the slot itself) — the slots are
+not on the default identity, and step 5 supplies the same flag for the same reason.
+The script probes reachability (`ssh … true`) before it looks for trivy, so an
+authentication, host or DNS failure is reported as `cannot reach <host> over ssh: …`
+and exit 2, never as "trivy is not installed".
 
 Read the summary before you commit the record: `scanned: <N>` must account for every
 entry in the lock, and the table must hold one row per entry, in lock order. The

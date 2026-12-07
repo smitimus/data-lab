@@ -507,26 +507,35 @@ bash test-image-pins.sh         # the NEGATIVE tests for the checker above: ever
                                 # t_c5efef3b. A stale digest, a row with no lock entry
                                 # and a lock entry with no row each fail naming the row.
 
-bash cve-scan.sh [--host <t>]   # Trivy CVE scan of the pinned image set (t_c7a88c03).
+bash cve-scan.sh [--host <t>] [--ssh-key <k>]   # Trivy CVE scan of the pinned image set (t_c7a88c03).
                                 # Reads docs/image-pins.lock — the reviewed set, not
                                 # the compose files — and writes a dated record to
                                 # docs/cve-scan-YYYY-MM-DD.md. Needs trivy where the
                                 # images are: pass --host for minio, whose bytes exist
-                                # only on the slots. A missing trivy is exit 2, never
-                                # a clean result. The record holds ONE ROW PER LOCK
+                                # only on the slots. --ssh-key is passed to every ssh
+                                # (with IdentitiesOnly=yes) so the documented command
+                                # works with no ambient agent. A missing trivy is exit
+                                # 2, never a clean result; ssh that cannot reach the
+                                # host is exit 2 naming the transport, never "trivy is
+                                # not installed". The record holds ONE ROW PER LOCK
                                 # ENTRY; a run that accounts for fewer entries than the
                                 # lock has is exit 2, never a short record (t_aaee8d1d).
                                 # See docs/image-pins.md.
 
 bash test-cve-scan.sh           # offline guard for cve-scan.sh's image loop
                                 # (t_aaee8d1d). Its ssh stub DRAINS STDIN exactly as
-                                # the real one does — which is what silently cut the
-                                # --host scan to 1 of 7 rows — and it asserts one row
-                                # per lock entry in lock order in BOTH modes, a skip
-                                # that does not end the loop, the NOT SCANNED row, and
-                                # exit 0/1/2. A self-check re-plants the pre-fix loop
-                                # and requires the guard to catch it. No trivy, no
-                                # docker, no ssh, no network (~2 s).
+                                # the real one does when it was not given -n — which
+                                # is what silently cut the --host scan to 1 of 7 rows
+                                # — and it asserts one row per lock entry in lock
+                                # order in BOTH modes, a skip that does not end the
+                                # loop, the NOT SCANNED row, and exit 0/1/2. Cases 6-8
+                                # keep the diagnostics apart: an unreachable host names
+                                # ssh and never trivy (no record written), an absent
+                                # trivy carries the install advice and never blames
+                                # ssh, and --ssh-key reaches every ssh the script makes.
+                                # A self-check re-plants the pre-fix loop and requires
+                                # the guard to catch it. No trivy, no docker, no ssh,
+                                # no network (~2 s).
 
 bash e2e-test.sh                # data-correctness checks against a running stack
 
