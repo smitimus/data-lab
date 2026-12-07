@@ -39,11 +39,17 @@
 # docs/image-pins.lock, or `e2e-testing/verify-image-pins.sh` fails check D —
 # a digest that is not in the reviewed record is an unaudited redeploy.
 #
-# Ports differ from grocery so both industries can run side by side on one slot:
+# Ports sit clear of the grocery stack so both industries can run side by side
+# on one slot (grocery's defaults are the same in its dev compose and in
+# data-lab's verisim-grocery/compose.yaml):
 #   grocery  postgres 5499, api 8010, ui 8501
 #   support  postgres 5501, api 8013, ui 8503
-# The support package's own dev compose.yaml defaults to 5501/8012/8502; this
-# stack uses 8013/8503 so the two dev stacks do not collide when both are up.
+# The support package's OWN dev compose (verisim `support/compose.yaml` at the
+# pinned commit) defaults to 5501/8012/8503 — so only the API port differs
+# (dev 8012, here 8013). The two stacks COLLIDE on postgres 5501 and UI 8503 and
+# cannot both bind them on one host: to run the dev stack alongside this one,
+# override VERISIM_SUPPORT_POSTGRES_PORT and VERISIM_SUPPORT_UI_PORT here.
+# (Measured at 264ad15 — dev UI is 8503, not 8502; 8502 belongs to gas-station.)
 
 services:
 
