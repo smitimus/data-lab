@@ -60,12 +60,18 @@ below are chosen to be falsifiable:
      (never ``logical_dates``), ``TaskInstanceState`` normalised to its value,
      a raising reader never optimistic, a reply for another run treated as an
      empty map (``unverified``) rather than ``ok``.
+ 12. **The gate set belongs to the run's DAG** (t_4f1e6e8e): a support_dbt run
+     failing in ``dbt_test_intermediate`` headlines "intermediate", a grocery
+     run is unchanged, and the registry is held to the DAG files so a gate that
+     is not a task, an unregistered dbt DAG, or an unclassified ``dbt_test_*``
+     task fails here rather than in a delivered alert.
 """
 from __future__ import annotations
 
 import importlib.util
 import inspect
 import os
+import re
 import sys
 
 DAGS_DIR = os.environ.get("DAGS_DIR", "/opt/airflow/dags")
@@ -187,14 +193,22 @@ def test_classification() -> None:
 def test_precedence_and_control() -> None:
     lv = load_local("layer_verdict")
 
-    # Both at once: mart never ran, staging ran and failed. unverified leads,
-    # because a layer with NO verdict is more dangerous than a negative one.
+    # Both at once: mart never ran, staging ran and failed. In these DAGs the
+    # later gate's silence is a CONSEQUENCE of the failed one (one chain), so
+    # the gate that RAN leads (t_4f1e6e8e): leading with the collateral layer
+    # instead names the symptom and hides the cause. The blocked layer is still
+    # reported, which is what keeps this an ordering change and not a loss.
     both = {"dbt_test_marts": "upstream_failed", "dbt_test_staging": "failed"}
     v = lv.classify(both)
-    check("2a unverified outranks test_failed", v.verdict == lv.VERDICT_UNVERIFIED,
-          f"got {v.verdict}")
-    check("2a the failed gate is NOT swallowed", v.failed == ("staging",),
+    check("2a a gate that RAN and failed leads over the downstream silence",
+          v.verdict == lv.VERDICT_TEST_FAILED, f"got {v.verdict}")
+    check("2a the failed layer is the one named", v.failed == ("staging",),
           str(v.failed))
+    check("2a the blocked gate is NOT swallowed", v.unverified == ("mart",),
+          str(v.unverified))
+    check("2a the headline names staging, never the collateral mart layer",
+          v.headline().startswith("staging ")
+          and "UNVERIFIED" not in v.headline(), v.headline())
     check("2a both gates still listed in lines()",
           sum(1 for line in v.lines() if "dbt_test_" in line) == 2,
           str(v.lines()))
@@ -797,6 +811,205 @@ def test_sdk_reader_shape() -> None:
           got_seam == CB_STATES, str(got_seam))
 
 
+# ---------------------------------------------------------------------------
+# 12. the gate set is the RUN's DAG, not one module-level tuple (t_4f1e6e8e)
+#
+# The defect this pins: with a single tuple, a support_dbt run failing in
+# dbt_test_intermediate — a gate grocery_dbt does not have — produced failed=()
+# and the headline "mart UNVERIFIED". The mart layer was collateral, named in
+# place of the layer that went red, while the red gate sat in the body under
+# "other". Two directions matter and both are here: the support run now says
+# "intermediate", and a GROCERY failure is unchanged — the obvious fix (adding
+# the intermediate gate to a shared tuple) would have made every grocery failure
+# claim "intermediate UNVERIFIED" for a task its DAG never had.
+# ---------------------------------------------------------------------------
+
+# The measured support_dbt map (dev/106, 2026-12-07, the t_d6241414 probe): the
+# intermediate test step RAN and failed, so run_marts and dbt_test_marts never
+# ran. Support's chain has one link more than grocery's.
+SUPPORT_RUN = "manual__2026-12-07T07:29:49.240567+00:00"
+SUPPORT_INTERMEDIATE_FAILED = {
+    "check_source_freshness": "success",
+    "dbt_test_intermediate": "failed",
+    "dbt_test_marts": "upstream_failed",
+    "dbt_test_sources": "success",
+    "dbt_test_staging": "success",
+    "run_intermediate": "success",
+    "run_marts": "upstream_failed",
+    "staging.run_staging": "success",
+}
+
+SUPPORT_ALL_GREEN = {
+    "check_source_freshness": "success",
+    "dbt_test_intermediate": "success",
+    "dbt_test_marts": "success",
+    "dbt_test_sources": "success",
+    "dbt_test_staging": "success",
+    "run_intermediate": "success",
+    "run_marts": "success",
+    "staging.run_staging": "success",
+}
+
+
+def test_the_gate_set_belongs_to_the_run_dag() -> None:
+    lv = load_local("layer_verdict")
+
+    # --- the registry's shape ---------------------------------------------
+    check("12a grocery_dbt's gates are exactly its two layers",
+          lv.gates_for("grocery_dbt") == (("dbt_test_marts", "mart"),
+                                          ("dbt_test_staging", "staging")),
+          str(lv.gates_for("grocery_dbt")))
+    check("12b support_dbt declares the intermediate gate",
+          ("dbt_test_intermediate", "intermediate") in lv.gates_for("support_dbt"),
+          str(lv.gates_for("support_dbt")))
+    check("12c grocery_dbt does NOT declare an intermediate gate",
+          "intermediate" not in [layer for _, layer in lv.gates_for("grocery_dbt")],
+          "a gate the DAG does not own never runs, and would read as UNVERIFIED")
+    check("12d a DAG that declares nothing keeps the pair it always had",
+          lv.gates_for("grocery_freshness") == lv.DEFAULT_GATES
+          and lv.gates_for(None) == lv.DEFAULT_GATES,
+          "the ingest/freshness/umbrella DAGs own no dbt test task")
+
+    # --- the defect, on the run that measured it --------------------------
+    v = lv.classify(SUPPORT_INTERMEDIATE_FAILED, dag_id="support_dbt",
+                    run_id=SUPPORT_RUN)
+    check("12e a support intermediate failure is a TEST FAILURE",
+          v.verdict == lv.VERDICT_TEST_FAILED, f"got {v.verdict}")
+    check("12f and it names the intermediate layer",
+          v.failed == ("intermediate",), str(v.failed))
+    check("12g the headline leads with intermediate",
+          v.headline().startswith("intermediate "), v.headline())
+    check("12h the headline does not blame the mart layer",
+          "mart" not in v.headline(), v.headline())
+    check("12i the mart layer it blocked is still reported, not swallowed",
+          v.unverified == ("mart",), str(v.unverified))
+    check("12j lines() label the intermediate task as a gate, not 'other'",
+          any(ln.strip().startswith("intermediate")
+              and "dbt_test_intermediate" in ln for ln in v.lines()),
+          str(v.lines()))
+    support_gate_ids = {tid for tid, _ in lv.gates_for("support_dbt")}
+    other_ids = {ln.split()[1] for ln in v.lines() if ln.strip().startswith("other")}
+    check("12k none of support_dbt's own gates is filed under 'other'",
+          not (other_ids & support_gate_ids), str(sorted(other_ids & support_gate_ids)))
+
+    # CONTROL: the same map under the grocery gate set — what one shared tuple
+    # gave every run — headlines the collateral layer. Without this, 12e-12h
+    # could pass for the wrong reason (an ordering change alone, say).
+    v_pre = lv.classify(SUPPORT_INTERMEDIATE_FAILED, dag_id="support_dbt",
+                        gates=lv.GROCERY_GATES)
+    check("12l CONTROL: under the pre-fix gate set the same run says mart UNVERIFIED",
+          "mart UNVERIFIED" in v_pre.headline(), v_pre.headline())
+
+    v_green = lv.classify(SUPPORT_ALL_GREEN, dag_id="support_dbt")
+    check("12m an all-green support run is ok",
+          v_green.verdict == lv.VERDICT_OK, f"got {v_green.verdict}")
+
+    # --- a grocery failure is unchanged ----------------------------------
+    v_inc = lv.classify(INCIDENT_STATES, dag_id="grocery_dbt", run_id=INCIDENT_RUN)
+    check("12n the grocery incident is still UNVERIFIED, naming only mart",
+          v_inc.verdict == lv.VERDICT_UNVERIFIED and v_inc.unverified == ("mart",),
+          f"{v_inc.verdict} {v_inc.unverified}")
+    layer_labels = {ln.split()[0] for ln in v_inc.lines()}
+    check("12o no grocery line is labelled with an intermediate layer",
+          "intermediate" not in layer_labels
+          and "intermediate" not in v_inc.headline(),
+          str(sorted(layer_labels)))
+    check("12p its body lists exactly the two grocery gates",
+          sum(1 for ln in v_inc.lines()
+              if "dbt_test_" in ln and not ln.strip().startswith("other")) == 2,
+          str(v_inc.lines()))
+
+    # --- end to end: the body, driven by the run's own dag_id -------------
+    alerts = load_local("pipeline_alerts")
+
+    class _Support:
+        dag_id = "support_dbt"
+
+    original = lv.fetch_states
+    try:
+        lv.fetch_states = lambda *_a, **_k: dict(SUPPORT_INTERMEDIATE_FAILED)
+        msg = alerts.build_message({"dag": _Support(), "run_id": SUPPORT_RUN,
+                                    "reason": "task_failure"})
+        check("12q the support alert headlines the intermediate layer",
+              "layer condition: intermediate FAILED its own tests" in msg,
+              msg.replace("\n", " | "))
+        check("12r and does not headline the blocked mart layer",
+              "mart UNVERIFIED" not in msg, msg.replace("\n", " | "))
+    finally:
+        lv.fetch_states = original
+
+
+# dbt test tasks that deliberately are NOT layer gates, with the reason. A new
+# one has to be argued for here, or registered in DAG_GATES as a gate.
+NON_LAYER_TEST_TASKS = {
+    "dbt_test_sources": "verifies the raw/source contract, before any layer exists",
+    "dbt_test_snapshots": "verifies the snapshot schema, not a layer this module names",
+}
+
+
+def _dag_task_inventory() -> dict[str, tuple[str, set[str]]]:
+    """{dag_id: (file, {dbt_test_* task ids})} for every DAG file in DAGS_DIR.
+
+    Text, not imports: this must hold outside a DagBag too, and the DAG modules
+    construct Airflow operators. The same reading ``tools/check_dag_registry.py``
+    uses, restricted to what this guard needs.
+    """
+    out: dict[str, tuple[str, set[str]]] = {}
+    for name in sorted(os.listdir(DAGS_DIR)):
+        if not name.endswith(".py"):
+            continue
+        src = open(os.path.join(DAGS_DIR, name), encoding="utf-8").read()
+        m = re.search(r'\bdag_id="([A-Za-z0-9_]+)"', src)
+        if not m:
+            continue
+        out[m.group(1)] = (
+            name, set(re.findall(r'task_id="(dbt_test_[A-Za-z0-9_]+)"', src))
+        )
+    return out
+
+
+def test_the_registry_matches_the_dags() -> None:
+    """The registry is only better than a global tuple if it is held to the DAGs.
+
+    Three ways the defect above comes back, one check each: a registered gate
+    that is not a task of its DAG (UNVERIFIED forever, the grocery trap), a DAG
+    that owns dbt test tasks but declares no gate set (classified against
+    another pipeline's layers), and a dbt test task that is neither a gate nor a
+    declared non-layer exception (a layer no verdict names).
+    """
+    lv = load_local("layer_verdict")
+    inventory = _dag_task_inventory()
+
+    check("12s the inventory found both dbt DAGs",
+          {"grocery_dbt", "support_dbt"} <= set(inventory), str(sorted(inventory)))
+
+    for dag_id, gates in sorted(lv.DAG_GATES.items()):
+        found = inventory.get(dag_id)
+        if found is None:
+            check(f"12t {dag_id} is a DAG the inventory can see", False,
+                  f"no dag_id={dag_id!r} literal under {DAGS_DIR}")
+            continue
+        name, tasks = found
+        gate_ids = {task_id for task_id, _ in gates}
+        check(f"12t {dag_id}: every registered gate is a task of {name}",
+              gate_ids <= tasks,
+              f"missing {sorted(gate_ids - tasks)} — a gate that is not a task "
+              f"never runs and reads as UNVERIFIED")
+        check(f"12u {dag_id}: every dbt test task is a gate or a declared exception",
+              tasks <= gate_ids | set(NON_LAYER_TEST_TASKS),
+              f"unclassified {sorted(tasks - gate_ids - set(NON_LAYER_TEST_TASKS))}")
+
+    owning = {dag_id for dag_id, (_, tasks) in inventory.items() if tasks}
+    check("12v no DAG owns dbt test tasks without declaring its gate set",
+          owning <= set(lv.DAG_GATES),
+          f"unregistered {sorted(owning - set(lv.DAG_GATES))}")
+
+    check("12w the declared non-layer exceptions still exist somewhere",
+          set(NON_LAYER_TEST_TASKS) <= {t for _, tasks in inventory.values()
+                                        for t in tasks},
+          "an exception that matches no task is a stale exemption")
+
+
 def main() -> None:
     test_classification()
     test_precedence_and_control()
@@ -806,6 +1019,8 @@ def main() -> None:
     test_the_callback_runs_in_a_blocked_orm_child()
     test_callback_path_read()
     test_sdk_reader_shape()
+    test_the_gate_set_belongs_to_the_run_dag()
+    test_the_registry_matches_the_dags()
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:

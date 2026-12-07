@@ -66,6 +66,28 @@ The ORM path is kept only as the offline/fallback reader: it is what a
 pre-``block_orm_access`` process use. It is tried only when the SDK read cannot
 run.
 
+Which layers a run is judged against (the gate set is per DAG)
+--------------------------------------------------------------
+A gate is a task that VERIFIES a layer, and which tasks exist is a property of
+the DAG that owns them: ``grocery_dbt`` verifies two layers, ``support_dbt``
+verifies three (staging, intermediate, marts). So the gate lists are keyed by
+``dag_id`` (``DAG_GATES``) and ``classify``/``explain`` pick the entry for the
+run's own DAG. A single global tuple cannot describe both: with the support
+intermediate gate in a shared tuple, every **grocery** failure would claim
+"intermediate UNVERIFIED", because ``grocery_dbt`` has no such task and a gate
+that does not exist in the run's DAG never runs (t_4f1e6e8e).
+
+The gate list is resolved here rather than passed in by each DAG because the
+callback Airflow stores on the DAG is a bare function
+(``pipeline_dag.build_dag`` → ``pipeline_alerts.alert_on_failure``); a
+``functools.partial`` carrying per-DAG arguments would have to survive DAG
+serialisation. A registry keyed by ``dag_id`` keeps the DAG files plain and is
+pinned against them — ``dags/tests/test_layer_verdict.py`` (case 12) fails if a
+registered gate is not a task of that DAG, if a DAG with dbt test tasks is
+unregistered, or if a DAG's ``dbt_test_*`` task is neither a gate nor a declared
+non-layer exception. That guard is the reason this is not "one more global
+tuple": the drift it prevents is exactly the defect above.
+
 What this module deliberately does NOT do
 -----------------------------------------
 * It does not decide whether a run **failed**. That is Airflow's judgement and
@@ -90,17 +112,50 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
 
 # ---------------------------------------------------------------------------
-# The layer gates this module knows how to reason about.
+# Which tasks verify which layer, PER DAG.
 #
-# Kept as data rather than hardcoded logic, so a new dbt layer gate is added
-# here and nowhere else. Each entry: the Airflow task_id that VERIFIES the
-# layer, and the human name of the layer it protects.
+# A gate set belongs to the DAG that owns those tasks, not to this module, so it
+# is declared per dag_id (t_4f1e6e8e — the module used to hold ONE tuple, and
+# adding support's intermediate gate to it made every grocery failure headline
+# "intermediate UNVERIFIED" for a task grocery_dbt does not have).
+#
+# Each entry: the Airflow task_id that VERIFIES the layer, and the human name of
+# the layer it protects. The order is the order the alert body lists them in;
+# the verdict does not depend on it.
 # ---------------------------------------------------------------------------
 
-LAYER_GATES: tuple[tuple[str, str], ...] = (
+GROCERY_GATES: tuple[tuple[str, str], ...] = (
     ("dbt_test_marts", "mart"),
     ("dbt_test_staging", "staging"),
 )
+
+# support_dbt runs one test step per layer (staging → intermediate → marts), so
+# it has a gate for each. Its intermediate step is why this module stopped
+# holding a single tuple.
+SUPPORT_GATES: tuple[tuple[str, str], ...] = (
+    ("dbt_test_marts", "mart"),
+    ("dbt_test_intermediate", "intermediate"),
+    ("dbt_test_staging", "staging"),
+)
+
+DAG_GATES: dict[str, tuple[tuple[str, str], ...]] = {
+    "grocery_dbt": GROCERY_GATES,
+    "support_dbt": SUPPORT_GATES,
+}
+
+# The stand-in for a DAG that declares no gate set of its own: the ingest,
+# freshness, umbrella and ops DAGs own no dbt test task at all. Deliberately the
+# grocery pair, which is exactly what every one of those runs was classified
+# against before the sets became per-DAG — changing their alert text is not this
+# guard's business. A DAG that HAS dbt test tasks must be registered above;
+# dags/tests/test_layer_verdict.py case 12 fails otherwise.
+DEFAULT_GATES = GROCERY_GATES
+
+
+def gates_for(dag_id: str | None) -> tuple[tuple[str, str], ...]:
+    """The gate set declared for ``dag_id``; the stand-in pair when it has none."""
+    return DAG_GATES.get(str(dag_id or ""), DEFAULT_GATES)
+
 
 # A verification task that ends in one of these actually EXECUTED. 'success'
 # means it passed, 'failed' means it ran and the verdict was negative.
@@ -128,6 +183,11 @@ class RunVerdict:
     failed: tuple[str, ...] = ()
     unknown: tuple[str, ...] = ()
     states: Mapping[str, str] = field(default_factory=dict)
+    # The gate set this run was judged against. Carried on the verdict so
+    # lines() labels the layers of THIS DAG — reading a module-level tuple here
+    # would relabel another DAG's gates as "other" (or invent layers the run
+    # never had), which is the same defect one level down.
+    gates: tuple[tuple[str, str], ...] = DEFAULT_GATES
 
     @property
     def is_problem(self) -> bool:
@@ -148,13 +208,13 @@ class RunVerdict:
 
     def lines(self) -> list[str]:
         """Extra body lines: every gate's state, so nothing is silently omitted."""
-        gates = {tid: layer for tid, layer in LAYER_GATES}
+        gates = dict(self.gates)
         out: list[str] = []
-        for task_id, layer in LAYER_GATES:
+        for task_id, layer in self.gates:
             if task_id in self.states:
-                out.append(f"  {layer:8s} {task_id:22s} {self.states[task_id]}")
+                out.append(f"  {layer:12s} {task_id:22s} {self.states[task_id]}")
         for task_id in sorted(set(self.states) - set(gates)):
-            out.append(f"  {'other':8s} {task_id:22s} {self.states[task_id]}")
+            out.append(f"  {'other':12s} {task_id:22s} {self.states[task_id]}")
         return out
 
 
@@ -168,16 +228,33 @@ def classify(states: Mapping[str, str] | None,
              gates: Sequence[tuple[str, str]] | None = None) -> RunVerdict:
     """Turn one run's ``{task_id: state}`` into a verdict.
 
-    Pure: takes a mapping, returns a verdict, touches nothing. The ordering of
-    the checks is the contract and is deliberate:
+    Pure: takes a mapping, returns a verdict, touches nothing. ``gates`` is the
+    set for the DAG whose run this is; omitted, it is looked up by ``dag_id``
+    (``gates_for``), so a caller that has the context never has to restate it.
+
+    The ordering of the checks is the contract and is deliberate:
 
     * ``unknown`` outranks everything, because a state map we could not read is
       not evidence of anything.
-    * ``unverified`` outranks ``test_failed``. When both hold — one gate ran and
-      said no while another never ran — the layer nobody checked is the more
-      dangerous of the two, because there is no verdict at all to act on. The
-      failed gate still appears in ``RunVerdict.failed`` and in ``lines()``, so
-      leading with the first does not swallow the second.
+    * ``test_failed`` outranks ``unverified``. When both hold — one gate ran and
+      said no while another never ran — the gate that RAN is the finding, and in
+      these DAGs it is also the CAUSE: every layer gate after the first sits
+      downstream of it in one chain (``grocery_dbt``:
+      ``dbt_test_staging`` → ``run_intermediate`` → ``run_marts`` →
+      ``dbt_test_marts``; ``support_dbt`` has one more link), so a red gate
+      leaves every later gate ``upstream_failed``. This order used to be the
+      other way round, which headlined "mart UNVERIFIED" for a run whose actual
+      finding was a red staging or intermediate test — naming the collateral
+      layer and hiding the layer that went red (t_4f1e6e8e, measured: a support
+      run failing in ``dbt_test_intermediate``). The gates that never ran are
+      still reported — ``RunVerdict.unverified`` and ``lines()`` both list them —
+      so leading with the failure swallows nothing.
+
+    ``unverified`` therefore still catches exactly the case it exists for
+    (t_d5ddfe9f): a gate task that exists in the DAG and never executed while no
+    gate produced a verdict at all. That was the CT107 incident: ``run_marts``
+    hit its timeout, ``dbt_test_marts`` was ``upstream_failed``, and nothing in
+    the alert said the mart layer had never been checked.
 
     An EMPTY map is classified ``unverified``, not ``ok``. A run with no task
     instances at all — including a ``run_id`` that does not exist — has
@@ -188,7 +265,7 @@ def classify(states: Mapping[str, str] | None,
     healthy, and a fifth state would only give an operator another thing to
     interpret when the answer is the same — check the run_id.
     """
-    gates = tuple(gates) if gates is not None else LAYER_GATES
+    gates = tuple(gates) if gates is not None else gates_for(dag_id)
 
     def layer_of(task_id: str) -> str:
         for tid, layer in gates:
@@ -200,7 +277,8 @@ def classify(states: Mapping[str, str] | None,
     # map: an empty map means the run genuinely had no tasks.
     if states is None:
         return RunVerdict(verdict=VERDICT_UNKNOWN, dag_id=dag_id, run_id=run_id,
-                          unknown=tuple(layer for _, layer in gates))
+                          unknown=tuple(layer for _, layer in gates),
+                          gates=gates)
 
     states = {str(k): str(v) for k, v in states.items()}
 
@@ -213,15 +291,16 @@ def classify(states: Mapping[str, str] | None,
         if states.get(task_id) == "failed"
     )
 
-    if unverified:
-        verdict = VERDICT_UNVERIFIED
-    elif failed:
+    if failed:
         verdict = VERDICT_TEST_FAILED
+    elif unverified:
+        verdict = VERDICT_UNVERIFIED
     else:
         verdict = VERDICT_OK
 
     return RunVerdict(verdict=verdict, dag_id=dag_id, run_id=run_id,
-                      unverified=unverified, failed=failed, states=states)
+                      unverified=unverified, failed=failed, states=states,
+                      gates=gates)
 
 
 # ---------------------------------------------------------------------------
@@ -351,6 +430,10 @@ def explain(context: Mapping[str, Any] | None = None,
     dag, an unknown dag_id) because a callback must not raise. When the context
     cannot even name a DAG or run, the result is ``unknown`` — never ``ok``.
 
+    The gate set comes from ``dag_id`` (``gates_for``): the alert knows which DAG
+    failed and therefore which tasks to look for. ``gates`` stays overridable so
+    a test or a probe can classify one map against another DAG's gates.
+
     ``ti`` is passed down because it is the handle the SDK read needs; on
     Airflow 3.3 both keys name the same runtime task instance, and a context
     without either still works (the SDK read falls back to the supervisor
@@ -362,12 +445,15 @@ def explain(context: Mapping[str, Any] | None = None,
     run_id = context.get("run_id") or ""
     ti = context.get("ti") or context.get("task_instance")
 
+    gates = tuple(gates) if gates is not None else gates_for(dag_id)
+
     if not dag_id or not run_id:
         return RunVerdict(
             verdict=VERDICT_UNKNOWN,
             dag_id=str(dag_id) or "(unknown)",
             run_id=str(run_id) or "(unknown)",
-            unknown=tuple(layer for _, layer in (gates or LAYER_GATES)),
+            unknown=tuple(layer for _, layer in gates),
+            gates=gates,
         )
 
     states = fetch_states(dag_id, run_id, session_factory=session_factory,

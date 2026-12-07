@@ -82,10 +82,11 @@ the deployment inherits it. Three verdicts, all actionable:
 | `test_failed` | a gate is `failed` | the check ran; the verdict was negative |
 | `unknown` | the states could not be read | **NOT known to be fine** |
 
-`unverified` outranks `test_failed` when both hold: a layer with no verdict at
-all is the more dangerous of the two. The failed gate is still named in
-`RunVerdict.failed` and in `lines()`, so leading with the first does not swallow
-the second.
+`test_failed` outranks `unverified` when both hold, and the gate set is looked up
+by `dag_id` — both changed later, in t_4f1e6e8e; see the follow-up section at the
+end for why. The failed gate leads, and the gates it blocked are still named in
+`RunVerdict.unverified` and in `lines()`, so leading with the failure does not
+swallow them.
 
 ### Degradation is loud, never optimistic
 
@@ -161,6 +162,95 @@ Airflow API rename goes red instead of silently restoring `state UNKNOWN`.
 The original case 9 read
 `airflow.models.dagrun.execute_dag_callbacks` (the `dag.test`-only path) and
 drew two false conclusions from it; see the follow-up below.
+
+## Follow-up (t_4f1e6e8e): the gate set is the run's DAG, and the red gate leads
+
+`support_dbt` grew a third layer gate when its dbt project was split per layer
+(t_d6241414): freshness → sources → run_staging → `dbt_test_staging` →
+run_intermediate → `dbt_test_intermediate` → run_marts → `dbt_test_marts`. The
+classifier still held one module-level pair (`dbt_test_marts`, `dbt_test_staging`),
+so a support run that failed in `dbt_test_intermediate` was described by the
+layer it had blocked, not the layer that went red. Measured by feeding the
+classifier the run's real task ids:
+
+```
+== intermediate gate failed            (the shipped module, pre-fix)
+   verdict=unverified  failed=()  unverified=('mart',)
+   headline: mart UNVERIFIED — the test task never ran, so this layer was not checked against anything
+     other    dbt_test_intermediate  failed
+     other    run_marts              upstream_failed
+```
+
+Two changes, because either one alone leaves a false alert:
+
+1. **The gate set is keyed by `dag_id`** (`DAG_GATES` → `grocery_dbt`,
+   `support_dbt`; `gates_for()` falls back to the grocery pair for the DAGs that
+   own no dbt test task). The obvious fix — adding the intermediate gate to the
+   one shared tuple — is the trap: `grocery_dbt` has no such task, so every
+   grocery failure would have claimed **"intermediate UNVERIFIED"**. Reproduced
+   by doctoring a copy of the dags tree that way: 14 checks red, including a
+   grocery alert body whose only layer condition is
+   `intermediate UNVERIFIED`.
+2. **A gate that RAN and said no now leads** (`test_failed` before
+   `unverified`). Adding the gate alone is not enough: the support map also has
+   `dbt_test_marts=upstream_failed`, and with `unverified` leading the headline
+   would still be `mart UNVERIFIED`. The gates sit in one chain, so a red gate
+   leaves every later gate `upstream_failed`; leading with that silence names
+   the collateral layer and hides the cause. The blocked layers are still
+   reported in `RunVerdict.unverified` and in `lines()`.
+
+What the same recorded map produces now (dev/106's `airflow-dag-processor`,
+shipped code, no stub; slot and run-link lines elided):
+
+```
+layer condition: intermediate FAILED its own tests — the check ran and the verdict was negative
+  mart         dbt_test_marts         upstream_failed
+  intermediate dbt_test_intermediate  failed
+  staging      dbt_test_staging       success
+  other        check_source_freshness success
+  other        dbt_test_sources       success
+  other        run_intermediate       success
+  other        run_marts              upstream_failed
+  other        staging.run_staging    success
+```
+
+The layer column widened from 8 to 12 characters so `intermediate` stays aligned
+with the other rows. A grocery run is unchanged in substance — the incident map
+still reads:
+
+```
+layer condition: mart UNVERIFIED — the test task never ran, so this layer was not checked against anything
+  mart         dbt_test_marts         upstream_failed
+  staging      dbt_test_staging       success
+  other        check_source_freshness success
+  other        dbt_test_snapshots     success
+  other        dbt_test_sources       success
+  other        record_source_freshness success
+  other        run_intermediate       success
+  other        run_marts              failed
+  other        run_snapshots          success
+  other        staging.run_staging    success
+```
+
+**The registry is held to the DAG files** (suite case 12), because a per-DAG
+tuple can drift exactly like the global one: a registered gate that is not a
+task of its DAG, a DAG that owns `dbt_test_*` tasks without declaring its gate
+set, and a `dbt_test_*` task that is neither a gate nor a declared non-layer
+exception (`dbt_test_sources`, `dbt_test_snapshots`) all fail the suite. Teeth
+measured on doctored copies in `airflow-dag-processor`: intermediate gate added
+to the grocery set → 14 red; `support_dbt` unregistered → 9 red, including the
+pre-fix `mart UNVERIFIED` body; intermediate gate dropped from the support set →
+9 red, including `unclassified ['dbt_test_intermediate']`.
+
+| check | result |
+|---|---|
+| `tests/test_layer_verdict.py` in `airflow-dag-processor` (Airflow 3.3, dev/106) | **116/116** |
+| the same suite with no Airflow importable (cases 9–11 skipped) | 86/86 |
+| `grocery_dbt` / `support_dbt` gate sets vs the DAG files | 2 and 3 gates, every one a real task; no unclassified `dbt_test_*` |
+
+Scope: `layer_verdict.py` and its suite, plus this document. No DAG, model,
+schema, manifest, metric or dashboard changed — `pipeline_alerts` needed no edit
+because `explain()` already had the `dag_id`.
 
 ## Follow-up (t_d5ddfe9f): the read that worked in a shell and not in a callback
 
