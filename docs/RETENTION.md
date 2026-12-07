@@ -1068,7 +1068,9 @@ the whole 1,485-row 11-06 day of `inv.sku_demand_daily`). One tool, two question
 the grain is named at each call site.
 
 **Proving it fires.** `test_retention_guard_live.py` (§8) builds a day that straddles
-the cutoff — one row one microsecond after local midnight, one at noon, plus a wholly
+the cutoff — one row one microsecond after local midnight, one an hour younger than
+the instant cutoff (anchored to the cutoff rather than to a clock hour, and clamped
+below the day's end, so the split holds at any wall clock), plus a wholly
 old and a wholly new day — twice, and deletes from both with the SAME registry entry
 differing only in `grain`. The `instant` copy must split the day (2 deleted, 2 left);
 the `day` copy must take the wholly old day and leave the straddling day whole (1

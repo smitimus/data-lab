@@ -977,22 +977,42 @@ GRAIN_SRC = "retention_grain_src"
 GRAIN_REL = "raw_timeclock.events"
 
 
-def _grain_rows(day_cutoff) -> list[tuple[str, str, str]]:
+def _grain_rows(day_cutoff, instant_cutoff) -> list[tuple[str, str, str]]:
     """One day that STRADDLES the instant cutoff, plus a wholly old and new day.
 
-    `day_cutoff` is local midnight `N` days ago and the instant cutoff is the same
-    window to the microsecond, so the straddle day is `day_cutoff`'s own date:
-    every row on it is >= `day_cutoff` (the day rule keeps them all) and the first
-    two are < the instant cutoff (the instant rule takes them). One microsecond
-    past midnight is deliberate — it keeps the split non-empty wherever the wall
-    clock sits in the day, which a round hour would not.
+    `day_cutoff` is local midnight `N` days ago; the instant cutoff is the same
+    window to the microsecond, i.e. `day_cutoff + time-of-day(now)`, so it always
+    falls INSIDE `day_cutoff`'s own date. That date is the straddle day: its rows
+    are all >= `day_cutoff` (the day rule keeps them all) and the first two are
+    < the instant cutoff (the instant rule takes them).
+
+    Both straddle rows are anchored to a CUTOFF, never to a clock hour, because a
+    fixed hour is on the surviving side of the cutoff for only part of the day:
+    `late` at noon is younger than `day_cutoff + time-of-day(now)` only before
+    local noon, so an afternoon run turned the split into a whole-day delete
+    (3 of 4 deleted, measured dev/106 2026-12-07 12:08 EST, three checks red on
+    correct code). `late` is therefore one hour YOUNGER than the instant cutoff —
+    a margin that also absorbs the `now()` drift between the statement that
+    measures the cutoffs and the one that applies them — and clamped to the last
+    microsecond before `day_cutoff + 1 day` so it never leaves the day under test.
+
+    The premise is asserted rather than assumed: within a microsecond of local
+    midnight no row can be both >= `day_cutoff` and < the instant cutoff, so the
+    fixture would otherwise report a confusing 3/1 split three checks later.
     """
     early = day_cutoff + timedelta(microseconds=1)
-    late = day_cutoff + timedelta(hours=12)
+    day_end = day_cutoff + timedelta(days=1)
+    late = min(instant_cutoff + timedelta(hours=1),
+               day_end - timedelta(microseconds=1))
     older = day_cutoff - timedelta(days=2) + timedelta(hours=12)
     newer = day_cutoff + timedelta(days=3) + timedelta(hours=12)
     for row in (early, late, older, newer):
         assert row.tzinfo is not None, row
+    assert day_cutoff < early < instant_cutoff < late < day_end, (
+        f"the fixture cannot straddle the instant cutoff: day_cutoff="
+        f"{day_cutoff.isoformat()} instant_cutoff={instant_cutoff.isoformat()} "
+        f"early={early.isoformat()} late={late.isoformat()} — the transaction "
+        f"clock is within a microsecond of local midnight")
     return [("straddle-early", "E1", early.isoformat()),
             ("straddle-late", "E1", late.isoformat()),
             ("older", "E2", older.isoformat()),
@@ -1032,10 +1052,10 @@ def check_grain_edw(ar, r: Result) -> None:
 
     THE PROOF, as a mutation control. Two identical copies of the fixture and two
     copies of the SAME registry entry, differing only in `grain`. The instant copy
-    must split the straddling day (its first row goes, its noon row stays); the day
-    copy must take the wholly old day and leave the straddling day whole. If both
-    arms agreed, the day rule would be untested — the fixture would pass for the
-    wrong reason.
+    must split the straddling day (its first row goes, the row an hour younger than
+    the cutoff stays); the day copy must take the wholly old day and leave the
+    straddling day whole. If both arms agreed, the day rule would be untested — the
+    fixture would pass for the wrong reason.
     """
     try:
         conn = ar.connect(profiles_dir=ar.PROFILES_DIR, profile_name=ar.PROFILE_NAME)
@@ -1065,7 +1085,7 @@ def check_grain_edw(ar, r: Result) -> None:
             cur.execute(f"SELECT {ar.cutoff_sql(days, ar.GRAIN_INSTANT)}, "
                         f"{ar.cutoff_sql(days, ar.GRAIN_DAY)}")
             instant_cutoff, day_cutoff = cur.fetchone()
-            rows_in = _grain_rows(day_cutoff)
+            rows_in = _grain_rows(day_cutoff, instant_cutoff)
             cur.execute(f"DROP SCHEMA IF EXISTS {GRAIN} CASCADE")
             cur.execute(f"CREATE SCHEMA {GRAIN}")
             for grain in (ar.GRAIN_DAY, ar.GRAIN_INSTANT):
@@ -1176,15 +1196,20 @@ def check_grain_edw(ar, r: Result) -> None:
             r.ok("each relation reports the cutoff it was cut at",
                  f"{ar.GRAIN_DAY} {day_row['cutoff'][:19]} / "
                  f"{ar.GRAIN_INSTANT} {instant_row['cutoff'][:19]}")
-        # …and the tolerance is not a rubber stamp: the day row's cutoff is ~7 hours
-        # from the instant one, and must NOT be accepted as it.
+        # …and the tolerance is not a rubber stamp: the day row's cutoff sits the
+        # time-of-day(now) away from the instant one, and must NOT be accepted as
+        # it. The gap is measured, not quoted: a hardcoded "~7 h" was only right
+        # for a run in the mid-afternoon.
         if same_instant(day_row["cutoff"], instant_cutoff):
             r.fail("the cutoff comparison can tell two instants apart",
                    f"day cutoff {day_row['cutoff']!r} accepted as "
                    f"{instant_cutoff.isoformat()!r}")
         else:
+            gap_h = (instant_cutoff - datetime.fromisoformat(
+                day_row["cutoff"])).total_seconds() / 3600
             r.ok("the cutoff comparison can tell two instants apart",
-                 "the day row's cutoff is ~7 h from the instant one and is rejected")
+                 f"the day row's cutoff is {gap_h:.1f} h from the instant one and "
+                 f"is rejected")
 
         # 5. and `verify()` reads the same per-entry cutoff, after the deletes. Both
         #    tables must be clean AT THEIR OWN grain; the assertion that matters is
@@ -1246,7 +1271,7 @@ def check_grain_source(ar, r: Result) -> None:
             cur.execute(f"SELECT {ar.cutoff_sql(days, ar.GRAIN_INSTANT)}, "
                         f"{ar.cutoff_sql(days, ar.GRAIN_DAY)}")
             instant_cutoff, day_cutoff = cur.fetchone()
-            rows_in = _grain_rows(day_cutoff)
+            rows_in = _grain_rows(day_cutoff, instant_cutoff)
             cur.execute(f"DROP SCHEMA IF EXISTS {GRAIN_SRC} CASCADE")
             cur.execute(f"CREATE SCHEMA {GRAIN_SRC}")
             for grain in (ar.GRAIN_DAY, ar.GRAIN_INSTANT):
