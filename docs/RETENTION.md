@@ -275,7 +275,10 @@ generator has a configured **backfill window** — `generator.backfill_window_da
 writer: the boot gap scan is bounded by it (it used to start at `min(transaction_dt)`,
 i.e. it widened with whatever history was on disk), `run_backfill` clamps a requested
 range to it, and the API clamps `backfill_start` to it *before* a forced clear. A day
-below that floor is never written, so a delete below it is permanent.
+below that floor is never written by the backfill, so a delete below it is permanent —
+**with one exception, closed on 2026-12-07**: the boot-time seed of
+`pos.price_history` was a second writer that ignored the window and re-created what a
+prune had removed (§3f).
 
 It publishes the ordering into the source DB, so neither side restates the other's
 window:
@@ -1390,6 +1393,48 @@ SEMA-33 60 plus 22 transaction ids the source no longer holds at all (raw residu
 its own returns, which run only to 2026-11-09) — so it can go green on the 2026-12-12
 EDW run, before the source's last family goes. That is why its var's condition is a
 green run of the test rather than a date (`dbt_project.yml`).
+
+**The relation a BOOT re-creates: `pos.price_history` (t_58ba4f1d).** §3f's rule is
+about a VALUE derived by the generator from rows a prune removed. This one is coarser:
+the generator re-created the ROWS themselves on every start, so the source prune was a
+treadmill.
+
+`pos.seed_price_history` walked 90 days of backdated `price_history` whenever **no row
+was older than 90 days** — precisely the state a 31-day prune leaves. Measured on
+dev/106, 2026-12-07: the 13:03 source run deleted **4,455** rows older than the
+2026-11-06 cutoff (and 155 ledger rows, which did not return — §3f's re-derive); the
+container was recreated at 13:32 (`first_run=0`) and by **13:50** the same 4,455 were
+back, `min(changed_at)` **2026-09-08** (exactly 90 days) and nothing older. It was not
+one restart: the source DB's `ops.retention_runs` records the same **4,455 planned,
+4,455 deleted** on 2026-12-01, 12-05, 12-06 and three times on 12-07 (00:02, 07:13,
+13:03). And it was the only relation of the run that deleted at all — the dry run
+immediately before this card's apply planned **12,270 rows across 15 relations**,
+every other one held by §3c's family guard (0 deleted), while `pos.price_history` has
+no registry child for anyone to hold it.
+
+**The fix, and why the entry stays.** verisim `4527b0f` (PR #116, t_a8d65c28) makes the
+seed a ONE-TIME BOOTSTRAP: it inserts the walk only when `pos.price_history` is EMPTY.
+A prune leaves the window's rows behind, so the table is non-empty and a start writes
+nothing, while a fresh database still gets the full 90 days. So `pos.price_history`
+stays in the **SOURCE** registry — no hold, no reversal, no `SOURCE_HELD` — and the boot
+log is how a reader tells which predicate the image carries: `INFO models.pos —
+price_history is not empty; skipping bootstrap seed` on a fixed image (measured on
+`sha256:f1db2c01…`, 2026-12-07, and again on a generator restart at 19:57:46Z). An image
+older than 4527b0f brings the treadmill back; the answer is to move the image, not to
+hold the relation in this tool (the rows are re-created, not derived).
+
+**Proved end to end, and `--verify` stays honest.** dev/106, 2026-12-07, 19:57Z:
+`--target source --verify` read `FAIL … pos.price_history 4,455 STILL THERE` (rc 1);
+`--apply --target source --allow-source-delete` took the 4,455 (planned = deleted;
+every other relation 0 deleted, held); `--verify` returned rc 0;
+`supervisorctl restart generator` at 19:57:46Z logged the skip line and left the count
+at **19,893** with `min(changed_at)` `2026-11-07 00:00` and **0** rows below the cutoff;
+`--verify` was rc 0 again. An ordinary restart can no longer make the nightly
+`apply → verify` red on this relation. The band was dumped before the delete
+(`/root/ph_band_t_58ba4f1d.csv.gz` on dev/106, 4,455 rows, 145 KB) because it is
+mirrored nowhere: `raw_pos.price_history` held 12,466 rows with `min(changed_at)`
+2026-11-07, so none of the 4,455 had an EDW copy — they were 34 to 90 days old, outside
+both windows, and existed only because of the seeded treadmill.
 
 ### 4. A relation that is not loaded yet is skipped, not a crash
 

@@ -279,7 +279,23 @@ RELATION_REGISTRY: tuple[dict, ...] = (
              "without a purchase) and are therefore never deleted"},
     {"rel": "raw_pos.transactions", "date_col": "transaction_dt", "grain": "day"},
     {"rel": "raw_pos.returns", "date_col": "return_dt", "grain": "day"},
-    {"rel": "raw_pos.price_history", "date_col": "changed_at", "grain": "day"},
+    # THE SOURCE PRUNE HERE IS A TREADMILL UNLESS THE GENERATOR'S SEED IS A
+    # ONE-TIME BOOTSTRAP (t_58ba4f1d). `pos.seed_price_history` used to walk 90
+    # days of backdated rows whenever no row was older than 90 days — exactly the
+    # state a 31-day prune leaves — so a restart undid the delete: measured on
+    # dev/106 2026-12-07, 4,455 rows below the 2026-11-06 cutoff were deleted at
+    # 13:03, the container was recreated at 13:32 (first_run=0) and by 13:50 the
+    # same 4,455 were back (min(changed_at) 2026-09-08), and the audit table
+    # records the same 4,455 planned+deleted on 12-01, 12-05, 12-06 and three times
+    # on 12-07. verisim 4527b0f (PR #116, t_a8d65c28) seeds only when the table is
+    # EMPTY, so the entry STAYS — the prune now holds, and the boot log says which
+    # predicate the image carries. A pre-4527b0f image brings the treadmill back;
+    # do not answer that with a SOURCE_HELD (§3f: the rows are re-created by the
+    # generator, not derived from rows a prune removed).
+    {"rel": "raw_pos.price_history", "date_col": "changed_at", "grain": "day",
+     "note": "the SOURCE prune survives a restart only while the generator seeds "
+             "this relation just when it is EMPTY (verisim 4527b0f); a pre-4527b0f "
+             "image re-seeds 90 days whenever no row is older than 90 days"},
     # --- online ------------------------------------------------------------
     {"rel": "raw_online.order_items", "date_col": "placed_dt", "grain": "day"},
     {"rel": "raw_online.order_events", "date_col": "event_dt", "grain": "day"},
