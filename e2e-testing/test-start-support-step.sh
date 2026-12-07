@@ -125,7 +125,7 @@ if [ -f "$LOCK" ]; then
   LOCK_LINE="$(grep -E "^smiti/verisim-support@sha256:" "$LOCK" | head -1)"
   check "the lock records smiti/verisim-support" "$([ -n "$LOCK_LINE" ] && echo 0 || echo 1)"
   contains "  ...at the digest the compose file pins" "$LOCK_LINE" "$DIGEST"
-  contains "  ...with the source commit in the note"   "$LOCK_LINE" '264ad15'
+  contains "  ...with the source commit in the note"   "$LOCK_LINE" '31c84f2'
 else
   check "docs/image-pins.lock exists" 1
 fi

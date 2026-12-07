@@ -97,8 +97,8 @@ services:
     # Two consequences of this deletion, both load-bearing:
     #   * the image MUST be built from verisim >= 100c2bd. An older build carries
     #     no probe, and this stack would then read `Up` with no health status at
-    #     all — silence, not health. The pinned image is 1.3.8 (commit 264ad15),
-    #     which is four releases past that line and carries the probe.
+    #     all — silence, not health. The pinned image is 1.3.9 (commit 31c84f2),
+    #     which is well past that line and carries the probe.
     #   * start.sh runs `scripts/check-health-probe.sh --container verisim-support`
     #     right after this step (t_f335d8ce), exactly as the grocery step does, so
     #     a pin without a probe fails the boot instead of going unmonitored. That

@@ -331,7 +331,7 @@ fi
 #    Same shape as grocery: one all-in-one container (postgres + API + UI +
 #    generator) on its own ports — 5501 postgres, 8013 api, 8503 ui — so both
 #    industries run side by side on one slot. The image is pinned BY DIGEST in
-#    verisim-support/compose.yaml (release 1.3.8, source commit 264ad15); the
+#    verisim-support/compose.yaml (release 1.3.9, source commit 31c84f2); the
 #    reviewed record is docs/image-pins.lock and the two move together.
 #
 #    Why it belongs BEFORE airflow: this stack owns `datalab_shared`, the network
