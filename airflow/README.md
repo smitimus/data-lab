@@ -1291,7 +1291,7 @@ because the shape matters:
 | `ingest_raw_training.training_assignments` | failed | 2 |
 | `verify_raw_vs_source` | failed | 2 (it ran; it did not upstream-fail) |
 
-Five of the six incremental routes failed on both attempts, `chat_sessions` was
+Five of the incremental routes failed on both attempts, `chat_sessions` was
 `upstream_failed` at try 0, and `verify_raw_vs_source` — the `all_done` leaf —
 failed on its own results. All six incremental routes are affected; none is
 green. The `full` routes read AFTER the incremental route they reference
