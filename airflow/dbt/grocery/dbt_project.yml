@@ -90,11 +90,13 @@ vars:
   # run `dbt test --select assert_transaction_header_matches_lines` with this var
   # at 1900-01-01 and require 0 rows; a non-zero answer means the band is not gone.
   # Not hypothetical — on 2026-12-07 the same check reports 75 (53 of the 60 plus
-  # 22 transaction ids the source no longer holds, whose raw returns run only to
-  # 2026-11-09), so it can also go green on the 2026-12-12 EDW run. The test's own
-  # verdict is the condition, not a date. This file is repo state (dbt is invoked
-  # with no `--vars` override), so it is raised by the repo owner as an ordinary
-  # data-lab change once the check is green — not per slot and not per run.
+  # 22 transaction ids the source no longer holds). The failing set's raw returns
+  # run to 2026-11-09 23:30-05, the 53 shared headers' maximum; the 22 raw-only
+  # ids run only to 2026-11-05. So it can also go green on the 2026-12-12 EDW run.
+  # The test's own verdict is the condition, not a date. This file is repo state
+  # (dbt is invoked with no `--vars` override), so it is raised by the repo owner
+  # as an ordinary data-lab change once the check is green — not per slot and not
+  # per run.
   #
   # Measured 2026-11-30: 409 offenders on dev/106 at 1900-01-01, 0 of them dated on
   # or after 2026-10-30; 0 at all on test/107 after its repair. Set it to

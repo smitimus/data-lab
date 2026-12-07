@@ -1390,9 +1390,10 @@ Every one of the 505 rows has such a return (0 rows without one in either band) 
 holding them. The dbt header test is a separate clock from both: it reads the EDW's own
 population, measured 2026-12-07 at var = `1900-01-01` as **75** offenders — 53 of the
 SEMA-33 60 plus 22 transaction ids the source no longer holds at all (raw residue with
-its own returns, which run only to 2026-11-09) — so it can go green on the 2026-12-12
-EDW run, before the source's last family goes. That is why its var's condition is a
-green run of the test rather than a date (`dbt_project.yml`).
+its own returns; the failing set's raw returns run to 2026-11-09 23:30-05, the 53's
+maximum, while the 22 raw-only ids run to 2026-11-05) — so it can go green on the
+2026-12-12 EDW run, before the source's last family goes. That is why its var's
+condition is a green run of the test rather than a date (`dbt_project.yml`).
 
 **The relation a BOOT re-creates: `pos.price_history` (t_58ba4f1d).** §3f's rule is
 about a VALUE derived by the generator from rows a prune removed. This one is coarser:
