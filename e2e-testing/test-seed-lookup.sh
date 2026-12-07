@@ -186,7 +186,7 @@ print("driver: all cases passed")
 PY
 
 echo "== driver: _superset_lookup against a fake list API =="
-OUT="$(python3 "$WORK/lookup_driver.py" "$SRC" 2>&1)"; RC=$?
+if OUT="$(python3 "$WORK/lookup_driver.py" "$SRC" 2>&1)"; then RC=0; else RC=$?; fi
 printf '%s\n' "$OUT" | sed 's/^/    /'
 rc_is lookup-driver "$RC" 0
 contains lookup-driver "$OUT" "250 rows over a 100-row clamp are all returned"

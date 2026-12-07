@@ -96,6 +96,14 @@ jobs:
         with:
           python-version: '3.12'
 
+      # BEFORE the guards: several of the offline e2e-tree suites below execute a
+      # python gate that reads a YAML contract (superset-provisioning's
+      # registry-coverage cases, the dags/tests static battery). Without PyYAML
+      # they SKIP those cases — loudly, but a skipped assertion is not a guard,
+      # so the dependency is installed ahead of the step that needs it (t_42bcb66b).
+      - name: Install static-check deps
+        run: pip install --quiet pyyaml ruff
+
       # BLOCKING, and it runs FIRST because it needs nothing installed: both
       # suites are stdlib-only bash + python3, and they are offline by
       # construction (executing cases run on throwaway copies under $TMPDIR;
@@ -162,15 +170,17 @@ jobs:
       - name: Image pin + doc-table guard (blocking)
         run: bash e2e-testing/test-image-pins.sh
 
-      # BLOCKING. The remaining e2e-testing/ tree guards that are offline by
-      # construction and survive `bash -e` — one step, not ten (t_f8f7056d).
+      # BLOCKING. Every e2e-testing/ tree guard that is offline by construction
+      # and survives `bash -e` — one step, not thirty (t_f8f7056d, t_42bcb66b).
       # Same defect class as the two steps above: each of these guards existed,
       # passed when a human typed the command, and had NO automated caller, so
-      # the thing it pins could rot unnoticed for weeks. All nine read the tree,
-      # a stub on PATH or a throwaway copy; none talks to docker, psql, a slot or
-      # the network. Proven offline, not inferred: every suite below was run in
-      # `unshare -rn` (a network namespace with only loopback, DOWN) *and* under
-      # `bash -e`, in a fresh clone at fe0a73b, and each printed its own verdict:
+      # the thing it pins could rot unnoticed for weeks. All of them read the
+      # tree, a stub on PATH or a throwaway copy; none talks to docker, psql, a
+      # slot or the network. Proven offline, not inferred: every suite below was
+      # run in `unshare -rn` (a network namespace with only loopback, DOWN) *and*
+      # under `bash -e`, in a fresh clone, and each printed its own verdict.
+      #
+      # Wave 1 (t_f8f7056d, measured at fe0a73b; 8.9 s for the nine):
       #   test-accepted-sockets.sh        3.34 s  PASS — socket holders match docs/accepted-docker-sockets.md
       #   test-cloudbeaver-seed.sh        1.42 s  CLOUDBEAVER SEED: PASS
       #   test-dbt-permissions.sh         0.43 s  PASS — the dbt tree is not world-writable and the stack can still write it
@@ -180,12 +190,53 @@ jobs:
       #   test-secret-rotation-edw-minio  0.73 s  SECRET-ROTATION TESTS: PASS
       #   test-slot-policy.sh             0.22 s  PASS=18 FAIL=0
       #   test-source-pin.sh              0.09 s  SOURCE PIN TESTS: PASS (7 assertions)
-      # Order is the alphabetical order above — the sequence it was measured in.
-      # 8.9 s for the nine. Every suite prints its own verdict line, and seven
-      # also print a numeric tally; the two that do not (`CLOUDBEAVER SEED:
-      # PASS`, `SECRET-ROTATION TESTS: PASS`) still print a per-check `ok` line
-      # for every assertion. A green run here is a measured one, not an exit
-      # code with no product.
+      #
+      # Wave 2 (t_42bcb66b, measured at c212b96 in a fresh clone; 21 of the 22
+      # fixed suites are appended here — `test-dbt-deps-provisioning.sh` keeps
+      # its own step below — and the ~196 s that all 22 cost together leaves the
+      # whole step at ~205 s against this job's 10-minute timeout). Each of these
+      # was plain-green but ABORTED under `bash -e`:
+      #   bash -e is what GitHub gives a `run:` block, and `out="$(gate …)"; rc=$?`
+      # adopts the substitution's status, so the shell exited at the first case
+      # that EXPECTS a refusal — cases printed, no verdict line, a blocking step
+      # that could never pass. Every expected-non-zero capture is now an `if`;
+      # no assertion was added, removed or weakened (plain-mode verdicts and
+      # counts are byte-identical to origin/main).
+      #   test-armed-dags.sh           70.28 s  ARMED-DAG TESTS: PASS (33 assertions)
+      #   test-cve-scan.sh              1.40 s  test-cve-scan.sh: PASS (47 assertions)
+      #   test-dataset-metadata-gate    0.29 s  test-dataset-metadata-gate.sh: 30 passed, 0 failed
+      #   test-docs-gate.sh             0.54 s  test-docs-gate.sh: 27 passed, 0 failed
+      #   test-full-cycle-drain.sh      5.25 s  DRAIN TESTS: PASS (38 assertions)
+      #   test-full-cycle-guard.sh      3.08 s  GUARD TESTS: PASS (11 cases, 40 assertions)
+      #   test-full-cycle-no-wipe.sh    1.06 s  NO-WIPE TESTS: PASS (72 assertions)
+      #   test-harness-quoting.sh       1.81 s  HARNESS QUOTING GUARD: PASS (8 self-check cases)
+      #   test-health-probe-gate.sh     0.10 s  PROBE-GATE TESTS: PASS (14 assertions)
+      #   test-repair-timeclock-…       0.22 s  PASS (26 checks)
+      #   test-secret-defaults.sh       4.55 s  SECRET-DEFAULT TESTS: PASS (225 assertions)
+      #   test-secret-defaults-slot…   40.34 s  test-secret-defaults-slot-aware.sh: 41 passed, 0 failed
+      #   test-seed-chart-identity.sh   0.29 s  test-seed-chart-identity.sh: 26 passed, 0 failed
+      #   test-seed-concurrent-writers  4.97 s  test-seed-concurrent-writers.sh: 35 passed, 0 failed
+      #   test-seed-lookup.sh           0.36 s  test-seed-lookup.sh: 31 passed, 0 failed
+      #   test-start-postgres-gate.sh  55.19 s  GATE TESTS: PASS (11 assertions)
+      #   test-start-registry-sentinel  0.07 s  SENTINEL TESTS: PASS (22 checks)
+      #   test-start-support-step.sh    0.19 s  SUPPORT-STEP TESTS: PASS (30 checks)
+      #   test-superset-provisioning    2.89 s  test-superset-provisioning.sh: 76 passed, 0 failed
+      #   test-superset-secret-rotation 2.95 s  SUPERSET-SECRET-ROTATION TESTS: PASS (65 assertions)
+      #   test-verisim-reset-cycle.sh   0.11 s  RESET-CYCLE TESTS: PASS (5 cases, 18 assertions)
+      #
+      # Two environment notes, both measured rather than assumed:
+      #  * `test-seed-concurrent-writers.sh` binds a fake Superset API on
+      #    127.0.0.1, so the `unshare -rn` proof needs `ip link set lo up` inside
+      #    the namespace; with loopback DOWN it fails at the first case. Every
+      #    runner has lo up, and the suite is the only one here that needs it.
+      #  * `test-superset-provisioning.sh` prints 76 assertions with PyYAML and
+      #    67 without it (it SKIPs the registry-gate block loudly). That is why
+      #    `pip install pyyaml` now runs before this step.
+      #
+      # Order is alphabetical — the sequence the times were measured in. Every
+      # suite prints its own verdict line; most also print a numeric tally and a
+      # per-check `ok` line for every assertion, so a green run here is a
+      # measured one, not an exit code with no product.
       #
       # Deliberately NOT here, and why (full list and the measured matrix in
       # ci/README.md, "The other offline e2e-testing tree guards"):
@@ -193,30 +244,49 @@ jobs:
       #    (its default host is the dev slot's LAN address, see
       #    docs/rate-limiting.md) and its "PASS (5/5 checks)" here was this
       #    host's LAN access; a hosted runner cannot reach it. Needs a slot.
-      #  - `test-secret-defaults-slot-aware.sh`, `test-secret-defaults.sh`,
-      #    `test-cve-scan.sh`, `test-harness-quoting.sh`, `test-docs-gate.sh`,
-      #    `test-superset-provisioning.sh`, … : plain-green but they abort under
-      #    `bash -e` (the `out="$(expected-to-fail)"; rc=$?` idiom). They need a
-      #    one-pass -e-safety fix before they can be wired; that is its own card.
       #  - `test-dom-scan-guard.sh`: exits 0 with `PASS (1 assertions)` and
       #    SKIPs its live half without a host — a green that proves almost
       #    nothing, so it is not wired.
-      #  - `test-armed-dags.sh` / `test-start-postgres-gate.sh` (70 s / 55 s,
-      #    plain-green but not `-e`-safe), and every `test-*.sh` that needs a live
-      #    slot or a docker daemon (`test-freshness-history-guard.sh` needs
-      #    airflow-worker) — they belong to the slot release gate
-      #    (`e2e-testing/full-cycle.sh` / a dags/tests battery tier), not here.
+      #  - every `test-*.sh` that needs a live slot or a docker daemon
+      #    (`test-freshness-history-guard.sh` needs airflow-worker,
+      #    `test-column-profile.sh` a throwaway cluster, `test-loyalty-cohort-fanout.sh`
+      #    / `test-staging-view-swap.sh` a probe schema on the real EDW,
+      #    `test-mart-probe.sh` the real mart schema, `test-superset-csrf.sh` a
+      #    slot) — they belong to the slot release gate
+      #    (`e2e-testing/full-cycle.sh` phase 8d / a dags/tests battery tier).
+      #  - `test-dbt-deps-provisioning.sh` has its own step below.
       - name: Offline e2e-tree guards (blocking)
         run: |
           bash e2e-testing/test-accepted-sockets.sh
+          bash e2e-testing/test-armed-dags.sh
           bash e2e-testing/test-cloudbeaver-seed.sh
+          bash e2e-testing/test-cve-scan.sh
+          bash e2e-testing/test-dataset-metadata-gate.sh
           bash e2e-testing/test-dbt-permissions.sh
+          bash e2e-testing/test-docs-gate.sh
+          bash e2e-testing/test-full-cycle-drain.sh
+          bash e2e-testing/test-full-cycle-guard.sh
+          bash e2e-testing/test-full-cycle-no-wipe.sh
+          bash e2e-testing/test-harness-quoting.sh
+          bash e2e-testing/test-health-probe-gate.sh
           bash e2e-testing/test-init-sh-wipe-guard.sh
           bash e2e-testing/test-pg-tls.sh
           bash e2e-testing/test-raw-contract-gate.sh
+          bash e2e-testing/test-repair-timeclock-break-pairs.sh
+          bash e2e-testing/test-secret-defaults.sh
+          bash e2e-testing/test-secret-defaults-slot-aware.sh
           bash e2e-testing/test-secret-rotation-edw-minio.sh
+          bash e2e-testing/test-seed-chart-identity.sh
+          bash e2e-testing/test-seed-concurrent-writers.sh
+          bash e2e-testing/test-seed-lookup.sh
           bash e2e-testing/test-slot-policy.sh
           bash e2e-testing/test-source-pin.sh
+          bash e2e-testing/test-start-postgres-gate.sh
+          bash e2e-testing/test-start-registry-sentinel.sh
+          bash e2e-testing/test-start-support-step.sh
+          bash e2e-testing/test-superset-provisioning.sh
+          bash e2e-testing/test-superset-secret-rotation.sh
+          bash e2e-testing/test-verisim-reset-cycle.sh
 
       # BLOCKING. `dbt deps` had one caller (dbt-docs' entrypoint) and dbt-docs
       # mounts grocery ONLY, so a slot that had never run the support domain
@@ -247,9 +317,6 @@ jobs:
       # rather than the two this repo knows by name.
       - name: dbt package contract (blocking)
         run: python airflow/dags/tests/test_manifest_vs_docs.py --packages-only
-
-      - name: Install static-check deps
-        run: pip install --quiet pyyaml ruff
 
       # BLOCKING. Every `dags/tests` suite a hosted runner can execute, behind one
       # entrypoint (t_bddc7add). 32 of the 34 suites in that directory had no

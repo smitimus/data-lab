@@ -9,8 +9,8 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 | Check | Script | Blocking? | Catches |
 |---|---|---|---|
 | EDW credential guards — python consumers + tracked dbt profiles | `e2e-testing/test-edw-python-credential.sh`, `e2e-testing/test-edw-credential.sh` | yes — the static job's first step after checkout | a `*.py` consumer that carries or re-resolves the EDW password (`file:line`), a tracked `profiles.yml` whose `password:` is not exactly `env_var('POSTGRES_PASSWORD', '')`, a `global.env` line docker and compose read differently, and `start.sh` losing its credential call site — see "The EDW credential guards" below |
-| Image pins + the `docs/image-pins.md` §Current-state table | `e2e-testing/test-image-pins.sh` | yes — static job, second blocking step (the job's fourth step: checkout, setup-python, the EDW guards, then this; t_3b04b89a) | a floating tag or an unreviewed re-point the lock does not carry, **and** the doc↔lock drift that cost three releases of silence: the Current-state table and `docs/image-pins.lock` are compared in both directions, so a stale row, a row with no lock entry and a lock entry with no row each fail naming the image — see "The image-pin guard" below |
-| The other offline `e2e-testing/test-*.sh` tree guards — nine suites, one step | `test-accepted-sockets.sh`, `test-cloudbeaver-seed.sh`, `test-dbt-permissions.sh`, `test-init-sh-wipe-guard.sh`, `test-pg-tls.sh`, `test-raw-contract-gate.sh`, `test-secret-rotation-edw-minio.sh`, `test-slot-policy.sh`, `test-source-pin.sh` | yes — static job, the third `e2e-testing/` step (the job's fifth step overall, right after the pin guard; t_f8f7056d) | nine guards that existed, passed when a human typed the command, and had **no automated caller**: the docker.sock accepted-set, the CloudBeaver seed carrying no DB password, world-writable dbt files, `init.sh`'s non-interactive wipe, the Postgres TLS invariants, full-cycle's phase 8a-0 wiring, `POSTGRES_PASSWORD`/`S3_*` rotation, full-cycle's slot-policy gate, and verisim-grocery's image pin + data contract — see "The other offline `e2e-testing` tree guards" below |
+| Image pins + the `docs/image-pins.md` §Current-state table | `e2e-testing/test-image-pins.sh` | yes — static job, second blocking step (the job's fifth step: checkout, setup-python, the static-check deps, the EDW guards, then this; t_3b04b89a) | a floating tag or an unreviewed re-point the lock does not carry, **and** the doc↔lock drift that cost three releases of silence: the Current-state table and `docs/image-pins.lock` are compared in both directions, so a stale row, a row with no lock entry and a lock entry with no row each fail naming the image — see "The image-pin guard" below |
+| The other offline `e2e-testing/test-*.sh` tree guards — thirty suites, one step | `test-accepted-sockets.sh`, `test-armed-dags.sh`, `test-cloudbeaver-seed.sh`, `test-cve-scan.sh`, `test-dataset-metadata-gate.sh`, `test-dbt-permissions.sh`, `test-docs-gate.sh`, `test-full-cycle-drain.sh`, `test-full-cycle-guard.sh`, `test-full-cycle-no-wipe.sh`, `test-harness-quoting.sh`, `test-health-probe-gate.sh`, `test-init-sh-wipe-guard.sh`, `test-pg-tls.sh`, `test-raw-contract-gate.sh`, `test-repair-timeclock-break-pairs.sh`, `test-secret-defaults.sh`, `test-secret-defaults-slot-aware.sh`, `test-secret-rotation-edw-minio.sh`, `test-seed-chart-identity.sh`, `test-seed-concurrent-writers.sh`, `test-seed-lookup.sh`, `test-slot-policy.sh`, `test-source-pin.sh`, `test-start-postgres-gate.sh`, `test-start-registry-sentinel.sh`, `test-start-support-step.sh`, `test-superset-provisioning.sh`, `test-superset-secret-rotation.sh`, `test-verisim-reset-cycle.sh` | yes — static job, the third `e2e-testing/` step (the job's sixth step overall, right after the pin guard; t_f8f7056d, t_42bcb66b) | thirty guards that existed, passed when a human typed the command, and had **no automated caller**: the docker.sock accepted-set, the armed-DAG contract, the CloudBeaver seed carrying no DB password, `cve-scan.sh`'s own invariants, the Superset dataset-metadata gate, world-writable dbt files, the dbt docs gate, full-cycle's drain / guard / no-wipe control flow, the `bash -c` quoting hazard, the health-probe gate, `init.sh`'s non-interactive wipe, the Postgres TLS invariants, full-cycle's phase 8a-0 wiring, the timeclock-pair repair, `global.env`'s shipped secret defaults and their slot resolution, `POSTGRES_PASSWORD`/`S3_*` rotation, the Superset seed's chart identity and writer lock and lookup, full-cycle's slot-policy gate, verisim-grocery's image pin + data contract, the postgres readiness gate, the registry sentinel, the support boot step, the Superset provisioning path, the Superset secret-key rotation and the verisim reset cycle — see "The other offline `e2e-testing` tree guards" below |
 | dbt package contract — tracked, committed `package-lock.yml`, ignored `dbt_packages/` | `airflow/dags/tests/test_manifest_vs_docs.py --packages-only` | yes — static job, before anything is installed | a project under `airflow/dbt/` that declares packages in `packages.yml` with no **tracked and committed** lock (a fresh clone resolves the latest), or a `dbt_packages/` that no **tracked, committed `.gitignore`** rule covers (every `dbt deps` dirties the tree; an untracked, local-only or non-`.gitignore` rule protects no clone) — see "The dbt package contract" below |
 | dbt package **provisioning** — `start.sh` runs `dbt deps` for every project that declares packages | `e2e-testing/test-dbt-deps-provisioning.sh` | yes — static job, offline | a project under `airflow/dbt/` that nothing installs on a slot: `dbt-docs`' entrypoint is the only other `dbt deps` caller and it mounts grocery only, so a virgin slot's first `support_dbt` run died with `found 3 package(s) specified in packages.yml, but only 0 package(s) installed` (t_138e198c). Also the step's postcondition — `dbt deps` exiting 0 with an empty `dbt_packages/` is a **failure** — and that every project's `dbt_packages/` stays git-ignored, so provisioning leaves `git status` clean |
 | `dags/tests` battery — the `static` tier | `airflow/dags/tests/run_all.py` | yes — static job, after PyYAML | two of the 34 suites in `airflow/dags/tests/` had a caller and there was no runner, so a suite that asserted nothing was indistinguishable from one that passed: `test_support_ingest_contract.py` was pytest-style with no `__main__`, exited 0 and printed nothing (t_bddc7add). The battery runs the 11 hermetic suites behind one entrypoint and prints `N passed, M failed`; it FAILS on a `test_*.py` its registry does not name (so a 35th suite cannot repeat the defect) and on any suite that exits 0 **without printing anything**. Its `worker`/`live` tiers need the airflow image / a live EDW, so they gate a slot cycle rather than a PR — see `airflow/README.md`, "Running the tests in `airflow/dags/tests`" |
@@ -154,22 +154,24 @@ A commit merged on Gitea is gated by this workflow only once the mirror publish
 carries it (up to a month on the cron, or the next manual
 `sync-github.sh --repo data-lab`); see the workflow header's publish-lag note.
 
-### The other offline `e2e-testing` tree guards — nine suites, one step (t_f8f7056d)
+### The other offline `e2e-testing` tree guards — thirty suites, one step (t_f8f7056d, t_42bcb66b)
 
-`e2e-testing/` holds 42 `test-*.sh` guards. Before this step the static job ran
+`e2e-testing/` holds 42 `test-*.sh` guards. Before t_f8f7056d the static job ran
 exactly four of them — the two credential suites, `test-dbt-deps-provisioning.sh`
 and the pin guard above — so 38 guards ran only when a human or an agent typed
 the command by hand. That is the same defect t_6186329e and t_3b04b89a fixed for
-their own suites. Nine more are wireable; the rest are not, and the difference
-had to be **measured**, because a suite that *mentions* docker is not a suite
-that *needs* it — several stub it on `PATH`.
+their own suites. The difference between a wireable guard and a slot-only one had
+to be **measured**, because a suite that *mentions* docker is not a suite that
+*needs* it — most stub it on `PATH`.
 
-**What runs.** One blocking step (the job's fifth step, the third
-`e2e-testing/` step, right after the pin guard), nine suites in alphabetical
-order, each a plain
-`bash e2e-testing/<suite>.sh` line — the same shape as the pin step and never
-wrapped in `|| true`. One step rather than nine: the failure mode is the same for
-all of them (a tree invariant drifted) and the whole set costs 8.9 s.
+**What runs.** One blocking step (the job's sixth step, the third
+`e2e-testing/` step, right after the pin guard), thirty suites in alphabetical
+order, each a plain `bash e2e-testing/<suite>.sh` line — the same shape as the
+pin step and never wrapped in `|| true`. One step rather than thirty: the failure
+mode is the same for all of them (a tree invariant drifted) and each suite prints
+its own verdict line. Wave 1 (nine suites, t_f8f7056d) costs 8.9 s; wave 2
+(the twenty-one below, t_42bcb66b) costs ~196 s, so the step is ~205 s against
+the job's `timeout-minutes: 10`.
 
 | suite | wall | verdict line it prints |
 |---|---|---|
@@ -191,12 +193,80 @@ hosted static job at `56092a4` (run 47935886548) is green end-to-end in **82 s**
 — the pin step 10 s, this step **11 s** (`22:37:00Z → 22:37:11Z`) — against the
 job's `timeout-minutes: 10`, so the budget is almost untouched.
 
+#### Wave 2 — the `-e`-safety fix, and the twenty-one suites it unlocked (t_42bcb66b)
+
+Wave 1 measured all 42 suites and found 21 more that were **plain-green but
+aborted under `bash -e`**: `out="$(some_command_expected_to_fail 2>&1)"; rc=$?`
+adopts the substitution's status, so the shell exited at the first case that
+EXPECTS a refusal — the suite printed part of its cases and **no verdict line**.
+They were excluded as "needs a one-pass `-e`-safety fix". That fix is this wave:
+every expected-non-zero capture is now
+
+```bash
+if out="$(cmd 2>&1)"; then rc=0; else rc=$?; fi
+```
+
+and the same treatment went to the shapes that are not a plain assignment: a bare
+`run_case false; rc=$?`, `wait "$A"; RC_A=$?`, a `sed` over a file a case
+deliberately leaves absent, `diff | … | tr` under `set -o pipefail` (differences
+ARE the expected status), a `grep -q` at the head of a pipeline, a `[ … ]` used as
+a verdict, and a fixture subshell that lost `install.sh`'s own `warn`/`err`
+definitions (a 127 that a plain run silently tolerated, which made a warning path
+dead — the fixture now stubs them, as `install.sh:55-57` defines them).
+`test-dbt-deps-provisioning.sh` carried the same idiom; it works today only
+because `-e` does not cross into a child `bash` (below), and it is fixed so an
+inlined invocation survives too.
+
+**No assertion was added, removed or weakened.** Each of the 22 suites was run in
+plain mode on `6cf5ea6` (origin/main before the fix) and on the fixed tree: the
+verdict lines and counts are identical, and a full-output diff differs only in
+paths, ports and run tags. Measured at `c212b96` in a fresh clone, individually,
+under `unshare -rn` **and** `bash -e`:
+
+| suite | wall | verdict line it prints |
+|---|---|---|
+| `test-armed-dags.sh` | 70.28 s | `ARMED-DAG TESTS: PASS (33 assertions)` |
+| `test-cve-scan.sh` | 1.40 s | `test-cve-scan.sh: PASS (47 assertions)` |
+| `test-dataset-metadata-gate.sh` | 0.29 s | `test-dataset-metadata-gate.sh: 30 passed, 0 failed` |
+| `test-docs-gate.sh` | 0.54 s | `test-docs-gate.sh: 27 passed, 0 failed` |
+| `test-full-cycle-drain.sh` | 5.25 s | `DRAIN TESTS: PASS (38 assertions)` |
+| `test-full-cycle-guard.sh` | 3.08 s | `GUARD TESTS: PASS (11 cases, 40 assertions)` |
+| `test-full-cycle-no-wipe.sh` | 1.06 s | `NO-WIPE TESTS: PASS (72 assertions)` |
+| `test-harness-quoting.sh` | 1.81 s | `HARNESS QUOTING GUARD: PASS (8 self-check cases)` |
+| `test-health-probe-gate.sh` | 0.10 s | `PROBE-GATE TESTS: PASS (14 assertions)` |
+| `test-repair-timeclock-break-pairs.sh` | 0.22 s | `PASS (26 checks)` |
+| `test-secret-defaults.sh` | 4.55 s | `SECRET-DEFAULT TESTS: PASS (225 assertions)` |
+| `test-secret-defaults-slot-aware.sh` | 40.34 s | `test-secret-defaults-slot-aware.sh: 41 passed, 0 failed` |
+| `test-seed-chart-identity.sh` | 0.29 s | `test-seed-chart-identity.sh: 26 passed, 0 failed` |
+| `test-seed-concurrent-writers.sh` | 4.97 s | `test-seed-concurrent-writers.sh: 35 passed, 0 failed` |
+| `test-seed-lookup.sh` | 0.36 s | `test-seed-lookup.sh: 31 passed, 0 failed` |
+| `test-start-postgres-gate.sh` | 55.19 s | `GATE TESTS: PASS (11 assertions)` |
+| `test-start-registry-sentinel.sh` | 0.07 s | `SENTINEL TESTS: PASS (22 checks)` |
+| `test-start-support-step.sh` | 0.19 s | `SUPPORT-STEP TESTS: PASS (30 checks)` |
+| `test-superset-provisioning.sh` | 2.89 s | `test-superset-provisioning.sh: 76 passed, 0 failed` |
+| `test-superset-secret-rotation.sh` | 2.95 s | `SUPERSET-SECRET-ROTATION TESTS: PASS (65 assertions)` |
+| `test-verisim-reset-cycle.sh` | 0.11 s | `RESET-CYCLE TESTS: PASS (5 cases, 18 assertions)` |
+
+`test-dbt-deps-provisioning.sh` (the 22nd) keeps its own step below; it is
+`=== all 35 checks passed ===` in 0.15 s.
+
+**Two environment facts, measured rather than assumed.**
+`test-seed-concurrent-writers.sh` binds a fake Superset API on `127.0.0.1`, so
+its `unshare -rn` proof needs `ip link set lo up` inside the namespace — with
+loopback DOWN it fails at the first case (33 assertions instead of 35, and the
+two it self-SKIPs as root are printed as `SKIPPED (root ignores the directory
+mode)`, not silently dropped). Every runner has loopback up.
+`test-superset-provisioning.sh` prints **76** assertions with PyYAML and **67**
+without it — it SKIPs the registry-gate block loudly — which is why
+`pip install pyyaml ruff` moved **before** this step (it used to run after the
+`e2e-testing/` steps); a skipped assertion is not a guard.
+
 **Offline is proven, not inferred.** `unshare -rn` gives the suite a network
 namespace whose only interface is loopback, DOWN (`ip addr` shows
 `lo: <LOOPBACK> … state DOWN`), so an accidental HTTP/registry/psql call would
 fail rather than silently pass on this host's LAN access — the trap
-`test-rate-limits.sh` fell into (below). All nine exit 0 and print the verdicts
-above in that namespace.
+`test-rate-limits.sh` fell into (below). All thirty suites exit 0 and print the
+verdicts above in that namespace; the one that needs `lo` up is named above.
 
 **`bash -e` is stricter than a hosted `run:` block; both directions were
 measured.** GitHub runs a `run:` block as `bash -e {0}`, where `{0}` is the
@@ -205,10 +275,12 @@ as a child `bash` — measured `wrapper_opts=ehB` / `child_opts=hBc`, i.e. **`-e
 does not cross into the child**. The `-e` bar is kept anyway because it is the
 conservative superset: a suite that aborts under `-e` would fail the step on any
 runner that inlines the suite (a single-script `shell: bash` body, a `source`, a
-future merge into one step), and 21 of the 42 suites do abort that way.
+future merge into one step). After this wave **all 42 suites are `-e`-green**
+(measured individually, in a fresh clone); the difference is no longer a reason
+to exclude a suite.
 
-**Red controls — one per newly wired guard.** Each mutation was applied to a
-throwaway clone of `fe0a73b`, the suite run under `bash -e`, and the tree
+**Wave 1 red controls — one per newly wired guard.** Each mutation was applied to
+a throwaway clone of `fe0a73b`, the suite run under `bash -e`, and the tree
 restored (`git status --porcelain` empty afterwards):
 
 | suite | mutation applied to the tree it guards | result |
@@ -223,15 +295,45 @@ restored (`git status --porcelain` empty afterwards):
 | `test-slot-policy.sh` | make the `e2e: false` refusal unreachable (`if false`) | **rc 1** — `FAIL  exit 3, wanted 2`, `names the role (missing: role 'prod')` |
 | `test-secret-rotation-edw-minio.sh` | `needs_rotation()` always returns 0 (a per-host value would be re-rotated) | **rc 1** — `FAIL S3_ACCESS_KEY: second run did not report skip` |
 
-**What is deliberately NOT wired — the other 33 suites, measured on the same
-tree.** None of them hangs (`timeout 180`, slowest 70 s). They fall into four
-groups, and the reason matters more than the name:
+**Wave 2 red controls — one per suite the `-e` fix unlocked.** Same method, on a
+throwaway clone of the fixed tree at `c212b96` (`git status --porcelain` empty
+after each; the mutation was reverted with `git checkout -- <path>`), suite run
+under `bash -e`:
+
+| suite | mutation applied to the tree it guards | result |
+|---|---|---|
+| `test-armed-dags.sh` | drop `support_dbt` from `full-cycle.sh`'s `ARM_NO_SCHEDULE_DAGS` | **rc 1** — `BAD  ARMED_DAGS equals the recorded contract (missing:support_dbt …)` |
+| `test-cve-scan.sh` | the shortfall invariant in `cve-scan.sh` exits 0 instead of 2 | **rc 1** — `BAD  the invariant turns the truncation into exit 2 — wanted [2], got [0]`; `FAIL (1 of 47 assertions)` |
+| `test-dataset-metadata-gate.sh` | `superset/verify_dataset_metadata.sh` exits 0 before doing anything | **rc 1** — `FAIL  clean: missing 'OK: all 2 dataset(s) in 'mart' match the EDW column-for-column'` |
+| `test-docs-gate.sh` | `e2e-testing/lib/docs_gate.py` exits 0 before doing anything | **rc 1** — `FAIL  clean: missing 'all 2 models described with a documented grain'` |
+| `test-full-cycle-drain.sh` | `competing_dag_runs()` turns an unreadable metadata DB into `return 0` | **rc 1** — `BAD  competing runs: unreadable metadata db → rc 2 (unknown, not clean)`; `FAIL (1 of 38)` |
+| `test-full-cycle-guard.sh` | `verify_at_rest()` returns 0 (the slot is always "at rest") | **rc 1** — `BAD  exit code = 3` (the in-flight refusals stop refusing) |
+| `test-full-cycle-no-wipe.sh` | `--no-rotate` sets `NO_ROTATE=false` (it rotates) | **rc 1** — `FAIL sha256 of the three key lines unchanged …` |
+| `test-harness-quoting.sh` | `audit_quoted_bodies.py` never returns a finding | **rc 1** — `BAD  a possessive inside the phase-6 body is named at its opener …` |
+| `test-health-probe-gate.sh` | `scripts/check-health-probe.sh` exits 0 unconditionally | **rc 1** — `BAD    ...and says the probe is the image's own` |
+| `test-repair-timeclock-break-pairs.sh` | the repair script exits 0 before doing anything | **rc 1** — `BAD  names the offenders (missing: E1 …)` |
+| `test-secret-defaults.sh` | a concrete 64-byte `AIRFLOW_SECRET_KEY` committed into `global.env` (the `b18088e` shape) | **rc 1** — `BAD  global.env AIRFLOW_SECRET_KEY is the GENERATE_ME_SECRET sentinel …`; `FAIL (5 of 225 assertions)` |
+| `test-secret-defaults-slot-aware.sh` | `test-secret-defaults.sh`'s `die()` exits 0 (usage errors stop exiting 2) | **rc 1** — `test-secret-defaults-slot-aware.sh: 37 passed, 4 failed` |
+| `test-seed-chart-identity.sh` | `create_missing_dashboards.py` adopts a chart by name alone (`if False:`) | **rc 1** — `FAIL  the foreign row (id=18, ds=10) is not returned` |
+| `test-seed-concurrent-writers.sh` | `_superset_reconcile.py` keeps the lowest id instead of the placed row | **rc 1** — `FAIL  the PLACED (higher-id) row is the one that survives: [9, 163]` |
+| `test-seed-lookup.sh` | `_superset_lookup.py` stops re-matching client-side (`return list(rows)`) | **rc 1** — `FAIL  only the named row is returned, never the 230 others: [1, 2, 3, 4, 5]` |
+| `test-start-postgres-gate.sh` | `wait_for_postgres()` returns 0 without asking | **rc 1** — `BAD  slow-ready: reports how long it waited`, `BAD  socket-only init server: FAILS rather than reporting ready` |
+| `test-start-registry-sentinel.sh` | `sentinel_refs()` names no refs | **rc 1** — `BAD  sentinel: exit 1`; `FAIL (12 of 22 checks)` |
+| `test-start-support-step.sh` | start.sh's support probe ignores the gate's refusal (`|| true`) | **rc 1** — `BAD  gate exits 1: the boot does NOT continue`; `FAIL (3 of 30)` |
+| `test-superset-provisioning.sh` | `superset/verify_registry_coverage.py` exits 0 before doing anything | **rc 1** — `FAIL  registry-empty: exit 0 (want 1)`; `69 passed, 7 failed` |
+| `test-superset-secret-rotation.sh` | `scripts/superset-secret-key.sh`'s guard returns 0 instead of refusing | **rc 1** — `BAD  generate-secrets.sh refuses (exit 3) (got '0', want '3')`; `FAIL (8 of 65)` |
+| `test-verisim-reset-cycle.sh` | an incapable image exits 0 while still printing NOT CAPABLE | **rc 1** — `BAD  exit code = 3 (not capable)`; `RESET-CYCLE TESTS: FAIL (1 of 18)` |
+| `test-dbt-deps-provisioning.sh` | `provision_dbt_packages()` returns 0 without provisioning | **rc 1** — `BAD  alpha/dbt_packages holds its 2 packages`; `=== 11 of 35 checks FAILED ===` |
+
+**What is deliberately NOT wired — the other 8 suites, measured on the same
+tree.** None of them hangs (`timeout 180`, slowest 70 s). Every remaining
+exclusion is a *dependency* reason, not an `-e` one — that row is gone because
+all 42 suites are `-e`-green now:
 
 | reason | suites |
 |---|---|
-| **already wired** | `test-edw-python-credential.sh` + `test-edw-credential.sh` (first step), `test-dbt-deps-provisioning.sh`, `test-image-pins.sh` |
+| **already wired** | `test-edw-python-credential.sh` + `test-edw-credential.sh` (first step), `test-image-pins.sh`, `test-dbt-deps-provisioning.sh` (its own step below) — plus the **30** in the step above = 34 of the 42 |
 | **needs a live slot / daemon** (refuses, or talks to a real service) — **wired into the slot release gate as `full-cycle.sh` phase 8d** (t_bfa91143) | `test-rate-limits.sh` — **not offline**: it bursts HTTP at a live slot (its default host is the dev slot's LAN address, documented in `docs/rate-limiting.md`), and its `PASS (5/5 checks)` on the dev box was this host's LAN access; it now takes the Superset credential from the slot's `global.env` (`SUPERSET_USER`/`SUPERSET_PASS`) instead of hardcoding the published default pair; `test-freshness-history-guard.sh` (`docker cp … airflow-worker`, and it now stages its own fresh copy of the deployed dags tree); `test-column-profile.sh` (a throwaway cluster — postgres server binaries **or** a `postgres:18` container; with neither it refuses exit 2, so it no longer skips with exit 3); `test-loyalty-cohort-fanout.sh` and `test-staging-view-swap.sh` (a probe schema on the live EDW, real dbt); `test-mart-probe.sh` (the shipped mart probe against the real `mart` schema); `test-superset-csrf.sh` (a slot's `_conf/superset/pip-extra` plus a live postgres/superset) |
-| **plain-green but aborts under `bash -e`** — the `out="$(expected-to-fail)"; rc=$?` idiom; needs a one-pass `-e`-safety fix before it can be wired (its own card) | `test-armed-dags.sh` (70.4 s), `test-cve-scan.sh`, `test-dataset-metadata-gate.sh`, `test-docs-gate.sh`, `test-full-cycle-drain.sh`, `test-full-cycle-guard.sh`, `test-full-cycle-no-wipe.sh`, `test-harness-quoting.sh`, `test-health-probe-gate.sh`, `test-repair-timeclock-break-pairs.sh`, **`test-secret-defaults.sh`** (4.3 s, 225 assertions) and **`test-secret-defaults-slot-aware.sh`** (38.1 s, `41 passed, 0 failed`), `test-seed-chart-identity.sh`, `test-seed-concurrent-writers.sh`, `test-seed-lookup.sh`, `test-start-postgres-gate.sh` (55.2 s), `test-start-registry-sentinel.sh`, `test-start-support-step.sh`, `test-superset-provisioning.sh`, `test-superset-secret-rotation.sh`, `test-verisim-reset-cycle.sh` |
 | **vacuous green** (exits 0 but proves almost nothing) | `test-dom-scan-guard.sh` — `DOM SCAN GUARD TESTS: PASS (1 assertions)`, and part 2 `SKIPPED (no host given; pass one or set DOM_SCAN_HOST)`. One assertion plus a skipped live half is not evidence |
 
 The `test-*.sh` suites that need the airflow image or the live EDW belong to the

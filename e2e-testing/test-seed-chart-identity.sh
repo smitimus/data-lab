@@ -339,7 +339,7 @@ print("driver: all cases passed")
 PY
 
 echo "== driver: create_chart/_find_chart_id against a fake chart API =="
-OUT="$(SUPERSET_DIR="$(cd "$H/.." && pwd)/superset" python3 "$WORK/driver.py" "$SRC" 2>&1)"; RC=$?
+if OUT="$(SUPERSET_DIR="$(cd "$H/.." && pwd)/superset" python3 "$WORK/driver.py" "$SRC" 2>&1)"; then RC=0; else RC=$?; fi
 printf '%s\n' "$OUT" | sed 's/^/    /'
 rc_is driver "$RC" 0
 contains driver "$OUT" "the foreign row (id=18, ds=10) is not returned"

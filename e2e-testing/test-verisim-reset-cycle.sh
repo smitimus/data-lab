@@ -88,8 +88,13 @@ run_case() {  # run_case <name> <mode> <want_exit> <expect_substr> <forbid_subst
   fi
   echo "$out" | grep -vE '^\s*$' | tail -14 | sed 's/^/    | /'
   echo "  --- exit=$rc"
-  if [ "$want" = "not0" ]; then [ "$rc" != 0 ]; else [ "$rc" = "$want" ]; fi
-  check "exit code = $want" $?
+  rc_ok=1
+  if [ "$want" = "not0" ]; then
+    [ "$rc" != 0 ] && rc_ok=0 || true
+  else
+    [ "$rc" = "$want" ] && rc_ok=0 || true
+  fi
+  check "exit code = $want" "$rc_ok"
   [ -n "$expect" ] && { printf '%s' "$out" | grep -qF "$expect"; check "output contains '$expect'" $?; }
   if [ -n "$forbid" ]; then
     if printf '%s' "$out" | grep -qF "$forbid"; then check "output must NOT contain '$forbid'" 1
@@ -106,7 +111,8 @@ if out=$(RESET_TEST_MODE=nocap PATH="$STUB:$PATH" LOG_DIR="$LOGS/nocap" \
       STUB_LOG="$LOGS/nocap.calls" timeout 120 bash "$SCRIPT" 2>&1); then rc=0; else rc=$?; fi
 echo "$out" | grep -vE '^\s*$' | tail -10 | sed 's/^/    | /'
 echo "  --- exit=$rc"
-[ "$rc" = 3 ]; check "exit code = 3 (not capable)" $?
+# a bare `[` here would abort the run under `set -e` before the check counts it
+check "exit code = 3 (not capable)" "$([ "$rc" = 3 ] && echo 0 || echo 1)"
 printf '%s' "$out" | grep -qF "NOT CAPABLE"; check "reports NOT CAPABLE" $?
 if grep -qE "generator/reset\?|drop schema|raw_before_reset" "$LOGS/nocap.calls"; then
   echo "  BAD  destructive call was made:"; sed 's/^/        /' "$LOGS/nocap.calls"; check "no destructive call" 1
@@ -125,7 +131,7 @@ if out=$(RESET_TEST_MODE=inflight PATH="$STUB:$PATH" LOG_DIR="$LOGS/inflight" \
       STUB_LOG="$LOGS/inflight.calls" timeout 120 bash "$SCRIPT" 2>&1); then rc=0; else rc=$?; fi
 echo "$out" | grep -vE '^\s*$' | tail -12 | sed 's/^/    | /'
 echo "  --- exit=$rc"
-[ "$rc" = 5 ]; check "exit code = 5 (refused, distinct from a FAIL verdict)" $?
+check "exit code = 5 (refused, distinct from a FAIL verdict)" "$([ "$rc" = 5 ] && echo 0 || echo 1)"
 printf '%s' "$out" | grep -qF "a pipeline run is in flight"; check "names the in-flight run as the reason" $?
 printf '%s' "$out" | grep -qF "REFUSED"; check "exits as a REFUSAL, not a verdict" $?
 # The load-bearing assertion: the cycle must have STOPPED. `--reset` never appears
@@ -155,7 +161,7 @@ if out=$(RESET_TEST_MODE=resetfail PATH="$STUB:$PATH" LOG_DIR="$LOGS/resetfail" 
       STUB_LOG="$LOGS/resetfail.calls" timeout 120 bash "$SCRIPT" 2>&1); then rc=0; else rc=$?; fi
 echo "$out" | grep -vE '^\s*$' | tail -12 | sed 's/^/    | /'
 echo "  --- exit=$rc"
-[ "$rc" = 1 ]; check "exit code = 1 (phase failed)" $?
+check "exit code = 1 (phase failed)" "$([ "$rc" = 1 ] && echo 0 || echo 1)"
 printf '%s' "$out" | grep -qF "the reset did not take"; check "names the reset as the reason" $?
 if printf '%s' "$out" | grep -qF "Phase 3"; then check "stopped before phase 3 (no raw drop)" 1
 else check "stopped before phase 3 (no raw drop)" 0; fi

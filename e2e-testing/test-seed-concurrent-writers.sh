@@ -547,7 +547,7 @@ fi
 # ── 2. the reconcile ────────────────────────────────────────────────────────
 echo
 echo "== driver: reconcile() against a polluted instance =="
-OUT="$(python3 "$WORK/driver_reconcile.py" "$BASE" "$SUPERSET_DIR" 2>&1)"; RC=$?
+if OUT="$(python3 "$WORK/driver_reconcile.py" "$BASE" "$SUPERSET_DIR" 2>&1)"; then RC=0; else RC=$?; fi
 printf '%s\n' "$OUT" | sed 's/^/    /'
 rc_is driver "$RC" 0
 contains driver "$OUT" "the unplaced duplicate is deleted"

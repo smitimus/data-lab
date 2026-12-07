@@ -155,8 +155,15 @@ run_case() {  # run_case <name> <mode> <want_exit> <expect_substr> <forbid_subst
   fi
   echo "$out" | grep -vE '^\s*$' | tail -30 | sed 's/^/    | /'
   echo "  --- exit=$rc"
-  if [ "$want" = "not3" ]; then [ "$rc" != 3 ]; else [ "$rc" = "$want" ]; fi
-  check "exit code = $want" $?
+  # The want-test is a VERDICT, not control flow: as a bare command a false `[`
+  # aborts the run under an inherited `set -e` before `check` can count it.
+  rc_ok=1
+  if [ "$want" = "not3" ]; then
+    [ "$rc" != 3 ] && rc_ok=0 || true
+  else
+    [ "$rc" = "$want" ] && rc_ok=0 || true
+  fi
+  check "exit code = $want" "$rc_ok"
   [ -n "$expect" ] && { printf '%s' "$out" | grep -qF "$expect"; check "output contains '$expect'" $?; }
   if [ -n "$forbid" ]; then
     if printf '%s' "$out" | grep -qF "$forbid"; then check "output must NOT contain '$forbid'" 1
