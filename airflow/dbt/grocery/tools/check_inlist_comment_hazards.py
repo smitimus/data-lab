@@ -47,10 +47,11 @@ took depth 0 -> 1, so the next comment line carrying an apostrophe was reported
 as an in-list comment, over two comments dbt emitted verbatim into a model that
 compiled and built (t_38cf5fbe). This project uses no `/* */` block comments, no
 `$$`-quoted strings and no `E'...'` escape-string literals in models/ or tests/
-(the only `/*` in 153 .sql is cron syntax inside comments; `E'` matches are word
-tails such as `'IDLE'`), so `--`, single quotes and the three Jinja delimiter
-pairs are the whole lexical surface the tracker needs to know about today. Add a
-case here before introducing any of the others.
+(measured over the 153 .sql: `/*` occurs nowhere, the only `*/` tokens are cron
+expressions inside comments, and `E'` matches are word tails such as `'IDLE'`),
+so `--`, single quotes and the three Jinja delimiter pairs are the whole lexical
+surface the tracker needs to know about today. Add a case here before
+introducing any of the others.
 
 The controls at the bottom of main() are part of the guard, not decoration: the
 leaked-comment one shows the escape shape is still recognised; the positive ones
