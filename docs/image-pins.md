@@ -278,11 +278,11 @@ under the estate's own `admin/*` namespace (`$MINIO_REGISTRY/admin/*`,
 
 That relocation covered the 2026-09-21 grocery bytes only. The pin has since moved
 three releases — `45bdc612…` / 1.3.6 (2026-11-16), `ed2ada0f…` / 1.3.8 (2026-12-01)
-and `f05528c1…` / 1.3.9 (2026-12-07) — and none of them was mirrored: re-measured
-261207, the estate serves 1.3.6 and 1.3.8 by digest and answers 404 for the current
-pin, so Docker Hub is what `compose.yaml` resolves and a slot that points
-`$VERISIM_IMAGE_PREFIX` at the estate registry has no 1.3.9 to pull until the mirror
-lands (`t_1082970b`).
+and `f05528c1…` / 1.3.9 (2026-12-07) — and only the current release is missing:
+re-measured 261207, the estate serves 1.3.6 and 1.3.8 by digest and tag (1.3.8 was
+mirrored under `t_ef33f85a`) and answers 404 for the current pin, so Docker Hub is
+what `compose.yaml` resolves and a slot that points `$VERISIM_IMAGE_PREFIX` at the
+estate registry has no 1.3.9 to pull until the mirror lands (`t_1082970b`).
 
 Two things that scan is evidence of, not a suggestion:
 
