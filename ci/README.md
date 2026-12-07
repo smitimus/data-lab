@@ -186,10 +186,10 @@ all of them (a tree invariant drifted) and the whole set costs 8.9 s.
 Measured 2026-12-07 in a fresh clone of `fe0a73b`, each suite run **individually**
 (there is no cross-suite state to thank) under `unshare -rn` **and** `bash -e`.
 The whole step body — the nine `bash` lines exactly as the YAML carries them, run
-as `bash -e` — exits 0 in 9.3 s and prints all nine verdicts. For scale: the last
-green hosted static job (`0870352`, run 47451601386) took **37 s** in total, so
-the pin step (~10 s) plus this one (~9 s) leaves the 10-minute budget almost
-untouched.
+as `bash -e` — exits 0 in 9.3 s and prints all nine verdicts. For scale: the
+hosted static job at `56092a4` (run 47935886548) is green end-to-end in **82 s**
+— the pin step 10 s, this step **11 s** (`22:37:00Z → 22:37:11Z`) — against the
+job's `timeout-minutes: 10`, so the budget is almost untouched.
 
 **Offline is proven, not inferred.** `unshare -rn` gives the suite a network
 namespace whose only interface is loopback, DOWN (`ip addr` shows
@@ -214,7 +214,7 @@ restored (`git status --porcelain` empty afterwards):
 | suite | mutation applied to the tree it guards | result |
 |---|---|---|
 | `test-source-pin.sh` | `verisim-grocery/compose.yaml` image → `smiti/verisim-grocery:latest` | **rc 1** — `BAD  the record pins verisim-grocery to a floating tag ('smiti/verisim-grocery:latest') — a tag is not a version`; `SOURCE PIN TESTS: FAIL (1 of 6 assertions)` |
-| `test-pg-tls.sh` | delete `sslmode: verify-full` from `airflow/dbt/profiles.yml` (its documented control B) | **rc 1** — `✗ control A FAILED — the copied shipped tree is not green`; `=== Result: 2 failure(s) ===` |
+| `test-pg-tls.sh` | delete **both** `sslmode: verify-full` lines from `airflow/dbt/profiles.yml` (the grocery and support targets; its documented control B) | **rc 1** — `✗ control A FAILED — the copied shipped tree is not green`; the suite's own tally `=== Result: 4 failure(s) ===` (its two real checks plus the two controls that cascade off the broken shipped tree). Deleting **one** line is not enough: the suite greps the file, so the remaining occurrence leaves it **rc 0, `=== Result: 0 failure(s) ===`** |
 | `test-init-sh-wipe-guard.sh` | `init.sh`'s non-TTY branch: `return 1` → `return 0` (the pre-t_f4202b79 behaviour) | **rc 1** — `FAIL  postgres sentinel was DELETED — the wipe guard is not working` |
 | `test-accepted-sockets.sh` | mount `/var/run/docker.sock` into `minio/compose.yaml` | **rc 1** — `BAD  resolved set == accepted set FAIL — see docs/accepted-docker-sockets.md` |
 | `test-cloudbeaver-seed.sh` | add a `"password"` key to the CloudBeaver seed | **rc 1** — `FAIL the seed has no "password" key at all (got '1' want '0')`; `CLOUDBEAVER SEED: FAIL (1)` |
@@ -224,7 +224,7 @@ restored (`git status --porcelain` empty afterwards):
 | `test-secret-rotation-edw-minio.sh` | `needs_rotation()` always returns 0 (a per-host value would be re-rotated) | **rc 1** — `FAIL S3_ACCESS_KEY: second run did not report skip` |
 
 **What is deliberately NOT wired — the other 33 suites, measured on the same
-tree.** None of them hangs (`timeout 180`, slowest 70 s). They fall into five
+tree.** None of them hangs (`timeout 180`, slowest 70 s). They fall into four
 groups, and the reason matters more than the name:
 
 | reason | suites |
@@ -233,7 +233,6 @@ groups, and the reason matters more than the name:
 | **needs a live slot / daemon** (refuses, or talks to a real service) | `test-rate-limits.sh` — **not offline**: it bursts HTTP at a live slot (its default host is the dev slot's LAN address, documented in `docs/rate-limiting.md`), and its `PASS (5/5 checks)` on the dev box was this host's LAN access; `test-freshness-history-guard.sh` (`docker cp … airflow-worker`); `test-column-profile.sh` (`SKIP: no postgres server binaries`, exit 3); `test-loyalty-cohort-fanout.sh`, `test-mart-probe.sh` and `test-staging-view-swap.sh` (a probe schema on the live EDW); `test-superset-csrf.sh` (a slot's `_conf/superset/pip-extra` plus a live postgres/superset) |
 | **plain-green but aborts under `bash -e`** — the `out="$(expected-to-fail)"; rc=$?` idiom; needs a one-pass `-e`-safety fix before it can be wired (its own card) | `test-armed-dags.sh` (70.4 s), `test-cve-scan.sh`, `test-dataset-metadata-gate.sh`, `test-docs-gate.sh`, `test-full-cycle-drain.sh`, `test-full-cycle-guard.sh`, `test-full-cycle-no-wipe.sh`, `test-harness-quoting.sh`, `test-health-probe-gate.sh`, `test-repair-timeclock-break-pairs.sh`, **`test-secret-defaults.sh`** (4.3 s, 225 assertions) and **`test-secret-defaults-slot-aware.sh`** (38.1 s, `41 passed, 0 failed`), `test-seed-chart-identity.sh`, `test-seed-concurrent-writers.sh`, `test-seed-lookup.sh`, `test-start-postgres-gate.sh` (55.2 s), `test-start-registry-sentinel.sh`, `test-start-support-step.sh`, `test-superset-provisioning.sh`, `test-superset-secret-rotation.sh`, `test-verisim-reset-cycle.sh` |
 | **vacuous green** (refused under "no exit 0 without a count") | `test-dom-scan-guard.sh` — `DOM SCAN GUARD TESTS: PASS (1 assertions)`, and part 2 `SKIPPED (no host given; pass one or set DOM_SCAN_HOST)`. One assertion plus a skipped live half is not evidence |
-| **red on main** (a defect, not a wiring decision) | `test-edw-python-credential.sh` and `test-edw-credential.sh` (which delegates to it): `superset/verify_registry_coverage.py:122: published-default: POSTGRES_PASSWORD falls back to a published literal when it is unset`. Landed in `dba9bd5` (2026-12-06), after the step's last green measurement — carded as `t_9c4a66b6`. The step stays blocking; the fix is the consumer's |
 
 The `test-*.sh` suites that need the airflow image or the live EDW belong to the
 slot release gate (`e2e-testing/full-cycle.sh` and the `airflow/dags/tests`
