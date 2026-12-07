@@ -133,13 +133,20 @@ else
     echo "BAD: could not start the throwaway postgres container ($PG_IMAGE)"; tail -5 "$D/docker.log"; exit 2
   fi
   trap 'docker rm -f "$DOCKER_CT" >/dev/null 2>&1' EXIT
+  # Readiness is a QUERY on the target database, not pg_isready: on a first start
+  # the image runs initdb against a TEMPORARY server, and pg_isready answers while
+  # that one is up — the fixtures then land in the gap between the temp server
+  # stopping and the real one listening ("connection to server on socket
+  # \"/var/run/postgresql/.s.PGSQL.5432\" failed: No such file or directory",
+  # measured on CT106 2026-12-07). A SELECT against `grocery` cannot pass until the
+  # real server, with the database the fixtures need, is accepting connections.
   ready=0
-  for _ in $(seq 1 60); do
-    if docker exec "$DOCKER_CT" pg_isready -U postgres -d grocery >/dev/null 2>&1; then ready=1; break; fi
+  for _ in $(seq 1 90); do
+    if docker exec "$DOCKER_CT" psql -U postgres -d grocery -tAc 'select 1' >/dev/null 2>&1; then ready=1; break; fi
     sleep 1
   done
   if [ "$ready" != 1 ]; then
-    echo "BAD: the throwaway postgres container never became ready"
+    echo "BAD: the throwaway postgres container never accepted a query on 'grocery'"
     docker logs "$DOCKER_CT" 2>&1 | tail -5
     exit 2
   fi
