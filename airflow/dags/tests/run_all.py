@@ -62,8 +62,9 @@ the airflow image: `airflow-worker` mounts `<repo>/airflow/dags` at
 `/opt/airflow/dags` and `<repo>/airflow/dbt` at `/opt/airflow/dbt` and NOTHING
 else (`airflow/compose.yaml`), so the `find_repo_root()` this file mirrors from
 them finds no repo above `/opt/airflow/dags/tests`. (Four suites define that
-predicate; the other two — `test_semantic_grain.py`, `test_semantic_product_key.py`
-— fall back to the mounted dbt tree and run in the worker.) Measured on dev/CT106, 2026-12-07, tree at
+predicate; the other two — `test_semantic_grain.py`,
+`test_semantic_product_key.py` — fall back to the mounted dbt tree and run in the
+worker.) Measured on dev/CT106, 2026-12-07, tree at
 main 11b9dbf (t_4e9ae68c): the seed spec resolved its seed to the hardcoded
 `/opt/data-lab/superset/setup.py`, failed 4 checks on a file the container does
 not have, and put a permanent `FAIL` line in EVERY slot's `--all` battery — while
