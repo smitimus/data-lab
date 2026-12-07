@@ -362,10 +362,19 @@ ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:f05528c1c63bdfc5
 # registry must still pull SUPPORT from Hub. Publishing a support mirror is a
 # verisim decision (t_f6ce3eed's reasoning), not something data-lab re-tags.
 #
-# CVE SCAN: NOT RUN for this image (same state as the python:3.12-slim line
-# below): cve-scan.sh needs trivy plus a local image store or --host and neither
-# was exercised here. Digest, version, source commit and the boot facts above are
-# measured; the vulnerability position is not.
+# CVE SCAN: docs/cve-scan-2026-12-07.md — 6 CRITICAL / 150 HIGH (251 MEDIUM),
+# trivy 0.75.0 on test 107, 2026-12-07T20:33Z, scanned by image id. That record
+# covers the WHOLE lock (7 of 7 rows, `not-scanned: 0`) and its row
+# `verisim-support@480ffb6b8591…` is this pin. The 6/150/251 triplet is identical
+# to the verisim-grocery row above and that is NOT a copy-paste — re-measured
+# 2026-12-07 off both trivy JSON reports: two DIFFERENT image ids
+# (f05528c1… vs 480ffb6b…), 671 distinct (VulnerabilityID, PkgName,
+# InstalledVersion) tuples each, and the two tuple sets hash-identical
+# (sha256 85ea0060…). Same base plus the same Python package versions; the equal
+# counts will be read as a copy-paste bug unless this control is written down.
+# A COUNT IS A DATED RECORD, not a standing claim: the Trivy DB moves daily, so a
+# reader must not carry these numbers across a bump — re-run step 3 above on the
+# next re-pin of this digest and record the new outcome here.
 smiti/verisim-support@sha256:480ffb6b859171dab969e52c7d5d845e75a22ff82b4a05260aa1c1e69c114f6b	# verisim 31c84f2 / release 1.3.9 — published 2026-12-07T00:16:50-05:00 (OCI index; amd64 child 4b1be6eb…, plus an attestation, no arm64); tags `1.3.9` + `latest`; re-pinned by t_15842d6f in verisim-support/compose.yaml (rollback: 1.3.8 = 02d09759…, source 264ad15)
 
 # --- python:3.12-slim — the CSP sidecars' interpreter (t_3ad51939, 261116) ------
@@ -387,11 +396,15 @@ smiti/verisim-support@sha256:480ffb6b859171dab969e52c7d5d845e75a22ff82b4a05260aa
 # The tag stays in the key because the lock key must name the same repo text the
 # `image:` line names (`python:3.12-slim`, not `library/python`).
 #
-# CVE SCAN: NOT RUN. cve-scan.sh needs trivy plus either a local image store or
-# --host, and neither was available where this record was written. Be clear about
-# what that means: the digest and the version above are measured facts, the
-# vulnerability position is not. Before treating this line as reviewed in the full
-# sense, run
-#   bash e2e-testing/cve-scan.sh --host root@192.168.3.6 --out docs/cve-scan-<date>.md
-# and record the outcome here — the same bar every other entry in this file meets.
+# CVE SCAN: docs/cve-scan-2026-12-07.md — 0 CRITICAL / 55 HIGH (114 MEDIUM),
+# trivy 0.75.0 on test 107, 2026-12-07T20:33Z, scanned by image id; that record's
+# row `python:3.12-slim@5e2bdb1b0d54…` is this pin, inside a 7-of-7 scan of the
+# lock. Zero CRITICAL is NOT "clean": 55 HIGH is a failing gate result and needs
+# the decision the record's own "Reading this" notes describe (patch, re-pin, or
+# accept with a note in that record).
+# A COUNT IS A DATED RECORD, not a standing claim: the Trivy DB moves daily, so do
+# not carry these numbers across a bump — re-run it, and record the new outcome:
+#   bash e2e-testing/cve-scan.sh --host root@192.168.3.7 --out docs/cve-scan-<date>.md
+# The trailing note on the pin line below was written before this scan; this block
+# is its outcome. The pin's digest text itself is untouched by this edit.
 python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b	# 3.12.16 — CSP sidecar interpreter for cloudbeaver/dbt-docs/homepage (cd58426, t_f4202b79); recorded 261116 by t_3ad51939; CVE scan outstanding
