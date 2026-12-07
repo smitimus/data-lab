@@ -24,10 +24,33 @@ gained the dimension.
 
 WHAT IS CHECKED. Only comments that sit inside parentheses (paren depth > 0 at
 the point the line starts), because a whole-line comment above a CTE is never
-emitted into a select list. For those lines: an apostrophe or a backtick is a
-failure. The check is deliberately narrow — a backtick alone, or an apostrophe
-alone, in a leading `--` line is extremely common in this project's prose and is
-provably fine (every model in the repo does it).
+emitted into a select list. For those lines an apostrophe is a failure — the
+strict rule, kept deliberately: it catches the backtick+apostrophe shape that
+broke the build and every arrangement of it, at the cost of flagging an
+apostrophe that would have compiled. An apostrophe alone in a leading `--` line
+at depth 0 is extremely common in this project's prose and is fine.
+
+HOW DEPTH IS COMPUTED (t_f515ef1f). Depth must mean real SQL nesting, so every
+line is reduced to the SQL code it contributes before the brackets are counted:
+Jinja is removed, a single-quoted literal is removed (its brackets are data, and
+the literal state carries across lines), and the trailing `--` comment is
+removed. Only then does `depth += code.count("(") - code.count(")")` run. Before
+this, brackets inside prose or inside a literal moved the counter exactly as SQL
+nesting did — a comment parenthetical such as
+
+    -- same clock. Both clocks are BUSINESS clocks as of t_7b8b7610 (this model's is
+
+took depth 0 -> 1, so the next comment line carrying an apostrophe was reported
+as an in-list comment, over two comments dbt emitted verbatim into a model that
+compiled and built (t_38cf5fbe). This project uses no `/* */` block comments and
+no `$$`-quoted strings in models/ or tests/, so `--` and single quotes are the
+whole lexical surface the tracker needs to know about.
+
+The controls at the bottom of main() are part of the guard, not decoration: the
+leaked-comment one shows the escape shape is still recognised, the positive one
+shows the CT107 shape is still reported, and the two negative ones show that a
+prose parenthetical and a bracket inside a literal no longer move the counter.
+A guard that cannot be shown both to fail and to stay quiet is just a regex.
 
 Run from the repo:  python3 airflow/dbt/grocery/tools/check_inlist_comment_hazards.py
 """
@@ -46,24 +69,97 @@ TARGETS = [
 # any of these in a compiled file means the comment escaped.
 LEAKED = re.compile(r"^\s*#")
 
+# `{{ ... }}` and `{% ... %}`; removed before the quote/comment scan so a Jinja
+# expression's own quotes and brackets are never mistaken for SQL syntax.
+JINJA = re.compile(r"\{[%{].*?[%}]\}")
 
-def scan(path: pathlib.Path) -> list:
+
+def sql_code(line: str, in_literal: bool = False):
+    """Reduce one raw source line to the SQL code it contributes.
+
+    Returns (code, in_literal). Removes Jinja, the contents of single-quoted
+    literals (`''` is an escaped quote; the state carries to the next line so a
+    multi-line literal is not half-counted) and the trailing `--` comment.
+    Brackets in any of that removed text are data or prose, never SQL nesting.
+    """
+    code = JINJA.sub("", line)
+    kept = []
+    i = 0
+    n = len(code)
+    quote = in_literal
+    while i < n:
+        ch = code[i]
+        if quote:
+            if ch == "'":
+                if i + 1 < n and code[i + 1] == "'":
+                    i += 2          # escaped quote inside the literal
+                    continue
+                quote = False
+            i += 1
+            continue
+        if ch == "'":
+            quote = True
+            i += 1
+            continue
+        if ch == "-" and i + 1 < n and code[i + 1] == "-":
+            break                   # rest of the line is comment text
+        kept.append(ch)
+        i += 1
+    return "".join(kept), quote
+
+
+def scan_lines(lines):
+    """Report `--` comment lines that sit inside real SQL parentheses."""
     findings = []
     depth = 0
-    for lineno, raw in enumerate(path.read_text().splitlines(), 1):
+    in_literal = False
+    for lineno, raw in enumerate(lines, 1):
         stripped = raw.strip()
-        # Strip Jinja so `{%- if x %}` does not count as parentheses.
-        no_jinja = re.sub(r"\{[%{].*?[%}]\}", "", raw)
-        if stripped.startswith("--"):
-            if depth > 0 and ("'" in stripped or "`" in stripped):
-                # Backtick alone is fine only if no apostrophe is present.
-                hazard = ("apostrophe" if "'" in stripped else "backtick")
-                if "'" in stripped:
-                    findings.append(
-                        (lineno, f"apostrophe in an in-list comment ({hazard})",
-                         stripped))
-        depth += no_jinja.count("(") - no_jinja.count(")")
+        code, in_literal = sql_code(raw, in_literal)
+        if stripped.startswith("--") and depth > 0 and "'" in stripped:
+            findings.append(
+                (lineno, "apostrophe in an in-list comment (apostrophe)",
+                 stripped))
+        depth += code.count("(") - code.count(")")
     return findings
+
+
+def scan(path: pathlib.Path) -> list:
+    return scan_lines(path.read_text().splitlines())
+
+
+# Positive: the CT107 shape — a backtick phrase and an apostrophe in a comment
+# that really is inside a select list — must be reported on its own line.
+TEETH_IN_LIST = [
+    "select",
+    "    coalesce(",
+    "        a,",
+    "        -- (see check_project_yaml.py's note on stg_inv_suppliers): a value one",
+    "        b",
+    "    ) as c",
+]
+
+# Negative: comment prose with an unmatched `(` and a later comment line with an
+# apostrophe (int_customer_household.sql:151-153 before t_38cf5fbe). No code
+# bracket exists, so nothing is in a select list.
+TEETH_PROSE = [
+    "-- same clock. Both clocks are BUSINESS clocks as of t_7b8b7610 (this model's is",
+    "-- mart_loyalty_rfm's is the newest parented transaction_date in the point",
+    "select 1 as n",
+]
+
+# Negative: brackets inside quoted literals are data, not nesting.
+TEETH_LITERAL = [
+    "select '(' as open_paren, 'a -- b' as dashes,",
+    "    -- don't let these move the counter",
+    "    1 as n",
+]
+
+CONTROLS = [
+    ("an apostrophe in an in-list comment is reported", TEETH_IN_LIST, [4]),
+    ("a prose parenthetical is not reported", TEETH_PROSE, []),
+    ("brackets in a quoted literal are not counted", TEETH_LITERAL, []),
+]
 
 
 def main() -> int:
@@ -80,10 +176,9 @@ def main() -> int:
             print(f"FAIL {p.name}:{lineno}: {why}")
             print(f"     {text}")
 
-    # Positive control: the hazard detector must fire on the exact shape that
-    # broke the build. A guard that cannot be shown to fail is not a guard, and
-    # this one is a heuristic — depth tracking over prose is exactly the kind of
-    # thing that silently stops matching.
+    # The leaked-comment shape is detected by its own regex over hardcoded
+    # lines, so it is independent of the depth tracker and survives any change
+    # to it.
     control = [
         "select",
         "    x,  -- (see tool.py's note): a value one",
@@ -98,6 +193,17 @@ def main() -> int:
         problems.append(("control", 0, "control is wrong", ""))
     else:
         print("PASS control: the leaked-comment shape is recognised")
+
+    # Depth-tracker controls: must fire on the real hazard and stay quiet on
+    # the prose/literal shapes that used to be false positives.
+    for label, lines, expected in CONTROLS:
+        got = [line for line, _why, _text in scan_lines(lines)]
+        if got != expected:
+            print(f"FAIL control: {label} — expected hits at {expected}, "
+                  f"got {got}")
+            problems.append(("control", 0, f"control wrong: {label}", ""))
+        else:
+            print(f"PASS control: {label}")
 
     print()
     if problems:

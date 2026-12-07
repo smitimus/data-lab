@@ -70,11 +70,14 @@
 -- build, not per row — that is the point.
 --
 -- PROSE RULE — mechanical, not stylistic. tools/check_inlist_comment_hazards.py
--- tracks how deep inside an opening parenthesis each line sits, and an unclosed
--- one in a comment leaves every later comment line looking as though it sat
--- inside a select list; the first apostrophe among them then fails that gate
--- over a comment dbt never emits. So keep comment prose free of unmatched
--- brackets — use an em dash where a parenthetical would read the same.
+-- reports a `--` comment that carries an apostrophe while it sits inside a REAL
+-- parenthesised SQL region, because dbt emits those comments and a quote there
+-- can leak into the compiled statement. Since t_f515ef1f it counts brackets in
+-- comment prose and in quoted literals as what they are — text, not nesting —
+-- and its controls pin both the hazard and that silence. So header prose like
+-- this block, at depth 0, is never emitted into a select list and needs no
+-- bracket discipline; keep apostrophes out of comments that sit between
+-- selected columns.
 
 {{ config(materialized='table') }}
 
