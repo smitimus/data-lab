@@ -146,14 +146,17 @@ bash test-armed-dags.sh          # offline guard for the cycle's ARMED DAG set (
                                 # calls `provisioned=no` (t_e8bf6977's symptom). Static:
                                 # ARMED_DAGS == the recorded contract == infra's file when
                                 # infra is on the host, every phase-6 unpause names a
-                                # member, ARM_ONLY_DAGS is a disjoint subset, and the two
-                                # arm paths cover the list exactly (three mutants prove
-                                # each rule, in throwaway copies). Dynamic: phase_arm()
-                                # extracted from full-cycle.sh against a stubbed `docker`
-                                # — nine unpauses in list order, then the read-back judged
-                                # (paused / missing / unreadable) and the scheduled-only
-                                # DAGs' catch-up runs judged by OUTCOME. Offline: no
-                                # docker, no Airflow, no slot.
+                                # member, ARM_ONLY_DAGS is a disjoint subset, the two arm
+                                # paths cover the list exactly, and ARM_NO_SCHEDULE_DAGS
+                                # is exactly the ARM_ONLY DAGs whose source says
+                                # `schedule=None` (four mutants prove each rule, in
+                                # throwaway copies). Dynamic: phase_arm() extracted from
+                                # full-cycle.sh against a stubbed `docker` — one unpause
+                                # per ARMED_DAGS name in list order, then the read-back
+                                # judged (paused / missing / unreadable) and the
+                                # scheduled-only DAGs' catch-up runs judged by OUTCOME,
+                                # with the wait proven not to include the schedule=None
+                                # pair. Offline: no docker, no Airflow, no slot.
 
 bash test-full-cycle-no-wipe.sh  # offline tests for `--no-wipe` phase 3 (t_4a1a8fe2):
                                 # phase_reseed() is extracted from full-cycle.sh and
@@ -901,12 +904,13 @@ So phase 6 waits for the slot to come to rest **before** triggering its own run:
 
 Phase 6 arms the six DAGs the pipeline needs. Phase 9 arms the rest of
 `ARMED_DAGS` — `grocery_freshness`, `airflow_metadata_maintenance`,
-`exec_report_s3_export` — and reads the whole set back from Airflow's `dag`
-table:
+`exec_report_s3_export` (the three with their own schedules) plus
+`support_ingest_api` and `support_dbt` (the support stack, `schedule=None`, so
+arm-only) — and reads the whole set back from Airflow's `dag` table:
 
 ```
 === Phase 9: ARM (a cycle must leave the slot provisioned) ===
-PASS  armed DAG set (9/9 unpaused — the reading deploy.sh --inspect makes)
+PASS  armed DAG set (11/11 unpaused — the reading deploy.sh --inspect makes)
   arm run: exec_report_s3_export scheduled__… success
 PASS  arm catch-up run(s) green
 ```
@@ -915,14 +919,28 @@ Why it exists: `install.sh` leaves every DAG paused and a wiped metadata db
 recreates them paused, so a cycle that armed six of nine left the slot with
 `provisioned=no` on `deploy.sh <vmid> --inspect` (t_dee9a636, measured on
 test/107: six `cli_dag_unpause` rows at 23:29, the other three still
-`is_paused=t`). Why it is phase 9 and not part of the phase-6 unpause block: the
-three are on their own schedules, so unpausing them marks their catch-up run
-due immediately — at the top of a wiped cycle that run lands before the marts
-exist and before Superset is seeded (`exec_report_s3_export` resolves the exec
-dashboard through Superset), i.e. the red-run-at-birth class t_010b12d5 fixed
-for `grocery_retention`. Phase 9 waits for those runs and asserts their outcome;
-absence is a `NOTE` (whether the scheduler mints one is Airflow's business),
-and the arm is unaffected.
+`is_paused=t`). infra's list grew to eleven in t_49217083 — the support pair is
+armed because the `provisioned` claim is about the deploy's health, not about
+running the support pipeline — so a harness that arms nine hands back
+`provisioned=no` on a slot that just passed a cycle, the same class one size
+later.
+
+Why it is phase 9 and not part of the phase-6 unpause block: the three scheduled
+ones have their catch-up run due immediately, so at the top of a wiped cycle that
+run lands before the marts exist and before Superset is seeded
+(`exec_report_s3_export` resolves the exec dashboard through Superset), i.e. the
+red-run-at-birth class t_010b12d5 fixed for `grocery_retention`. Phase 9 waits
+for those runs and asserts their outcome; absence is a `NOTE` (whether the
+scheduler mints one is Airflow's business), and the arm is unaffected.
+
+The support pair is armed but NOT waited on: both are `schedule=None`, so
+unpausing one mints no run at all — measured on dev/106, 2026-12-07: `support_dbt`
+had 1 and `support_ingest_api` 5 `dag_run` rows, every one `manual`, while
+`grocery_freshness` had 82 `scheduled`. `ARM_NO_SCHEDULE_DAGS` is that exception,
+and `test-armed-dags.sh` derives it from the DAG sources (`schedule=None`) in both
+directions rather than trusting the list: with the pair left in the wait set the
+phase 9 loop cannot break until the grace window expires and then reports two
+names as absent — measured, 31 polls against a 30 s window.
 
 The arm is gated on a successful pipeline run: a cycle that never built its data
 layer leaves the slot unprovisioned on purpose (that is what `--inspect` should
@@ -932,8 +950,9 @@ say), rather than arming consumers over an empty EDW. Knobs: `ARM_POLL_S` (10),
 
 The list itself is a cross-repo contract: `e2e-testing/test-armed-dags.sh`
 asserts `ARMED_DAGS` against the recorded contract and against
-`infra/scripts/app-layer.sh` when infra is on the host, and asserts that the
-phase-6 six plus `ARM_ONLY_DAGS` cover it exactly. A DAG added to infra's list
+`infra/scripts/app-layer.sh` when infra is on the host, asserts that the
+phase-6 six plus `ARM_ONLY_DAGS` cover it exactly, and asserts the
+`ARM_NO_SCHEDULE_DAGS` split against the DAG files. A DAG added to infra's list
 turns that guard red until the harness arms it too.
 
 ## Phase 8 checks the raw landzone contract (t_0d0162a3)

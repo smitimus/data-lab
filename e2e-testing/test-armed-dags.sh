@@ -8,19 +8,28 @@
 # `provisioned=no` (the symptom of t_e8bf6977, measured on test/107: six
 # `cli_dag_unpause` rows at 23:29, grocery_freshness /
 # airflow_metadata_maintenance / exec_report_s3_export still `is_paused=t`).
+# infra's list is eleven names since t_49217083 (it added the two support DAGs so
+# the `provisioned` claim covers the release support stack), and "armed" for
+# those two means only "unpaused": they are `schedule=None`, so unpausing one
+# mints no run. Hence the second half of the contract this guard checks — phase
+# 9's catch-up wait must exclude them (ARM_NO_SCHEDULE_DAGS), or a name the cycle
+# waits on is one that can never produce a run.
 #
 # Two halves, both offline (no docker, no Airflow, no slot):
 #
 #   * STATIC — the shipped lists. ARMED_DAGS must equal the recorded contract and
 #     infra's ARMED_DAGS when infra is on the host; every name phase 6 unpauses
-#     must be in it; ARM_ONLY_DAGS must be a disjoint subset; and the phase-6 six
-#     plus ARM_ONLY_DAGS must cover ARMED_DAGS EXACTLY, so a DAG cannot be in the
-#     list and armed by nobody (or armed by a block and missing from the list).
-#     Three mutants in throwaway copies prove each rule has teeth.
+#     must be in it; ARM_ONLY_DAGS must be a disjoint subset; the phase-6 six plus
+#     ARM_ONLY_DAGS must cover ARMED_DAGS EXACTLY, so a DAG cannot be in the
+#     list and armed by nobody (or armed by a block and missing from the list);
+#     and ARM_NO_SCHEDULE_DAGS must be exactly the ARM_ONLY DAGs whose source
+#     says `schedule=None`, checked against the DAG files in both directions.
+#     Four mutants in throwaway copies prove each rule has teeth.
 #   * DYNAMIC — phase_arm() with a stubbed `docker`: the arm must unpause every
 #     ARMED_DAGS name in list order, read the set back from the `dag` table and
-#     judge it (paused / missing / unreadable), and wait for the scheduled-only
-#     DAGs' catch-up runs and judge their OUTCOME. The functions are EXTRACTED
+#     judge it (paused / missing / unreadable), and wait for the SCHEDULED-only
+#     DAGs' catch-up runs and judge their OUTCOME — without waiting on the
+#     schedule=None pair, which never mints one. The functions are EXTRACTED
 #     from full-cycle.sh, so this measures the shipped bytes.
 #
 # usage: bash test-armed-dags.sh [path/to/full-cycle.sh]
@@ -43,7 +52,7 @@ die() {
   exit 1
 }
 
-# The contract as recorded here, i.e. the nine infra's app-layer.sh arms. Recorded
+# The contract as recorded here, i.e. the eleven infra's app-layer.sh arms. Recorded
 # rather than derived because this half must be able to run on a host that has no
 # infra checkout; when infra IS present the test compares against infra's file
 # too, so this literal cannot quietly rot. Adding a DAG to a provisioned slot
@@ -51,7 +60,7 @@ die() {
 # is the point of the card: the two lists are one contract.
 EXPECTED_ARMED="grocery_complete_pipeline grocery_dbt grocery_freshness grocery_ingest_api
 grocery_semantic_serve grocery_ops_volume grocery_retention airflow_metadata_maintenance
-exec_report_s3_export"
+exec_report_s3_export support_ingest_api support_dbt"
 
 echo "=== the cycle's ARMED DAG set"
 echo "script: $SCRIPT"
@@ -152,6 +161,49 @@ uncovered="$(set_extra "$P6 $ARM_ONLY" "$ARMED")"
 [ -z "$uncovered" ] && check "phase-6 six + ARM_ONLY_DAGS cover ARMED_DAGS exactly" 0 \
   || check "phase-6 six + ARM_ONLY_DAGS cover ARMED_DAGS exactly (armed by nobody: $uncovered)" 1
 
+# --- static: the arm-only DAGs that never mint a run ------------------------
+# ARM_NO_SCHEDULE_DAGS is the part of ARM_ONLY_DAGS phase 9 arms but must NOT
+# wait on: a DAG with `schedule=None` produces no catch-up run on unpause, so a
+# wait on it can only expire in the grace window. Its record is the DAG source,
+# not a hand-kept list, so derive the fact from `airflow/dags/<name>.py` and
+# compare BOTH ways — a DAG that gains a schedule must leave the exception, and a
+# scheduled DAG must never be parked in it.
+DAGS="${DAGS_DIR:-$HERE/../airflow/dags}"
+
+unscheduled_from_sources() {  # unscheduled_from_sources <script> -> its ARM_ONLY DAGs with schedule=None
+  local s="$1" d out=""
+  for d in $(var_value "$s" ARM_ONLY_DAGS); do
+    if grep -qE '^[[:space:]]*schedule[[:space:]]*=[[:space:]]*None[[:space:]]*,?[[:space:]]*(#.*)?$' \
+         "$DAGS/$d.py" 2>/dev/null; then
+      out="$out $d"
+    fi
+  done
+  printf '%s' "${out# }"
+}
+
+no_schedule_gap() {  # no_schedule_gap <script> -> words where the list and the sources disagree
+  local s="$1" d armed no derived out=""
+  armed="$(var_value "$s" ARM_ONLY_DAGS)"
+  no="$(var_value "$s" ARM_NO_SCHEDULE_DAGS)"
+  derived="$(unscheduled_from_sources "$s")"
+  for d in $no; do                          # declared but not an ARM_ONLY name
+    case " $armed " in *" $d "*) ;; *) out="$out $d" ;; esac
+    case " $derived " in *" $d "*) ;; *) out="$out $d" ;; esac   # … or it HAS a schedule
+  done
+  for d in $derived; do                     # schedule=None but not declared: phase 9 waits
+    case " $no " in *" $d "*) ;; *) out="$out $d" ;; esac
+  done
+  printf '%s' "$(printf '%s\n' $out | grep -E '.' | sort -u | paste -sd' ' -)"
+}
+
+if [ ! -f "$DAGS/support_dbt.py" ]; then
+  echo "  SKIP DAG sources not found at $DAGS (set DAGS_DIR to check the schedule=None split)"
+else
+  gap="$(no_schedule_gap "$SCRIPT")"
+  [ -z "$gap" ] && check "ARM_NO_SCHEDULE_DAGS is exactly the ARM_ONLY DAGs whose source says schedule=None" 0 \
+    || check "ARM_NO_SCHEDULE_DAGS is exactly the ARM_ONLY DAGs whose source says schedule=None (mismatched: $gap)" 1
+fi
+
 # --- static mutants: the rules above must fire when the tree drifts ---------
 mutant() {  # mutant <name> <sed-expr> -> path to a mutated copy
   local out="$WORK/$1.sh"
@@ -181,6 +233,21 @@ case "$y" in
   *) check "an ARM_ONLY_DAGS name with no ARMED_DAGS row is caught (got: '${y:-nothing}')" 1 ;;
 esac
 
+# M4 — exactly the t_49217083 shape: the support pair armed by phase 9 but with
+# the schedule=None exception quietly dropped, so phase 9 waits for a run that
+# can never be minted.
+M4="$(mutant empty-no-schedule 's/^ARM_NO_SCHEDULE_DAGS=.*/ARM_NO_SCHEDULE_DAGS=""/')"
+if [ ! -f "$DAGS/support_dbt.py" ]; then
+  echo "  SKIP the schedule=None mutant (no DAG sources at $DAGS)"
+else
+  z="$(no_schedule_gap "$M4")"
+  case "$z" in
+    *support_ingest_api*support_dbt*|*support_dbt*support_ingest_api*)
+      check "a schedule=None DAG missing from ARM_NO_SCHEDULE_DAGS is caught (phase 9 would wait on it)" 0 ;;
+    *) check "a schedule=None DAG missing from ARM_NO_SCHEDULE_DAGS is caught (got: '${z:-nothing}')" 1 ;;
+  esac
+fi
+
 # --- dynamic: phase_arm() against a stubbed docker --------------------------
 {
   awk '/^ARMED_DAGS=/,/^ARM_ONLY_DAGS=/' "$SCRIPT" | sed '$d'
@@ -194,6 +261,9 @@ esac
 for want in armed_dag_sql arm_only_dag_sql arm_slot phase_arm; do
   grep -q "^$want() {" "$WORK/phase9.sh" || die "$want() is not extractable from $SCRIPT"
 done
+
+grep -q '^ARM_NO_SCHEDULE_DAGS=' "$WORK/phase9.sh" \
+  || die "ARM_NO_SCHEDULE_DAGS is not extractable from $SCRIPT (it must ship in phase 9's knob block)"
 
 FAILED=""
 pass() { echo "PASS  $*"; }
@@ -256,10 +326,10 @@ run_arm() {  # run_arm <scenario> -> sets OUT, RC, FAILED, CALLS
   CALLS="$(cat "$FC_STUB_STATE/unpaused" 2>/dev/null | paste -sd' ' -)"
 }
 
-ALL_NINE="$(printf '%s\n' $ARMED | paste -sd' ' -)"
+ALL_ARMED="$(printf '%s\n' $ARMED | paste -sd' ' -)"
 N_ARMED="$(printf '%s\n' $ARMED | grep -c .)"
 
-# 1. control: nine armed rows, no catch-up run minted
+# 1. control: every ARMED_DAGS row armed, no catch-up run minted
 SC="$(scenario control)"
 armed_rows $ARMED > "$SC/dag.txt"; : > "$SC/before.txt"; printf '\n' > "$SC/resp.1"
 ARM_GRACE_S=1 ARM_POLL_S=1 ARM_MAX_MIN=1
@@ -269,7 +339,7 @@ case "$OUT" in
   *) check "control: phase_arm reports the armed set as PASS (got: $(printf '%s' "$OUT" | grep 'DAG set' | head -1))" 1 ;;
 esac
 [ -z "$FAILED" ] && check "control: no phase failure" 0 || check "control: no phase failure (FAILED=$FAILED)" 1
-[ "$CALLS" = "$ALL_NINE" ] && check "control: every ARMED_DAGS name is unpaused, in list order" 0 \
+[ "$CALLS" = "$ALL_ARMED" ] && check "control: every ARMED_DAGS name is unpaused, in list order" 0 \
   || check "control: every ARMED_DAGS name is unpaused, in list order (got: $CALLS)" 1
 case "$OUT" in
   *"NOTE: no catch-up run was minted"*) check "control: an absent catch-up run is a NOTE, not a failure" 0 ;;
@@ -302,6 +372,22 @@ esac
 case "$FAILED" in
   *arm*) check "a missing dag row fails the phase" 0 ;;
   *) check "a missing dag row fails the phase (FAILED=$FAILED)" 1 ;;
+esac
+
+# 3b. the schedule=None pair is part of the ARM set even though it is not part of
+#     the catch-up wait set: a slot that does not ship support_dbt is not
+#     provisioned, and infra's --inspect reads it that way.
+SC="$(scenario missing-nosched)"
+armed_rows $ARMED | grep -v '^support_dbt|' > "$SC/dag.txt"
+: > "$SC/before.txt"; printf '\n' > "$SC/resp.1"
+run_arm missing-nosched
+case "$OUT" in
+  *"MISSING support_dbt"*) check "a missing schedule=None support row is reported MISSING" 0 ;;
+  *) check "a missing schedule=None support row is reported MISSING (got: $(printf '%s' "$OUT" | grep -m1 -E 'MISSING|DAG set'))" 1 ;;
+esac
+case "$FAILED" in
+  *arm*) check "a missing schedule=None support row fails the arm" 0 ;;
+  *) check "a missing schedule=None support row fails the arm (FAILED=$FAILED)" 1 ;;
 esac
 
 # 4. unreadable dag table -> UNVERIFIED, never a pass
@@ -354,6 +440,10 @@ SC="$(scenario catchup-all-three)"
 armed_rows $ARMED > "$SC/dag.txt"; : > "$SC/before.txt"
 printf '\n' > "$SC/resp.1"
 printf 'grocery_freshness scheduled__f success\nairflow_metadata_maintenance scheduled__m success\nexec_report_s3_export scheduled__e success\n' > "$SC/resp.2"
+# A grace window far longer than the run needs: with the schedule=None pair in
+# the wait set the loop could not break until it expired, so the poll count is
+# what proves phase 9 waits only for names that can mint a run.
+ARM_GRACE_S=30 ARM_POLL_S=1 ARM_MAX_MIN=1
 run_arm catchup-all-three
 case "$OUT" in
   *"PASS  arm catch-up run(s) green"*) check "all three catch-up runs green is PASS" 0 ;;
@@ -363,10 +453,15 @@ case "$OUT" in
   *"no catch-up run was minted for"*) check "a complete arm mints no absence NOTE" 1 ;;
   *) check "a complete arm mints no absence NOTE" 0 ;;
 esac
+polls="$(cat "$SC/calls" 2>/dev/null || echo 0)"
+[ "${polls:-0}" -le 3 ] \
+  && check "the catch-up wait ends when the scheduled DAGs are covered, not on the grace window ($polls poll(s))" 0 \
+  || check "the catch-up wait ends when the scheduled DAGs are covered, not on the grace window (polled $polls times — a schedule=None name is being waited on)" 1
 
 SC="$(scenario catchup-failed)"
 armed_rows $ARMED > "$SC/dag.txt"; : > "$SC/before.txt"
 printf 'grocery_freshness scheduled__y failed\n' > "$SC/resp.1"
+ARM_GRACE_S=1 ARM_POLL_S=1 ARM_MAX_MIN=1
 run_arm catchup-failed
 case "$FAILED" in
   *"arm catch-up runs ended failed"*) check "a failed catch-up run fails the phase" 0 ;;

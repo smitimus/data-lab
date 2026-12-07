@@ -101,7 +101,7 @@ LOAD_DAGS="${LOAD_DAGS:-grocery_ingest_api grocery_complete_pipeline}"
 # exec_report_s3_export still paused (t_dee9a636, the symptom of t_e8bf6977).
 #
 # The six the PIPELINE needs are armed at the top of phase 6, before the umbrella
-# run is triggered. The other three are armed by phase 9, after the data exists,
+# run is triggered. The other five are armed by phase 9, after the data exists,
 # on purpose:
 #   * grocery_freshness            — `dbt source freshness` every 6 hours plus the
 #     ops.source_freshness_history writer (reads the SOURCE, records into the EDW)
@@ -110,10 +110,19 @@ LOAD_DAGS="${LOAD_DAGS:-grocery_ingest_api grocery_complete_pipeline}"
 #   * exec_report_s3_export        — the daily exec-dashboard CSV export to
 #     s3://reports/exec-report/<date>/; it resolves the exec dashboard through
 #     SUPERSET and reads the mart tables directly from the EDW
-# Unpausing any of those at the TOP of phase 6 would mint its scheduler catch-up
-# run against a wiped slot — no marts yet, and (before phase 7) no Superset
-# dashboards — which is the red-run-at-birth class t_010b12d5 fixed for
-# grocery_retention. Armed after phase 8 they run against a populated slot.
+#   * support_ingest_api, support_dbt — the support industry's ingest + dbt pair.
+#     Both are `schedule=None`, so for them "armed" means exactly "unpaused": a
+#     provisioned slot ships them present and unpaused, and unpausing one mints
+#     no run at all (measured on dev/106, 2026-12-07: support_dbt had 1 and
+#     support_ingest_api 5 `dag_run` rows, every one `manual`, while
+#     grocery_freshness had 82 `scheduled`). infra added them to its ARMED_DAGS in
+#     t_49217083 because the `provisioned` claim is about the deploy's health, not
+#     about running the support pipeline — so this list must carry them too or a
+#     cycle hands back `provisioned=no`.
+# Unpausing any of the three SCHEDULED ones at the TOP of phase 6 would mint its
+# scheduler catch-up run against a wiped slot — no marts yet, and (before phase 7)
+# no Superset dashboards — which is the red-run-at-birth class t_010b12d5 fixed
+# for grocery_retention. Armed after phase 8 they run against a populated slot.
 #
 # Keep this list equal to infra's ARMED_DAGS: `e2e-testing/test-armed-dags.sh`
 # asserts it against the recorded contract AND against infra's file when infra is
@@ -121,11 +130,16 @@ LOAD_DAGS="${LOAD_DAGS:-grocery_ingest_api grocery_complete_pipeline}"
 # exactly — so a DAG added on one side cannot go missing from the other quietly.
 ARMED_DAGS="${ARMED_DAGS:-grocery_complete_pipeline grocery_dbt grocery_freshness \
 grocery_ingest_api grocery_semantic_serve grocery_ops_volume grocery_retention \
-airflow_metadata_maintenance exec_report_s3_export}"
-# The subset phase 9 arms — the three on their own schedules, which phase 6 does
-# NOT arm (see above). Phase 9 waits for their catch-up runs and asserts the
-# outcome, the way phase 6 does for grocery_retention.
-ARM_ONLY_DAGS="${ARM_ONLY_DAGS:-grocery_freshness airflow_metadata_maintenance exec_report_s3_export}"
+airflow_metadata_maintenance exec_report_s3_export \
+support_ingest_api support_dbt}"
+# The subset phase 9 arms — the five phase 6 does NOT arm (see above). The three
+# SCHEDULED ones mint a scheduler catch-up run on unpause; phase 9 waits for that
+# run and asserts its outcome, the way phase 6 does for grocery_retention. The two
+# support DAGs are `schedule=None` and mint nothing, so phase 9 arms them WITHOUT
+# waiting (ARM_NO_SCHEDULE_DAGS below): a wait on a name that never mints a run can
+# only expire in the grace window and then report a false absence.
+ARM_ONLY_DAGS="${ARM_ONLY_DAGS:-grocery_freshness airflow_metadata_maintenance \
+exec_report_s3_export support_ingest_api support_dbt}"
 # Printed when the guard refuses because a layer is empty and not being rebuilt:
 # point at the repair, not just at the symptom. One fresh full run rebuilds
 # raw → staging → marts from the source (airflow/README.md, "Source Addressing").
@@ -795,9 +809,10 @@ phase_pipeline() {
   # Unpause + trigger full pipeline on the empty EDW → full backfill pull
   # These six are the pipeline chain and the housekeeping DAGs the cycle drives.
   # The REST of ARMED_DAGS (grocery_freshness, airflow_metadata_maintenance,
-  # exec_report_s3_export) is deliberately NOT armed here: their catch-up runs
-  # would fire against a wiped slot — no marts, no Superset dashboards. Phase 9
-  # arms them once the data exists, and reads the whole nine back. (t_dee9a636)
+  # exec_report_s3_export, and the schedule=None support pair) is deliberately NOT
+  # armed here: the three scheduled ones would fire their catch-up runs against a
+  # wiped slot — no marts, no Superset dashboards. Phase 9 arms them once the data
+  # exists, and reads the whole set back. (t_dee9a636, t_49217083)
   # ⚠ This body is ONE single-quoted argument. An apostrophe inside it ends the
   # string early: bash then passes the remaining lines as extra argv to `bash -c`
   # instead of executing them, silently. That is not theoretical — t_f4bd4e9b
@@ -1345,12 +1360,14 @@ phase_verify() {
 }
 
 # --- phase 9: arm the slot's full DAG set ----------------------------------
-# Phase 6 arms the six DAGs the PIPELINE needs. The rest of ARMED_DAGS — the
-# three on their own schedules (grocery_freshness, airflow_metadata_maintenance,
-# exec_report_s3_export) — is armed HERE, after phases 6-8 have built the data
-# and seeded Superset, so their scheduler catch-up runs land on a populated slot
-# instead of dying at birth against empty marts or an unseeded Superset (the
-# class t_010b12d5 fixed for grocery_retention; see the ARMED_DAGS comment above).
+# Phase 6 arms the six DAGs the PIPELINE needs. The rest of ARMED_DAGS is armed
+# HERE, after phases 6-8 have built the data and seeded Superset: the three on
+# their own schedules (grocery_freshness, airflow_metadata_maintenance,
+# exec_report_s3_export) so their scheduler catch-up runs land on a populated slot
+# instead of dying at birth against empty marts or an unseeded Superset (the class
+# t_010b12d5 fixed for grocery_retention; see the ARMED_DAGS comment above), and
+# the two `schedule=None` support DAGs, which are ARM-ONLY: arm them, mint nothing,
+# wait for nothing.
 #
 # Why this phase exists at all (t_dee9a636): `install.sh` leaves every DAG paused
 # and a wiped metadata db recreates them paused, so a cycle that armed six of
@@ -1363,6 +1380,14 @@ phase_verify() {
 ARM_MAX_MIN="${ARM_MAX_MIN:-10}"      # give up waiting for the catch-up runs
 ARM_POLL_S="${ARM_POLL_S:-10}"        # poll interval, seconds
 ARM_GRACE_S="${ARM_GRACE_S:-60}"      # how long to wait for a run to be minted
+# The ARM_ONLY names with NO schedule: unpausing one mints no run, so phase 9 arms
+# it and never waits for a catch-up run. It is a separate list rather than a
+# subtraction phase 9 does not need, because the fact has a record — `schedule=None`
+# in the DAG source — and `e2e-testing/test-armed-dags.sh` checks this list against
+# exactly that (`airflow/dags/support_ingest_api.py`, `…/support_dbt.py`), both
+# directions, so a DAG that gains or loses a schedule cannot leave a stale
+# exception here.
+ARM_NO_SCHEDULE_DAGS="${ARM_NO_SCHEDULE_DAGS:-support_ingest_api support_dbt}"
 # (the scheduler creates a catch-up run seconds after the unpause, so a single
 # empty reading immediately after it proves nothing — same reasoning as the
 # phase-6 drain's DRAIN_SETTLE_S)
@@ -1435,12 +1460,23 @@ phase_arm() {
     fail "arm DAGs"
   fi
 
+  # The arm-only names that can mint a catch-up run: ARM_ONLY minus the
+  # schedule=None pair. Waiting on an unscheduled DAG can only spend the whole
+  # grace window and then report a false absence; the arm above still covers it.
+  local catchup="" catchup_want
+  for dag in $ARM_ONLY_DAGS; do
+    case " $ARM_NO_SCHEDULE_DAGS " in *" $dag "*) continue ;; esac
+    catchup="$catchup $dag"
+  done
+  catchup="${catchup# }"
+  catchup_want=$(printf '%s\n' $catchup | grep -c .)
+
   # The scheduled-only DAGs were paused until this phase, so unpausing them mints
   # their catch-up runs. Wait for those and assert the OUTCOME — a run left red at
   # birth is a defect in the code under test, not a scheduling detail (the rule
   # phase 6 applies to grocery_retention). Absence is a NOTE: whether the
   # scheduler mints one is Airflow's business, and the arm above still stands.
-  want=$(printf '%s\n' $ARM_ONLY_DAGS | grep -c .)
+  want=$catchup_want
   while [ "$elapsed" -lt $((ARM_MAX_MIN * 60)) ]; do
     after=$(docker exec postgres psql -U postgres -d airflow -tAc \
       "select dag_id || ' ' || run_id || ' ' || state from dag_run where dag_id in ($(arm_only_dag_sql))" 2>/dev/null) || after=""
@@ -1468,7 +1504,7 @@ phase_arm() {
   fi
   printf '%s\n' "$new_runs" | sed 's/^/  arm run: /'
   seen=$(printf '%s\n' "$new_runs" | awk 'NF { print $1 }')
-  for dag in $ARM_ONLY_DAGS; do
+  for dag in $catchup; do
     printf '%s\n' "$seen" | grep -qx "$dag" || absent="$absent $dag"
   done
   [ -n "$absent" ] && echo "  NOTE: no catch-up run was minted for$absent (the arm still stands)"
