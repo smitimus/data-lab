@@ -15,7 +15,8 @@
 -- The untyped version of this check is useless — a UUID will match whichever
 -- relation happens to contain it — so the join is channel-typed on both sides. A
 -- row here is one of exactly two things: a source defect writing the wrong kind of
--- id, or a contact our EDW does not hold because it predates the ingest window.
+-- id, or a contact our EDW does not hold because no load ever read it (see the
+-- severity note below).
 -- Both are worth a row; neither should be silently averaged into an NPS.
 --
 -- Held at `severity: warn` rather than error, because the second cause is a data
