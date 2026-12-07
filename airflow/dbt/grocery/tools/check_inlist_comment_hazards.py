@@ -32,24 +32,33 @@ at depth 0 is extremely common in this project's prose and is fine.
 
 HOW DEPTH IS COMPUTED (t_f515ef1f). Depth must mean real SQL nesting, so every
 line is reduced to the SQL code it contributes before the brackets are counted:
-Jinja is removed, a single-quoted literal is removed (its brackets are data, and
-the literal state carries across lines), and the trailing `--` comment is
-removed. Only then does `depth += code.count("(") - code.count(")")` run. Before
-this, brackets inside prose or inside a literal moved the counter exactly as SQL
-nesting did — a comment parenthetical such as
+Jinja is removed with its delimiter tracked across lines (`{{ }}`, `{% %}` and
+`{# #}` — dbt renders Jinja before it looks at SQL, so a Jinja expression or
+comment may span lines, and nothing inside one is SQL); a single-quoted literal
+is removed (its brackets are data, and the literal state carries across lines);
+and the trailing `--` comment is removed. Only then does
+`depth += code.count("(") - code.count(")")` run. Before this, brackets inside
+prose or inside a literal moved the counter exactly as SQL nesting did — a
+comment parenthetical such as
 
     -- same clock. Both clocks are BUSINESS clocks as of t_7b8b7610 (this model's is
 
 took depth 0 -> 1, so the next comment line carrying an apostrophe was reported
 as an in-list comment, over two comments dbt emitted verbatim into a model that
-compiled and built (t_38cf5fbe). This project uses no `/* */` block comments and
-no `$$`-quoted strings in models/ or tests/, so `--` and single quotes are the
-whole lexical surface the tracker needs to know about.
+compiled and built (t_38cf5fbe). This project uses no `/* */` block comments, no
+`$$`-quoted strings and no `E'...'` escape-string literals in models/ or tests/
+(the only `/*` in 153 .sql is cron syntax inside comments; `E'` matches are word
+tails such as `'IDLE'`), so `--`, single quotes and the three Jinja delimiter
+pairs are the whole lexical surface the tracker needs to know about today. Add a
+case here before introducing any of the others.
 
 The controls at the bottom of main() are part of the guard, not decoration: the
-leaked-comment one shows the escape shape is still recognised, the positive one
-shows the CT107 shape is still reported, and the two negative ones show that a
-prose parenthetical and a bracket inside a literal no longer move the counter.
+leaked-comment one shows the escape shape is still recognised; the positive ones
+show the CT107 shape is still reported, including behind a Jinja comment that
+carries an apostrophe (which must not switch the literal state on and swallow
+the hazard — that fail-open was review round 1's defect); the negative ones show
+that prose parentheticals, brackets inside a literal, and brackets inside
+Jinja (including a multi-line `{{ config(...) }}`) no longer move the counter.
 A guard that cannot be shown both to fail and to stay quiet is just a regex.
 
 Run from the repo:  python3 airflow/dbt/grocery/tools/check_inlist_comment_hazards.py
@@ -69,29 +78,50 @@ TARGETS = [
 # any of these in a compiled file means the comment escaped.
 LEAKED = re.compile(r"^\s*#")
 
-# `{{ ... }}` and `{% ... %}`; removed before the quote/comment scan so a Jinja
-# expression's own quotes and brackets are never mistaken for SQL syntax.
-JINJA = re.compile(r"\{[%{].*?[%}]\}")
+# Jinja opener -> the delimiter that closes it. Tracked across lines: a Jinja
+# expression, statement or comment may span lines, and dbt renders Jinja before
+# it parses SQL, so nothing inside one of these is SQL.
+JINJA_DELIMITERS = (("{{", "}}"), ("{%", "%}"), ("{#", "#}"))
 
 
-def sql_code(line: str, in_literal: bool = False):
+def sql_code(line: str, in_literal: bool = False, jinja: str = ""):
     """Reduce one raw source line to the SQL code it contributes.
 
-    Returns (code, in_literal). Removes Jinja, the contents of single-quoted
-    literals (`''` is an escaped quote; the state carries to the next line so a
-    multi-line literal is not half-counted) and the trailing `--` comment.
-    Brackets in any of that removed text are data or prose, never SQL nesting.
+    Returns (code, in_literal, jinja). `jinja` is the delimiter that is still
+    open ("" when not inside Jinja); the caller threads all three across lines.
+
+    Removes, in one stateful left-to-right pass: Jinja (see JINJA_DELIMITERS —
+    an apostrophe or bracket in a Jinja comment or expression is neither SQL
+    code nor a SQL quote), the contents of single-quoted literals (`''` is an
+    escaped quote; the state carries to the next line so a multi-line literal is
+    not half-counted) and the trailing `--` comment. Brackets in any of that
+    removed text are data or prose, never SQL nesting.
     """
-    code = JINJA.sub("", line)
     kept = []
     i = 0
-    n = len(code)
+    n = len(line)
     quote = in_literal
     while i < n:
-        ch = code[i]
+        if jinja:
+            if line.startswith(jinja, i):
+                i += 2
+                jinja = ""
+            else:
+                i += 1
+            continue
+        opened = ""
+        for opener, closer in JINJA_DELIMITERS:
+            if line.startswith(opener, i):
+                opened = closer
+                i += 2
+                break
+        if opened:
+            jinja = opened
+            continue
+        ch = line[i]
         if quote:
             if ch == "'":
-                if i + 1 < n and code[i + 1] == "'":
+                if i + 1 < n and line[i + 1] == "'":
                     i += 2          # escaped quote inside the literal
                     continue
                 quote = False
@@ -101,11 +131,11 @@ def sql_code(line: str, in_literal: bool = False):
             quote = True
             i += 1
             continue
-        if ch == "-" and i + 1 < n and code[i + 1] == "-":
+        if ch == "-" and i + 1 < n and line[i + 1] == "-":
             break                   # rest of the line is comment text
         kept.append(ch)
         i += 1
-    return "".join(kept), quote
+    return "".join(kept), quote, jinja
 
 
 def scan_lines(lines):
@@ -113,10 +143,15 @@ def scan_lines(lines):
     findings = []
     depth = 0
     in_literal = False
+    jinja = ""
     for lineno, raw in enumerate(lines, 1):
         stripped = raw.strip()
-        code, in_literal = sql_code(raw, in_literal)
-        if stripped.startswith("--") and depth > 0 and "'" in stripped:
+        jinja_at_start = jinja
+        code, in_literal, jinja = sql_code(raw, in_literal, jinja)
+        # A line that starts inside a Jinja block is Jinja text, not a SQL
+        # comment, even when its first characters are `--`.
+        if (not jinja_at_start and stripped.startswith("--")
+                and depth > 0 and "'" in stripped):
             findings.append(
                 (lineno, "apostrophe in an in-list comment (apostrophe)",
                  stripped))
@@ -155,10 +190,45 @@ TEETH_LITERAL = [
     "    1 as n",
 ]
 
+# Positive, fail-open pin (review round 1): a valid Jinja comment carrying an
+# apostrophe must not open the literal state and swallow the real in-list hazard
+# that follows it. Before the Jinja state was tracked, the apostrophe in
+# `don't` did exactly that and this shape came back clean.
+TEETH_JINJA_FAILOPEN = ["{# don't split on the if/else tokens #}"] + TEETH_IN_LIST
+
+# Negative: brackets inside a multi-line Jinja block are Jinja, not nesting. If
+# the `(` in config counted, the `--` line with an apostrophe would sit at
+# depth 1 and be reported (that is how 22 of 153 files read before the fix).
+TEETH_JINJA_MULTILINE = [
+    "{{",
+    "    config(",
+    "        materialized='table'",
+    "        -- don't let the config brackets move the counter",
+    "    )",
+    "}}",
+    "select 1 as n",
+]
+
+# Negative: a `{# ... #}` comment may contain brackets and an apostrophe and
+# span lines without moving depth or being reported. Three such blocks exist in
+# models/ today (2 files).
+TEETH_JINJA_COMMENT = [
+    "{# a note ( with an unmatched bracket",
+    "   and an apostrophe: don't #}",
+    "-- it's at depth 0 and must not be reported",
+    "select 1 as n",
+]
+
 CONTROLS = [
     ("an apostrophe in an in-list comment is reported", TEETH_IN_LIST, [4]),
+    ("the in-list hazard is reported behind a Jinja comment",
+     TEETH_JINJA_FAILOPEN, [5]),
     ("a prose parenthetical is not reported", TEETH_PROSE, []),
     ("brackets in a quoted literal are not counted", TEETH_LITERAL, []),
+    ("brackets in a multi-line Jinja block are not counted",
+     TEETH_JINJA_MULTILINE, []),
+    ("a `{# #}` Jinja comment does not move the counter",
+     TEETH_JINJA_COMMENT, []),
 ]
 
 
