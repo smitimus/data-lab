@@ -976,10 +976,10 @@ def check_source_rederive(ar, r: Result) -> None:
                         f"balance_after int NOT NULL)")
             # §3c reads recency from ANY date-carrying relation in the family, so the
             # held control needs the sibling with a clock: a RETURN dated inside the
-            # window. That is the real shape (434 of the 445 old transactions on
-            # dev/106 carry an in-window return), not a recent transaction — a recent
-            # parent is already excluded by the parent-mode predicate and would make
-            # an unguarded DELETE look correct.
+            # window. That is the real shape (all 445 transactions older than the
+            # 31-day cutoff on dev/106 carry an in-window return), not a recent
+            # transaction — a recent parent is already excluded by the parent-mode
+            # predicate and would make an unguarded DELETE look correct.
             cur.execute(f"CREATE TABLE {rel['returns']} ("
                         f"return_id text PRIMARY KEY, transaction_id text NOT NULL "
                         f"REFERENCES {rel['transactions']}(transaction_id), "

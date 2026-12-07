@@ -1220,8 +1220,9 @@ SELECT rows_rechained, redemptions_reduced, members_rebalanced
    `control.generator_contract.source_delete_requires_rederive`. There is no fall-back
    to a hold: a prune without the repair is exactly the stranded drift this section is
    about. `SELECT to_regprocedure('pos.rechain_loyalty_ledger(uuid[])') IS NOT NULL`
-   is the pre-flight (true on dev/106; **false on test/107**, whose published 1.3.8
-   predates the function — retention there refuses, which is the designed answer).
+   is the pre-flight: true on dev/106 and test/107 after their 2026-12-07 reimages
+   (both now run images that include 1ee373a); a slot whose image predates it answers
+   false, and there `--apply` refuses — which is the designed answer.
 
 **The price the design charges is a trickle; the 155-row run was a DEFECT.** The
 first `--apply` run after the reversal (`manual__t_65c17e10_first`, 2026-12-07,
@@ -1233,8 +1234,9 @@ policy's price.** The first deployed `apply_ledger_prune` called
 `delete_sql(item)` with no registry, so `_statement` emitted no FK, no family
 (§3c) and no chain (§3d) clause: it took 155 rows the family rule holds. Measured:
 all 155 have a transaction that is family-recent — of the 445 transactions older
-than the cutoff, **434 carry a return dated inside the window** — so the guarded
-candidate count at this window is **0**.
+than the cutoff, **all 445 carry a return dated on or after it** (each has exactly
+one return, none dated before the cutoff) — so the guarded candidate count at this
+window is **0**.
 
 * **Damage, measured.** 155 ledger rows (0.33 % of 46,807) removed one window
   early (transaction dates **2026-10-30…11-05** against a **2026-11-06** cutoff),
@@ -1265,11 +1267,15 @@ function promises, measured on the slot.
 **Why the next nights will mostly plan 0.** The ledger is a child of `pos.transactions`,
 so §3c's family rule applies to it: a ledger row is held while ANY member of its family
 is inside the window, and a sale can be refunded up to 21 days after it. Measured on
-dev/106: of the 445 transactions older than the 31-day cutoff, **434 carry a return
-dated inside the window**, so their ledger rows are family-held — the guarded candidate
-count is **0**, and every run after the fix took nothing. That is the policy working,
-not a regression: the re-enabled prune takes the rows whose sale AND whose returns have
-aged out, which at a 31-day window is a thin trickle.
+dev/106: of the 445 transactions older than the 31-day cutoff, **all 445 carry a
+return dated on or after it** (one each, none dated before the cutoff), so their ledger
+rows are family-held — the guarded candidate count is **0**, and every run after the
+fix took nothing. That is the policy working, not a regression: the re-enabled prune
+takes the rows whose sale AND whose returns have aged out, which at a 31-day window is
+a thin trickle. (A count of **434** appears in earlier notes: that is the old
+transactions whose return is already older than the 21-day refund horizon,
+`return_dt < now() − 21 days` — 445 minus the 11 returns dated 2026-11-16/17. The
+family rule holds on `return_dt >= cutoff`, which is 445 of 445.)
 
 **The one measured boundary: a clamp to exactly zero.** If a prune leaves a redemption
 whose funding is entirely gone, the chain can fund 0 of it and the row becomes

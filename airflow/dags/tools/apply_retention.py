@@ -149,10 +149,12 @@ So the source half prunes the ledger again, and every prune carries its repair:
 * the run then asserts verisim's own HARD-40/42/43 predicates on the source and
   COMMITS only when all three are 0; otherwise the whole prune is rolled back. A
   redemption the clamp cuts to exactly zero leaves a (0 earned, 0 redeemed) row that
-  HARD-40 flags BY DEFINITION (one direction per row) — so those rows, only for the
-  members this run re-chained and only rows the call left all-zero, are deleted in
-  the same transaction and recorded as `clamped_rows_deleted`. HARD-42/43 are
-  untouched by that delete: a zero row contributes 0 to both;
+  HARD-40 flags BY DEFINITION (one direction per row). So every all-zero row of a
+  member this run re-chained is deleted in the same transaction and recorded as
+  `clamped_rows_deleted` — ANY such row, pre-existing or left behind by the clamp:
+  the predicate is deliberately wider than "the rows the call zeroed" (§3f of
+  `docs/RETENTION.md`). HARD-42/43 are untouched by that delete: a zero row
+  contributes 0 to both;
 * the function ships in the image, not the data: `to_regprocedure` answers false on
   a source whose image predates 1ee373a, and there `--apply` FAILS CLOSED with a
   refusal that names `source_delete_requires_rederive` instead of deleting and
@@ -1757,9 +1759,10 @@ def apply_ledger_prune(cur, item: dict, cutoff, planned: int, descriptor: dict,
                            "members_rebalanced"), cur.fetchone()))
 
     # A redemption the clamp cut to exactly zero is a (0,0) row, which HARD-40 flags
-    # by definition. Only the members this run re-chained are in scope, and only rows
-    # the call left all-zero — so this cannot reach a pre-existing offender, and
-    # HARD-42/43 are untouched (a zero row contributes 0 to both).
+    # by definition. Scoped to the members this run re-chained, but deliberately WIDER
+    # than "the rows the call zeroed": it also removes a pre-existing all-zero row of
+    # one of those members — an explicit policy decision, documented in §3f of
+    # docs/RETENTION.md. HARD-42/43 are untouched (a zero row contributes 0 to both).
     clamped: list[str] = []
     if members:
         cur.execute(
