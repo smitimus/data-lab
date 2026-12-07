@@ -108,6 +108,27 @@
 #          dev/106 moved here by `pin-image.sh` (its `.env` pin, layer below) and its
 #          `compose.override.yaml` was removed; a slot that loses that `.env` now
 #          falls back to these bytes instead of 1.3.6.
+# 261207 - THE FALLBACK MOVES TO THE RELEASE THE SLOTS ALREADY RUN (t_02db4bff).
+#          1.3.8 (ed2ada0f…) has NO `pos.rechain_loyalty_ledger(uuid[])`: booting it
+#          leaves `to_regprocedure` false, migrations at 008 and
+#          `control.generator_contract` at 4 keys — and data-lab's re-enabled source
+#          prune calls that function and FAILS CLOSED without it (t_65c17e10). So an
+#          `.env`-less slot was falling back onto bytes its own retention run refuses
+#          to touch, which is the open end that debt left behind.
+#          `smiti/verisim-grocery` published 1.3.9 at 2026-12-07T18:30Z: tags `1.3.9` /
+#          `latest` / `3127ef3d05b2…`, ONE index sha256:f05528c1… (linux/amd64 child
+#          sha256:b4610138… plus one `unknown/unknown` attestation — no arm64 child),
+#          source commit 3127ef3 = Gitea main = GitHub main when the release gate
+#          fired, i.e. 1ee373a + 3 test/tooling files (+144/−2; every runtime byte
+#          equals 1ee373a). Re-read 261207 from omarchy2/VM115, which holds no
+#          verisim image: `docker manifest inspect` rc 0 on that index against rc 1
+#          on the local-only control 945b7fff…, and all three tags answer
+#          Docker-Content-Digest f05528c1….
+#          1.3.8 stays on Hub AND in the estate registry, so a rollback is still a
+#          re-pin. The reverse is not true yet: `<estate>/infra/verisim-grocery@sha256:f05528c1…`
+#          answers 404 to an anonymous pull-token GET (261207; the ed2ada0f… and
+#          45bdc612… controls both answer 200), so the estate mirror of this release
+#          is outstanding and the Hub-only DEFAULT stays (t_f6ce3eed).
 
 services:
 
@@ -236,19 +257,22 @@ services:
     # actually run; do not infer it from this file.
     #
     # The default below is the last digest THIS REPO published and verified
-    # (verisim debfc45 / release 1.3.8, 2026-12-01 — see the 261204 note at the top
+    # (verisim 3127ef3 / release 1.3.9, 2026-12-07 — see the 261207 note at the top
     # of this file). It is what a clone with no `.env` pin runs, so a fresh slot
     # still comes up on real, pullable bytes instead of failing at `compose config`.
     # It is also what a slot silently falls back to if its `.env` is lost — which is
     # why `start.sh` now runs `schema-gate.sh` and `scripts/check-health-probe.sh`
-    # after this stack comes up. Unlike 1.3.6, 1.3.8 carries the image-side health
-    # probe (verisim t_59aff4a9), so the fallback itself is probe-clean; the gate
-    # stays because a lost `.env` can also land on an older digest on some other
-    # slot. It serves the six vendor ingest tasks and every one of the 41
-    # TABLE_CONFIGS routes, and it carries 160c473 / 5849c64 / 76aae63 — the three
+    # after this stack comes up. 1.3.8 and later carry the image-side health probe
+    # (verisim t_59aff4a9), so the fallback itself is probe-clean; the gate stays
+    # because a lost `.env` can also land on an older digest on some other slot.
+    # 1.3.9 is the first fallback that also carries the SOURCE CONTRACT data-lab's
+    # retention path needs: migration 009's `pos.rechain_loyalty_ledger(uuid[])` and
+    # the 5-key `control.generator_contract` including `source_delete_requires_rederive`
+    # (t_8cc9976c). It still serves the six vendor ingest tasks and every one of the
+    # 41 TABLE_CONFIGS routes, and it carries 160c473 / 5849c64 / 76aae63 — the three
     # fixes that made the site-local override on dev/106 necessary in the first
     # place (t_b3be20ca), so that override has no reason to exist any more.
-    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:ed2ada0f3686167564bda150a8a4a25d2628a9afe680a691d9b77074756f588c}
+    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:f05528c1c63bdfc589f9419747b47f1703eed35cfe9c6039714e7e033d378524}
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
     # on a host that already holds the pinned image. A host that does NOT hold them
