@@ -187,8 +187,8 @@ Two mechanisms fix that, and both live in the seed:
 processes (plus a red control that reproduces the duplicate without it).
 
 ## Key Config Files
-- `_conf/superset/superset_config.py` — Superset configuration (seeded from `stacks/superset/superset_config.py` by `init.sh`)
-- `stacks/superset/*.py` — the seed scripts, which are the ONLY writer of dashboards and charts (see below)
+- `_conf/superset/superset_config.py` — Superset configuration (seeded from `superset/superset_config.py` by `init.sh`)
+- `superset/*.py` — the seed scripts, which are the ONLY writer of dashboards and charts (see below)
 - `reporting/registry.yml` — the reporting contract: which dashboard each domain publishes and which marts back it. Read by `superset/_superset_registry.py` and enforced by `superset/verify_registry_coverage.py`
 
 ## Usage Notes

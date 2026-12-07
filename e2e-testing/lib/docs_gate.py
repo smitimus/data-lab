@@ -135,6 +135,15 @@ def check_exposures(manifest, registry_path, quiet):
             elif s.startswith("-") and key == "datasets":
                 contract[cur]["datasets"].append(s[1:].strip())
 
+    # A registry that parses to ZERO entries is an EMPTY contract, not "nothing to
+    # check": with no entries every exposure skips the comparison below
+    # (`if slug is None and contract`) and this gate reports a clean bill of health
+    # over a contract that promises nothing. Fail it loudly — the same input
+    # `superset/_superset_registry.entries()` refuses for the coverage gate
+    # (t_0f626849).
+    if registry_path and os.path.exists(registry_path) and not contract:
+        problems.append(("registry declares no dashboards", registry_path))
+
     for uid, e in sorted(exposures.items(), key=lambda kv: kv[1]["name"]):
         ename = e["name"]
         if not (e.get("description") or "").strip():

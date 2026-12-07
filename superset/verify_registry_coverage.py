@@ -51,8 +51,9 @@ Usage:
 
     --registry-only  resolve the registry and report its shape WITHOUT touching
                     a database. This is the mode a guest / CI / laptop uses: it
-                    still fails on an unreadable registry, so the gate cannot be
-                    satisfied by having no contract to check.
+                    still fails on an unreadable registry — missing, unparsable,
+                    or `dashboards: []` — so the gate cannot be satisfied by
+                    having no contract to check.
 """
 
 import argparse

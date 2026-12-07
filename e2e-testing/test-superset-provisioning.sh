@@ -24,6 +24,9 @@
 #      and DB gate stays green, and the rule is now enforced by the seed alone
 #      (the offline bundle repair that used to double-guard it is deleted with
 #      the bundle).
+#   6. the registry reader REFUSES an EMPTY contract. `dashboards: []` satisfies
+#      both directions of the coverage gate trivially, so an empty registry used
+#      to report OK and exit 0 over a live instance.
 #
 #   bash e2e-testing/test-superset-provisioning.sh
 #   INSTALL_SH=/path/to/install.sh bash e2e-testing/test-superset-provisioning.sh
@@ -72,7 +75,11 @@ printf '#!/usr/bin/env python3\nprint("registry coverage: 6 dashboard(s), 23 pai
 printf '#!/usr/bin/env python3\nprint("stub")\n' \
   > "$WORK/tree/superset/_superset_registry.py"
 mkdir -p "$WORK/tree/reporting"
-printf 'dashboards: []\n' > "$WORK/tree/reporting/registry.yml"
+# A ONE-entry registry, not `dashboards: []`: an empty list is now a contract the
+# real reader refuses (see the vacuity control below), so the fixture must not
+# model a state the shipped gate treats as unreadable.
+printf 'dashboards:\n- domain: stub\n  dashboard_title: "Stub"\n  datasets_used: [mart_stub]\n' \
+  > "$WORK/tree/reporting/registry.yml"
 chmod +x "$H/bin-provisioning/docker" "$H/bin-provisioning/curl" 2>/dev/null
 
 run_case() { # name expected_rc install_dir [extra VAR=VAL ...]
@@ -118,7 +125,7 @@ contains seed "$CASE_OUT" "running the scripted seed (superset-setup)"
 contains seed "$CASE_OUT" "scripted seed complete"
 # install.sh indents the gate's own output by 8 spaces (it prefixes each line),
 # so match the content, not the column.
-contains seed "$CASE_OUT" "registry coverage: 6 dashboard(s), 23 declared"
+contains seed "$CASE_OUT" "registry coverage: 7 dashboard(s), 26 declared"
 contains seed "$CASE_OUT" "dashboards-only complete."
 
 echo
@@ -228,6 +235,49 @@ grep -qF 'reporting/registry.yml' "$ROOT/init.sh" \
   && ok "init.sh copies the registry itself" || bad "init.sh does not copy the registry"
 grep -qF '${CONF}/reporting:/app/reporting' "$ROOT/superset/compose.yaml" \
   && ok "the container can read the registry" || bad "no registry mount in compose"
+
+echo
+echo "== the coverage gate REFUSES an empty contract (shipped file, --registry-only) =="
+# Vacuity control. `dashboards: []` satisfies BOTH directions of the gate
+# trivially — there is no dashboard to look for and no mart to compare — so an
+# empty registry used to print "registry coverage: 0 dashboard(s), 0 declared
+# pairs / OK" and exit 0 over an instance with 12 dashboards. A contract gate
+# that passes on an empty contract is the one failure mode it exists to prevent,
+# so the reader must refuse it. This runs the SHIPPED gate over the SHIPPED
+# registry with no database and no stub.
+PY=""
+for c in python3 python; do command -v "$c" >/dev/null 2>&1 && { PY="$c"; break; }; done
+if [ -z "$PY" ]; then
+  echo "  SKIP  no python on PATH (the gate itself needs one)"
+else
+  gate_out() { "$PY" "$ROOT/superset/verify_registry_coverage.py" \
+                 --registry-only --registry "$1" 2>&1; }
+  out="$(gate_out "$ROOT/reporting/registry.yml")"; rc=$?
+  if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q "PyYAML is required"; then
+    echo "  SKIP  PyYAML is not installed here (the gate refuses to run without it)"
+  else
+    rc_is registry-real "$rc" 0
+    contains registry-real "$out" "registry resolves and every entry carries the fields"
+    absent registry-real "$out" "declares NO dashboards"
+
+    printf 'dashboards: []\n' > "$WORK/registry-empty.yml"
+    out="$(gate_out "$WORK/registry-empty.yml")"; rc=$?
+    rc_is registry-empty "$rc" 1
+    contains registry-empty "$out" "declares NO dashboards"
+
+    # A truncated file usually loses the whole list rather than emptying it.
+    printf 'dashboards:\n' > "$WORK/registry-null.yml"
+    out="$(gate_out "$WORK/registry-null.yml")"; rc=$?
+    rc_is registry-null "$rc" 1
+    contains registry-null "$out" "has no top-level"
+
+    printf '# a stub tree that lost its contract\n' > "$WORK/registry-nokey.yml"
+    out="$(gate_out "$WORK/registry-nokey.yml")"; rc=$?
+    rc_is registry-nokey "$rc" 1
+    contains registry-nokey "$out" "has no top-level"
+  fi
+fi
+
 
 echo
 echo "== the singular-metric rule is enforced by the seed alone now =="

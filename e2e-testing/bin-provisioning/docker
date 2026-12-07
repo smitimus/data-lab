@@ -81,13 +81,13 @@ def flip_state(value):
 def registry_gate():
     """What verify_registry_coverage.py would report in-container."""
     if SCENARIO == "regfail":
-        print("registry coverage: 6 dashboard(s), 23 declared (dashboard, mart) pairs")
+        print("registry coverage: 7 dashboard(s), 26 declared (dashboard, mart) pairs")
         print()
         print("1 registry mart(s) back NO chart on the dashboard that declares them:")
         print("  ✗ mart_fulfillment_pick_accuracy   declared by Store — Supply Chain & Fulfillment")
         print("      charts on it instead: Data Quality & Operations")
         return 1
-    print("registry coverage: 6 dashboard(s), 23 declared (dashboard, mart) pairs")
+    print("registry coverage: 7 dashboard(s), 26 declared (dashboard, mart) pairs")
     print("OK: every registry dashboard exists and every registry mart backs >=1 chart")
     print("     on its own dashboard")
     return 0

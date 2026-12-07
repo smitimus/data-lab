@@ -143,6 +143,17 @@ OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/noexp.json" --registry "$WORK/reg
 rc_is no-exposures "$RC" 1
 contains no-exposures "$OUT" "no exposures declared"
 
+# --------------------------- case 6b: an EMPTY registry is a failure, not a skip
+# `dashboards: []` disables every exposure<->registry comparison below
+# (`if slug is None and contract`), so the gate used to report the clean manifest
+# as GREEN against a contract that promises nothing (t_0f626849).
+{
+  echo "dashboards: []"
+} > "$WORK/reg_empty.yml"
+OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/clean.json" --registry "$WORK/reg_empty.yml" 2>&1)"; RC=$?
+rc_is empty-registry "$RC" 1
+contains empty-registry "$OUT" "registry declares no dashboards"
+
 # ------------------------------- case 7: an unreadable manifest fails, never passes
 OUT="$("$PY" "$GATE" "$WORK" --manifest "$WORK/does_not_exist.json" --registry "$WORK/reg_clean.yml" 2>&1)"; RC=$?
 rc_is no-manifest "$RC" 2

@@ -106,9 +106,29 @@ def load(path=None):
 
 
 def entries(path=None):
-    """Every registry entry, validated for the fields the gate depends on."""
+    """Every registry entry, validated for the fields the gate depends on.
+
+    An EMPTY `dashboards:` list is a hard failure, not a legitimate "nothing is
+    promised" state. That is the single input on which both directions of the
+    gate go silent at once: with zero entries there is no dashboard to look for
+    and no mart to compare, so the gate would print OK over a live instance and
+    exit 0 — a contract gate passing vacuously, which is the failure mode this
+    module exists to prevent. It is also reachable by accident (a truncated
+    file, a merge that drops the list, someone "disabling" the check), so it
+    must be loud.
+    """
+    doc = load(path)
+    if not doc["dashboards"]:
+        raise SystemExit(
+            f"{registry_path(path)} declares NO dashboards: its `dashboards:` "
+            "list is empty. An empty contract would let the registry<->dashboard "
+            "gate pass vacuously (every live dashboard unchecked, every declared "
+            "mart uncompared), so it is treated as an unreadable contract. The "
+            "shipped registry has 7 entries — restore them, or delete the file, "
+            "which also fails loudly."
+        )
     out = []
-    for i, d in enumerate(load(path)["dashboards"]):
+    for i, d in enumerate(doc["dashboards"]):
         missing = [k for k in ("domain", "dashboard_title", "datasets_used")
                    if not d.get(k)]
         if missing:

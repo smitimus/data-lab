@@ -148,18 +148,21 @@ services:
     # It reads the SAME `Grocery` EDW connection as everything before it, because
     # the two industries share one EDW database and differ only by raw SCHEMA — so
     # it needs no second connection, no second credential and nothing to
-    # provision before it. What it DOES need is its five marts to exist, and
-    # `create_support_ops_dashboard.py` registers any missing dataset itself
-    # (find_dataset_ids → register_dataset), so it is safe on a slot where the
-    # support ingest has not run yet: the charts are created and simply render
-    # empty until the marts land, rather than the whole `&&` chain failing and
-    # taking grocery's dashboards down with it on every start.
+    # provision before it. What it DOES need is its five `mart_support_*`
+    # relations: where they do not exist `find_dataset_ids` cannot register the
+    # datasets, no chart can bind, and the seed DEFERS — it prints
+    # `DEFERRED: no support dataset resolves — the dashboard is NOT created`,
+    # names the missing relations, creates NOTHING and exits 0 (t_0f626849).
+    # It never ships an empty dashboard on a slot whose support pipeline has not
+    # run, and a PARTIAL one (some charts but not all) fails the seed instead.
+    # That is what keeps a support-less slot from taking grocery's dashboards
+    # down with it on every start.
     #
     # That chain is why it is last and not first. `superset-setup` exits non-zero
-    # on the first failure and `restart: on-failure` re-runs it, so a script placed
-    # early that fails would loop forever and re-create grocery's charts on every
-    # attempt. Placed last, a support-side problem cannot prevent grocery's
-    # dashboards from being provisioned.
+    # on the first failure and the whole `&&` chain stops there, so a script
+    # placed early that fails would take grocery's dashboards down with it on
+    # every (deliberate) re-run. Placed last, a support-side problem cannot
+    # prevent grocery's dashboards from being provisioned.
     depends_on:
       superset:
         condition: service_healthy
