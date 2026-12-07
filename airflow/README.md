@@ -138,7 +138,7 @@ docker exec -e PYTHONPATH=/opt/airflow/dags airflow-worker \
 
 | tier | suites | needs | where it runs |
 |---|---|---|---|
-| `static` | 11 | stdlib + PyYAML only — no `airflow`, no `psycopg2`, no database, no network, no docker | **blocks CI** (the static job's "dags/tests battery (blocking)" step) and runs on any checkout; also runs in `full-cycle.sh` **phase 8a-vii** on a slot, where `REQUIRE_SOURCE_CONTRACT=1` makes the source-contract skip a failure. **Two of the 11 read the repo tree** (`AGENTS.md`/`docs/`, `superset/setup.py`), which the worker does not mount: they are SKIPPED with the reason there and run from a checkout — see below |
+| `static` | 11 | stdlib + PyYAML only — no `airflow`, no `psycopg2`, no database, no network, no docker | **blocks CI** (the static job's "dags/tests battery (blocking)" step) and runs on any checkout; also runs in `full-cycle.sh` **phase 8a-vii** on a slot, where `REQUIRE_SOURCE_CONTRACT=1` makes the source-contract skip a failure. **Two of the 11 read the repo tree** (`AGENTS.md`/`docs/`, `superset/setup.py`), which the worker does not mount: they are SKIPPED with the reason there, FAIL if a visible checkout has lost the file, and run from a complete checkout — see below |
 | `worker` | 18 | the airflow image (`airflow`, `psycopg2`, the dbt tree, the `/opt/airflow/dags` layout) — still hermetic of any warehouse | `full-cycle.sh` **phase 8a-vii** in `airflow-worker` (the cycle's caller), and `--all` by hand; not GitHub CI (a hosted runner has none of it) |
 | `live` | 5 | a live EDW / source API / Airflow metadata DB; two write to a scratch schema | `full-cycle.sh` **phase 8b-iv** in `airflow-worker`, once the raw layer and the source are populated; `--tier live` by hand on a slot |
 
@@ -160,17 +160,22 @@ the tier is reached by every mode (`--verify` included):
   take the only live-source assertion of the generator contract out of every gate,
   so the phase passes `REQUIRE_SOURCE_CONTRACT=1` and treats a missing contract
   table as a finding (the source delete refuses on it).
-* **The two repo-tree suites are SKIPPED where the tree is not mounted** —
+* **The two repo-tree suites are SKIPPED only where the tree is not mounted** —
   `test_manifest_vs_docs.py` (reads `AGENTS.md`/`docs/`) and
   `test_semantic_serve_spec.py` (reads `superset/setup.py`) need files a checkout
   has and the worker image does not: `airflow-worker` mounts only
-  `<repo>/airflow/dags` and `<repo>/airflow/dbt`. Containerised the runner prints
-  them as `SKIP` with the reason and counts them; `--only` on one is still a
-  failure, and from a checkout both run. This is new in **t_4e9ae68c** and it
-  replaces two lies: `--all` in the worker used to print one permanent
-  `FAIL` (the seed spec fell back to `/opt/data-lab/superset/setup.py`, which the
-  container does not have: 4 checks, every slot, forever) and one vacuous green
-  (`test_manifest_vs_docs.py` printed `SKIP no doc claims checked` and exited 0).
+  `<repo>/airflow/dags` and `<repo>/airflow/dbt` and has no `.git` above it.
+  Containerised the runner prints them as `SKIP` with the reason and counts them;
+  `--only` on one is still a failure. From a complete checkout both run — and a
+  checkout that has lost a marker file (`superset/setup.py`, or `AGENTS.md`, whose
+  presence is part of the suite's own repo-root test) is a **FAILURE** naming the
+  missing file, not a skip: a partial checkout is a defect, and running the docs
+  suite there would print `SKIP no doc claims checked` and exit 0. This is new in
+  **t_4e9ae68c** and it replaces two lies: `--all` in the worker used to print one
+  permanent `FAIL` (the seed spec fell back to `/opt/data-lab/superset/setup.py`,
+  which the container does not have: 4 checks, every slot, forever) and one
+  vacuous green (`test_manifest_vs_docs.py` printed `SKIP no doc claims checked`
+  and exited 0).
   The phase still passes `--skip` for both, so its two lines quote the CI command
   rather than the mount reason — an explicit `--skip` wins.
 * **The phase fails on a non-zero exit AND on a missing `TOTAL:` line.** A run that

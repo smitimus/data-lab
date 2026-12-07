@@ -60,24 +60,39 @@ TWO `static` SUITES READ THE REPO TREE, WHICH THE WORKER DOES NOT MOUNT
 `test_semantic_serve_spec.py` reads `superset/setup.py` (the seed). Neither is in
 the airflow image: `airflow-worker` mounts `<repo>/airflow/dags` at
 `/opt/airflow/dags` and `<repo>/airflow/dbt` at `/opt/airflow/dbt` and NOTHING
-else (`airflow/compose.yaml`), so the `find_repo_root()` both suites call finds no
-repo above `/opt/airflow/dags/tests`. Measured on dev/CT106, 2026-12-07, tree at
+else (`airflow/compose.yaml`), so the `find_repo_root()` this file mirrors from
+them finds no repo above `/opt/airflow/dags/tests`. (Four suites define that
+predicate; the other two — `test_semantic_grain.py`, `test_semantic_product_key.py`
+— fall back to the mounted dbt tree and run in the worker.) Measured on dev/CT106, 2026-12-07, tree at
 main 11b9dbf (t_4e9ae68c): the seed spec resolved its seed to the hardcoded
 `/opt/data-lab/superset/setup.py`, failed 4 checks on a file the container does
 not have, and put a permanent `FAIL` line in EVERY slot's `--all` battery — while
 `test_manifest_vs_docs.py` printed `SKIP no doc claims checked`, exited 0 and
 reported a green line that had verified nothing.
 
-So a repo-tree suite is SKIPPED where the tree is not there (`REPO_TREE_FILES`),
-with the reason printed and counted in `skipped` — the same treatment a tier gets
-when its prerequisite is missing. Never silent: the header says whether the tree
-was found, and `--only <suite>` in that environment is a FAILURE, because a suite
-asked for by name and then skipped verified nothing. Running the battery from a
-checkout runs both (they resolve their own paths there and need no flag — a
-`--superset` argument could not help, the runner derives its paths from this file
-and would be missing the identical tree), and CI runs each on its own step
-(`OWN_CI_STEP`). Passing the suite a path the CONTAINER cannot see is not an
-option, so this is the whole contract.
+So a repo-tree suite is SKIPPED only where NO repo root is visible at all
+(`REPO_TREE_FILES` + `find_repo_root`) — the worker-mount question — with the
+reason printed and counted in `skipped`, the same treatment a tier gets when its
+prerequisite is missing. Never silent: the header says whether the tree was
+found, and `--only <suite>` in that environment is a FAILURE, because a suite
+asked for by name and then skipped verified nothing.
+
+Where the root IS found but a marker file is absent, the suite is a FAILURE, not a
+skip: a partial checkout is a defect, not an environment. Running it there is
+worse than useless — `test_manifest_vs_docs.py` prints `SKIP no doc claims
+checked` and exits 0 (measured, t_4e9ae68c review), and the seed spec fails four
+checks naming the file the caller just deleted — so the battery names the missing
+file under the root it found and reddens instead. The same holds where
+`find_repo_root()` finds nothing BECAUSE the marker was deleted (`AGENTS.md` is
+part of its predicate) but a `.git` ancestor says this is a checkout: a tree that
+lost its marker fails, it does not become the worker's skip. Only a directory with
+neither a repo root nor a `.git` above it is the worker mount.
+
+Running the battery from a complete checkout runs both (they resolve their own
+paths there and need no flag — a `--superset` argument could not help, the runner
+derives its paths from this file and would be missing the identical tree), and CI
+runs each on its own step (`OWN_CI_STEP`). Passing the suite a path the CONTAINER
+cannot see is not an option, so this is the whole contract.
 
 A tier whose prerequisite this environment lacks is SKIPPED with the reason and
 counted, never silently dropped — `--all` on the host prints
@@ -147,7 +162,28 @@ def find_repo_root(start):
     return None
 
 
+def find_checkout_root(start):
+    """The nearest ancestor carrying a `.git` (a directory, or the file a git
+    worktree uses), or None.
+
+    This is NOT `find_repo_root()` widened — it decides nothing about where a
+    suite may read from. It only answers "is this environment a checkout at
+    all?", which is what separates a partial checkout (a defect) from the worker's
+    unmounted tree (an environment). `airflow-worker` has no `.git` anywhere
+    above `/opt/airflow/dags/tests` (measured, dev/CT106).
+    """
+    d = start
+    for _ in range(6):
+        if (d / ".git").exists():
+            return d
+        if d.parent == d:
+            break
+        d = d.parent
+    return None
+
+
 REPO_ROOT = find_repo_root(HERE)
+CHECKOUT_ROOT = find_checkout_root(HERE)
 
 # Suites whose input is the REPO TREE — outside the two directories the worker
 # mounts — with the files that must exist under the repo root for them to work.
@@ -155,40 +191,65 @@ REPO_ROOT = find_repo_root(HERE)
 # on dev/CT106 (t_4e9ae68c), running them where the tree is absent gave one
 # permanent red line (4 failed checks on /opt/data-lab/superset/setup.py, which
 # the container does not have) and one vacuous green (`SKIP no doc claims
-# checked`, exit 0). They run from a checkout and on CI's own steps; where the
-# tree is not mounted the battery skips them WITH the reason, and `--only` on
-# one is a failure.
+# checked`, exit 0). They run from a complete checkout and on CI's own steps;
+# where no repo root is visible the battery skips them WITH the reason, `--only`
+# on one is a failure, and a root that IS visible but lacks a marker file is a
+# FAILURE (a partial checkout is a defect, and the suites cannot judge it).
 REPO_TREE_FILES = {
     "test_manifest_vs_docs.py": ("AGENTS.md",),
     "test_semantic_serve_spec.py": ("superset/setup.py",),
 }
 
 
-def repo_tree_missing(name):
-    """Why `name` cannot run here, or None if it can.
+def repo_tree_problem(name):
+    """`(action, reason)` for a repo-tree suite.
+
+    * `(None, None)` — it can run here.
+    * `("skip", reason)` — NO repo root and no `.git` ancestor either: the worker
+      mount (`airflow-worker` mounts only dags/ and dbt/). The suite is skipped
+      with the reason printed and counted.
+    * `("fail", reason)` — this IS a checkout (a `.git` ancestor) but the marker
+      file is absent, with or without `find_repo_root()`. A partial checkout is a
+      defect, not an environment: the suite is a FAILURE with the missing file
+      named. It is not run either, because in a tree whose `AGENTS.md` is gone
+      `test_manifest_vs_docs.py` reports "no doc claims checked" and exits 0 — a
+      green line over nothing. Note `AGENTS.md` is part of `find_repo_root()`'s
+      predicate, so deleting it removes the root itself; the `.git` check is what
+      keeps that input from turning into a skip.
 
     Not a widening of `find_repo_root()` to guess a path — either the marker
-    files are under a root this file can see, or the suite is skipped. A
+    files are under a root this file can see, or the suite is skipped/failed. A
     `--superset` argument pointing into the repo would not help: the runner
     resolves paths from this file, exactly as the suite does, so inside the
     worker it is missing the identical tree.
     """
     files = REPO_TREE_FILES.get(name)
     if not files:
-        return None
-    if REPO_ROOT is None:
+        return None, None
+    if REPO_ROOT is None and CHECKOUT_ROOT is None:
+        action = "skip"
         missing = list(files)
         where = (f"no repo root above {HERE}; airflow-worker mounts only "
                  f"dags/ and dbt/")
+    elif REPO_ROOT is None:
+        action = "fail"
+        missing = list(files)
+        where = (f"a git checkout at {CHECKOUT_ROOT} with no repo root this file "
+                 f"recognises above {HERE} — a partial checkout is a defect, not "
+                 f"an environment")
     else:
         missing = [f for f in files if not (REPO_ROOT / f).is_file()]
         if not missing:
-            return None
-        where = f"missing under the repo root at {REPO_ROOT}"
+            return None, None
+        action = "fail"
+        where = (f"missing under the repo root at {REPO_ROOT} — a partial "
+                 f"checkout is a defect, not an environment")
     hint = ""
     if name in OWN_CI_STEP:
-        hint = f" — run it from a checkout: {OWN_CI_STEP[name]}"
-    return (f"needs {', '.join(missing)} from the repo tree ({where}){hint}")
+        hint = (f" — run it from a checkout: {OWN_CI_STEP[name]}"
+                if action == "skip"
+                else f" — restore the file (CI: {OWN_CI_STEP[name]})")
+    return action, f"needs {', '.join(missing)} from the repo tree ({where}){hint}"
 
 
 # name -> (tier, why the tier). The reason is shown by --list and printed on a
@@ -304,10 +365,11 @@ ENV_TEMPLATES = {
 }
 
 # The two suites CI runs on its OWN steps, from a checkout, with the commands
-# below. They are NOT skipped by default everywhere: a checkout runs them (see
-# REPO_TREE_FILES). Where the repo tree is not mounted they are skipped with the
-# reason, and this command is what the skip line points at. CI passes --skip for
-# both so nothing runs twice with different arguments.
+# below. They are NOT skipped by default everywhere: a complete checkout runs
+# them (see REPO_TREE_FILES). Where no repo root is visible they are skipped with
+# the reason, where the root is visible but their file is missing they FAIL, and
+# this command is what those lines point at. CI passes --skip for both so nothing
+# runs twice with different arguments.
 OWN_CI_STEP = {
     "test_manifest_vs_docs.py":
         "python airflow/dags/tests/test_manifest_vs_docs.py --packages-only",
@@ -500,17 +562,25 @@ def main(argv=None):
     if args.list_only:
         repo_marks = {}
         for name in REPO_TREE_FILES:
-            reason = repo_tree_missing(name)
-            repo_marks[name] = ("" if reason is None
-                                else f"   [SKIPPED HERE: {reason.split(';')[0]}]")
+            action, reason = repo_tree_problem(name)
+            if not action or not reason:
+                repo_marks[name] = ""
+            elif action == "skip":
+                repo_marks[name] = f"   [SKIPPED HERE: {reason.split(';')[0]}]"
+            else:
+                repo_marks[name] = f"   [FAILS HERE: {reason.split(';')[0]}]"
         for name in sorted(SUITES):
             tier, why = SUITES[name]
             mark = "" if name in on_disk else "   [MISSING ON DISK]"
             print(f"{tier:6s} {name:38s} {why}{mark}{repo_marks.get(name, '')}")
         print(f"\n{len(SUITES)} registered, {len(on_disk)} on disk, "
               f"{len(unclassified)} unclassified, {len(phantom)} missing")
-        print("repo tree: " + (str(REPO_ROOT) if REPO_ROOT else
-                               f"NONE above {HERE} — repo-tree suites are skipped"))
+        print("repo tree: " + (
+            str(REPO_ROOT) if REPO_ROOT else
+            f"NONE above {HERE} but a git checkout at {CHECKOUT_ROOT} — repo-tree "
+            f"suites FAIL"
+            if CHECKOUT_ROOT else
+            f"NONE above {HERE} — repo-tree suites are skipped"))
         if unclassified:
             print(f"UNCLASSIFIED (nothing would run them): {unclassified}")
         if phantom:
@@ -536,18 +606,22 @@ def main(argv=None):
     for name in sorted(skipped & selected):
         selected.discard(name)
 
-    # A suite whose input is the REPO TREE is skipped where the tree is not
-    # mounted (see REPO_TREE_FILES). It is printed with the reason and counted,
-    # and --only on it is still a failure: a suite asked for by name and then
-    # skipped verified nothing. This is NOT a default skip — a checkout runs it.
-    auto_skips = {}
+    # A suite whose input is the REPO TREE follows `repo_tree_problem`: where NO
+    # repo root is visible it is skipped with the reason printed and counted, and
+    # --only on it is still a failure (asked for by name and then skipped
+    # verified nothing). Where the root IS found but the marker file is absent it
+    # is a FAILURE — a partial checkout is a defect, not an environment — and it
+    # is NOT run: in a tree missing `AGENTS.md` the docs suite reports "no doc
+    # claims checked" and exits 0, a green line over nothing.
+    auto_skips, auto_fails = {}, {}
     for name in sorted(selected):
-        reason = repo_tree_missing(name)
-        if reason:
+        action, reason = repo_tree_problem(name)
+        if action == "skip":
             auto_skips[name] = reason
-    if auto_skips:
-        selected -= set(auto_skips)
-        skipped |= set(auto_skips)
+        elif action == "fail":
+            auto_fails[name] = reason
+    selected -= set(auto_skips) | set(auto_fails)
+    skipped |= set(auto_skips)
 
     env = dict(os.environ)
     blocker_dir = None
@@ -562,8 +636,12 @@ def main(argv=None):
     print(f"airflow package: {'yes' if can_import('airflow') else 'no'} | "
           f"psycopg2: {'yes' if can_import('psycopg2') else 'no'}"
           + (" | HERMETIC (airflow/psycopg2/requests/boto3 blocked)" if args.hermetic else ""))
-    print("repo tree: " + (str(REPO_ROOT) if REPO_ROOT else
-                           f"NONE above {HERE} — repo-tree suites are skipped"))
+    print("repo tree: " + (
+        str(REPO_ROOT) if REPO_ROOT else
+        f"NONE above {HERE} but a git checkout at {CHECKOUT_ROOT} — repo-tree "
+        f"suites FAIL"
+        if CHECKOUT_ROOT else
+        f"NONE above {HERE} — repo-tree suites are skipped"))
     print()
 
     failures, skipped_rows = [], []
@@ -571,7 +649,9 @@ def main(argv=None):
     checks_passed = checks_failed = 0
     counted = 0
 
-    tiers_in_play = sorted({SUITES[n][0] for n in selected} | {SUITES[n][0] for n in skipped})
+    tiers_in_play = sorted({SUITES[n][0] for n in selected}
+                           | {SUITES[n][0] for n in skipped}
+                           | {SUITES[n][0] for n in auto_fails})
     for tier in TIERS:
         if tier not in tiers_in_play:
             continue
@@ -587,9 +667,17 @@ def main(argv=None):
                     unavailable = reason
         rows = sorted(n for n in selected if SUITES[n][0] == tier)
         skips = sorted(n for n in skipped if SUITES[n][0] == tier)
-        if not rows and not skips:
+        fails_here = sorted(n for n in auto_fails if SUITES[n][0] == tier)
+        if not rows and not skips and not fails_here:
             continue
         print(f"── {tier} tier " + "─" * max(0, 60 - len(tier)))
+        # A visible repo root that lacks the file a suite exists to check is a
+        # defect of the tree: a FAILURE, printed before (and regardless of) any
+        # tier-prerequisite skip, and never converted into a green skip.
+        for name in fails_here:
+            print(f"  FAIL  {name:38s} {auto_fails[name]}")
+            suites_failed += 1
+            failures.append((name, auto_fails[name], ""))
         if unavailable:
             for name in rows:
                 print(f"  SKIP  {name:38s} {unavailable.splitlines()[0]}")
