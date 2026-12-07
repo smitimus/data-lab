@@ -994,10 +994,10 @@ def ingest_table(
             # unbounded read reported as a delta, which looks like a clean run.
             watermarks: dict = {}
             blocked_clocks: list = []
-            blocked_rows = 0
+            raw_rows = 0
             if (strategy == "incremental" and table_exists
                     and not windowed and not missing_clocks):
-                blocked_rows, watermarks = _clock_watermarks(
+                raw_rows, watermarks = _clock_watermarks(
                     conn, raw_schema, raw_table, clocks)
                 blocked_clocks = [c for c in clocks if watermarks[c] is None]
             delta = (strategy == "incremental" and table_exists
@@ -1020,10 +1020,10 @@ def ingest_table(
                     "watermark to delta from. This is a transition case too: the "
                     "load is a whole-table read, which fills the clock and makes "
                     "the next run a delta",
-                    task_id, raw_schema, raw_table, blocked_rows,
+                    task_id, raw_schema, raw_table, raw_rows,
                     "/".join(blocked_clocks),
                     "every row is NULL — a pre-promotion load did not serve it"
-                    if blocked_rows else "the table is empty")
+                    if raw_rows else "the table is empty")
 
             if not delta:
                 # Whole-table read: truncate first so a row the source DELETED
