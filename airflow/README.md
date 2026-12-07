@@ -1276,11 +1276,28 @@ a delta*, so the run would look clean while it re-read the world every time.
 
 The all-NULL state raised a `RuntimeError` until t_3c8e4bdd, and that is
 unhealable — the delta branch is the only branch an incremental entry takes, so
-both attempts of every run failed and `verify_raw_vs_source` upstream-failed with
-them. Measured on dev CT106 on 2026-12-07, the first run of this DAG on that slot:
-exactly the six incremental routes red, every `full` route green. No operator
-window is needed to escape it now; the `start_dt`/`end_dt` full-reload recipe
-above performs the same read.
+no incremental route could load and the run could not end green. Measured on dev
+CT106 on 2026-12-07, the first run of this DAG on that slot
+(`manual_t_e2095aa8_ingest`, 15 tasks) — read from its own `task_instance` rows,
+because the shape matters:
+
+| task | state | try_number |
+|---|---|---|
+| `ingest_raw_support.support_tickets` | failed | 2 |
+| `ingest_raw_voice.voice_calls` | failed | 2 |
+| `ingest_raw_chat.chat_messages` | failed | 2 |
+| `ingest_raw_chat.chat_sessions` | upstream_failed | 0 (never ran — behind `chat_messages`) |
+| `ingest_raw_survey.survey_surveys` | failed | 2 |
+| `ingest_raw_training.training_assignments` | failed | 2 |
+| `verify_raw_vs_source` | failed | 2 (it ran; it did not upstream-fail) |
+
+Five of the six incremental routes failed on both attempts, `chat_sessions` was
+`upstream_failed` at try 0, and `verify_raw_vs_source` — the `all_done` leaf —
+failed on its own results. All six incremental routes are affected; none is
+green. The `full` routes read AFTER the incremental route they reference
+(`child >> parent`), so 3 of the 8 succeeded and the 5 whose child failed were
+`upstream_failed` as well. No operator window is needed to escape it now; the
+`start_dt`/`end_dt` full-reload recipe above performs the same read.
 
 `dags/tests/test_support_ingest_transition.py` pins the BRANCH, not the message:
 delta off, the table deleted first, and the pager called with no

@@ -14,11 +14,12 @@ both are TRANSITIONS rather than errors:
      `incremental`, and every pre-promotion row kept its typed NULL.
 
 State 2 used to raise, which is unhealable: the delta branch is the only branch an
-incremental table takes, so both attempts of every run failed on it and
-`verify_raw_vs_source` upstream-failed with them. Measured on dev CT106 on
-2026-12-07, the first run of `support_ingest_api` on that slot: exactly the six
-incremental routes red (`raw_support.tickets holds rows but MAX(created_at) is
-NULL`), every `full` route green.
+incremental table takes, so no incremental route could load. Measured on dev CT106
+on 2026-12-07, the first run of `support_ingest_api` on that slot
+(`manual_t_e2095aa8_ingest`): five of the six incremental routes failed on both
+attempts (`raw_support.tickets holds rows but MAX(created_at) is NULL`),
+`chat_sessions` was upstream_failed at try 0 behind `chat_messages` and never ran,
+and `verify_raw_vs_source` ran and failed on its own results.
 
 What is asserted here, and why each part is load-bearing:
 

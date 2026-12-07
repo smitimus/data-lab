@@ -986,8 +986,9 @@ def ingest_table(
             # the other side, and it is a state the load itself must heal: it
             # cannot compute a delta, and refusing to run leaves the table
             # unhealable forever (measured on dev CT106, the first run of this
-            # DAG: exactly the six incremental routes failed, every `full` route
-            # succeeded, and verify_raw_vs_source upstream-failed with them).
+            # DAG, manual_t_e2095aa8_ingest: five of the six incremental routes
+            # failed on both attempts, chat_sessions upstream_failed at try 0
+            # behind chat_messages, and verify_raw_vs_source ran and failed).
             #
             # Both cases take the whole-table read below. What must NOT happen is
             # a delta from the beginning of time: an absent `created_after` is an
