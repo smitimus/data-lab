@@ -168,9 +168,9 @@ A grep cannot tell these apart, which is the whole reason the script exists:
 3. **Pinned, locally-only** — consequence of (2): the bytes exist only where they
    already are. Before 261001, dev 106 and test 107 were the only holders of both
    minio images, so a prune on either was unrecoverable. **No pin is in this state
-   now**: python, dockhand, homepage and verisim resolve from any host (re-measured
-   261116), and minio's two resolve through the estate's own `admin/*` namespace —
-   but only once `MINIO_REGISTRY` is supplied. The tracked default is
+   now**: python, dockhand, homepage and verisim resolve from a public registry
+   (re-measured 261207), and minio's two resolve through the estate's own `admin/*`
+   namespace — but only once `MINIO_REGISTRY` is supplied. The tracked default is
    `registry.invalid`, deliberately unresolvable, so `--online` off-slot reports
    those two as **not probed** — named, counted, and neither a pass nor a failure
    (see the `--online` section above). Supplying `MINIO_REGISTRY` turns them into
@@ -238,16 +238,17 @@ decision. Re-run the CVE scan whenever a bump happens — Trivy's database moves
 daily, so a scan result is a dated record, not a standing claim, and the committed
 `docs/cve-scan-*.md` files are that history.
 
-## Current state (2026-10-01; homepage re-pinned 2026-12-06; verisim-support re-pinned 2026-12-07)
+## Current state (2026-10-01; homepage re-pinned 2026-12-06; verisim-support re-pinned 2026-12-07; verisim-grocery re-pinned 2026-12-07)
 
 | image | pin | registry | CVE (CRIT/HIGH) |
 |---|---|---|---|
-| `$MINIO_REGISTRY/admin/minio` | `a1a8bd4ac40a…` | **reachable** (republished 261001) | 9 / 112 |
-| `$MINIO_REGISTRY/admin/mc` | `eb4ea9884b77…` | **reachable** (republished 261001) | 2 / 51 |
-| `fnsys/dockhand` | `63ffc7dd086f…` (v1.0.48) | reachable | 0 / 7 |
-| `ghcr.io/gethomepage/homepage` | `62d91aa40aaa…` (v2.9.1) | reachable | 0 / 27 — [scan 2026-12-06](cve-scan-2026-12-06.md) (v2.4.0 read 2 / 18 on 2026-10-01; the new bytes are a newer Node base, and CRITICAL is now 0) |
-| `$VERISIM_IMAGE_PREFIX/verisim-grocery` | `39f53c449f3b…` | **reachable** (relocated 261001) | 1 / 117 |
-| `smiti/verisim-support` | `480ffb6b8591…` (1.3.9) | **reachable** (Docker Hub, published 2026-12-07) | not scanned — see `docs/image-pins.lock` |
+| `$MINIO_REGISTRY/admin/minio` | `a1a8bd4ac40a…` | **reachable** (republished 261001) | 9 / 127 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
+| `$MINIO_REGISTRY/admin/mc` | `eb4ea9884b77…` | **reachable** (republished 261001) | 2 / 58 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
+| `fnsys/dockhand` | `63ffc7dd086f…` (v1.0.48) | reachable | 4 / 39 — [scan 2026-12-07](cve-scan-2026-12-07.md) (0 / 7 on 2026-10-01 against this same digest: the Trivy DB moved, the bytes did not) |
+| `ghcr.io/gethomepage/homepage` | `62d91aa40aaa…` (v2.9.1) | reachable | 0 / 27 — [scan 2026-12-07](cve-scan-2026-12-07.md) (v2.4.0 read 2 / 18 on 2026-10-01; the new bytes are a newer Node base, and CRITICAL is now 0) |
+| `$VERISIM_IMAGE_PREFIX/verisim-grocery` | `f05528c1c63b…` (1.3.9) | **Docker Hub yes, estate registry NO** — `infra/verisim-grocery@sha256:f05528c1…` and tag `1.3.9` both answer 404 on 261207, while the `ed2ada0f…` (1.3.8) and `45bdc612…` (1.3.6) controls answer 200; the estate mirror is carded as `t_1082970b` | 6 / 150 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
+| `smiti/verisim-support` | `480ffb6b8591…` (1.3.9) | **reachable** (Docker Hub, published 2026-12-07) | 6 / 150 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
+| `python:3.12-slim` | `5e2bdb1b0d54…` (3.12.16) | reachable (Docker Hub, re-measured 261207) | 0 / 55 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
 
 The registry host is written as the env indirection each compose file uses
 (`$MINIO_REGISTRY`, `$VERISIM_IMAGE_PREFIX`) rather than as a literal, because the
@@ -255,8 +256,16 @@ published copy of this repository must not name the internal host. The digest is
 cross-registry identity, and `$VERISIM_IMAGE_PREFIX` defaults to Docker Hub — where
 this repo is fully functional and needs no internal host at all.
 
-Scanned with Trivy 0.75.0 on test 107 against the local image IDs; full record in
-[`cve-scan-2026-10-01.md`](cve-scan-2026-10-01.md).
+Every count above is the count in the dated scan its row cites; the current one is
+[`cve-scan-2026-12-07.md`](cve-scan-2026-12-07.md) (Trivy 0.75.0 on test 107, all
+seven locked images scanned, none skipped).
+[`cve-scan-2026-10-01.md`](cve-scan-2026-10-01.md) is the earlier record of the same
+minio/mc/dockhand bytes — it reads lower because the Trivy database moves daily:
+dockhand is 0 / 7 there and 4 / 39 on the identical digest `63ffc7dd…`, which is
+exactly why a count here is a dated record and not a property of the image. The two
+verisim rows read the same counts on two different image IDs; that was checked
+rather than assumed — same base image plus the same Python package versions, 671
+distinct (id, package, version) tuples in each scan and the sets identical.
 
 The three registry pins moved on 2026-10-01 and the CVE counts travelled with the bytes —
 same config digests (`14cea493…`, `a7fe349e…`), same 9/6 and 1 layers, same versions.
@@ -267,14 +276,22 @@ under the estate's own `admin/*` namespace (`$MINIO_REGISTRY/admin/*`,
 `t_03f13a8f`), so state 1 above is what a fresh slot gets. The old values are kept in
 `docs/image-pins.lock` as the history.
 
+That relocation covered the 2026-09-21 grocery bytes only. The pin has since moved
+three releases — `45bdc612…` / 1.3.6 (2026-11-16), `ed2ada0f…` / 1.3.8 (2026-12-01)
+and `f05528c1…` / 1.3.9 (2026-12-07) — and none of them was mirrored: re-measured
+261207, the estate serves 1.3.6 and 1.3.8 by digest and answers 404 for the current
+pin, so Docker Hub is what `compose.yaml` resolves and a slot that points
+`$VERISIM_IMAGE_PREFIX` at the estate registry has no 1.3.9 to pull until the mirror
+lands (`t_1082970b`).
+
 Two things that scan is evidence of, not a suggestion:
 
 - **minio/mc is the sharp end.** `minio-init` runs `mc` as a one-shot on every
   `compose up` with the S3 root credentials in its environment, and the pinned
-  binary carries 2 CRITICAL / 51 HIGH. Republishing made the vulnerable build
-  *recoverable*, not *upgradable*: no registry serves any other version of it, so
-  upgrading is still a vendor-or-build decision (build a patched image and publish
-  that, rather than a re-pin). `t_03f13a8f`.
+  binary carries 2 CRITICAL / 58 HIGH (2 / 51 in the 2026-10-01 record). Republishing
+  made the vulnerable build *recoverable*, not *upgradable*: no registry serves any
+  other version of it, so upgrading is still a vendor-or-build decision (build a
+  patched image and publish that, rather than a re-pin). `t_03f13a8f`.
 - **These counts are dominated by the base OS**, not by application code, which is
   why the fix for a future finding is nearly always a re-pin rather than a patch.
 
