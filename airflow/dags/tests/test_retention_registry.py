@@ -797,8 +797,11 @@ def main() -> int:
     # `clock_in` (`FAIL 2 assert_timeclock_pairs`). The registry now carries the
     # grain, so every entry states which cutoff it cuts on.
     undeclared = [e["rel"] for e in reg if "grain" not in e]
+    # …built from the entries that HAVE one: an entry with no `grain` is named by the
+    # branch below, and reading `e['grain']` here would raise KeyError on exactly the
+    # input this check exists for (review round 1 on t_b3ab4bc4).
     unknown = [f"{e['rel']}={e['grain']!r}" for e in reg
-               if e.get("grain") not in ar.CUTOFF_GRAINS]
+               if "grain" in e and e["grain"] not in ar.CUTOFF_GRAINS]
     if undeclared:
         r.fail("every entry declares its cutoff grain",
                f"no `grain`: {undeclared} — a new relation must say whether it "
@@ -903,20 +906,37 @@ def main() -> int:
 
     # 25b. the three operations take the cutoff PER ENTRY. A run-wide cutoff is
     #      exactly the defect: one instant decided for 28 relations with different
-    #      day boundaries. Static on the functions, because the shape is the claim.
+    #      day boundaries. Checked on the CALL, parsed rather than grepped — a
+    #      substring test stays green for `cutoff_for(cur, cutoffs, days,
+    #      registry[0])`, which is the defect with an entry's name in the file
+    #      (review round 1 on t_b3ab4bc4). The fourth argument must be the loop's
+    #      `item`; the behaviour of `plan()`/`verify()` per grain is covered by the
+    #      live suite's grain control (two entries, two grains, one fixture).
+    import ast
     import inspect
+    import textwrap
     single = []
     for fn in (ar.plan, ar.apply, ar.verify):
         src = inspect.getsource(fn)
-        if "cutoff_for(" not in src or "cutoff_sql(" in src:
-            single.append(f"{fn.__name__}: cutoff_for={'cutoff_for(' in src}, "
+        per_entry = False
+        for node in ast.walk(ast.parse(textwrap.dedent(src))):
+            if not (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "cutoff_for"):
+                continue
+            args = node.args
+            if (len(args) == 4 and isinstance(args[3], ast.Name)
+                    and args[3].id == "item"):
+                per_entry = True
+        if not per_entry or "cutoff_sql(" in src:
+            single.append(f"{fn.__name__}: cutoff_for(..., item)={per_entry}, "
                           f"cutoff_sql={'cutoff_sql(' in src}")
     if single:
         r.fail("each operation resolves the cutoff per entry", "; ".join(single))
     else:
         r.ok("each operation resolves the cutoff per entry",
-             "plan/apply/verify all call cutoff_for(); none builds a run-wide "
-             "cutoff")
+             "plan/apply/verify all call cutoff_for(..., item) with the loop's own "
+             "entry; none builds a run-wide cutoff")
     if '"grain": grain_of(item)' not in inspect.getsource(ar.apply):
         r.fail("the report says which grain each relation used",
                "apply() rows carry no `grain`")

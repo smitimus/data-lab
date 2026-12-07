@@ -1089,6 +1089,34 @@ def check_grain_edw(ar, r: Result) -> None:
              f"{(instant_cutoff - day_cutoff).total_seconds() / 3600:.2f}h)")
 
         registry = _grain_entries(ar, GRAIN, "edw")
+
+        # 0. the WIRING, on the intact fixture: `plan()` resolves the cutoff PER
+        #    ENTRY. plan is read-only, so this runs before either apply. The day
+        #    entry plans 1 row (the wholly old day); the instant entry plans 2 (that
+        #    row plus the straddling day's first microsecond). A run-wide cutoff —
+        #    `cutoff_for(..., registry[0])` — makes the two identical, which is the
+        #    defect this file exists for, and it is what the registry suite cannot
+        #    prove by reading the source.
+        mixed = ar.plan(conn, registry, days, log=lambda *_: None)
+        planned_by = {x["relation"]: x for x in mixed}
+        plan_day = planned_by[f"{GRAIN}.events_{ar.GRAIN_DAY}"]
+        plan_instant = planned_by[f"{GRAIN}.events_{ar.GRAIN_INSTANT}"]
+        differed = (plan_day["planned"], plan_instant["planned"]) == (1, 2)
+        own_cutoff = (same_instant(plan_day["cutoff"], day_cutoff)
+                      and same_instant(plan_instant["cutoff"], instant_cutoff)
+                      and not same_instant(plan_day["cutoff"], instant_cutoff))
+        if not (differed and own_cutoff):
+            r.fail("plan() resolves the cutoff per entry",
+                   f"planned day={plan_day['planned']} instant="
+                   f"{plan_instant['planned']} (expected 1/2); cutoffs day="
+                   f"{plan_day['cutoff']!r} instant={plan_instant['cutoff']!r} — "
+                   f"a run-wide cutoff plans the same rows for both grains")
+        else:
+            r.ok("plan() resolves the cutoff per entry",
+                 f"one registry, two grains: planned {plan_day['planned']} at "
+                 f"{plan_day['cutoff'][:19]} and {plan_instant['planned']} at "
+                 f"{plan_instant['cutoff'][:19]}")
+
         rows = ar.apply(conn, registry, days, ar.DEFAULT_MAX_ROWS,
                         family=registry, log=lambda *_: None)
         by_grain = {x["relation"]: x for x in rows}
@@ -1157,6 +1185,35 @@ def check_grain_edw(ar, r: Result) -> None:
         else:
             r.ok("the cutoff comparison can tell two instants apart",
                  "the day row's cutoff is ~7 h from the instant one and is rejected")
+
+        # 5. and `verify()` reads the same per-entry cutoff, after the deletes. Both
+        #    tables must be clean AT THEIR OWN grain; the assertion that matters is
+        #    that the two rows were judged at different instants, so a run-wide
+        #    cutoff (the instant table verified at the day's midnight) is red here.
+        #    The three operations are one code path for both targets, so proving the
+        #    wiring on the EDW covers the source half too.
+        ver = {x["relation"]: x
+               for x in ar.verify(conn, registry, days, family=registry)}
+        ver_day = ver[f"{GRAIN}.events_{ar.GRAIN_DAY}"]
+        ver_instant = ver[f"{GRAIN}.events_{ar.GRAIN_INSTANT}"]
+        if (ver_day.get("grain") != ar.GRAIN_DAY
+                or ver_instant.get("grain") != ar.GRAIN_INSTANT
+                or not same_instant(ver_day["cutoff"], day_cutoff)
+                or not same_instant(ver_instant["cutoff"], instant_cutoff)
+                or same_instant(ver_day["cutoff"], instant_cutoff)):
+            r.fail("verify() resolves the cutoff per entry",
+                   f"day={ver_day.get('grain')} {ver_day['cutoff']!r}, "
+                   f"instant={ver_instant.get('grain')} {ver_instant['cutoff']!r}")
+        elif (ver_day["remaining_older_than_cutoff"] != 0
+              or ver_instant["remaining_older_than_cutoff"] != 0):
+            r.fail("verify() resolves the cutoff per entry",
+                   f"not clean at its own cutoff: day="
+                   f"{ver_day['remaining_older_than_cutoff']}, instant="
+                   f"{ver_instant['remaining_older_than_cutoff']}")
+        else:
+            r.ok("verify() resolves the cutoff per entry",
+                 f"clean at its own cutoff: day {ver_day['cutoff'][:19]} / "
+                 f"instant {ver_instant['cutoff'][:19]}")
     finally:
         try:
             with conn.cursor() as cur:
