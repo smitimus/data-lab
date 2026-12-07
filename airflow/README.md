@@ -127,30 +127,54 @@ python3 airflow/dags/tests/run_all.py --only test_support_ingest_contract.py
 # the slot battery: everything that runs in the worker image, then the live half
 docker exec airflow-worker python /opt/airflow/dags/tests/run_all.py --all
 docker exec airflow-worker python /opt/airflow/dags/tests/run_all.py --tier live
+
+# what e2e-testing/full-cycle.sh runs on a slot (phases 8a-vii and 8b-iv)
+docker exec -e PYTHONPATH=/opt/airflow/dags -e REQUIRE_SOURCE_CONTRACT=1 airflow-worker \
+  python /opt/airflow/dags/tests/run_all.py --tier static --tier worker \
+  --skip test_manifest_vs_docs.py --skip test_semantic_serve_spec.py
+docker exec -e PYTHONPATH=/opt/airflow/dags airflow-worker \
+  python /opt/airflow/dags/tests/run_all.py --tier live
 ```
 
 | tier | suites | needs | where it runs |
 |---|---|---|---|
-| `static` | 11 | stdlib + PyYAML only — no `airflow`, no `psycopg2`, no database, no network, no docker | **blocks CI** (the static job's "dags/tests battery (blocking)" step) and runs on any checkout |
-| `worker` | 18 | the airflow image (`airflow`, `psycopg2`, the dbt tree, the `/opt/airflow/dags` layout) — still hermetic of any warehouse | `--all` inside `airflow-worker`; not GitHub CI (a hosted runner has none of it) |
-| `live` | 5 | a live EDW / source API / Airflow metadata DB; two write to a scratch schema | `--tier live` (or `--all`) on a slot |
+| `static` | 11 | stdlib + PyYAML only — no `airflow`, no `psycopg2`, no database, no network, no docker | **blocks CI** (the static job's "dags/tests battery (blocking)" step) and runs on any checkout; also runs in `full-cycle.sh` **phase 8a-vii** on a slot, where `REQUIRE_SOURCE_CONTRACT=1` makes the source-contract skip a failure |
+| `worker` | 18 | the airflow image (`airflow`, `psycopg2`, the dbt tree, the `/opt/airflow/dags` layout) — still hermetic of any warehouse | `full-cycle.sh` **phase 8a-vii** in `airflow-worker` (the cycle's caller), and `--all` by hand; not GitHub CI (a hosted runner has none of it) |
+| `live` | 5 | a live EDW / source API / Airflow metadata DB; two write to a scratch schema | `full-cycle.sh` **phase 8b-iv** in `airflow-worker`, once the raw layer and the source are populated; `--tier live` by hand on a slot |
 
-**Which suites block CI, and why those.** The 11 `static` suites are the ones a
-hosted runner can actually execute, so they are the ones a red commit cannot
-merge past. Two of them keep their own CI steps and are skipped by the battery
-there, because those steps pass a flag the battery does not
-(`test_manifest_vs_docs.py --packages-only` — the dbt package contract — and
-`test_semantic_serve_spec.py`): `--skip` says so in the log rather than running
-them twice with different arguments.
+**Where the tiers run now, and the phase that is the caller (t_9f0a2072).** The
+`worker` and `live` tiers are the **slot battery**, not a PR gate: a hosted runner
+has no airflow image and no EDW, and a blocking step that cannot pass is not a gate
+(t_0d0162a3). Both now have an automatic caller — `e2e-testing/full-cycle.sh` — and
+the tier is reached by every mode (`--verify` included):
 
-The `worker` and `live` tiers are the **slot battery**, not a PR gate: a hosted
-runner has no airflow image and no EDW, and a blocking step that cannot pass is
-not a gate (t_0d0162a3). They have no automatic caller yet — `--all` in
-`airflow-worker` is the documented command, and wiring it into
-`e2e-testing/full-cycle.sh` needs the slot's `airflow/dags` refreshed first (the
-dev slot's mount carries no `tests/` directory at all today, measured 2026-12-07).
-That gap is **t_9f0a2072**; until it lands, treat `--all` as a hand-run gate, not
-as something a cycle proves.
+| phase | what it runs | where in the cycle | harness grep |
+|---|---|---|---|
+| **8a-vii** | `--tier static --tier worker` (9 + 18 suites; the 2 CI-owned ones skipped by name) | with the structural checks, before the data gates | `^(TOTAL:\|FAILED \|UNCLASSIFIED\|REGISTRY\|  (FAIL\|SKIP))` |
+| **8b-iv** | `--tier live` (5 suites) | after 8b/8b-ii/8b-iii — it needs the raw layer and the source populated | the same |
+
+* **The static tier runs there too, not only the worker one.** Two of the three
+  suites phase 8a-vii used to run by hand are `static`, and they are the pair CI
+  cannot assert: `test_source_window_contract.py`'s published-contract section
+  SKIPS without a source DB. Dropping them because "the battery covers them" would
+  take the only live-source assertion of the generator contract out of every gate,
+  so the phase passes `REQUIRE_SOURCE_CONTRACT=1` and treats a missing contract
+  table as a finding (the source delete refuses on it).
+* **The two CI-owned suites are skipped by name** — `--skip test_manifest_vs_docs.py`
+  (phase 8a-vi runs it from the *checkout*; containerised it walks up from
+  `/opt/airflow/dags/tests`, finds no repo, prints `SKIP no doc claims checked` and
+  exits 0 — a green line that verified nothing) and `--skip test_semantic_serve_spec.py`
+  (its own CI step passes a flag the battery does not). They print as `SKIP` with
+  the reason rather than running twice with different arguments.
+* **The phase fails on a non-zero exit AND on a missing `TOTAL:` line.** A run that
+  produced no tally reported no verdict; `TOTAL` is quoted into the phase log so the
+  harness reader sees the number without opening `verify_seed.out` (t_c35090b5).
+* **The live tier is a gate, not a ritual.** It is not read-only — the retention
+  suite creates and drops `retention_selftest`-family scratch schemas, the
+  serialization suite takes (and releases) advisory locks on the real EDW, and the
+  metadata case is a dry run that asserts the row count is unchanged. If it is ever
+  taken back out of the cycle, say so here and in the phase comment: an unrun tier
+  must not read as a passing one.
 
 **What it prints** (measured 2026-12-07 on CT106 in `airflow-worker`, Python
 3.12.13; the host gives the same static line with neither `airflow` nor
@@ -179,17 +203,34 @@ made unimportable — **11 passed, 0 failed, 725 checks** in the worker, which i
 what makes "these are the CI suites" a measurement rather than a claim. A suite
 that needed one of them reddens here and gets `worker` instead.
 
-`--tier live` in the worker: **TOTAL: 5 passed, 0 failed, 0 skipped** (411
-checks; `test_incremental_watermarks.py` alone is 214). `--all` on the same tree
-was **33 passed, 1 failed** (`checks: 1603 passed, 35 failed`) when this runner
-landed, and the red one was that suite: its "unshifted window start" expectations
-predated the retention fetch floor (`1c77828`, t_dcc91646: the loader now starts
-at `max(watermark − reach, now − retention)`), so it failed on every slot whose
-clock had passed 2026-10-23. Nothing ran it between those two commits, which is
-the whole reason a battery exists. It was carded as **t_ef10217e** and is now
-re-based on the floor — both arms, because only one is reachable per watermark:
-a watermark older than the policy window must be read from the floor *and say
-so*, a fresh one must go through untouched and silently.
+**What the cycle's two phases print** (measured on CT106 2026-12-07, on the tree
+refreshed to main — `run_all.py` byte-identical to
+`git show a5d2ebc:airflow/dags/tests/run_all.py`, sha256 `448f4dbf…`):
+
+```
+  --- dags/tests battery: static + worker tiers (run_all.py) ---
+    SKIP  test_manifest_vs_docs.py               python airflow/dags/tests/test_manifest_vs_docs.py --packages-only
+    SKIP  test_semantic_serve_spec.py            python airflow/dags/tests/test_semantic_serve_spec.py
+  TOTAL: 27 passed, 0 failed, 2 skipped
+PASS  dags/tests battery green (static + worker: 27 passed, 0 failed, 2 skipped)
+
+  --- dags/tests battery: live tier (run_all.py) ---
+  TOTAL: 5 passed, 0 failed, 0 skipped
+PASS  dags/tests live tier green (5 passed, 0 failed, 0 skipped)
+```
+
+The worker tier alone is **TOTAL: 18 passed, 0 failed, 0 skipped** (505 checks);
+the live tier **5 passed, 0 failed** (411 checks; `test_incremental_watermarks.py`
+alone is 214). `--all` on the same tree was **33 passed, 1 failed**
+(`checks: 1603 passed, 35 failed`) when this runner landed, and the red one was
+that suite: its "unshifted window start" expectations predated the retention fetch
+floor (`1c77828`, t_dcc91646: the loader now starts at
+`max(watermark − reach, now − retention)`), so it failed on every slot whose clock
+had passed 2026-10-23. Nothing ran it between those two commits, which is the whole
+reason a battery exists. It was carded as **t_ef10217e** and is now re-based on the
+floor — both arms, because only one is reachable per watermark: a watermark older
+than the policy window must be read from the floor *and say so*, a fresh one must
+go through untouched and silently.
 
 **Two rules the runner enforces, because both are this defect's neighbours:**
 

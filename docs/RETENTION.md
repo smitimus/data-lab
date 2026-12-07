@@ -1296,6 +1296,16 @@ The live suite prints the held line and asserts on it, and it touches only
 connection at all — it exercises the two helpers `grocery_ingest_api` builds its windows
 from.
 
+**The e2e cycle runs these through the battery (t_9f0a2072).** `full-cycle.sh`
+**phase 8a-vii** executes `run_all.py --tier static --tier worker` in
+`airflow-worker` with `REQUIRE_SOURCE_CONTRACT=1`, so `test_retention_registry.py`
+and `test_source_window_contract.py` are gates without anyone typing them; the live
+half (`test_retention_guard_live.py`) runs in **phase 8b-iv** as part of
+`--tier live`. The phase fails on a non-zero exit and quotes the battery's
+`TOTAL:` line, so a red guard is visible in the cycle log and not only inside
+`verify_seed.out`. Run the commands above by hand when you want one suite's full
+output.
+
 ## Load time is not event time (the trap this policy has already hit)
 
 On a raw table, **`created_at` is the load time, not the time anything happened.**

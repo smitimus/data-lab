@@ -1133,29 +1133,51 @@ phase_verify() {
   [ "$mc_rc" -eq 0 ] && pass "dbt docs counts match the tree" \
     || fail "a doc's dbt count disagrees with the tree (gate exit $mc_rc)"
 
-  # 8a-vii: the retention policy's own guards. These two suites are the teeth of
-  # `grocery_retention` — the source window must track the generator's published
-  # contract (and refuse below it, fail-closed), and the registry must refuse a
-  # dimension table, a load-time date and a `--days 0`. Neither suite was wired into
-  # anything before this: a guard with no phase does not run, and the `--target source`
-  # delete path had never executed at all until the contract card (t_6159aa95).
+  # 8a-vii: the dags/tests battery (t_9f0a2072). Until this phase, three suites ran
+  # here by hand — test_source_window_contract.py, test_retention_registry.py,
+  # test_profile_env_var.py — and the other 31 in the battery had NO caller: CI
+  # blocked on the static 11, `run_all.py` classified the rest, and "the 18 worker
+  # suites" was a command in a README. A runner nothing runs is a documented ritual,
+  # not a guard (t_bddc7add, one level up).
   #
-  # REQUIRE_SOURCE_CONTRACT=1 (t_9a33735e): without it the contract suite SKIPS its
-  # published-path section whenever the source is unreachable, and this phase passes
-  # on a run that never read a contract — the class of green line this repo has been
-  # bitten by. In a cycle the source IS up, and its table must be there: a source
-  # whose generator predates `control.generator_contract` is a real finding (the
-  # source delete refuses on it), so it fails here by name instead of skipping.
-  local ret_out ret_rc
-  ret_out="$(docker exec -e PYTHONPATH=/opt/airflow/dags -e REQUIRE_SOURCE_CONTRACT=1 airflow-worker sh -c '
-      python /opt/airflow/dags/tests/test_source_window_contract.py && \
-      python /opt/airflow/dags/tests/test_retention_registry.py && \
-      python /opt/airflow/dags/tests/test_profile_env_var.py' 2>&1)"; ret_rc=$?
-  printf '%s\n' "$ret_out" >> "$LOG_DIR/verify_seed.out"
-  printf '%s\n' "  --- retention guards (source window contract + registry + profile credentials) ---"
-  printf '%s\n' "$ret_out" | grep -E "^(All [0-9]+|FAILED|  FAIL)" | sed 's/^/  /'
-  [ "$ret_rc" -eq 0 ] && pass "retention guards green (source window contract + registry)" \
-    || fail "a retention guard failed (see verify_seed.out)"
+  # WHY THE STATIC TIER RUNS HERE AND NOT ONLY THE WORKER ONE. Two of the three
+  # hand-run suites live in `static`, and they are exactly the pair CI cannot assert:
+  # test_source_window_contract.py's published-contract section SKIPS without a source
+  # DB, and a hosted runner has none. Dropping them because "the battery covers them"
+  # would take the only live-source assertion of the generator contract out of every
+  # gate — the defect this card exists to end, one tier over. So the phase runs
+  # `--tier static --tier worker` and keeps REQUIRE_SOURCE_CONTRACT=1 (t_9a33735e): a
+  # source whose generator predates `control.generator_contract` is a real finding —
+  # the source delete refuses on it — so it fails by name here instead of skipping.
+  # The two suites the harness already covers elsewhere are skipped BY NAME, and the
+  # `--skip` shows as SKIP with its reason rather than running twice with different
+  # arguments: 8a-vi above runs test_manifest_vs_docs.py from the CHECKOUT (inside the
+  # worker it walks up from /opt/airflow/dags/tests, finds no repo, prints `SKIP no
+  # doc claims checked` and exits 0 — a green line that verified nothing), and
+  # test_semantic_serve_spec.py has its own CI step with a flag this battery does not
+  # pass. `run_all.py` is also the registry parity check: a suite on disk that nobody
+  # classified, or an entry whose file is gone, reddens this phase.
+  #
+  # THE TOTAL LINE IS THE PHASE'S EVIDENCE (t_c35090b5). run_all.py prints
+  # `TOTAL: N passed, M failed, K skipped`; the grep below quotes it plus every
+  # FAIL/SKIP row into the phase log, and the full output goes to verify_seed.out. A
+  # missing TOTAL is a FAILURE, not a quiet pass — the verdict has to be quotable.
+  local bat_out bat_rc bat_total
+  bat_out="$(docker exec -e PYTHONPATH=/opt/airflow/dags -e REQUIRE_SOURCE_CONTRACT=1 \
+      airflow-worker python /opt/airflow/dags/tests/run_all.py \
+      --tier static --tier worker \
+      --skip test_manifest_vs_docs.py --skip test_semantic_serve_spec.py 2>&1)"; bat_rc=$?
+  printf '%s\n' "$bat_out" >> "$LOG_DIR/verify_seed.out"
+  bat_total=$(printf '%s\n' "$bat_out" | sed -n 's/^TOTAL: //p' | tail -1)
+  printf '%s\n' "  --- dags/tests battery: static + worker tiers (run_all.py) ---"
+  printf '%s\n' "$bat_out" | grep -E "^(TOTAL:|FAILED |UNCLASSIFIED|REGISTRY|  (FAIL|SKIP))" | sed 's/^/  /'
+  if [ -z "$bat_total" ]; then
+    fail "dags/tests battery printed no TOTAL line (run_all.py exit $bat_rc) — no verdict was produced"
+  elif [ "$bat_rc" -eq 0 ]; then
+    pass "dags/tests battery green (static + worker: $bat_total)"
+  else
+    fail "dags/tests battery red (run_all.py exit $bat_rc: $bat_total — see verify_seed.out)"
+  fi
 
   # 8b: data actually flowed through (raw loaded, mart layer populated).
   # The numbers come from measure_edw, taken before the guard decided the
@@ -1260,6 +1282,41 @@ phase_verify() {
     echo "  column-profile: NO PROFILE (harness rc=$cp_rc) — no field-level verdict was produced,"
     echo "                  and this is not a pass: $cp_json is empty or missing."
     printf '%s\n' "$cp_out" | tail -3 | sed 's/^/                  /'
+  fi
+
+  # 8b-iv: the battery's LIVE tier (t_9f0a2072). Five suites that need the platform
+  # the phases above just built, which is why this sits here and not next to 8a-vii's
+  # static checks: test_incremental_watermarks.py reads the union of both source clocks
+  # out of the source API AND the source DB, test_verify_raw_vs_source.py's last three
+  # cases are end-to-end against that live source, test_ingest_serialization.py takes
+  # advisory locks on the real EDW, test_retention_guard_live.py writes and deletes
+  # rows in a scratch schema, and test_metadata_version_retention.py needs the Airflow
+  # metadata DB. On a virgin slot the tier is unrunnable by construction — raw and the
+  # source have to be populated first.
+  #
+  # THEY ARE NOT READ-ONLY, and that is checked rather than assumed: the retention
+  # suite creates `retention_selftest`-family scratch schemas and drops them in a
+  # `finally`, the serialization suite's locks are released with its connections, and
+  # the metadata case is a DRY RUN that asserts the row count is unchanged (its case
+  # 9d). Measured on CT106 2026-12-07: TOTAL: 5 passed, 0 failed, 411 checks, ~25 s.
+  #
+  # Kept as its own phase, not folded into 8a-vii, so a red here reads as "the data
+  # layer's live half" and not as "a unit suite broke". If this tier is ever taken out
+  # of the cycle, say so HERE and in airflow/README.md — an unrun tier must never read
+  # as a passing one.
+  local liv_out liv_rc liv_total
+  liv_out="$(docker exec -e PYTHONPATH=/opt/airflow/dags \
+      airflow-worker python /opt/airflow/dags/tests/run_all.py --tier live 2>&1)"; liv_rc=$?
+  printf '%s\n' "$liv_out" >> "$LOG_DIR/verify_seed.out"
+  liv_total=$(printf '%s\n' "$liv_out" | sed -n 's/^TOTAL: //p' | tail -1)
+  printf '%s\n' "  --- dags/tests battery: live tier (run_all.py) ---"
+  printf '%s\n' "$liv_out" | grep -E "^(TOTAL:|FAILED |UNCLASSIFIED|REGISTRY|  (FAIL|SKIP))" | sed 's/^/  /'
+  if [ -z "$liv_total" ]; then
+    fail "dags/tests live tier printed no TOTAL line (run_all.py exit $liv_rc) — no verdict was produced"
+  elif [ "$liv_rc" -eq 0 ]; then
+    pass "dags/tests live tier green ($liv_total)"
+  else
+    fail "dags/tests live tier red (run_all.py exit $liv_rc: $liv_total — see verify_seed.out)"
   fi
 
   # 8c: service endpoints

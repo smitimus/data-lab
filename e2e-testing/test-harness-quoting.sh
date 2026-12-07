@@ -195,17 +195,28 @@ fi
 rm -rf "$d"
 
 # --- 5. a body inside "$( … )" is NOT a blind spot -------------------------
-# The retention-guard command in phase 8b is `ret_out="$(docker exec … sh -c '…
-# …')"`. Its single quotes are real (the outer double quotes stop at the
-# substitution), so an apostrophe in there drops commands exactly the same way.
+# A body handed to `docker exec … sh -c '…'` inside a command substitution has
+# REAL single quotes — the outer double quotes stop at the `$(`, so the body's
+# quotes are the shell's own — and an apostrophe in there drops commands exactly
+# the same way. This case used to plant into the retention-guard invocation at
+# phase 8b, which became 8a-vii's dags/tests battery (t_9f0a2072) and took the
+# anchor with it. It now writes its own fixture: a self-check that only works
+# while a caller looks a particular way is testing the caller, and it fails as
+# `BAD` on an unrelated edit.
 d="$(fixture)"
-line="$(python3 - "$d/e2e-testing/full-cycle.sh" <<'PY'
+cat > "$d/e2e-testing/zz-subshell-body.sh" <<'FIXTURE'
+#!/usr/bin/env bash
+out="$(docker exec c sh -c '
+    echo one
+    echo two')"
+printf '%s\n' "$out"
+FIXTURE
+line="$(python3 - "$d/e2e-testing/zz-subshell-body.sh" <<'PY'
 import sys
 p = sys.argv[1]
 lines = open(p, encoding="utf-8").read().split("\n")
-op = next(i for i, l in enumerate(lines)
-          if 'ret_out="$(docker exec' in l and "sh -c '" in l)
-lines.insert(op + 1, "      # the operator's own note")
+op = next(i for i, l in enumerate(lines) if "sh -c '" in l)
+lines.insert(op + 1, "    # the operator's own note")
 open(p, "w", encoding="utf-8").write("\n".join(lines))
 print(op + 1)
 PY
@@ -214,7 +225,7 @@ if [ -z "$line" ]; then
   bad "possessive inside \"\$( … )\" (the plant did not apply — anchor gone)"
 else
   expect_names "a possessive inside \"\$( … sh -c '…')\" is named" \
-    "$d" "e2e-testing/full-cycle.sh:$line"
+    "$d" "e2e-testing/zz-subshell-body.sh:$line"
 fi
 rm -rf "$d"
 
