@@ -1116,7 +1116,11 @@ graph is acyclic; **3a–3c** every referenced route takes exactly its children'
 read cut (`cut_from`), every cut provider is upstream of the route that uses it,
 and a route nothing references carries no cut; **4a/4b** the DAG comment still
 names this suite and the file it names is this one — the promise and the guard
-checked as one object, which is the defect this card was filed for.
+checked as one object, which is the defect this card was filed for; **5a–5d** the
+run-state shape (the grocery suite's 7a–7d): `verify_raw_vs_source` is the DAG's
+only leaf, it keeps `trigger_rule="all_done"`, every ingest route feeds it, and the
+leaf still runs the guarded callable — Airflow 3 derives a run's state from its
+leaf task instances, so a failed load cannot leave the run green.
 
 Two `survey.surveys` edges are credited from the SOURCE schema (check 1g)
 instead of from a `relationships` test: `stg_support_surveys` projects
@@ -1127,8 +1131,13 @@ test or the model stops aliasing the column, so the credit cannot become a
 standing exemption (grocery's `SINGULAR_TEST_EDGES` is the same shape).
 
 Unlike the grocery suite there is no retention-registry coverage (1h/2e/2f) —
-`apply_retention.RAW_FK_EDGES` is grocery-only — and no run-state section (7a–7d);
-support's verify task is pinned by `dags/tests/test_support_ingest_contract.py`.
+`apply_retention.RAW_FK_EDGES` is grocery-only. The run-state checks are **not**
+deferred to another file: they are 5a–5d right here. The file a reader might
+expect to own them, `dags/tests/test_support_ingest_contract.py`, asserts registry
+claims only (no test there touches the verify task), is pytest-style with no
+`__main__`, and has no pytest or runner in this stack at all (t_bddc7add), so it
+cannot pin that shape.
+
 Both suites add the dags root to `sys.path` themselves: Airflow's own processes
 get the bundle, but `python /opt/airflow/dags/tests/<suite>.py` puts only the
 `tests/` directory on the path and the DAG module's `from pipeline_dag import

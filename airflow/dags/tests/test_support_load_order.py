@@ -39,14 +39,28 @@ What it proves, mirroring `dags/tests/test_load_order.py` (the grocery suite):
      the missing parent; a parent window that then ran to its own task start would
      load a parent whose child had already been read, which is the same defect
      mirrored. Support has no as-of pair and no snapshot-bound route (unlike
-     grocery's t_5a16129f cluster), so 4c holds unconditionally: a route nothing
+     grocery's t_5a16129f cluster), so 3c holds unconditionally: a route nothing
      references carries no cut at all.
+  4. The promise. The DAG comment names this suite, and the file it names is this
+     one — the claim and the guard checked as one object, because a comment naming
+     a test is exactly the defect this card was filed for.
+  5. Run state (the grocery suite's 7a–7d, adapted). `verify_raw_vs_source` is the
+     DAG's only leaf and carries `trigger_rule="all_done"`; Airflow 3 derives a
+     run's terminal state from its leaf task instances only, so that leaf's state
+     IS the run's state. 5a–5d hold the structure: one leaf, the rule still
+     `all_done` (never `all_success`, which would skip the invariant exactly when
+     a partial load needs measuring), every route feeding it, and the guarded
+     callable on it.
 
-Not asserted here, because support has no equivalent: the retention registry
-coverage and run-state checks of the grocery suite 1h/2e/2f/7a-7d. Support's
-loads are not pruned by `apply_retention` (its registry is grocery-only) and
-`support_ingest_api`'s verify task is covered by
-`dags/tests/test_support_ingest_contract.py`.
+Not asserted here, because support has no equivalent: the retention-registry
+coverage of the grocery suite (1h/2e/2f) — support's loads are not pruned by
+`apply_retention`, whose registry is grocery-only.
+
+`dags/tests/test_support_ingest_contract.py` does NOT assert the run-state shape:
+it holds registry claims only (no test there touches the verify task). It is also
+pytest-style with no `__main__` and no pytest inside `airflow-worker`, so it
+cannot run in this stack at all (t_bddc7add). 5a–5d are what pin that shape for
+support — do not point a reader at the contract suite for it.
 """
 from __future__ import annotations
 
@@ -87,6 +101,11 @@ if DAGS_DIR not in sys.path:
 MODEL_ROUTE_ALIASES = {
     "stg_support_surveys": "survey_surveys",
 }
+
+# The DAG's verify task. Unlike grocery's module this one exports no constant for
+# it (`support_ingest_api.py` builds the operator inline), so the id is pinned
+# HERE; 5a fails if the DAG renames it rather than the check silently passing.
+VERIFY_TASK_ID = "verify_raw_vs_source"
 
 # An FK edge the support staging suite does NOT assert, credited from the source
 # schema instead: (child route, parent route, child column in the model, why).
@@ -388,6 +407,45 @@ def main():
           and os.path.exists(os.path.join(DAGS_DIR, "tests",
                                           "test_support_load_order.py")),
           os.path.basename(__file__))
+
+    # ------------------------------------------------------------------
+    # 5. run state (the grocery suite's 7a-7d) — a failed load must not leave
+    #    the run green
+    #
+    # Airflow 3 derives a DAG run's terminal state from its LEAF task instances
+    # only (airflow/models/dagrun.py -> `_tis_for_dagrun_state` ->
+    # `is_effective_leaf` -> `leaf_tis`). This DAG has exactly one leaf, so that
+    # leaf's state IS the run's state, which is why `all_done` on it is
+    # load-bearing: it has to RUN when a sibling fails, and `all_success` would
+    # skip the invariant exactly when a partial load needs measuring (grocery
+    # measured that on CT107 2026-10-25: 1 failed + 6 upstream_failed,
+    # dag_run.state = success). 5a-5d hold the structure; the guard's behaviour
+    # is proved in grocery's test_verify_raw_vs_source.py section 9, and support's
+    # first ingest run on dev reddened through this leaf (t_3c8e4bdd).
+    # ------------------------------------------------------------------
+    leaves = sorted(t.task_id for t in si.dag.tasks if not t.downstream_task_ids)
+    check("5a verify_raw_vs_source is the DAG's only leaf, so its state IS the run state",
+          leaves == [VERIFY_TASK_ID], str(leaves))
+
+    verify_task = si.dag.get_task(VERIFY_TASK_ID)
+    # Compared on the enum's VALUE, not str(): Airflow 3 keeps trigger_rule as a
+    # TriggerRule enum whose str() is `<TriggerRule.ALL_DONE: 'all_done'>`.
+    rule = getattr(verify_task, "trigger_rule", None)
+    check("5b verify keeps trigger_rule=all_done — it must RUN when a sibling fails "
+          "(all_success would skip the invariant exactly when a partial load needs it)",
+          getattr(rule, "value", rule) == "all_done", f"trigger_rule={rule!r}")
+
+    # The guard can only see, and only speaks for, tasks that feed this leaf. A
+    # route wired anywhere else would fail without touching the run state.
+    stray = [t for t in route_tasks
+             if reachable(downstream, t, goal=VERIFY_TASK_ID) is None]
+    check("5c every ingest route task feeds the verify leaf", not stray, str(stray)[:300])
+
+    # ... and the leaf must run the GUARDED callable: swapping in another callable
+    # keeps 5a/5b true while the run-state channel disappears.
+    check("5d the leaf runs the guarded callable",
+          verify_task.python_callable is si.verify_raw_vs_source,
+          str(getattr(verify_task, "python_callable", None)))
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:
