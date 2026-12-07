@@ -162,6 +162,59 @@ jobs:
       - name: Image pin + doc-table guard (blocking)
         run: bash e2e-testing/test-image-pins.sh
 
+      # BLOCKING. The remaining e2e-testing/ tree guards that are offline by
+      # construction and survive `bash -e` — one step, not ten (t_f8f7056d).
+      # Same defect class as the two steps above: each of these guards existed,
+      # passed when a human typed the command, and had NO automated caller, so
+      # the thing it pins could rot unnoticed for weeks. All nine read the tree,
+      # a stub on PATH or a throwaway copy; none talks to docker, psql, a slot or
+      # the network. Proven offline, not inferred: every suite below was run in
+      # `unshare -rn` (a network namespace with only loopback, DOWN) *and* under
+      # `bash -e`, in a fresh clone at fe0a73b, and each printed its own verdict:
+      #   test-accepted-sockets.sh        3.34 s  PASS — socket holders match docs/accepted-docker-sockets.md
+      #   test-cloudbeaver-seed.sh        1.42 s  CLOUDBEAVER SEED: PASS
+      #   test-dbt-permissions.sh         0.43 s  PASS — the dbt tree is not world-writable and the stack can still write it
+      #   test-init-sh-wipe-guard.sh      0.45 s  PASS=10 FAIL=0
+      #   test-pg-tls.sh                  1.97 s  Result: 0 failure(s) — All Postgres TLS invariants hold
+      #   test-raw-contract-gate.sh       0.21 s  12 passed, 0 failed
+      #   test-secret-rotation-edw-minio  0.73 s  SECRET-ROTATION TESTS: PASS
+      #   test-slot-policy.sh             0.22 s  PASS=18 FAIL=0
+      #   test-source-pin.sh              0.09 s  SOURCE PIN TESTS: PASS (7 assertions)
+      # Order is the alphabetical order above — the sequence it was measured in.
+      # 8.9 s for the nine. Every suite prints a verdict line and a count, so a
+      # green run here is a measured one, not an exit code with no product.
+      #
+      # Deliberately NOT here, and why (full list and the measured matrix in
+      # ci/README.md, "The other offline e2e-testing tree guards"):
+      #  - `test-rate-limits.sh`: NOT offline. It bursts HTTP at a live slot
+      #    (its default host is the dev slot's LAN address, see
+      #    docs/rate-limiting.md) and its "PASS (5/5 checks)" here was this
+      #    host's LAN access; a hosted runner cannot reach it. Needs a slot.
+      #  - `test-secret-defaults-slot-aware.sh`, `test-secret-defaults.sh`,
+      #    `test-cve-scan.sh`, `test-harness-quoting.sh`, `test-docs-gate.sh`,
+      #    `test-superset-provisioning.sh`, … : plain-green but they abort under
+      #    `bash -e` (the `out="$(expected-to-fail)"; rc=$?` idiom). They need a
+      #    one-pass -e-safety fix before they can be wired; that is its own card.
+      #  - `test-dom-scan-guard.sh`: exits 0 with `PASS (1 assertions)` and
+      #    SKIPs its live half without a host — a green that proves almost
+      #    nothing, so it is not wired.
+      #  - `test-armed-dags.sh` / `test-start-postgres-gate.sh` (70 s / 55 s,
+      #    plain-green but not `-e`-safe), and every `test-*.sh` that needs a live
+      #    slot or a docker daemon (`test-freshness-history-guard.sh` needs
+      #    airflow-worker) — they belong to the slot release gate
+      #    (`e2e-testing/full-cycle.sh` / a dags/tests battery tier), not here.
+      - name: Offline e2e-tree guards (blocking)
+        run: |
+          bash e2e-testing/test-accepted-sockets.sh
+          bash e2e-testing/test-cloudbeaver-seed.sh
+          bash e2e-testing/test-dbt-permissions.sh
+          bash e2e-testing/test-init-sh-wipe-guard.sh
+          bash e2e-testing/test-pg-tls.sh
+          bash e2e-testing/test-raw-contract-gate.sh
+          bash e2e-testing/test-secret-rotation-edw-minio.sh
+          bash e2e-testing/test-slot-policy.sh
+          bash e2e-testing/test-source-pin.sh
+
       # BLOCKING. `dbt deps` had one caller (dbt-docs' entrypoint) and dbt-docs
       # mounts grocery ONLY, so a slot that had never run the support domain
       # failed its first support_dbt run with "dbt found 3 package(s) specified
