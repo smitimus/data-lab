@@ -238,7 +238,7 @@ decision. Re-run the CVE scan whenever a bump happens — Trivy's database moves
 daily, so a scan result is a dated record, not a standing claim, and the committed
 `docs/cve-scan-*.md` files are that history.
 
-## Current state (2026-10-01; homepage re-pinned 2026-12-06)
+## Current state (2026-10-01; homepage re-pinned 2026-12-06; verisim-support re-pinned 2026-12-07)
 
 | image | pin | registry | CVE (CRIT/HIGH) |
 |---|---|---|---|
