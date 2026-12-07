@@ -5669,6 +5669,12 @@ def verify_raw_vs_source(source_days=None, **context) -> None:
     raw_windowed = {}
     try:
         with edw.cursor() as cur:
+            # The window this reconciliation counts in. `cutoff_sql` is the EDW's own
+            # policy window and it is DAY-TRUNCATED (t_b3ab4bc4): the oldest day
+            # either layer keeps is kept whole, so the comparison includes that whole
+            # day on both sides instead of a mid-day prefix of it. Safe in this
+            # direction by construction — a wider window can only make raw look
+            # longer, and the parity rule fails on a row the EDW is MISSING.
             cur.execute(f"SELECT {apply_retention.cutoff_sql(window_days)}")
             cutoff = cur.fetchone()[0]
             raw_items = []

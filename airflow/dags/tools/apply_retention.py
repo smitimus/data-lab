@@ -92,6 +92,23 @@ connected component of the registry's edges: its descendants, plus the subtree o
 every ancestor) is inside the window. The held rows come back on a later run, so the
 window converges per family instead of per row. `family_guard_sql` documents how the
 predicate is built (and why it is uncorrelated).
+
+…and a DAY is deleted whole, or not at all (t_b3ab4bc4). The family and chain rules
+make a row's *neighbourhood* atomic; this one makes its *day* atomic, because the
+cutoff used to be an instant (`now() - make_interval(days => N)`) over relations whose
+integrity invariant is per day. Measured on dev/106, 2026-12-07: an off-schedule EDW
+apply at 01:25:16 with the 32-day window cut `raw_timeclock.events` at
+`2026-11-05 01:25:16-05` and deleted the two `clock_in` rows of 11-05 while their
+`clock_out` siblings survived, which reddened `assert_timeclock_pairs` on the next run
+(`FAIL 2`, critical tier). The nightly DAG misses this by LUCK — it is scheduled at
+05:00Z, so its cutoff lands at `00:00:0x` local, on a day boundary (measured cutoffs
+`00:00:03.5`…`00:00:06.9`, every one taking exactly one whole day) — and a manual run,
+a DST shift, a scheduler slip or a day whose first punch is after the slip breaks the
+luck. So the cutoff is now **truncated to the start of the business day**
+(`cutoff_sql`), every registry entry declares its `grain`, and the audit row records
+the instant each relation was actually cut at. The price is at most 23 hours of extra
+retention per relation and it is the safe direction: the day that is kept is kept
+whole.
 """
 from __future__ import annotations
 
@@ -131,6 +148,27 @@ except Exception:  # pragma: no cover - the static-check path
 
 
 DEFAULT_RAW_DAYS = 32
+# THE CUTOFF'S GRAIN (t_b3ab4bc4)
+# --------------------------------
+# A retention window is a length of time, but what it ages out is not: every relation
+# in this registry is a per-DAY fact feed, and the dbt tests that assert its integrity
+# group by a day (`assert_timeclock_pairs` by `(employee_id, event_date)`,
+# `assert_lost_sales_ledger_matches_event_feed` by `(location, product, demand_date)`).
+# So the cutoff is truncated to the start of the day and a day is deleted whole or not
+# at all. `"instant"` — the old rule, `now() - N days` to the microsecond — is kept
+# expressible per entry (the registry carries `grain`), but it is only correct for a
+# relation whose invariant is row-sized, and no relation here is.
+#
+# The day is the BUSINESS day, and the models' `event_dt::date` groups in the session
+# timezone, so this names the zone explicitly instead of inheriting it: on every slot
+# the EDW's `TimeZone` is America/New_York (from `TZ` in `global.env`, written into
+# `postgresql.conf` at initdb), and the live suite asserts the two agree rather than
+# assuming it.
+BUSINESS_TIMEZONE = "America/New_York"
+GRAIN_DAY = "day"
+GRAIN_INSTANT = "instant"
+CUTOFF_GRAINS = (GRAIN_DAY, GRAIN_INSTANT)
+DEFAULT_GRAIN = GRAIN_DAY
 # The smallest window that cannot race the generator's own backfill (its published
 # `min_source_retention_days` today). Used only when `--target source` is given no
 # `--days` AND the contract is unreadable — in which case an --apply run refuses
@@ -158,10 +196,20 @@ UNDEFINED_TABLE = "42P01"
 #   mode="parent" -> no business date of its own (a bare line-item child); delete
 #                    rows whose `parent_key` matches a parent row older than the
 #                    cutoff. Children come before parents in this list.
+#   grain         -> WHICH cutoff the entry cuts on (t_b3ab4bc4). `"day"` truncates
+#                    `now() - N days` to the start of the business day, so a whole
+#                    day is deleted or none of it; `"instant"` is the old, tighter
+#                    rule. Declared on EVERY entry so the choice is visible where it
+#                    applies — see "A DAY IS DELETED WHOLE, OR NOT AT ALL" above and
+#                    `cutoff_sql`. Every relation here carries a per-day integrity
+#                    invariant (a day's punches pair, a day's ledger matches its event
+#                    feed, a day's schedules are the roster), so every one is `"day"`;
+#                    the registry test refuses `"instant"` without a `note` saying why.
 RELATION_REGISTRY: tuple[dict, ...] = (
     # --- POS ---------------------------------------------------------------
-    {"rel": "raw_pos.transaction_items", "date_col": "transaction_dt"},
-    {"rel": "raw_pos.return_items", "date_col": "return_dt"},
+    {"rel": "raw_pos.transaction_items", "date_col": "transaction_dt",
+     "grain": "day"},
+    {"rel": "raw_pos.return_items", "date_col": "return_dt", "grain": "day"},
     # `created_at` is NOT a business date on these raw tables: dlt lands the API
     # rows and a full-refresh rewrites the table, so created_at is the LOAD time
     # (measured on test 2026-11-15: min(created_at) = 2026-10-25 on every table
@@ -171,7 +219,7 @@ RELATION_REGISTRY: tuple[dict, ...] = (
     # before it: children first).
     {"rel": "raw_pos.loyalty_point_transactions", "mode": "parent",
      "parent": "raw_pos.transactions", "parent_key": "transaction_id",
-     "parent_date_col": "transaction_dt",
+     "parent_date_col": "transaction_dt", "grain": "day",
      # A CHAIN, not a bag of independent rows: `balance_after` is the running
      # balance of the member's priced rows in `(transaction_dt, pt_id)` order, so
      # deleting an INTERIOR row makes every surviving row after it unreconcilable
@@ -179,51 +227,53 @@ RELATION_REGISTRY: tuple[dict, ...] = (
      "chain": {"partition": "member_id", "tiebreak": "pt_id"},
      "note": "300 of 54,677 rows carry a NULL transaction_id (points earned "
              "without a purchase) and are therefore never deleted"},
-    {"rel": "raw_pos.transactions", "date_col": "transaction_dt"},
-    {"rel": "raw_pos.returns", "date_col": "return_dt"},
-    {"rel": "raw_pos.price_history", "date_col": "changed_at"},
+    {"rel": "raw_pos.transactions", "date_col": "transaction_dt", "grain": "day"},
+    {"rel": "raw_pos.returns", "date_col": "return_dt", "grain": "day"},
+    {"rel": "raw_pos.price_history", "date_col": "changed_at", "grain": "day"},
     # --- online ------------------------------------------------------------
-    {"rel": "raw_online.order_items", "date_col": "placed_dt"},
-    {"rel": "raw_online.order_events", "date_col": "event_dt"},
-    {"rel": "raw_online.orders", "date_col": "placed_dt"},
+    {"rel": "raw_online.order_items", "date_col": "placed_dt", "grain": "day"},
+    {"rel": "raw_online.order_events", "date_col": "event_dt", "grain": "day"},
+    {"rel": "raw_online.orders", "date_col": "placed_dt", "grain": "day"},
     # --- store ordering ----------------------------------------------------
     {"rel": "raw_ordering.store_order_items", "mode": "parent",
      "parent": "raw_ordering.store_orders", "parent_key": "order_id",
-     "parent_date_col": "order_dt"},
-    {"rel": "raw_ordering.store_orders", "date_col": "order_dt"},
+     "parent_date_col": "order_dt", "grain": "day"},
+    {"rel": "raw_ordering.store_orders", "date_col": "order_dt", "grain": "day"},
     # --- fulfillment -------------------------------------------------------
     {"rel": "raw_fulfillment.items", "mode": "parent",
      "parent": "raw_fulfillment.orders", "parent_key": "fulfillment_id",
-     "parent_date_col": "started_at"},
+     "parent_date_col": "started_at", "grain": "day"},
     # `started_at`, not `created_at`: see the note on the points ledger — on a raw
     # table created_at is the load time. started_at is the pick's own time
     # (populated on 6,849/6,849 rows on test, reaching back to 2026-09-28).
-    {"rel": "raw_fulfillment.orders", "date_col": "started_at"},
+    {"rel": "raw_fulfillment.orders", "date_col": "started_at", "grain": "day"},
     # --- transport ---------------------------------------------------------
     {"rel": "raw_transport.load_items", "mode": "parent",
      "parent": "raw_transport.loads", "parent_key": "load_id",
-     "parent_date_col": "departed_at"},
-    {"rel": "raw_transport.loads", "date_col": "departed_at"},
+     "parent_date_col": "departed_at", "grain": "day"},
+    {"rel": "raw_transport.loads", "date_col": "departed_at", "grain": "day"},
     # --- inventory ---------------------------------------------------------
-    {"rel": "raw_inv.receipt_items", "date_col": "received_dt"},
-    {"rel": "raw_inv.receipts", "date_col": "received_dt"},
-    {"rel": "raw_inv.stockout_events", "date_col": "event_dt"},
-    {"rel": "raw_inv.shrinkage_events", "date_col": "recorded_at"},
-    {"rel": "raw_inv.dsd_delivery_items", "date_col": "delivery_date"},
-    {"rel": "raw_inv.dsd_deliveries", "date_col": "delivery_date"},
-    {"rel": "raw_inv.short_ship_events", "date_col": "event_dt"},
-    {"rel": "raw_inv.supplier_credit_memos", "date_col": "submitted_dt"},
-    {"rel": "raw_inv.sku_demand_daily", "date_col": "demand_date",
+    {"rel": "raw_inv.receipt_items", "date_col": "received_dt", "grain": "day"},
+    {"rel": "raw_inv.receipts", "date_col": "received_dt", "grain": "day"},
+    {"rel": "raw_inv.stockout_events", "date_col": "event_dt", "grain": "day"},
+    {"rel": "raw_inv.shrinkage_events", "date_col": "recorded_at", "grain": "day"},
+    {"rel": "raw_inv.dsd_delivery_items", "date_col": "delivery_date",
+     "grain": "day"},
+    {"rel": "raw_inv.dsd_deliveries", "date_col": "delivery_date", "grain": "day"},
+    {"rel": "raw_inv.short_ship_events", "date_col": "event_dt", "grain": "day"},
+    {"rel": "raw_inv.supplier_credit_memos", "date_col": "submitted_dt",
+     "grain": "day"},
+    {"rel": "raw_inv.sku_demand_daily", "date_col": "demand_date", "grain": "day",
      "note": "the generator ACCUMULATES into a row while the day is inside the "
              "ingest reach; a day old enough to be outside it is safe to drop"},
     # --- labour / clock ----------------------------------------------------
-    {"rel": "raw_hr.schedules", "date_col": "scheduled_date"},
-    {"rel": "raw_timeclock.events", "date_col": "event_dt"},
+    {"rel": "raw_hr.schedules", "date_col": "scheduled_date", "grain": "day"},
+    {"rel": "raw_timeclock.events", "date_col": "event_dt", "grain": "day"},
     # --- pricing / ads -----------------------------------------------------
     {"rel": "raw_pricing.ad_items", "mode": "parent",
      "parent": "raw_pricing.weekly_ads", "parent_key": "ad_id",
-     "parent_date_col": "start_date"},
-    {"rel": "raw_pricing.weekly_ads", "date_col": "start_date"},
+     "parent_date_col": "start_date", "grain": "day"},
+    {"rel": "raw_pricing.weekly_ads", "date_col": "start_date", "grain": "day"},
 )
 
 # Relations that are DERIVED from the same registry for the verisim source DB.
@@ -1129,10 +1179,85 @@ def chain_guard_sql(item: dict, alias: str = "t",
     return "".join(clauses)
 
 
-def cutoff_sql(days: int) -> str:
-    # make_interval keeps the value a bound parameter: no f-string builds a
-    # number into the statement, so `--days` cannot become SQL.
-    return f"now() - make_interval(days => {int(days)})"
+def grain_of(item: dict) -> str:
+    """The cutoff grain of one registry entry, or a refusal.
+
+    `DEFAULT_GRAIN` covers a dict built in memory (a scratch-schema copy, a test
+    fixture); the shipped registry declares it on every entry and
+    `test_retention_registry.py` refuses an entry that does not.
+    """
+    grain = item.get("grain", DEFAULT_GRAIN)
+    if grain not in CUTOFF_GRAINS:
+        raise SystemExit(
+            f"REFUSED: {item.get('rel', '<entry>')} declares grain={grain!r}; the "
+            f"cutoff is either {GRAIN_DAY!r} (a whole business day at a time) or "
+            f"{GRAIN_INSTANT!r} (a row-sized instant). A third grain is a new "
+            f"policy, not a typo to guess at (t_b3ab4bc4).")
+    return grain
+
+
+def cutoff_sql(days: int, grain: str = DEFAULT_GRAIN) -> str:
+    """The cutoff for a window of `days`, at the entry's grain.
+
+    `make_interval` keeps the value a bound parameter: no f-string builds a number
+    into the statement, so `--days` cannot become SQL.
+
+    `grain="day"` truncates in `BUSINESS_TIMEZONE` and converts back, so the result
+    is the timestamptz of local midnight `days` ago — DST-correct via the zone
+    database, and independent of the session's `TimeZone` GUC (a session that
+    defaulted to UTC would otherwise put the boundary at 19:00 local, inside the
+    business day, and split it in a way no test would attribute to this file).
+
+    `grain="instant"` is the pre-t_b3ab4bc4 rule and exists for the mutation control
+    in the live suite: the SAME statement with an instant cutoff is what splits a
+    day, and a green guard that cannot be made to split one proves nothing.
+    """
+    base = f"now() - make_interval(days => {int(days)})"
+    if grain == GRAIN_INSTANT:
+        return base
+    if grain != GRAIN_DAY:
+        raise SystemExit(
+            f"REFUSED: unknown cutoff grain {grain!r} — expected one of "
+            f"{', '.join(CUTOFF_GRAINS)} (t_b3ab4bc4).")
+    # The parentheses around `base` are LOAD-BEARING: `AT TIME ZONE` binds tighter
+    # than the binary `-`, so `now() - make_interval(...) AT TIME ZONE 'z'` is
+    # `now() - ((interval) AT TIME ZONE 'z')` — which PostgreSQL refuses with
+    # `function timezone(unknown, interval) does not exist`. The live suite is what
+    # caught that, not a dry run: an f-string of SQL is only proved by executing it.
+    return (f"date_trunc('day', ({base}) AT TIME ZONE '{BUSINESS_TIMEZONE}')"
+            f" AT TIME ZONE '{BUSINESS_TIMEZONE}'")
+
+
+def cutoff_for(cur, cache: dict, days: int, item: dict):
+    """The cutoff instant for THIS entry, from a per-grain cache.
+
+    One statement per distinct grain in the run (today: one), not one per entry and
+    not one for the whole run: a run-wide cutoff is exactly the defect this closes,
+    and the audit row then records the instant the relation was actually cut at — a
+    day-grained row reads `00:00:00-05`, which is what makes `ops.retention_runs`
+    say which shape each relation used.
+    """
+    grain = grain_of(item)
+    if grain not in cache:
+        cur.execute(f"SELECT {cutoff_sql(days, grain)}")
+        cache[grain] = cur.fetchone()[0]
+    return cache[grain]
+
+
+def _cutoff_summary(rows: list[dict]) -> str:
+    """`day cutoff 2026-11-05T00:00:00-05:00` — the cutoff(s) a run actually used.
+
+    Per distinct (grain, cutoff) pair, so a mixed-grain run is visible rather than
+    reported as though it had one cutoff for every relation — the assumption this
+    card removed.
+    """
+    seen: list[str] = []
+    for row in rows:
+        shape = (f"{row.get('grain', DEFAULT_GRAIN)} cutoff "
+                 f"{(row.get('cutoff') or '')[:19]}")
+        if shape not in seen:
+            seen.append(shape)
+    return ", ".join(seen) if seen else "no relation"
 
 
 def relations_present(conn, registry: list[dict]) -> set[str]:
@@ -1388,9 +1513,12 @@ def resolve_registry(target: str, only: list[str] | None = None) -> list[dict]:
 def plan(conn, registry: list[dict], days: int, log=print) -> list[dict]:
     rows = []
     with conn.cursor() as cur:
-        cur.execute(f"SELECT {cutoff_sql(days)}")
-        cutoff = cur.fetchone()[0]
+        cutoffs: dict = {}
         for item in registry:
+            # Per ENTRY, not once per run: a run-wide cutoff is what cut inside a day
+            # and split it (t_b3ab4bc4). `cutoff_for` keeps it to one statement per
+            # distinct grain.
+            cutoff = cutoff_for(cur, cutoffs, days, item)
             # Unguarded: the plan is "what is older than the window", and a parent
             # held by a surviving child becomes deletable in the same run, once
             # that child is gone (children are processed first).
@@ -1403,6 +1531,7 @@ def plan(conn, registry: list[dict], days: int, log=print) -> list[dict]:
                     "relation": item["rel"],
                     "mode": item.get("mode", "date"),
                     "by": item.get("date_col") or item.get("parent"),
+                    "grain": grain_of(item),
                     "cutoff": cutoff.isoformat(),
                     "planned": 0,
                     "skipped": "relation absent",
@@ -1414,6 +1543,7 @@ def plan(conn, registry: list[dict], days: int, log=print) -> list[dict]:
                 "relation": item["rel"],
                 "mode": item.get("mode", "date"),
                 "by": item.get("date_col") or item.get("parent"),
+                "grain": grain_of(item),
                 "cutoff": cutoff.isoformat(),
                 "planned": planned,
             })
@@ -1425,9 +1555,9 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
     rows = []
     family = registry if family is None else family
     with conn.cursor() as cur:
-        cur.execute(f"SELECT {cutoff_sql(days)}")
-        cutoff = cur.fetchone()[0]
+        cutoffs: dict = {}
         for item in registry:
+            cutoff = cutoff_for(cur, cutoffs, days, item)
             # The candidate count (unguarded) is what `--max-rows` guards: it is
             # "everything older than the window on this relation", independent of
             # whether a child currently holds some of it.
@@ -1438,6 +1568,7 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
                 # there; a savepoint already cleared the failure, so the relations
                 # before this one stay committed.
                 rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
+                             "grain": grain_of(item),
                              "planned": 0, "deleted": 0,
                              "skipped": "relation absent"})
                 log(f"  {item['rel']:38s} skipped — not there (yet)")
@@ -1446,6 +1577,7 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
             guarded = bool(item.get("blocking_children"))
             if planned == 0 and not guarded:
                 rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
+                             "grain": grain_of(item),
                              "planned": 0, "deleted": 0})
                 log(f"  {item['rel']:38s} 0 (nothing older than the window)")
                 continue
@@ -1456,6 +1588,7 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
                     f"not a retention run. Nothing was deleted.")
             if not exec_or_absent(cur, delete_sql(item, family), {"cutoff": cutoff}):
                 rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
+                             "grain": grain_of(item),
                              "planned": planned, "deleted": 0,
                              "skipped": "relation absent"})
                 log(f"  {item['rel']:38s} skipped — not there (yet)")
@@ -1463,6 +1596,7 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
             deleted = cur.rowcount
             conn.commit()
             row = {"relation": item["rel"], "cutoff": cutoff.isoformat(),
+                   "grain": grain_of(item),
                    "planned": planned, "deleted": deleted}
             held_by = sorted({c["rel"] for c in item.get("blocking_children") or []}
                              | set(family_roots(item["rel"], family)))
@@ -1498,20 +1632,22 @@ def verify(conn, registry: list[dict], days: int,
     rows = []
     family = registry if family is None else family
     with conn.cursor() as cur:
-        cur.execute(f"SELECT {cutoff_sql(days)}")
-        cutoff = cur.fetchone()[0]
+        cutoffs: dict = {}
         for item in registry:
+            cutoff = cutoff_for(cur, cutoffs, days, item)
             if not exec_or_absent(cur, count_sql(item, registry=family),
                                   {"cutoff": cutoff}):
                 # Absent, not clean: report it as skipped so a green verify cannot
                 # be mistaken for "the delete reached everywhere" (see
                 # `exec_or_absent`).
                 rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
+                             "grain": grain_of(item),
                              "remaining_older_than_cutoff": 0,
                              "skipped": "relation absent"})
                 continue
             remaining = cur.fetchone()[0]
             rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
+                         "grain": grain_of(item),
                          "remaining_older_than_cutoff": remaining})
     return rows
 
@@ -1965,7 +2101,8 @@ def main(argv: list[str] | None = None) -> int:
             report["mode"] = "verify"
             report["relations"] = rows
             dirty = [r for r in rows if r["remaining_older_than_cutoff"]]
-            print(f"retention verify — target={args.target} window={days}d")
+            print(f"retention verify — target={args.target} window={days}d "
+                  f"({_cutoff_summary(rows)})")
             for r in rows:
                 flag = "STILL THERE" if r["remaining_older_than_cutoff"] else "clean"
                 print(f"  {r['relation']:38s} {r['remaining_older_than_cutoff']:>12,}  {flag}")
@@ -1979,7 +2116,7 @@ def main(argv: list[str] | None = None) -> int:
             if dry_run:
                 report["relations"] = planned
                 print(f"retention plan — target={args.target} window={days}d "
-                      f"({total:,} rows)")
+                      f"({total:,} rows; {_cutoff_summary(planned)})")
                 for r in planned:
                     print(f"  {r['relation']:38s} {r['planned']:>12,}  by {r['by']}")
             else:
@@ -1991,7 +2128,8 @@ def main(argv: list[str] | None = None) -> int:
                 report["relations"] = done
                 report["rows_deleted"] = sum(r["deleted"] for r in done)
                 print(f"retention apply — {report['rows_deleted']:,} rows deleted, "
-                      f"recorded in {AUDIT_SCHEMA}.{AUDIT_TABLE} run_id={args.run_id}")
+                      f"recorded in {AUDIT_SCHEMA}.{AUDIT_TABLE} "
+                      f"run_id={args.run_id} ({_cutoff_summary(done)})")
         report["total"] = sum(r.get("planned", 0) for r in report["relations"])
     finally:
         conn.close()

@@ -20,7 +20,13 @@ The scenario is the measured one, in a scratch schema so it touches no real data
   2. the same pair once the child has aged out — both must go, in one run,
      children first;
   3. an orphan (a child whose parent is already gone) — `plan_orphans` must find
-     it and `prune_orphans` must delete it, and only it.
+     it and `prune_orphans` must delete it, and only it;
+  4. a family (t_713d0342) and a chain (t_8c0c6bbf), each with its CONTROL: the same
+     statement with the guard removed must produce the defect, or a green run says
+     nothing;
+  5. a DAY that straddles the cutoff (t_b3ab4bc4), with the same control shape: the
+     same fixture and the same statement with `grain="instant"` must SPLIT the day,
+     and with `grain="day"` must take it whole — or leave it wholly alone.
 
 Why a scratch SCHEMA and not a scratch database: the tool's SQL is built from
 `rel` strings that name a schema, so remapping the two registry entries onto
@@ -817,6 +823,258 @@ def check_chain_source(ar, r: Result) -> None:
         src.close()
 
 
+GRAIN = "retention_grain"
+GRAIN_SRC = "retention_grain_src"
+# The relation the day-split is about: the one whose per-day pairing test
+# (`assert_timeclock_pairs`) went red on dev/106 when a run cut inside 2026-11-05.
+GRAIN_REL = "raw_timeclock.events"
+
+
+def _grain_rows(day_cutoff) -> list[tuple[str, str, str]]:
+    """One day that STRADDLES the instant cutoff, plus a wholly old and new day.
+
+    `day_cutoff` is local midnight `N` days ago and the instant cutoff is the same
+    window to the microsecond, so the straddle day is `day_cutoff`'s own date:
+    every row on it is >= `day_cutoff` (the day rule keeps them all) and the first
+    two are < the instant cutoff (the instant rule takes them). One microsecond
+    past midnight is deliberate — it keeps the split non-empty wherever the wall
+    clock sits in the day, which a round hour would not.
+    """
+    early = day_cutoff + timedelta(microseconds=1)
+    late = day_cutoff + timedelta(hours=12)
+    older = day_cutoff - timedelta(days=2) + timedelta(hours=12)
+    newer = day_cutoff + timedelta(days=3) + timedelta(hours=12)
+    for row in (early, late, older, newer):
+        assert row.tzinfo is not None, row
+    return [("straddle-early", "E1", early.isoformat()),
+            ("straddle-late", "E1", late.isoformat()),
+            ("older", "E2", older.isoformat()),
+            ("newer", "E3", newer.isoformat())]
+
+
+def _grain_entries(ar, schema: str, target: str) -> list[dict]:
+    """The real `raw_timeclock.events` entry twice: once `day`, once `instant`.
+
+    The entry is COPIED from the registry (never retyped), so the statement under
+    test is the one the nightly run builds; only `rel` and `grain` differ, which is
+    the whole point — same fixture, same SQL, one variable.
+    """
+    if target == "source":
+        base = next(e for e in ar.resolve_registry("source")
+                    if e["rel"] == ar.to_source_name(GRAIN_REL))
+    else:
+        base = next(e for e in ar.RELATION_REGISTRY if e["rel"] == GRAIN_REL)
+    out = []
+    for grain in (ar.GRAIN_DAY, ar.GRAIN_INSTANT):
+        entry = dict(base)
+        entry.pop("blocking_children", None)
+        entry["rel"] = f"{schema}.events_{grain}"
+        entry["grain"] = grain
+        out.append(entry)
+    return out
+
+
+def check_grain_edw(ar, r: Result) -> None:
+    """A whole day or none of it, on the raw layer (t_b3ab4bc4).
+
+    THE DEFECT. dev/106, 2026-12-07 01:25:16: an off-schedule EDW apply cut
+    `raw_timeclock.events` at `2026-11-05 01:25:16-05`, deleted the two `clock_in`
+    rows of that day and left their `clock_out` siblings. The next pipeline run
+    failed `dbt_test_staging`: `FAIL 2 assert_timeclock_pairs` (critical tier),
+    because that test pairs punches per (employee, day).
+
+    THE PROOF, as a mutation control. Two identical copies of the fixture and two
+    copies of the SAME registry entry, differing only in `grain`. The instant copy
+    must split the straddling day (its first row goes, its noon row stays); the day
+    copy must take the wholly old day and leave the straddling day whole. If both
+    arms agreed, the day rule would be untested — the fixture would pass for the
+    wrong reason.
+    """
+    try:
+        conn = ar.connect(profiles_dir=ar.PROFILES_DIR, profile_name=ar.PROFILE_NAME)
+    except Exception as exc:                              # noqa: BLE001 - diagnostic
+        print(f"  SKIP  grain (EDW) — no EDW connection here ({type(exc).__name__})")
+        return
+    conn.autocommit = False
+    days = ar.DEFAULT_RAW_DAYS
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SHOW TimeZone")
+            session_tz = cur.fetchone()[0]
+        if session_tz != ar.BUSINESS_TIMEZONE:
+            r.fail("the session's day is the business day",
+                   f"EDW session TimeZone is {session_tz!r}, the cutoff truncates in "
+                   f"{ar.BUSINESS_TIMEZONE!r}; the models group `event_dt::date` in "
+                   f"the SESSION zone, so the two must agree or the cutoff's `day` "
+                   f"is not the day the tests group by")
+        else:
+            r.ok("the session's day is the business day",
+                 f"EDW TimeZone = {session_tz} = BUSINESS_TIMEZONE")
+
+        with conn.cursor() as cur:
+            # Both cutoffs from ONE statement: `now()` is the transaction clock, so
+            # the two expressions are evaluated at the same instant and the fixture
+            # below cannot drift between them.
+            cur.execute(f"SELECT {ar.cutoff_sql(days, ar.GRAIN_INSTANT)}, "
+                        f"{ar.cutoff_sql(days, ar.GRAIN_DAY)}")
+            instant_cutoff, day_cutoff = cur.fetchone()
+            rows_in = _grain_rows(day_cutoff)
+            cur.execute(f"DROP SCHEMA IF EXISTS {GRAIN} CASCADE")
+            cur.execute(f"CREATE SCHEMA {GRAIN}")
+            for grain in (ar.GRAIN_DAY, ar.GRAIN_INSTANT):
+                cur.execute(f"CREATE TABLE {GRAIN}.events_{grain} ("
+                            f"event_id text PRIMARY KEY, employee_id text, "
+                            f"event_dt text)")
+                cur.executemany(f"INSERT INTO {GRAIN}.events_{grain} VALUES (%s,%s,%s)",
+                                rows_in)
+        conn.commit()
+        print(f"  grain (EDW) — scratch schema {GRAIN}, window {days}d, "
+              f"day cutoff {day_cutoff.isoformat()[:19]}, "
+              f"instant {instant_cutoff.isoformat()[:19]}")
+        if not (day_cutoff.strftime("%H:%M:%S.%f") == "00:00:00.000000"
+                and instant_cutoff > day_cutoff):
+            r.fail("the day cutoff is local midnight, the instant is inside the day",
+                   f"day={day_cutoff.isoformat()} instant={instant_cutoff.isoformat()}")
+            return
+        r.ok("the day cutoff is local midnight, the instant is inside the day",
+             f"day {day_cutoff.isoformat()[:19]} vs instant "
+             f"{instant_cutoff.isoformat()[:19]} (+"
+             f"{(instant_cutoff - day_cutoff).total_seconds() / 3600:.2f}h)")
+
+        registry = _grain_entries(ar, GRAIN, "edw")
+        rows = ar.apply(conn, registry, days, ar.DEFAULT_MAX_ROWS,
+                        family=registry, log=lambda *_: None)
+        by_grain = {x["relation"]: x for x in rows}
+        day_row = by_grain[f"{GRAIN}.events_{ar.GRAIN_DAY}"]
+        instant_row = by_grain[f"{GRAIN}.events_{ar.GRAIN_INSTANT}"]
+
+        left = {}
+        with conn.cursor() as cur:
+            for grain in (ar.GRAIN_DAY, ar.GRAIN_INSTANT):
+                cur.execute(f"SELECT count(*), min(event_dt) FROM "
+                            f"{GRAIN}.events_{grain}")
+                left[grain] = cur.fetchone()
+
+        # 1. the control: the SAME statement on an instant cutoff splits the day.
+        if instant_row["deleted"] != 2 or left[ar.GRAIN_INSTANT][0] != 2:
+            r.fail("an instant cutoff SPLITS the straddling day",
+                   f"deleted={instant_row['deleted']} left={left[ar.GRAIN_INSTANT]} "
+                   f"— expected 2 deleted (older + the 00:00:00.000001 row), 2 left")
+        else:
+            r.ok("an instant cutoff SPLITS the straddling day",
+                 f"deleted 2 (older + the day's first microsecond), 2 left — the "
+                 f"day is half gone")
+        # 2. the rule: the day cutoff takes the wholly old day and nothing of the day
+        #    that straddles the cutoff.
+        if day_row["deleted"] != 1 or left[ar.GRAIN_DAY][0] != 3:
+            r.fail("a day cutoff takes the day WHOLE or not at all",
+                   f"deleted={day_row['deleted']} left={left[ar.GRAIN_DAY]} — "
+                   f"expected 1 deleted (the wholly old day only), 3 left")
+        elif left[ar.GRAIN_DAY][1] != rows_in[0][2]:
+            r.fail("a day cutoff takes the day WHOLE or not at all",
+                   f"the oldest surviving row is {left[ar.GRAIN_DAY][1]}, expected "
+                   f"{rows_in[0][2]} — the day's prefix is missing")
+        else:
+            r.ok("a day cutoff takes the day WHOLE or not at all",
+                 f"deleted 1 (the wholly old day), 3 left and the straddling day "
+                 f"still starts at {left[ar.GRAIN_DAY][1][:19]}")
+        # 3. …and the two arms really did differ, or the fixture proves nothing.
+        if day_row["deleted"] == instant_row["deleted"]:
+            r.fail("the two grains disagree on the same fixture",
+                   f"both deleted {day_row['deleted']} rows — the control is asleep")
+        else:
+            r.ok("the two grains disagree on the same fixture",
+                 f"instant {instant_row['deleted']} rows vs day "
+                 f"{day_row['deleted']} — the grain is what changes the result")
+        # 4. the audit shape: each relation records the cutoff it was cut at.
+        if (day_row.get("grain") != ar.GRAIN_DAY
+                or instant_row.get("grain") != ar.GRAIN_INSTANT
+                or day_row["cutoff"][:19] != day_cutoff.isoformat()[:19]
+                or instant_row["cutoff"][:19] != instant_cutoff.isoformat()[:19]):
+            r.fail("each relation reports the cutoff it was cut at",
+                   f"day={day_row.get('grain')} {day_row['cutoff']!r}, "
+                   f"instant={instant_row.get('grain')} {instant_row['cutoff']!r}")
+        else:
+            r.ok("each relation reports the cutoff it was cut at",
+                 f"{ar.GRAIN_DAY} {day_row['cutoff'][:19]} / "
+                 f"{ar.GRAIN_INSTANT} {instant_row['cutoff'][:19]}")
+    finally:
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"DROP SCHEMA IF EXISTS {GRAIN} CASCADE")
+            conn.commit()
+        except Exception as exc:                          # noqa: BLE001 - diagnostic
+            print(f"cleanup: could not drop {GRAIN} ({exc})")
+        conn.close()
+
+
+def check_grain_source(ar, r: Result) -> None:
+    """The same rule on the source DB, where the dates are TYPED (t_b3ab4bc4).
+
+    `date_expr` is a different SQL string on that half (no regex guard), so the
+    statement that takes the day is a second statement, not the one the EDW case
+    proved. The cutoff SQL is shared, which is why this half only has to prove the
+    typed predicate agrees. Skipped, not failed, when the source is unreachable.
+    """
+    try:
+        src = ar.connect(profiles_dir=ar.PROFILES_DIR, dsn=ar.source_dsn(),
+                         profile_name=ar.PROFILE_NAME)
+    except Exception as exc:                              # noqa: BLE001 - diagnostic
+        print(f"  SKIP  grain (source) — no source DB connection here "
+              f"({type(exc).__name__})")
+        return
+    src.autocommit = False
+    days = ar.DEFAULT_SOURCE_DAYS
+    try:
+        with src.cursor() as cur:
+            cur.execute(f"SELECT {ar.cutoff_sql(days, ar.GRAIN_INSTANT)}, "
+                        f"{ar.cutoff_sql(days, ar.GRAIN_DAY)}")
+            instant_cutoff, day_cutoff = cur.fetchone()
+            rows_in = _grain_rows(day_cutoff)
+            cur.execute(f"DROP SCHEMA IF EXISTS {GRAIN_SRC} CASCADE")
+            cur.execute(f"CREATE SCHEMA {GRAIN_SRC}")
+            for grain in (ar.GRAIN_DAY, ar.GRAIN_INSTANT):
+                cur.execute(f"CREATE TABLE {GRAIN_SRC}.events_{grain} ("
+                            f"event_id text PRIMARY KEY, employee_id text, "
+                            f"event_dt timestamptz NOT NULL)")
+                cur.executemany(f"INSERT INTO {GRAIN_SRC}.events_{grain} "
+                                f"VALUES (%s,%s,%s)", rows_in)
+        src.commit()
+        print(f"  grain (source) — scratch schema {GRAIN_SRC}, window {days}d, "
+              f"day cutoff {day_cutoff.isoformat()[:19]}")
+
+        registry = _grain_entries(ar, GRAIN_SRC, "source")
+        rows = ar.apply(src, registry, days, ar.DEFAULT_MAX_ROWS, family=registry,
+                        log=lambda *_: None)
+        by_grain = {x["relation"]: x for x in rows}
+        day_row = by_grain[f"{GRAIN_SRC}.events_{ar.GRAIN_DAY}"]
+        instant_row = by_grain[f"{GRAIN_SRC}.events_{ar.GRAIN_INSTANT}"]
+        with src.cursor() as cur:
+            cur.execute(f"SELECT count(*) FROM {GRAIN_SRC}.events_{ar.GRAIN_DAY}")
+            day_left = cur.fetchone()[0]
+            cur.execute(f"SELECT count(*) FROM {GRAIN_SRC}.events_{ar.GRAIN_INSTANT}")
+            instant_left = cur.fetchone()[0]
+        if day_row["deleted"] != 1 or day_left != 3:
+            r.fail("source: a day cutoff takes the day WHOLE or not at all",
+                   f"deleted={day_row['deleted']} left={day_left} — expected 1 / 3")
+        elif instant_row["deleted"] != 2 or instant_left != 2:
+            r.fail("source: an instant cutoff SPLITS the same day",
+                   f"deleted={instant_row['deleted']} left={instant_left} — "
+                   f"expected 2 / 2")
+        else:
+            r.ok("source: a day cutoff is whole, an instant splits it",
+                 f"day 1 deleted / 3 left, instant 2 / 2 — same fixture, same "
+                 f"statement, typed dates")
+    finally:
+        try:
+            with src.cursor() as cur:
+                cur.execute(f"DROP SCHEMA IF EXISTS {GRAIN_SRC} CASCADE")
+            src.commit()
+        except Exception as exc:                          # noqa: BLE001 - diagnostic
+            print(f"cleanup: could not drop {GRAIN_SRC} ({exc})")
+        src.close()
+
+
 def main() -> int:
     ar = load_tool()
     try:
@@ -993,6 +1251,9 @@ def main() -> int:
     # ── 7. the chain rule: a sequence may only be pruned as a SUFFIX ──────────
     check_chain_edw(ar, r)
     check_chain_source(ar, r)
+    # ── 8. a DAY is deleted whole, or not at all (an instant cutoff splits it) ─
+    check_grain_edw(ar, r)
+    check_grain_source(ar, r)
 
     print()
     if r.failures:

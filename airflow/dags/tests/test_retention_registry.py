@@ -789,6 +789,129 @@ def main() -> int:
             r.ok("retention waits for the loads before deleting",
                  "wait_for_loads_at_rest gates plan (metadata db dag_run, reschedule)")
 
+    # ── 24. the cutoff's GRAIN, declared per entry (t_b3ab4bc4) ──────────────
+    # The fourth instance of one class in this tool: a row-scoped predicate over a
+    # grain that is not row-sized. The cutoff used to be an INSTANT applied to
+    # relations whose integrity invariant is per DAY, so an off-schedule run cut
+    # inside 2026-11-05 on dev/106 and left two `clock_out` rows without their
+    # `clock_in` (`FAIL 2 assert_timeclock_pairs`). The registry now carries the
+    # grain, so every entry states which cutoff it cuts on.
+    undeclared = [e["rel"] for e in reg if "grain" not in e]
+    unknown = [f"{e['rel']}={e['grain']!r}" for e in reg
+               if e.get("grain") not in ar.CUTOFF_GRAINS]
+    if undeclared:
+        r.fail("every entry declares its cutoff grain",
+               f"no `grain`: {undeclared} — a new relation must say whether it "
+               f"ages by the day or by the instant")
+    elif unknown:
+        r.fail("every entry declares its cutoff grain",
+               f"not one of {list(ar.CUTOFF_GRAINS)}: {unknown}")
+    else:
+        counts = {g: sum(1 for e in reg if e["grain"] == g) for g in ar.CUTOFF_GRAINS}
+        r.ok("every entry declares its cutoff grain",
+             f"{len(reg)} entries, " +
+             ", ".join(f"{n} {g}" for g, n in counts.items()))
+    # …and an `instant` entry must say WHY: the tighter rule is only correct for a
+    # relation whose invariant is row-sized, and the note is what makes a reader
+    # check that rather than copying the entry.
+    unexplained = [e["rel"] for e in reg
+                   if e.get("grain") == ar.GRAIN_INSTANT and not e.get("note")]
+    if unexplained:
+        r.fail("an instant-grained entry says why",
+               f"{unexplained} cut on an instant with no note — a per-day "
+               f"invariant that is cut mid-day is the t_b3ab4bc4 defect")
+    else:
+        r.ok("an instant-grained entry says why",
+             "no `instant` entry without a note (the mutation control in the live "
+             "suite is a scratch copy, not a registry entry)")
+
+    # 24b. the relations whose dbt tests group by a DAY must be day-grained. Pinned
+    #      by name, because the derivation from SQL is not reliable (a test can reach
+    #      a day grain through a model). Each entry carries the test that makes it
+    #      per-day, so the next reader can check the claim rather than trust it.
+    per_day = {
+        "raw_timeclock.events":
+            "assert_timeclock_pairs groups by (employee_id, event_date)",
+        "raw_inv.stockout_events":
+            "assert_lost_sales_ledger_matches_event_feed compares the event feed to "
+            "the ledger per (location, product, demand_date)",
+        "raw_inv.sku_demand_daily":
+            "the ledger side of that same per-day comparison",
+        "raw_hr.schedules":
+            "one row per (employee, scheduled_date) — the roster IS the day",
+    }
+    by_rel = {e["rel"]: e for e in reg}
+    missing = sorted(rel for rel in per_day if rel not in by_rel)
+    wrong_grain = sorted(rel for rel, why in per_day.items()
+                         if by_rel.get(rel, {}).get("grain") != ar.GRAIN_DAY)
+    if missing:
+        r.fail("the per-day relations are day-grained",
+               f"not in the registry: {missing}")
+    elif wrong_grain:
+        r.fail("the per-day relations are day-grained",
+               f"{[(rel, by_rel[rel].get('grain')) for rel in wrong_grain]} — "
+               f"a mid-day cutoff splits the day these tests group by")
+    else:
+        r.ok("the per-day relations are day-grained",
+             f"{len(per_day)} pinned: " + ", ".join(sorted(per_day)))
+
+    # ── 25. the cutoff's SHAPE: a truncated DAY, and the window still bound ───
+    day_sql = ar.cutoff_sql(ar.DEFAULT_RAW_DAYS, ar.GRAIN_DAY)
+    instant_sql = ar.cutoff_sql(ar.DEFAULT_RAW_DAYS, ar.GRAIN_INSTANT)
+    interval = f"make_interval(days => {ar.DEFAULT_RAW_DAYS})"
+    if "date_trunc('day'" not in day_sql:
+        r.fail("the day cutoff truncates to a day", day_sql)
+    elif ar.BUSINESS_TIMEZONE not in day_sql:
+        r.fail("the day cutoff truncates in the business timezone",
+               f"{day_sql} — the models group `event_dt::date` in the session "
+               f"timezone, so an untruncated/unzoned cutoff can put the boundary "
+               f"19:00 local and split the business day")
+    elif interval not in day_sql or interval not in instant_sql:
+        r.fail("the window is still a bound interval",
+               f"day={day_sql!r} instant={instant_sql!r}")
+    elif "date_trunc" in instant_sql or ar.BUSINESS_TIMEZONE in instant_sql:
+        r.fail("the instant grain is still an instant", instant_sql)
+    else:
+        r.ok("the day cutoff truncates to a day in the business timezone",
+             f"{ar.BUSINESS_TIMEZONE}, {interval}, no number interpolated by f-string")
+        r.ok("the instant grain is still an instant",
+             "the mutation control in the live suite is the same statement without "
+             "the truncation")
+    # An unknown grain is a REFUSAL, not a fallback to whichever branch is nearest.
+    for fn, args in ((ar.cutoff_sql, (10, "week")), (ar.grain_of, ({"grain": "week"},))):
+        try:
+            fn(*args)
+        except SystemExit as exc:
+            ok = "REFUSED" in str(exc)
+            (r.ok(f"{fn.__name__} refuses an unknown grain", str(exc)[:58] + "…")
+             if ok else r.fail(f"{fn.__name__} refuses an unknown grain", str(exc)))
+        else:
+            r.fail(f"{fn.__name__} refuses an unknown grain",
+                   f"accepted {args[-1]!r}")
+
+    # 25b. the three operations take the cutoff PER ENTRY. A run-wide cutoff is
+    #      exactly the defect: one instant decided for 28 relations with different
+    #      day boundaries. Static on the functions, because the shape is the claim.
+    import inspect
+    single = []
+    for fn in (ar.plan, ar.apply, ar.verify):
+        src = inspect.getsource(fn)
+        if "cutoff_for(" not in src or "cutoff_sql(" in src:
+            single.append(f"{fn.__name__}: cutoff_for={'cutoff_for(' in src}, "
+                          f"cutoff_sql={'cutoff_sql(' in src}")
+    if single:
+        r.fail("each operation resolves the cutoff per entry", "; ".join(single))
+    else:
+        r.ok("each operation resolves the cutoff per entry",
+             "plan/apply/verify all call cutoff_for(); none builds a run-wide "
+             "cutoff")
+    if '"grain": grain_of(item)' not in inspect.getsource(ar.apply):
+        r.fail("the report says which grain each relation used",
+               "apply() rows carry no `grain`")
+    else:
+        r.ok("the report says which grain each relation used",
+             "every plan/apply/verify row carries `grain` and its own `cutoff`")
+
     print()
     if r.failures:
         print(f"FAILED ({len(r.failures)} of {r.checks} checks):")

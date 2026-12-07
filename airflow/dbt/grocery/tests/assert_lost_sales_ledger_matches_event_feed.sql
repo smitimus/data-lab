@@ -104,9 +104,9 @@
 -- project asserts ledger coverage at that grain today. This file's verdict is
 -- about the days the ledger HAS, in either direction.
 --
--- THE FLOOR IS NOT THE FLOOR'S DAY. Raw retention trims the event feed by
+-- THE FLOOR IS NOT THE FLOOR'S DAY. Raw retention used to trim the event feed by
 -- TIMESTAMP (`now() - make_interval(days => N)`, tools/apply_retention.py), not by
--- whole days, so the OLDEST day the feed still holds is half-deleted by
+-- whole days, so the OLDEST day the feed still held was half-deleted by
 -- construction: the ledger kept the whole day, the event feed lost its prefix.
 -- The first implementation compared `demand_date >= min(event_dt)::date` and so
 -- included that partial day in BOTH arms — measured on dev/106 2026-11-23, one
@@ -118,11 +118,21 @@
 -- retention keeps a partial day (it always does), which is how a permanently red
 -- test stops catching the next real break (t_e8dd729a's lesson).
 --
--- So the boundary day keeps the UNDER-report arm only (`is_interior` is false
--- there): retention can DELETE event rows, it cannot invent them, so "the events
--- found more lost demand than the ledger recorded" remains impossible-therefore-
--- assertable. The over-report arm — the arm that catches an accumulated ledger —
--- is asserted on every fully-retained closed day.
+-- THE PARTIAL DAY IS FIXED (t_b3ab4bc4): `apply_retention.py` now truncates its
+-- cutoff to the start of the business day, so the oldest day a relation keeps is
+-- kept WHOLE (`docs/RETENTION.md` §3e). The carve-out below stays anyway, for two
+-- reasons that are not the same as the one it was written for: (a) the two
+-- relations are trimmed INDEPENDENTLY, so their oldest days can still differ —
+-- `min(event_dt)` can be later than the ledger's floor because that day simply has
+-- no stockout events, not because rows were removed; and (b) a slot still holds the
+-- half-days an instant-grained run left behind before the fix (dev/106 carries
+-- 2026-11-05 that way; measured 1,219 `raw_pos.transactions` rows with no 00:00–02:00
+-- prefix), and those age out on their own. The boundary day therefore keeps the
+-- UNDER-report arm only (`is_interior` is false there): retention can DELETE event
+-- rows, it cannot invent them, so "the events found more lost demand than the ledger
+-- recorded" remains impossible-therefore assertable. The over-report arm — the arm
+-- that catches an accumulated ledger — is asserted on every fully-retained closed
+-- day.
 --
 -- A passing test returns 0 rows. An empty mart returns 0 rows.
 

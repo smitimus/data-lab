@@ -360,10 +360,16 @@ new source definition plus a decision about landing `control` in the EDW — not
 free join on the source.
 
 **`--days` for `--target source` must be ≥ `min_source_retention_days`.** It is
-window **+ 1**, not window, because a retention window is a cutoff *instant*
-(`now() - N days`) while the generator's floor is a *date* (midnight): equal windows
-delete the morning of the one day the generator still considers writable, which is the
-race above. `apply_retention.py --target source --apply --allow-source-delete` reads
+window **+ 1**, not window, because the contract was written when a retention window was
+a cutoff *instant* (`now() - N days`) while the generator's floor is a *date*
+(midnight): equal windows would then delete the morning of the one day the generator
+still considers writable, which is the race above. **Since t_b3ab4bc4 the cutoff is
+day-truncated** (§3e), so `--days 30` would in fact be safe against a 30-day floor — the
+published number stays as it is, and the `+ 1` now buys a day of margin instead of
+exactly covering the boundary. Do not lower it on the strength of the new grain: the
+contract is the *generator's* statement about itself, and a bound that is only
+sufficient because of a detail in this tool is a bound that breaks when this tool
+changes back. `apply_retention.py --target source --apply --allow-source-delete` reads
 those rows and **refuses** a smaller window, naming both numbers; an unreadable contract
 (slot whose generator predates this, or has not booted) is also a refusal — the safe
 direction is not deleting from a source whose writer cannot be bounded.
@@ -931,6 +937,116 @@ and that the block goes as one unit once the blocker ages out. Both halves run i
 source's `date_expr` is a different string). `test_retention_registry.py` pins the
 descriptor, the canonical order in the clause, and that the plan's count and the delete
 judge the same rows.
+
+### 3e. A DAY is deleted whole, or not at all (t_b3ab4bc4)
+
+The three rules above make a row's **neighbourhood** atomic: its parent, its siblings,
+its chain. This one makes its **day** atomic, and it exists because the cutoff was an
+*instant* applied to relations whose integrity invariant is *per day*:
+
+```sql
+now() - make_interval(days => 32)          -- the pre-fix cutoff: an instant
+```
+
+Measured on **dev/106, 2026-12-07** — an off-schedule `--apply` at 01:25 EST with the
+32-day window (`ops.retention_runs`, `target='edw'`,
+`run_id='manual__t_8c0c6bbf'`):
+
+| relation | cutoff | planned | deleted |
+|---|---|---|---|
+| `raw_timeclock.events` | `2026-11-05 01:25:16.594185-05` | 2 | 2 |
+
+Both rows were `clock_in` events on 2026-11-05. Their `break_start` / `break_end` /
+`clock_out` siblings survived, because the cutoff fell between them, and the next
+pipeline run failed `dbt_test_staging`:
+
+```
+FAIL 2 assert_timeclock_pairs
+ERROR=1 SKIP=0 NO-OP=0 TOTAL=405
+```
+
+`assert_timeclock_pairs` (critical tier) pairs punches per `(employee, day)`, so a
+half-deleted day is two `clock_out`s with no `clock_in` at all. That run split **seven**
+relations the same way — 18 `raw_inv.stockout_events`, 16 `raw_online.order_events`,
+35 `raw_online.order_items`, 3 `raw_online.orders`, 5 `raw_pos.transaction_items`,
+1 `raw_pos.transactions`, 2 `raw_timeclock.events`: 80 rows, each of them a half day.
+
+**Why the nightly run does not hit it, and why that is luck.** `grocery_retention` is
+scheduled at 05:00Z = 00:00 America/New_York, so its cutoff lands at `00:00:0x` local —
+a day boundary. The eight most recent nightly EDW cutoffs in `ops.retention_runs`
+(2026-11-30 … 2026-12-07) are
+
+| day | cutoff | rows of `raw_timeclock.events` deleted |
+|---|---|---|
+| 11-30 | `00:00:03.754` | 260 |
+| 12-01 | `00:00:06.934` | 280 |
+| 12-02 | `00:00:03.549` | 268 |
+| 12-03 | `00:00:06.816` | 296 |
+| 12-04 | `00:00:04.081` | 284 |
+| 12-05 | `00:00:05.263` | 256 |
+| 12-06 | `00:00:04.938` | 296 |
+| 12-07 | `00:00:04.508` | 288 |
+
+Every one took exactly one whole day. Anything that moves the run instant inside a day
+breaks that, and four things do: a manual `--apply` (what exposed it), a DST change
+that moves the local schedule to 23:00 or 01:00, a scheduler slip larger than the gap
+to the day's first punch, and a re-run after a failure. The EDW's window is also a day
+wider than the source's, so the day being split is usually one the source has already
+dropped — the same split can then create rows that exist in neither layer's window.
+
+**The rule.** The cutoff is truncated to the start of the business day:
+
+```sql
+date_trunc('day', (now() - make_interval(days => N)) AT TIME ZONE 'America/New_York')
+  AT TIME ZONE 'America/New_York'
+```
+
+so a run deletes whole days and only whole days, whatever instant it starts at. On a
+nightly run the two rules differ by the seconds since midnight (3.5–6.9 s above), which
+is why the change is invisible there and visible everywhere else. The zone is named
+explicitly rather than inherited, and `test_retention_guard_live.py` asserts the EDW's
+session `TimeZone` is that zone: the models group `event_dt::date` in the **session**
+zone, so a session defaulting to UTC would put the truncation at 19:00 local and split
+the business day in exactly the way this section is about. The parentheses around the
+interval are load-bearing — `AT TIME ZONE` binds tighter than `-`, so the unparenthesised
+form is `function timezone(unknown, interval) does not exist`.
+
+The choice is **per relation**, carried by the registry entry:
+
+```python
+{"rel": "raw_timeclock.events", "date_col": "event_dt", "grain": "day"},
+```
+
+All 28 entries declare `grain="day"` — every relation here carries a per-day invariant
+(the punches of a day pair, the ledger of a day matches that day's event feed, the
+schedules of a day are the roster). `grain="instant"` stays expressible — the live suite
+uses it as the mutation control — but it is only correct for a relation whose invariant
+is row-sized, so the registry test refuses an `instant` entry without a `note` saying
+why. `cutoff_sql` is the single place the shape is built; `plan`/`apply`/`verify` resolve
+it per entry (`cutoff_for`), never once per run, which is the defect this closes.
+
+**The cost: up to 23 hours of extra retention per relation.** The day the cutoff falls
+inside is kept whole rather than partly, so a relation retains between N and N+1 days.
+Measured on dev/106, the busiest day in the window (2026-11-20) is **34,729 rows across
+the registry's 22 dated relations**, against 1.98 M rows in the whole registry and a
+2.0 GB database — at most ~1.8 % of the raw layer, in the safe direction. The audit row
+records each relation's own cutoff, so the table says which shape a run used:
+`ops.retention_runs.cutoff` reads `2026-11-05 00:00:00-05` on a day-grained run and
+`2026-11-05 01:25:16.594185-05` on the pre-fix one. The ingest's
+`verify_raw_vs_source` shares `cutoff_sql`, so its reconciliation window is day-aligned
+too — one day wider, and wider in the direction that cannot make raw look short.
+
+**Proving it fires.** `test_retention_guard_live.py` (§8) builds a day that straddles
+the cutoff — one row one microsecond after local midnight, one at noon, plus a wholly
+old and a wholly new day — twice, and deletes from both with the SAME registry entry
+differing only in `grain`. The `instant` copy must split the day (2 deleted, 2 left);
+the `day` copy must take the wholly old day and leave the straddling day whole (1
+deleted, 3 left, oldest surviving row still the day's first microsecond). If the two
+arms agreed the fixture would prove nothing, so that inequality is asserted too. The
+source half runs the same control against typed `timestamptz` columns.
+`test_retention_registry.py` pins the cutoff's shape, the grain on every entry, the
+day grain of the four relations a dbt test groups by a day, and that the three
+operations resolve the cutoff per entry.
 
 ### 4. A relation that is not loaded yet is skipped, not a crash
 
