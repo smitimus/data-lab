@@ -1155,8 +1155,12 @@ phase_verify() {
   # worker it walks up from /opt/airflow/dags/tests, finds no repo, prints `SKIP no
   # doc claims checked` and exits 0 — a green line that verified nothing), and
   # test_semantic_serve_spec.py has its own CI step with a flag this battery does not
-  # pass. `run_all.py` is also the registry parity check: a suite on disk that nobody
-  # classified, or an entry whose file is gone, reddens this phase.
+  # pass. `run_all.py` also skips both here BY ITSELF when the repo tree is not above
+  # itself (t_4e9ae68c: it used to run them and print a permanent FAIL plus that
+  # vacuous green); the explicit `--skip` is kept because it makes the intent local
+  # and pins the reason line this phase has always printed. `run_all.py` is also the
+  # registry parity check: a suite on disk that nobody classified, or an entry whose
+  # file is gone, reddens this phase.
   #
   # THE TOTAL LINE IS THE PHASE'S EVIDENCE (t_c35090b5). run_all.py prints
   # `TOTAL: N passed, M failed, K skipped`; the grep below quotes it plus every
