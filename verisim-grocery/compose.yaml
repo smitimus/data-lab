@@ -129,6 +129,26 @@
 #          answers 404 to an anonymous pull-token GET (261207; the ed2ada0f… and
 #          45bdc612… controls both answer 200), so the estate mirror of this release
 #          is outstanding and the Hub-only DEFAULT stays (t_f6ce3eed).
+# 261207 - THE FALLBACK CARRIES THE PRICE-HISTORY BOOTSTRAP FIX (release 1.3.10,
+#          t_f30e3cfd). 1.3.9's `pos.seed_price_history` still re-created a pruned
+#          90-day band on every generator restart, so a source RETENTION apply that
+#          had just succeeded went red again on pos.price_history (4,455 rows below
+#          the 31-day cutoff measured on test/107, t_58ba4f1d). 4527b0f makes the
+#          seed a one-time bootstrap: it runs only while pos.price_history is EMPTY.
+#          `smiti/verisim-grocery` published 1.3.10 at 2026-12-07T21:19:44Z: tags
+#          `1.3.10` / `latest` / `d6a25b68c6c3…`, ONE index sha256:341c874b… (linux/amd64
+#          child sha256:bd18c437… plus one `unknown/unknown` attestation — no arm64),
+#          source commit d6a25b6 = Gitea main = GitHub main when the gate fired
+#          (VERSION+pyproject 1.3.9 -> 1.3.10; 4527b0f is its parent and the only
+#          code commit this release carries). Re-read 261207 off-host from
+#          omarchy2/VM115, which holds no verisim image: `docker manifest inspect`
+#          rc 0 on that index.
+#          CHANNEL: Hub-only in default and in fact — `<estate>/infra/verisim-grocery@sha256:341c874b…`
+#          answers 404 to an anonymous pull-token GET, because the estate mirror of
+#          even 1.3.9 is still outstanding (t_1082970b). A slot whose
+#          `$VERISIM_IMAGE_PREFIX` points at the LAN registry has no 1.3.10 to pull;
+#          the Hub default and t_f6ce3eed's reasoning are unchanged. 1.3.9
+#          (f05528c1…) stays on Hub, so a rollback is still a re-pin.
 
 services:
 
@@ -257,8 +277,11 @@ services:
     # actually run; do not infer it from this file.
     #
     # The default below is the last digest THIS REPO published and verified
-    # (verisim 3127ef3 / release 1.3.9, 2026-12-07 — see the 261207 note at the top
-    # of this file). It is what a clone with no `.env` pin runs, so a fresh slot
+    # (verisim 4527b0f / release 1.3.10, 2026-12-07 — see the 261207 notes at the top
+    # of this file). 1.3.10 is 1.3.9 plus 4527b0f, the one-time-bootstrap
+    # pos.price_history seed, so it keeps every contract property 1.3.9 introduced
+    # and adds the fix that stops a source retention prune being re-created on the
+    # next generator restart. It is what a clone with no `.env` pin runs, so a fresh slot
     # still comes up on real, pullable bytes instead of failing at `compose config`.
     # It is also what a slot silently falls back to if its `.env` is lost — which is
     # why `start.sh` now runs `schema-gate.sh` and `scripts/check-health-probe.sh`
@@ -272,7 +295,7 @@ services:
     # 41 TABLE_CONFIGS routes, and it carries 160c473 / 5849c64 / 76aae63 — the three
     # fixes that made the site-local override on dev/106 necessary in the first
     # place (t_b3be20ca), so that override has no reason to exist any more.
-    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:f05528c1c63bdfc589f9419747b47f1703eed35cfe9c6039714e7e033d378524}
+    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:341c874bd6dea4f5f6bc157288001762a4262bcbdb5e45bdcd852fcedc7789aa}
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
     # on a host that already holds the pinned image. A host that does NOT hold them

@@ -546,10 +546,13 @@ rm -rf "$d"
 
 # --- 16. a table row left on the OLD digest FAILS naming the row --------------
 # This IS the drift found by hand: the grocery row named 39f53c44… for three
-# releases while the lock named f05528c1…. Nothing caught it, so it is a case now.
+# releases while the lock named a newer digest. Nothing caught it, so it is a case
+# now. The planted digest is the row's CURRENT one, so this case keeps asking the
+# question when the pin moves again (a stale literal here would make the plant a
+# no-op and pass without testing anything).
 d="$(fresh)"
 # shellcheck disable=SC2016  # the sed expression is deliberately single-quoted
-plant "$d/docs/image-pins.md" 's|`f05528c1c63b|`39f53c449f3b|'
+plant "$d/docs/image-pins.md" 's|`341c874bd6de|`39f53c449f3b|'
 out="$(table_vs_lock "$d")"; code=$?
 if [ "$code" != 0 ] && printf '%s\n' "$out" | grep -q 'MISMATCH for .*verisim-grocery.*table 39f53c449f3b'; then
   PASS=$((PASS+1)); printf '  %sok%s   a stale table digest FAILS naming the row (exit %s)\n' "$GREEN" "$OFF" "$code"

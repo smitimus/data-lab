@@ -255,7 +255,7 @@ decision. Re-run the CVE scan whenever a bump happens — Trivy's database moves
 daily, so a scan result is a dated record, not a standing claim, and the committed
 `docs/cve-scan-*.md` files are that history.
 
-## Current state (2026-10-01; homepage re-pinned 2026-12-06; verisim-support re-pinned 2026-12-07; verisim-grocery re-pinned 2026-12-07)
+## Current state (2026-10-01; homepage re-pinned 2026-12-06; verisim-support re-pinned 2026-12-07; verisim-grocery re-pinned 2026-12-07 to 1.3.10)
 
 | image | pin | registry | CVE (CRIT/HIGH) |
 |---|---|---|---|
@@ -263,7 +263,7 @@ daily, so a scan result is a dated record, not a standing claim, and the committ
 | `$MINIO_REGISTRY/admin/mc` | `eb4ea9884b77…` | **reachable** (republished 261001) | 2 / 58 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
 | `fnsys/dockhand` | `63ffc7dd086f…` (v1.0.48) | reachable | 4 / 39 — [scan 2026-12-07](cve-scan-2026-12-07.md) (0 / 7 on 2026-10-01 against this same digest: the Trivy DB moved, the bytes did not) |
 | `ghcr.io/gethomepage/homepage` | `62d91aa40aaa…` (v2.9.1) | reachable | 0 / 27 — [scan 2026-12-07](cve-scan-2026-12-07.md) (v2.4.0 read 2 / 18 on 2026-10-01; the new bytes are a newer Node base, and CRITICAL is now 0) |
-| `$VERISIM_IMAGE_PREFIX/verisim-grocery` | `f05528c1c63b…` (1.3.9) | **Docker Hub yes, estate registry NO** — `infra/verisim-grocery@sha256:f05528c1…` and tag `1.3.9` both answer 404 on 261207, while the `ed2ada0f…` (1.3.8) and `45bdc612…` (1.3.6) controls answer 200; the estate mirror is carded as `t_1082970b` | 6 / 150 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
+| `$VERISIM_IMAGE_PREFIX/verisim-grocery` | `341c874bd6de…` (1.3.10) | **Docker Hub yes, estate registry NO** — `infra/verisim-grocery@sha256:341c874b…` and tag `1.3.10` answer 404 on 261207, as 1.3.9's `f05528c1…` still does, while the `ed2ada0f…` (1.3.8) and `45bdc612…` (1.3.6) controls answer 200; the estate mirror of both releases is carded as `t_1082970b` | not scanned at 1.3.10 — generator-source-only change over 1.3.9, which read 6 / 150 on 2026-12-07 ([that scan](cve-scan-2026-12-07.md)) |
 | `smiti/verisim-support` | `480ffb6b8591…` (1.3.9) | **reachable** (Docker Hub, published 2026-12-07) | 6 / 150 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
 | `python:3.12-slim` | `5e2bdb1b0d54…` (3.12.16) | reachable (Docker Hub, re-measured 261207) | 0 / 55 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
 
@@ -301,12 +301,13 @@ under the estate's own `admin/*` namespace (`$MINIO_REGISTRY/admin/*`,
 `docs/image-pins.lock` as the history.
 
 That relocation covered the 2026-09-21 grocery bytes only. The pin has since moved
-three releases — `45bdc612…` / 1.3.6 (2026-11-16), `ed2ada0f…` / 1.3.8 (2026-12-01)
-and `f05528c1…` / 1.3.9 (2026-12-07) — and only the current release is missing:
-re-measured 261207, the estate serves 1.3.6 and 1.3.8 by digest and tag (1.3.8 was
-mirrored under `t_ef33f85a`) and answers 404 for the current pin, so Docker Hub is
-what `compose.yaml` resolves and a slot that points `$VERISIM_IMAGE_PREFIX` at the
-estate registry has no 1.3.9 to pull until the mirror lands (`t_1082970b`).
+four releases — `45bdc612…` / 1.3.6 (2026-11-16), `ed2ada0f…` / 1.3.8 (2026-12-01),
+`f05528c1…` / 1.3.9 and `341c874b…` / 1.3.10 (both 2026-12-07) — and only the current
+release matters for a pull: re-measured 261207, the estate serves 1.3.6 and 1.3.8 by
+digest and tag (1.3.8 was mirrored under `t_ef33f85a`) and answers 404 for both
+`f05528c1…` and `341c874b…`, so Docker Hub is what `compose.yaml` resolves and a slot
+that points `$VERISIM_IMAGE_PREFIX` at the estate registry has no current release to
+pull until the mirror lands (`t_1082970b`).
 
 Two things that scan is evidence of, not a suggestion:
 
