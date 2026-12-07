@@ -1084,6 +1084,42 @@ the row it excludes has no children either — the item and its order are insert
 the same transaction, so an excluded order is excluded together with everything that
 references it.
 
+### The support ingest cannot delta on a clock no loaded row carries (t_3c8e4bdd)
+
+An `incremental` entry's lower bound is `MAX(<clock>)` in the raw table, and two
+data states make that bound uncomputable — both of them transitions, not errors:
+
+* the clock COLUMN is absent (the table was loaded before the source served it);
+* the column is present and **every loaded row is NULL** — a table loaded by a
+  build whose route did not serve the clock, then promoted to `incremental`, so
+  `_detect_schema_drift` ALTERed the column in as a typed NULL and every
+  pre-promotion row kept it.
+
+Both take one branch: a WARNING naming the row count and the clock, then a
+whole-table read (`DELETE` + full page — exactly what the `full` strategy does),
+which fills the clock and makes the NEXT run a delta. The quiet alternative is
+ruled out on purpose: an absent `created_after` is an unbounded read *reported as
+a delta*, so the run would look clean while it re-read the world every time.
+
+The all-NULL state raised a `RuntimeError` until t_3c8e4bdd, and that is
+unhealable — the delta branch is the only branch an incremental entry takes, so
+both attempts of every run failed and `verify_raw_vs_source` upstream-failed with
+them. Measured on dev CT106 on 2026-12-07, the first run of this DAG on that slot:
+exactly the six incremental routes red, every `full` route green. No operator
+window is needed to escape it now; the `start_dt`/`end_dt` full-reload recipe
+above performs the same read.
+
+`dags/tests/test_support_ingest_transition.py` pins the BRANCH, not the message:
+delta off, the table deleted first, and the pager called with no
+`created_after`/`updated_after`; then the next run deltas on the clock it just
+filled. It stubs airflow/psycopg2, so it runs on the host as well as in the
+worker:
+
+```bash
+python3 airflow/dags/tests/test_support_ingest_transition.py
+docker exec airflow-worker python /opt/airflow/dags/tests/test_support_ingest_transition.py
+```
+
 ### The support pipeline's list is guarded the same way (t_e2095aa8)
 
 `support_ingest_api.REFERENCING_ROUTES` is the same declaration for the support

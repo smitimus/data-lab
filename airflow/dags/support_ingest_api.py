@@ -43,6 +43,16 @@ needs only the first. The authoritative rule, stated once:
     insert-once  -> created_after = MAX(created_at) of the last load is COMPLETE
     mutated      -> the delta is created_at >= W OR updated_at >= W
 
+Two states make that rule uncomputable, and both are the TRANSITION case rather
+than an error: the clock column is absent (the source grew it after this table
+was first loaded), or it is present and every loaded row is NULL (the table was
+loaded by a build whose route did not serve the clock, then promoted to
+`incremental`, so `_detect_schema_drift` ALTERed the column in as a typed NULL
+and every pre-promotion row kept it). Neither can yield a watermark. Both are
+answered with the same move — warn, then a whole-table read, which fills the
+clock and makes the NEXT run a delta. The one thing ruled out is the quiet
+alternative: reading with no lower bound and calling it a delta (t_3c8e4bdd).
+
 The rest of the registry — the 8 master tables (HR, queues, categories,
 customers, ticket comments/actions, courses) — stays `full`. Nothing on those
 routes projects a clock: `ticket_comments`/`ticket_actions` are append-only but
@@ -528,26 +538,32 @@ def _raw_columns(conn, schema: str, table: str) -> list:
         return [r[0] for r in cur.fetchall()]
 
 
-def _watermark_value(conn, schema: str, table: str, col: str):
-    """MAX(col) of the raw table as the API would send it back, or None.
+def _clock_watermarks(conn, schema: str, table: str, clocks: list) -> tuple:
+    """`(row count, {clock: MAX(clock) or None})` for a loaded raw table, one query.
 
-    Returned as text, not parsed: the source filters on `>=`/`<=` against a
-    timestamptz, and handing back the stored ISO string keeps the comparison in
-    the source's own clock and timezone offset rather than round-tripping it
-    through this process's locale. The raw layer stores every column as TEXT, so
-    the MAX is a text MAX — sound only because the source's serialisation is
-    ISO-8601 with a fixed width, which is the same assumption the staging layer
-    makes when it casts. A NULL means "no watermark", and the caller decides what
-    that means for its table.
+    Both numbers come from the SAME scan on purpose: "does this table hold rows"
+    and "does this clock carry any value" have to describe one instant, because
+    the pair decides whether a delta is computable at all (t_3c8e4bdd).
+
+    The watermark is returned as text, not parsed: the source filters on
+    `>=`/`<=` against a timestamptz, and handing back the stored ISO string keeps
+    the comparison in the source's own clock and timezone offset rather than
+    round-tripping it through this process's locale. The raw layer stores every
+    column as TEXT, so the MAX is cast back to timestamptz for the comparison —
+    sound only because the source's serialisation is ISO-8601 with a fixed width,
+    which is the same assumption the staging layer makes when it casts. A NULL
+    means "no watermark on this clock", and the caller decides what that means
+    for its table.
     """
+    cols = ", ".join(f'max("{c}"::timestamptz)' for c in clocks)
     with conn.cursor() as cur:
-        cur.execute("select to_regclass(%s) is not null",
-                    (f'"{schema}"."{table}"',))
-        if not cur.fetchone()[0]:
-            return None
-        cur.execute(f'select max("{col}"::timestamptz) from "{schema}"."{table}"')
-        value = cur.fetchone()[0]
-    return value.isoformat() if value is not None else None
+        cur.execute(f'select count(*), {cols} from "{schema}"."{table}"')
+        row = cur.fetchone()
+    values = {}
+    for i, clock in enumerate(clocks, start=1):
+        value = row[i]
+        values[clock] = value.isoformat() if value is not None else None
+    return row[0], values
 
 
 def _request_page(url: str, p: dict, timeout_s: int, path: str) -> requests.Response:
@@ -961,14 +977,53 @@ def ingest_table(
             # and a bounded fallback window is not worth the risk of stranding
             # history that sits outside it.
             missing_clocks = [c for c in clocks if c not in raw_cols]
+            # A clock column can EXIST and still carry no value. A raw table
+            # loaded by a build whose route did not serve the clock gets the
+            # column ALTERed in as a typed NULL by `_detect_schema_drift`, and
+            # every pre-promotion row keeps its NULL — so MAX(<clock>) is NULL
+            # while the table holds thousands of rows. That is the same "there is
+            # no watermark to delta from" state as a missing column, reached from
+            # the other side, and it is a state the load itself must heal: it
+            # cannot compute a delta, and refusing to run leaves the table
+            # unhealable forever (measured on dev CT106, the first run of this
+            # DAG: exactly the six incremental routes failed, every `full` route
+            # succeeded, and verify_raw_vs_source upstream-failed with them).
+            #
+            # Both cases take the whole-table read below. What must NOT happen is
+            # a delta from the beginning of time: an absent `created_after` is an
+            # unbounded read reported as a delta, which looks like a clean run.
+            watermarks: dict = {}
+            blocked_clocks: list = []
+            blocked_rows = 0
+            if (strategy == "incremental" and table_exists
+                    and not windowed and not missing_clocks):
+                blocked_rows, watermarks = _clock_watermarks(
+                    conn, raw_schema, raw_table, clocks)
+                blocked_clocks = [c for c in clocks if watermarks[c] is None]
             delta = (strategy == "incremental" and table_exists
-                     and not windowed and not missing_clocks)
+                     and not windowed and not missing_clocks
+                     and not blocked_clocks)
             if missing_clocks and table_exists:
                 log.warning(
                     "[%s] %s.%s has rows but not the clock column(s) %s — this is "
                     "the first run after the source grew them, so the load is a "
                     "whole-table read (nothing to watermark on yet)",
                     task_id, raw_schema, raw_table, ", ".join(missing_clocks))
+            elif blocked_clocks:
+                # Say which of the two shapes it is, because they need different
+                # follow-up: an EMPTY table is just a first load, whereas rows
+                # whose every value is NULL mean a build that did not serve the
+                # clock wrote this table before it was promoted to incremental.
+                log.warning(
+                    "[%s] %s.%s holds %d row(s) but MAX(%s) is NULL — the loaded "
+                    "rows carry no value on this clock (%s), so there is no "
+                    "watermark to delta from. This is a transition case too: the "
+                    "load is a whole-table read, which fills the clock and makes "
+                    "the next run a delta",
+                    task_id, raw_schema, raw_table, blocked_rows,
+                    "/".join(blocked_clocks),
+                    "every row is NULL — a pre-promotion load did not serve it"
+                    if blocked_rows else "the table is empty")
 
             if not delta:
                 # Whole-table read: truncate first so a row the source DELETED
@@ -999,16 +1054,11 @@ def ingest_table(
                 if state:
                     clock_specs.append(state)
                 for clock, start_param, end_param in clock_specs:
-                    wm = _watermark_value(conn, raw_schema, raw_table, clock)
-                    if wm is None:
-                        # The table holds rows but this clock is entirely NULL —
-                        # cannot happen for a `DEFAULT NOW()` column, and if it
-                        # does the honest move is a full read, not a silent
-                        # "delta from the beginning of time".
-                        raise RuntimeError(
-                            f"[{task_id}] {raw_schema}.{raw_table} holds rows but "
-                            f"MAX({clock}) is NULL — refusing to compute a delta "
-                            f"on a clock the loaded rows do not carry")
+                    # Present by construction: `blocked_clocks` (an absent
+                    # watermark) would have sent this table down the whole-table
+                    # read above, so a KeyError here is a broken invariant, not a
+                    # data state.
+                    wm = watermarks[clock]
                     passes.append({"label": clock,
                                     "params": {start_param: wm, end_param: run_end},
                                     "clock": clock,
