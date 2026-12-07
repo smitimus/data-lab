@@ -119,6 +119,19 @@ jobs:
           bash e2e-testing/test-edw-python-credential.sh
           bash e2e-testing/test-edw-credential.sh
 
+      # BLOCKING. `dbt deps` had one caller (dbt-docs' entrypoint) and dbt-docs
+      # mounts grocery ONLY, so a slot that had never run the support domain
+      # failed its first support_dbt run with "dbt found 3 package(s) specified
+      # in packages.yml, but only 0 package(s) installed in dbt_packages"
+      # (t_138e198c, measured on test/107). start.sh now provisions every
+      # project under airflow/dbt/ that declares packages.yml, inside
+      # airflow-worker. This guard is offline: it reads the shipped start.sh,
+      # runs the extracted function bodies against a stub project tree and a stub
+      # docker, and checks that `dbt deps` exit 0 with an empty dbt_packages/ is
+      # treated as a FAILURE. Nothing is installed, pulled or started.
+      - name: dbt deps provisioning guard (blocking)
+        run: bash e2e-testing/test-dbt-deps-provisioning.sh
+
       # BLOCKING. The dbt package contract (t_b4420e33, t_03040086). Every dbt
       # project under airflow/dbt/ that declares packages in packages.yml must
       # carry a TRACKED and COMMITTED package-lock.yml (a staged-but-uncommitted

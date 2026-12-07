@@ -308,6 +308,25 @@ bash test-start-registry-sentinel.sh # offline tests for start.sh's registry-sen
                                 # (stub docker; start_or_fail is extracted from the
                                 # shipped start.sh; nothing is pulled or started)
 
+bash test-dbt-deps-provisioning.sh # offline tests for start.sh's dbt-package provisioning
+                                # (t_138e198c): every project under airflow/dbt/ that
+                                # declares packages.yml gets `dbt deps` inside
+                                # airflow-worker, so a slot that never ran the support
+                                # domain no longer dies in the first support_dbt run with
+                                # "found 3 package(s) specified in packages.yml, but only
+                                # 0 package(s) installed". Asserts the glob (not a name
+                                # list), the container project paths, and the
+                                # POSTCONDITION — 'dbt deps' exiting 0 with an empty
+                                # dbt_packages/ is a failure, not a success — by running
+                                # the shipped function bodies against a stub project tree
+                                # and a stub docker. Also checks every project's
+                                # dbt_packages/ is git-ignored, so provisioning leaves
+                                # `git status` clean. Offline by default; `--runtime`
+                                # deletes a project's dbt_packages on THIS slot and
+                                # proves start.sh repopulates it, that `dbt source
+                                # freshness` then exits 0, and that it survives a
+                                # stop.sh/start.sh cycle.
+
 bash test-mart-probe.sh         # the mart row probe against a real EDW: adds one empty
                                 # mart relation and asserts the probe NAMES it instead of
                                 # dying (t_0675c2ca). Needs the stack up; creates and drops

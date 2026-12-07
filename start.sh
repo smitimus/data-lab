@@ -377,6 +377,136 @@ fi
 #    Runs DB migrations on first start (1-2 minutes).
 start_or_fail airflow build
 
+# 5b. Every dbt project's packages, installed by the container that RUNS dbt
+#     (t_138e198c).
+#
+#     `dbt deps` had exactly one caller: dbt-docs' entrypoint, and dbt-docs
+#     mounts ${STACKS}/airflow/dbt/grocery ONLY. So a slot that had never run
+#     the support domain had `airflow/dbt/support/dbt_packages/` absent, and the
+#     FIRST support_dbt run died in check_source_freshness with
+#         dbt found 3 package(s) specified in packages.yml, but only 0
+#         package(s) installed in dbt_packages. Run "dbt deps" to install
+#         package dependencies.
+#     Measured on test/107, 2026-12-07 04:59Z, tree deployed from Gitea main
+#     b40b334. It was repaired by hand there, which is not provisioning.
+#
+#     WHY HERE (a start.sh step in airflow-worker) AND NOT IN dbt-docs:
+#       * airflow-worker is the CONSUMER. The support DAG's tasks are
+#         `cd /opt/airflow/dbt/support && dbt …`; dbt-docs generates docs for one
+#         project and serves one site, so extending its mount would add a second
+#         writer to a tree it never reads while still leaving the worker
+#         dependent on dbt-docs having started (start.sh 8b STOPS dbt-docs when
+#         the two uids disagree, and a slot may run start.sh with dbt-docs
+#         already stopped).
+#       * The project list is a GLOB over `airflow/dbt/*/packages.yml`, never a
+#         list of names: the next dbt project is provisioned the day it lands,
+#         instead of the day someone notices its first DAG run died.
+#       * Grocery is included on purpose. dbt-docs re-runs `dbt deps` against the
+#         same committed package-lock.yml, so nothing changes there — but the
+#         worker no longer depends on dbt-docs for its own project either.
+#
+#     A failure fails the boot (fail_stack): the alternative is a slot that
+#     reads healthy and whose first <project>_dbt run dies twenty minutes later.
+#     `dbt deps` is idempotent against a committed lock ("Up to date!"), so this
+#     costs a few seconds on a converged slot.
+DBT_ROOT="$STACKS/airflow/dbt"
+DBT_ROOT_IN_CONTAINER="/opt/airflow/dbt"
+
+# dbt_projects_with_packages — host dirs of every project that declares packages.
+dbt_projects_with_packages() {
+    local f
+    for f in "$DBT_ROOT"/*/packages.yml; do
+        [ -f "$f" ] || continue
+        printf '%s\n' "$(dirname "$f")"
+    done
+}
+
+# converge_dbt_tree_modes — group-write + setgid on every project's directories.
+#
+# Declared here, above its first caller (step 5b), and covering EVERY project:
+# `dbt deps` deletes and re-extracts dbt_packages/<pkg>, and deleting a
+# directory entry needs write permission on its PARENT directory. Both containers
+# run with gid 0, so group-write is the one handle the uids share — "others"
+# write is never the fix (scripts/assert-no-world-writable.sh enforces that).
+# Step 8b calls it again for the dbt-docs/airflow-worker pair (t_fe7e5f21).
+converge_dbt_tree_modes() {
+    local dir
+    while IFS= read -r dir; do
+        find "$dir" -type d -exec chmod g+rwx,o-w {} + 2>/dev/null || true
+        find "$dir" -type d -exec chmod g+s {} + 2>/dev/null || true
+    done < <(dbt_projects_with_packages)
+}
+
+# wait_for_airflow_worker — is there a container to exec into, yet?
+#
+# `docker compose up -d` returns before the worker is necessarily running
+# (airflow-init / apiserver health gate it), and `docker exec` on a starting
+# container exits non-zero. Bounded, never unbounded: exceeding the ceiling
+# fails the step rather than reporting a slot healthy with no packages.
+wait_for_airflow_worker() {
+    local deadline=$(( $(date +%s) + ${AIRFLOW_WORKER_READY_TIMEOUT_S:-300} ))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        if docker exec airflow-worker true 2>/dev/null; then
+            return 0
+        fi
+        sleep 3
+    done
+    return 1
+}
+
+# provision_dbt_packages — `dbt deps` per project, inside airflow-worker, then
+# assert the postcondition (declared packages present in dbt_packages/).
+#
+# The count check is not decoration: `dbt deps` returning 0 while dbt_packages/
+# stays empty is exactly the shape that made this defect survive a green boot, so
+# the step refuses to trust the exit code alone.
+provision_dbt_packages() {
+    local dir proj declared installed rc=0
+    while IFS= read -r dir; do
+        proj="$(basename "$dir")"
+        declared="$(grep -cE '^[[:space:]]*-[[:space:]]*package:' "$dir/packages.yml" 2>/dev/null || true)"
+        [ -n "$declared" ] || declared=0
+        echo "  $proj: dbt deps ($declared package(s) declared)"
+        if ! docker exec airflow-worker dbt deps --no-use-colors \
+                --project-dir "$DBT_ROOT_IN_CONTAINER/$proj" \
+                --profiles-dir "$DBT_ROOT_IN_CONTAINER"; then
+            echo "ERROR: 'dbt deps' failed for airflow/dbt/$proj in airflow-worker." >&2
+            echo "       That project's DAG tasks die at the first dbt command with" >&2
+            echo "       'found N package(s) specified in packages.yml, but only 0" >&2
+            echo "       package(s) installed in dbt_packages' (t_138e198c)." >&2
+            echo "       Read the dbt output above; check that the worker can reach the" >&2
+            echo "       package hub and that $dir/dbt_packages is writable by the" >&2
+            echo "       container's uid. To install one project by hand:" >&2
+            echo "           docker exec airflow-worker dbt deps --project-dir $DBT_ROOT_IN_CONTAINER/$proj --profiles-dir $DBT_ROOT_IN_CONTAINER" >&2
+            rc=1
+            continue
+        fi
+        installed="$(find "$dir/dbt_packages" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+        if [ "$installed" -lt "$declared" ]; then
+            echo "ERROR: airflow/dbt/$proj declares $declared package(s) but" >&2
+            echo "       $dir/dbt_packages holds $installed after 'dbt deps' exited 0." >&2
+            echo "       Installing them is what the first ${proj}_dbt run needs; the" >&2
+            echo "       slot is not provisioned and must not be reported healthy." >&2
+            rc=1
+            continue
+        fi
+        echo "  $proj: $installed package(s) installed"
+    done < <(dbt_projects_with_packages)
+    return "$rc"
+}
+
+echo ""
+echo "--- dbt packages: every project under airflow/dbt/ that declares packages.yml ---"
+if wait_for_airflow_worker; then
+    converge_dbt_tree_modes
+    provision_dbt_packages || fail_stack "dbt deps (provisioning)" 1
+else
+    echo "ERROR: airflow-worker did not accept 'docker exec' within" >&2
+    echo "       ${AIRFLOW_WORKER_READY_TIMEOUT_S:-300}s, so no dbt project's packages" >&2
+    echo "       could be installed. Check: docker logs airflow-worker | tail -30" >&2
+    fail_stack "dbt deps (airflow-worker not exec-able)" 1
+fi
+
 # 7. Superset — BI dashboards.
 #    The superset-init container runs database migrations and creates the
 #    admin user before the main server starts.  On first run, `superset init`
@@ -428,11 +558,10 @@ start_or_fail cloudbeaver
 #     the remedy, fail the stack.
 DBT_TREE="$STACKS/airflow/dbt/grocery"
 
-converge_dbt_tree_modes() { # same two finds as init.sh's "Restore dbt file modes"
-    [ -d "$DBT_TREE" ] || return 0
-    find "$DBT_TREE" -type d -exec chmod g+rwx,o-w {} + 2>/dev/null || true
-    find "$DBT_TREE" -type d -exec chmod g+s {} + 2>/dev/null || true
-}
+# converge_dbt_tree_modes is defined at step 5b (it now covers every project
+# under airflow/dbt/, because step 5b runs `dbt deps` in each of them). Step 8b
+# calls it again so the dbt-docs pair converges even when step 5b was reached
+# with the modes already right.
 
 container_uid() { # container_uid NAME -> uid half of .Config.User ('' if unset)
     docker inspect "$1" --format '{{.Config.User}}' 2>/dev/null | cut -d: -f1
