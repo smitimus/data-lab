@@ -395,7 +395,7 @@ ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:341c874bd6dea4f5
 # verisim-grocery was re-pinned to 1.3.10 (`341c874b…`, published
 # 2026-12-07T21:19:44Z) after the scan, so the grocery line above is now a
 # DIFFERENT digest that this record does NOT cover — the lock's one unscanned
-# entry, with the re-scan carried by t_8231ca84.
+# entry at this commit, with the re-scan carried by t_8231ca84.
 # The 6/150/251 triplet is identical to the verisim-grocery 1.3.9 row in that
 # record (`f05528c1…`, the pin at scan time) and that is NOT a copy-paste —
 # re-measured 2026-12-07 off both trivy JSON reports: two DIFFERENT image ids
@@ -433,9 +433,10 @@ smiti/verisim-support@sha256:480ffb6b859171dab969e52c7d5d845e75a22ff82b4a05260aa
 # as it stood at 20:33Z — 7 of 7 rows, with `not-scanned: 0` the script's own
 # stdout from that run, not text in the record. The verisim-grocery pin has since
 # moved to 1.3.10 (`341c874b…`) and is the lock's one entry this record does not
-# cover (t_8231ca84 carries the re-scan). Zero CRITICAL is NOT "clean": 55 HIGH is
-# a failing gate result and needs the decision the record's own "Reading this"
-# notes describe (patch, re-pin, or accept with a note in that record).
+# cover at this commit (t_8231ca84 carries the re-scan). Zero CRITICAL is NOT
+# "clean": 55 HIGH is a failing gate result and needs the decision the record's
+# own "Reading this" notes describe (patch, re-pin, or accept with a note in that
+# record).
 # A COUNT IS A DATED RECORD, not a standing claim: the Trivy DB moves daily, so do
 # not carry these numbers across a bump — re-run it, and record the new outcome:
 #   bash e2e-testing/cve-scan.sh --host root@192.168.3.7 --out docs/cve-scan-<date>.md
