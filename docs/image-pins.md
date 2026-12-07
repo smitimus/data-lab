@@ -247,7 +247,7 @@ daily, so a scan result is a dated record, not a standing claim, and the committ
 | `fnsys/dockhand` | `63ffc7dd086f…` (v1.0.48) | reachable | 0 / 7 |
 | `ghcr.io/gethomepage/homepage` | `62d91aa40aaa…` (v2.9.1) | reachable | 0 / 27 — [scan 2026-12-06](cve-scan-2026-12-06.md) (v2.4.0 read 2 / 18 on 2026-10-01; the new bytes are a newer Node base, and CRITICAL is now 0) |
 | `$VERISIM_IMAGE_PREFIX/verisim-grocery` | `39f53c449f3b…` | **reachable** (relocated 261001) | 1 / 117 |
-| `smiti/verisim-support` | `02d09759f462…` (1.3.8) | **reachable** (Docker Hub, published 2026-12-06) | not scanned — see `docs/image-pins.lock` |
+| `smiti/verisim-support` | `480ffb6b8591…` (1.3.9) | **reachable** (Docker Hub, published 2026-12-07) | not scanned — see `docs/image-pins.lock` |
 
 The registry host is written as the env indirection each compose file uses
 (`$MINIO_REGISTRY`, `$VERISIM_IMAGE_PREFIX`) rather than as a literal, because the

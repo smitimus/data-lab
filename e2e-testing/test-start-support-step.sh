@@ -33,7 +33,7 @@ START="$ROOT/start.sh"
 STOP="$ROOT/stop.sh"
 COMPOSE="$ROOT/verisim-support/compose.yaml"
 LOCK="$ROOT/docs/image-pins.lock"
-DIGEST="sha256:02d09759f4621467c12293989f930cff45985f6046687a2eaa39294d5a876612"
+DIGEST="sha256:480ffb6b859171dab969e52c7d5d845e75a22ff82b4a05260aa1c1e69c114f6b"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 

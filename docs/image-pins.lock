@@ -317,23 +317,30 @@ ghcr.io/gethomepage/homepage@sha256:62d91aa40aaa6ce04facb0d378d683f0b1e1b55c5d52
 # `.env` pin names this digest now and its compose.override.yaml is removed.
 ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:ed2ada0f3686167564bda150a8a4a25d2628a9afe680a691d9b77074756f588c	# verisim debfc45 / release 1.3.8 — published 2026-12-01T11:49Z, and the pin dev/106 runs (261204 note above). SUPERSEDED RECORD, kept for provenance: verisim 6c38d36 / release 1.3.6 — the FIRST PUBLISH SINCE 2026-10-04 (t_f6ce3eed), and it supersedes the Oct 4 vendor stopgap above. Docker Hub tags `1.3.6`, `latest`, `6c38d36979df…`, one index sha256:45bdc612… (linux/amd64 child sha256:f6a8ef72… plus a provenance attestation — NO arm64 child, unlike the Oct 4 index it replaces), CI-pushed 2026-11-16T19:52Z. Source commit 6c38d36 = verisim main's tip: it carries everything through 8d43296, i.e. the vendor layer (t_bed5eab3) AND the API/scenario fix, so it serves the six /{industry}/inventory vendor routes every earlier digest 404s and the rest of the ingest set with them. `1.3.5` was cut and NEVER PUBLISHED — its run went red in the release-gate self-test, so it is a skipped version and no image exists; do not go looking for one. HUB-ONLY BY DEFAULT, BUT PRESENT IN THE ESTATE REGISTRY — CORRECTED 261123 (t_0868b03b). This note used to claim the digest was entirely absent from the estate registry, measured 261116 under the then-current user namespace. That is false now, on both counts. The package moved from the USER namespace `admin/` to the ORG namespace `infra/` (t_62b06c60, option B′: a user namespace caps a non-owner team at READ, so the Gitea Packages unit could not be granted least privilege), and `<estate>/infra/verisim-grocery@sha256:45bdc612…` resolves BY DIGEST, ANONYMOUSLY, HTTP 200 — re-measured 261123, while the old user-namespace path 404s. What is still true, and why the Hub-only DEFAULT stays (t_f6ce3eed): CI cannot publish to the estate registry, because it is LAN-only (6/6 external probes time out, 0 self-hosted runners), so a GitHub-hosted release still lands on Docker Hub only. The consequence for a slot changes though — one that sets VERISIM_IMAGE_PREFIX to the estate registry no longer has "nothing to pull"; these exact bytes are there. It is still mirrored by hand rather than by CI, which is the whole reason the default does not move. Verified 2026-11-16 on dev 106 by running this exact digest in a throwaway container: all six vendor routes answer 200, /openapi.json publishes limit max 2000 (suppliers) / 5000 (five siblings), and all 41 routes grocery_ingest_api.TABLE_CONFIGS declares answer 200 — 41, not the 40 those earlier notes name: the vendor merge took it 34 -> 40 and pos_customers (0e1b36a) took it to 41 the same day. Previous pin b19b86c1… (c63ba74a, the Oct 4 vendor stopgap — still on Hub and, at `infra/`, in the estate registry as tag `dev-2026-10-04-1541`, re-verified by digest 261123, kept so a rollback resolves), before that b1589f84… (416ea83), 03a0692e… (52a93b5, dev-2026-10-04-0845)
 
-# --- smiti/verisim-support — the contact-centre stack's source (t_f335d8ce) -----
+# --- smiti/verisim-support — the contact-centre stack's source (t_f335d8ce; re-pin t_15842d6f) -----
 # `verisim-support/compose.yaml` named a PLACEHOLDER TAG until this record: the
 # image did not exist (404, 2026-10-04), so the stack could not be started and
-# start.sh never named it. verisim-dev published 1.3.8 (t_a77de3ce) and this is
-# that publish, promoted to a digest at the same time as the start.sh step.
+# start.sh never named it. verisim-dev published 1.3.8 (t_a77de3ce) and t_f335d8ce
+# promoted it to a digest at the same time as the start.sh step. t_15842d6f then
+# re-pinned to 1.3.9, which carries the contract-route fix (t_2a7996b5).
 #
-# Re-measured by this card, independently of the publish card, on 2026-12-07
-# through registry-1.docker.io with an anonymous token:
-#   index body sha256 == Docker-Content-Digest == sha256:02d09759…, mediaType
+# Re-measured by t_15842d6f on 2026-12-07 for release 1.3.9, independently of
+# the publish card, through registry-1.docker.io with an anonymous token:
+#   index body sha256 == Docker-Content-Digest == sha256:480ffb6b…, mediaType
 #     application/vnd.oci.image.index.v1+json
-#   children: linux/amd64 sha256:74b1c22c… and one `unknown/unknown` attestation
+#   children: linux/amd64 sha256:4b1be6eb… and one `unknown/unknown` attestation
 #     — NO arm64 child
-#   tags `1.3.8` and `latest` BOTH answer Docker-Content-Digest sha256:02d09759…
-#   source commit 264ad15b363d1407369efcf3e8c5d9881bc4bed9, VERSION/pyproject 1.3.8
-# The publish card's comment carries the boot evidence for these exact bytes
+#   tags `1.3.9` and `latest` BOTH answer Docker-Content-Digest sha256:480ffb6b…
+#   source commit 31c84f284d09573c7009c9024ec109d61a2d3d77, VERSION/pyproject 1.3.9
+#   (the fix t_2a7996b5 merged as 68502c1 is its parent; /app/api/main.py in the
+#   image contains CONTRACT_PUBLISHING_INDUSTRIES)
+# SUPERSEDED RECORD, kept for provenance: the 1.3.8 pin this replaces was
+#   sha256:02d09759… (amd64 child 74b1c22c…), source 264ad15, published
+#   2026-12-06T22:19:23-05:00 — the pre-fix bytes support ran before t_15842d6f.
+# The publish card's comment carries the boot evidence for the 1.3.8 line
 # (/health 200 at 20 s, backfill→realtime ~77 s, support's 14 data tables
-# populated, 16/16 /support routes 200, healthy on the image's own HEALTHCHECK).
+# populated, 16/16 /support routes 200, healthy on the image's own HEALTHCHECK);
+# 1.3.9 changes base/api/main.py only, no schema and no migration.
 #
 # CHANNEL: DOCKER HUB. This key deliberately carries NO `${VERISIM_IMAGE_PREFIX:-…}`
 # — unlike the grocery line above, there is no estate-registry mirror of these
@@ -345,7 +352,7 @@ ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:ed2ada0f36861675
 # below): cve-scan.sh needs trivy plus a local image store or --host and neither
 # was exercised here. Digest, version, source commit and the boot facts above are
 # measured; the vulnerability position is not.
-smiti/verisim-support@sha256:02d09759f4621467c12293989f930cff45985f6046687a2eaa39294d5a876612	# verisim 264ad15 / release 1.3.8 — published 2026-12-06T22:19:23-05:00 (OCI index; amd64 child 74b1c22c…, plus an attestation, no arm64); tags `1.3.8` + `latest`; pinned by t_f335d8ce in verisim-support/compose.yaml together with the start.sh step and the check-health-probe gate
+smiti/verisim-support@sha256:480ffb6b859171dab969e52c7d5d845e75a22ff82b4a05260aa1c1e69c114f6b	# verisim 31c84f2 / release 1.3.9 — published 2026-12-07T00:16:50-05:00 (OCI index; amd64 child 4b1be6eb…, plus an attestation, no arm64); tags `1.3.9` + `latest`; re-pinned by t_15842d6f in verisim-support/compose.yaml (rollback: 1.3.8 = 02d09759…, source 264ad15)
 
 # --- python:3.12-slim — the CSP sidecars' interpreter (t_3ad51939, 261116) ------
 # Three stacks run this ONE image and none of them recorded it: the csp-* sidecars

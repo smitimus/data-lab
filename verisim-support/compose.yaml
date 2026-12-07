@@ -6,26 +6,35 @@
 # service name — never through the host's IP (t_05b48b69: a stale IP makes an
 # ingest read a DIFFERENT instance's dataset instead of failing).
 #
-# ── PINNED BY DIGEST, SOURCE COMMIT AND TAGS RECORDED (t_f335d8ce) ──
+# ── PINNED BY DIGEST, SOURCE COMMIT AND TAGS RECORDED (t_f335d8ce;
+#    RE-PINNED to 1.3.9 by t_15842d6f) ──
 # `smiti/verisim-support` was 404 on Docker Hub until verisim-dev published it
 # (t_a77de3ce). The `image:` line below names the published BYTES, not a tag —
 # the same rule grocery follows, and for the same measured reason (a floating
 # `:latest` once had dev and test running different bytes under one tag,
 # t_9f544379/t_6543a6fe).
 #
+# This pin is release 1.3.9, which carries the contract-route fix (t_2a7996b5,
+# squash-merged as 68502c1): support no longer claims "the generator has not
+# published the contract yet"; /support/generator/contract now answers
+# publishes_contract:false with a by-design note. The fix is base/api/main.py
+# only — no schema, no migration, so the 14 reconciled support tables are
+# untouched. 1.3.8's digest stays in docs/image-pins.lock as the rollback record.
+#
 #   digest (OCI index, what `image:` names)
-#     smiti/verisim-support@sha256:02d09759f4621467c12293989f930cff45985f6046687a2eaa39294d5a876612
+#     smiti/verisim-support@sha256:480ffb6b859171dab969e52c7d5d845e75a22ff82b4a05260aa1c1e69c114f6b
 #   linux/amd64 manifest
-#     sha256:74b1c22cbbed580e625df5569d7662aa66009f5d56653db553d8f05022e0874c
-#   published tags, both resolving to the index digest above: `1.3.8`, `latest`
-#   source commit: origin/main 264ad15b363d1407369efcf3e8c5d9881bc4bed9 (VERSION 1.3.8)
+#     sha256:4b1be6eb1b55a6eae6f959f84254baa6d22320faf6df9c98dc2d6e1892779200
+#   published tags, both resolving to the index digest above: `1.3.9`, `latest`
+#   source commit: origin/main 31c84f284d09573c7009c9024ec109d61a2d3d77 (VERSION 1.3.9)
 #   reviewed record: docs/image-pins.lock (same commit, as its update path requires)
 #
-# Verified before pinning, from a host that does not build this image (dev/106):
-# anonymous `docker manifest inspect` and `docker pull` BY DIGEST both succeed;
-# the image carries the generator-aware HEALTHCHECK (verisim >= 100c2bd,
-# t_14321053); and it boots to `mode: realtime` with support's 14 data tables
-# populated (t_a77de3ce's comment carries the boot, registry and 14/14 evidence).
+# Verified for this pin: `docker compose config --images` renders the digest
+# above, and the image's own /app/api/main.py contains
+# CONTRACT_PUBLISHING_INDUSTRIES (6 hits) — the 1.3.8 image does not. The
+# earlier boot evidence for the release line still applies: the image carries
+# the generator-aware HEALTHCHECK (verisim >= 100c2bd, t_14321053) and boots to
+# `mode: realtime` with support's 14 data tables populated.
 #
 # The ref carries NO `${VERISIM_IMAGE_PREFIX:-…}` indirection, deliberately and
 # unlike grocery: these bytes are recorded from Docker Hub only (docs/image-pins.lock
@@ -55,9 +64,9 @@ services:
 
   verisim-support:
     container_name: verisim-support
-    # PINNED BY DIGEST (index), tags `1.3.8`/`latest`, source commit 264ad15.
+    # PINNED BY DIGEST (index), tags `1.3.9`/`latest`, source commit 31c84f2.
     # Do not replace this with a tag: a tag can move with no edit and no diff.
-    image: smiti/verisim-support@sha256:02d09759f4621467c12293989f930cff45985f6046687a2eaa39294d5a876612
+    image: smiti/verisim-support@sha256:480ffb6b859171dab969e52c7d5d845e75a22ff82b4a05260aa1c1e69c114f6b
     pull_policy: missing
     ports:
       - "${VERISIM_SUPPORT_POSTGRES_PORT:-5501}:5432"
