@@ -912,6 +912,31 @@ def main() -> int:
         r.ok("the report says which grain each relation used",
              "every plan/apply/verify row carries `grain` and its own `cutoff`")
 
+    # 25c. a CONSUMER of `cutoff_sql` names its grain, because the default moved.
+    #      `verify_raw_vs_source` asks a different question than the delete does (the
+    #      span BOTH layers must keep, not the span this policy keeps), and it wants
+    #      the instant form: the EDW is one day wider than the source by design, so a
+    #      day-truncated window pulls the boundary day in and fails on rows the
+    #      source's own retention legitimately took. Measured on dev/106 2026-12-07 —
+    #      a day-truncated window failed the ingest on exactly the rows the source's
+    #      instant-grained run had removed 4 s into 11-06 (including the whole
+    #      1,485-row 11-06 day of `inv.sku_demand_daily`). A call site that leans on
+    #      the default is how that reaches a pipeline run.
+    consumers = [p for p in HERE.parents[1].glob("dags/**/*.py")
+                 if p.name != "apply_retention.py" and "tests" not in p.parts]
+    blind = []
+    for path in consumers:
+        text = path.read_text(errors="ignore")
+        for m in re.finditer(r"cutoff_sql\(\s*(?!\))([^)]*)\)", text):
+            if "GRAIN_" not in m.group(1):
+                blind.append(f"{path.name}: cutoff_sql({m.group(1).strip()})")
+    if blind:
+        r.fail("every cutoff_sql consumer names its grain",
+               f"{blind} — the default is the DELETE's grain, not this caller's")
+    else:
+        r.ok("every cutoff_sql consumer names its grain",
+             "no consumer leans on the cutoff default")
+
     print()
     if r.failures:
         print(f"FAILED ({len(r.failures)} of {r.checks} checks):")

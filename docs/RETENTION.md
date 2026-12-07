@@ -1027,14 +1027,22 @@ it per entry (`cutoff_for`), never once per run, which is the defect this closes
 
 **The cost: up to 23 hours of extra retention per relation.** The day the cutoff falls
 inside is kept whole rather than partly, so a relation retains between N and N+1 days.
-Measured on dev/106, the busiest day in the window (2026-11-20) is **34,729 rows across
-the registry's 22 dated relations**, against 1.98 M rows in the whole registry and a
-2.0 GB database — at most ~1.8 % of the raw layer, in the safe direction. The audit row
+Measured on dev/106: the whole registry holds **2,623,476 rows** (1,977,188 dated plus
+646,288 in the six parent-mode children), and one day of the dated relations is
+**32,785 rows** on 2026-11-20 and **207,243 rows** on 2026-11-25 — a burst day, where
+`raw_inv.receipt_items` alone is 81,703. So the extra retention is at most one day's
+rows: 1.2–7.9 % of the raw layer over the measured range, against a 2.0 GB database,
+and always in the safe direction (the day that is kept is kept whole). The audit row
 records each relation's own cutoff, so the table says which shape a run used:
 `ops.retention_runs.cutoff` reads `2026-11-05 00:00:00-05` on a day-grained run and
 `2026-11-05 01:25:16.594185-05` on the pre-fix one. The ingest's
-`verify_raw_vs_source` shares `cutoff_sql`, so its reconciliation window is day-aligned
-too — one day wider, and wider in the direction that cannot make raw look short.
+`verify_raw_vs_source` deliberately keeps the **instant** form of the same window
+(`cutoff_sql(window_days, GRAIN_INSTANT)`): the EDW is one day wider than the source by
+design, so the boundary day is out of scope for a parity check — a day-truncated window
+pulls it in and fails on rows the source's own retention legitimately took (measured on
+dev/106: 4 `pos.transactions`, 21 `pos.transaction_items`, 34 `online.order_events`,
+the whole 1,485-row 11-06 day of `inv.sku_demand_daily`). One tool, two questions, and
+the grain is named at each call site.
 
 **Proving it fires.** `test_retention_guard_live.py` (§8) builds a day that straddles
 the cutoff — one row one microsecond after local midnight, one at noon, plus a wholly
@@ -1047,6 +1055,19 @@ source half runs the same control against typed `timestamptz` columns.
 `test_retention_registry.py` pins the cutoff's shape, the grain on every entry, the
 day grain of the four relations a dbt test groups by a day, and that the three
 operations resolve the cutoff per entry.
+
+Measured on the slot, 2026-12-07 01:46:40 EST — an off-schedule instant:
+
+* `--apply --days 32` ran with cutoff `2026-11-05 00:00:00-05` and deleted **0** rows:
+  every row older than that boundary is currently held by the family rule (§3c), and
+  the **14,761** rows of 2026-11-05 stayed whole. The instant rule at the same moment
+  would have taken **24** of them — 9 `raw_online.order_events`, 14
+  `raw_online.order_items`, 1 `raw_online.orders`, i.e. the 00:00–01:47 prefix of the
+  day — and left 2026-11-05 split, which is the incident this section opens with.
+* a replay of the same relation copied into a scratch schema with a 20-day window
+  shows the deletion both ways, on real rows: the day cutoff removed **3,056** rows
+  across 21 whole days and kept all **284** punches of the boundary day (2026-11-17);
+  the instant cutoff removed **3,061** and left that day at **279**.
 
 ### 4. A relation that is not loaded yet is skipped, not a crash
 

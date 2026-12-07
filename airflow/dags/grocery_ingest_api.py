@@ -5669,13 +5669,24 @@ def verify_raw_vs_source(source_days=None, **context) -> None:
     raw_windowed = {}
     try:
         with edw.cursor() as cur:
-            # The window this reconciliation counts in. `cutoff_sql` is the EDW's own
-            # policy window and it is DAY-TRUNCATED (t_b3ab4bc4): the oldest day
-            # either layer keeps is kept whole, so the comparison includes that whole
-            # day on both sides instead of a mid-day prefix of it. Safe in this
-            # direction by construction — a wider window can only make raw look
-            # longer, and the parity rule fails on a row the EDW is MISSING.
-            cur.execute(f"SELECT {apply_retention.cutoff_sql(window_days)}")
+            # The window this reconciliation counts in, and DELIBERATELY the
+            # un-truncated INSTANT form of it (t_b3ab4bc4). `cutoff_sql` defaults to
+            # the day grain the retention policy now deletes on, and that is the
+            # wrong shape HERE: the parity rule asks "does the EDW hold a key the
+            # source lacks, inside the span BOTH layers are required to keep", and
+            # the EDW is deliberately one day wider than the source — so the
+            # boundary day is out of scope by construction. Truncating this window to
+            # a day pulls that whole day in and fails the run on rows the source's
+            # own retention legitimately took. Measured on dev/106, 2026-12-07: with
+            # a day-truncated window the check failed on exactly the rows the
+            # source's instant-grained run had removed four seconds into 2026-11-06
+            # (4 `pos.transactions`, 21 `pos.transaction_items`, 34
+            # `online.order_events`, 1 ledger row, 1 stockout event, 4 DSD deliveries,
+            # and the whole 11-06 day of `inv.sku_demand_daily` — 1,485 rows — whose
+            # `demand_date` is midnight). One day inside keeps the window honest and
+            # makes no claim about a day this policy does not require.
+            cur.execute(f"SELECT "
+                        f"{apply_retention.cutoff_sql(window_days, apply_retention.GRAIN_INSTANT)}")
             cutoff = cur.fetchone()[0]
             raw_items = []
             for cfg in TABLE_CONFIGS:
