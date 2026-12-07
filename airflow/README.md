@@ -179,14 +179,17 @@ made unimportable — **11 passed, 0 failed, 725 checks** in the worker, which i
 what makes "these are the CI suites" a measurement rather than a claim. A suite
 that needed one of them reddens here and gets `worker` instead.
 
-`--all` in the worker on the same tree: **33 passed, 1 failed**
-(`checks: 1603 passed, 35 failed`). The red one is
-`test_incremental_watermarks.py` — a `live` suite whose "unshifted window start"
-expectations predate the retention fetch floor (`1c77828`, t_dcc91646: the
-loader now starts at `max(watermark − reach, now − retention)`), so it fails on
-every slot whose clock is past 2026-10-23. Nothing ran it between those two
-commits, which is the whole reason a battery exists; it is carded as
-**t_ef10217e** rather than fixed here.
+`--tier live` in the worker: **TOTAL: 5 passed, 0 failed, 0 skipped** (411
+checks; `test_incremental_watermarks.py` alone is 214). `--all` on the same tree
+was **33 passed, 1 failed** (`checks: 1603 passed, 35 failed`) when this runner
+landed, and the red one was that suite: its "unshifted window start" expectations
+predated the retention fetch floor (`1c77828`, t_dcc91646: the loader now starts
+at `max(watermark − reach, now − retention)`), so it failed on every slot whose
+clock had passed 2026-10-23. Nothing ran it between those two commits, which is
+the whole reason a battery exists. It was carded as **t_ef10217e** and is now
+re-based on the floor — both arms, because only one is reachable per watermark:
+a watermark older than the policy window must be read from the floor *and say
+so*, a fresh one must go through untouched and silently.
 
 **Two rules the runner enforces, because both are this defect's neighbours:**
 
@@ -1390,7 +1393,12 @@ verisim `13cf437`), the three reach-back registrations (`timeclock_events`,
 `inv_stockout_events`, `inv_sku_demand_daily` — each with its source insert clock
 declared, and the reach covering the source's own span of the watermark column), the
 transition fallback (with its WARNING), the param window landing on the `created_at`
-bounds, the reach guard's decision table and its wiring, and — against the
+bounds with its start raised to the retention floor, the floor itself on both arms (a
+stale watermark clamps to `now − grocery_retention_raw_days` and the load says so; a
+fresh one goes through untouched and silently) and the reach-vs-retention relation
+(every reach is longer than the retention window, so the floor — not the reach — sets
+the fetch start; the reach is kept for the stranded-row band and the source's span),
+the reach guard's decision table and its wiring, and — against the
 running source — that all eight routes really declare `created_after`/`created_before`
 *and* really filter on them (FastAPI ignores an unknown query parameter *silently*,
 so a config naming a bound the route does not implement reads as a windowed fetch
