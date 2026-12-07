@@ -927,7 +927,8 @@ run — the nightly delete is earlier in the day than any repair. Measured on de
 delete at **01:26:12** took exactly ONE ledger row — `32453747-007c-4757-bab0-0f4500000001`,
 42 points, its member's OLDEST — and left **HARD-42 = 76 offenders** (one member, constant
 +42) and **HARD-43 = 1 member** (`84354ef6-…`: `points_balance` 4,940 against a ledger
-total of 4,898). Still 8 h later, and still **0 pairwise breaks**: the pairwise test
+total of 4,898). Still 5 h 44 m later at the 12:10Z re-run, and still **0 pairwise
+breaks**: the pairwise test
 carves out each member's first surviving row, which is exactly the carve-out the suffix
 rule relies on. The three checks were re-run on the source at 12:10Z with the generator's
 own harness (`python -m generator.tests.cross_schema_integrity`): 84/88, the four
@@ -1133,7 +1134,7 @@ was:
 each member's first surviving row, which is precisely the carve-out the suffix rule
 relies on. A per-member constant shift is invisible to it *by construction*, so the
 pairwise green was never evidence about the absolute form. The drift was still there
-~8 h later (re-measured 12:10Z).
+~5.7 h later (re-measured 12:10Z; the delete's `01:26:12` is `06:26Z`).
 
 **Why the tool cannot fix it, and what it does instead.** There is no source-side
 re-derive entry point to call: measured, 0 functions in `pos`/`control`/`public`; the
@@ -1160,7 +1161,9 @@ batch touches, and is reachable only through the generator. So `SOURCE_HELD` in
 **The price, measured** (dev/106, 2026-12-07 12:15Z, 31-day window): **155** ledger
 rows and **149** `pos.transactions` rows older than the cutoff are now kept where they
 used to go. That is 14 MB of ledger (46,621 rows) in a 561 MB source database, growing
-by roughly the nightly delete rate — 496–2,150 ledger rows a night before this change.
+by roughly the nightly delete rate — 495–2,150 ledger rows a night over the eight
+scheduled runs 11-30…12-07 (the audit's whole history is 495–5,635: 11-29, its earliest
+run, took 5,635).
 
 **Proving it.** `test_retention_registry.py` checks 26 pins the hold (the reason names
 HARD-42/43, the source registry marks exactly it, the EDW does not, all three
@@ -1169,7 +1172,8 @@ operations branch before the delete is built, and `--table` is refused).
 source columns and asserts the CONTROL: with the hold the three-row +42 fixture is
 untouched (`0 deleted`), without it the same delete takes all three — so a green run
 cannot mean "there was nothing to take". Measured on dev/106 after the change: registry
-60/60, live 41/41, and a real `--target source --apply` deleted **0** rows with the
+60/60, live 42/42 at the change's own commit (44/44 at HEAD, once t_b3ab4bc4 added its
+two per-entry checks), and a real `--target source --apply` deleted **0** rows with the
 ledger reporting `155 KEPT`, while HARD-40/42/43 read 0 before *and* after it.
 
 **Repairing what already drifted.** `verisim/grocery/scripts/fix_loyalty_balance_after_source.sql`

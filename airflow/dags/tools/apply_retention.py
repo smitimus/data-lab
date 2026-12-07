@@ -121,13 +121,15 @@ counts it, and no later row records what was there. Measured on dev/106 2026-12-
 after ONE row (42 points, `32453747-007c-4757-bab0-0f4500000001`) was taken by the
 `t_8c0c6bbf` proof run: HARD-42 **76** offenders (one member, constant delta +42) and
 HARD-43 **1** member (`84354ef6-…`: 4,940 against a ledger total of 4,898), still
-there ~8 h later with every dbt test GREEN — `assert_loyalty_points_balance` is
+there ~5.7 h later (the 06:26Z delete against the 12:10Z re-measure) with every dbt
+test GREEN — `assert_loyalty_points_balance` is
 PAIRWISE and carves out each member's first surviving row, which is exactly the
 carve-out the chain rule relies on, so it cannot be evidence for the absolute form.
 There is NO source-side re-derive entry point to call (measured: 0 functions in
 `pos`, `control`, `public`); the recompute lives in the generator's batch writer, so
 a delete here is unrepairable by this tool. Meanwhile the nightly source half was
-taking 496–2,150 ledger rows a night (`ops.retention_runs` on the source).
+taking 495–2,150 ledger rows a night over the eight scheduled runs 11-30…12-07
+(`ops.retention_runs` on the source; 11-29, its earliest run, took 5,635).
 
 So `SOURCE_HELD` refuses the delete for that relation, for every grain and window:
 `--target source` still reads the contract, still holds the relation's PARENT rows
@@ -2011,7 +2013,7 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(
                 f"REFUSED: {held_named[0]['rel']} is not deleted at the source. "
                 f"{held_named[0]['source_hold']}. Its raw copy in the EDW is still "
-                f"pruned; run --target edw for that half. See docs/RETENTION.md §3d.")
+                f"pruned; run --target edw for that half. See docs/RETENTION.md §3f.")
 
     # The graph a relation's FAMILY is computed over (t_713d0342). It stays the
     # FULL registry — `--table` narrows what is deleted, not what is connected —
