@@ -389,7 +389,8 @@ same 50.00 maximum, **0 rows different**. The change is definitional: `handled` 
 chosen so the numerator sits inside its own denominator *by construction*, which the
 old denominator only achieved by coincidence of the data — an agent-attributed row with
 no response yet would put `answered` below the numerator. The header,
-`staging.yml` (model and column descriptions) and this page now say exactly that.
+`models/marts/marts.yml` (the mart's model and column descriptions) and this page
+now say exactly that.
 
 *The guard.* `tests/assert_support_abandon_rate_definition.sql` asserts
 `abandon_rate_pct = round(100 * interactions_abandoned / interactions_handled, 2)` row
