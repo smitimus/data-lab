@@ -283,6 +283,13 @@ def _rename(entries: list[dict], mapping: dict[str, str]) -> list[dict]:
         copy = dict(entry)
         copy["rel"] = mapping[entry["rel"]]
         copy.pop("blocking_children", None)
+        # A SOURCE_HOLD entry is a POLICY flag about the real source database, not
+        # a property of the chain SQL. This suite pins the chain rule on a scratch
+        # schema, so the flag is dropped here and the policy itself is pinned by
+        # `test_retention_registry.py` (checks 26) plus the slot measurement in
+        # t_0e8e2bc7. Leaving it on would delete nothing and assert the rule is
+        # vacuous — which is the opposite of what this suite exists to prove.
+        copy.pop("source_hold", None)
         if copy.get("parent") in mapping:
             copy["parent"] = mapping[copy["parent"]]
         out.append(copy)
@@ -823,6 +830,129 @@ def check_chain_source(ar, r: Result) -> None:
         src.close()
 
 
+HOLD_SRC = "retention_hold_src"
+
+
+def check_source_hold(ar, r: Result) -> None:
+    """A relation whose state is DERIVED elsewhere is HELD at the source (t_0e8e2bc7).
+
+    The hold is a property of `--target source`, not of the chain SQL, so it is
+    proven the way the other rules are: the REAL registry entry, the source's own
+    typed columns, a real `plan` and `apply`, and the CONTROL — the same entry with
+    the hold removed must take the rows. Without the control a green run cannot
+    distinguish "held" from "there was nothing to take", and this is the one rule
+    whose whole point is that nothing is taken.
+
+    Measured shape: three consecutive ledger rows of one member, all older than the
+    window, so the unheld delete is a plain row delete with no family and no chain
+    in the way. The chain rule is deliberately not exercised here — it is
+    `check_chain_source`'s job, and it CANNOT see this defect anyway: it keeps the
+    identity between neighbours and is blind to the constant shift per member that a
+    deleted prefix leaves behind (HARD-42 = 76 offenders, HARD-43 = 1 member, from
+    ONE 42-point row on dev/106).
+    """
+    try:
+        src = ar.connect(profiles_dir=ar.PROFILES_DIR, dsn=ar.source_dsn(),
+                         profile_name=ar.PROFILE_NAME)
+    except Exception as exc:                              # noqa: BLE001 - diagnostic
+        print(f"  SKIP  source hold — no source DB connection here "
+              f"({type(exc).__name__})")
+        return
+    src.autocommit = False
+    days = ar.DEFAULT_SOURCE_DAYS
+    old = stamp(days + 5)
+    rel = {name: f"{HOLD_SRC}.{name}" for name in
+           ("transactions", "loyalty_point_transactions")}
+    try:
+        with src.cursor() as cur:
+            cur.execute(f"DROP SCHEMA IF EXISTS {HOLD_SRC} CASCADE")
+            cur.execute(f"CREATE SCHEMA {HOLD_SRC}")
+            cur.execute(f"CREATE TABLE {rel['transactions']} ("
+                        f"transaction_id text PRIMARY KEY, "
+                        f"transaction_dt timestamptz NOT NULL, subtotal numeric)")
+            cur.execute(f"CREATE TABLE {rel['loyalty_point_transactions']} ("
+                        f"pt_id text PRIMARY KEY, member_id text NOT NULL, "
+                        f"transaction_id text REFERENCES "
+                        f"{rel['transactions']}(transaction_id), "
+                        f"points_earned int NOT NULL, points_redeemed int NOT NULL, "
+                        f"balance_after int NOT NULL)")
+            cur.executemany(f"INSERT INTO {rel['transactions']} VALUES (%s, %s, 1.00)",
+                            [(f"t{i}", old) for i in (1, 2, 3)])
+            # A +42 prefix: row 1 is the member's OLDEST, rows 2-3 keep balances that
+            # still count it. That is the measured defect verbatim.
+            cur.executemany(
+                f"INSERT INTO {rel['loyalty_point_transactions']} "
+                f"VALUES (%s, 'M1', %s, %s, 0, %s)",
+                [("p1", "t1", 42, 42), ("p2", "t2", 0, 42), ("p3", "t3", 0, 42)])
+        src.commit()
+
+        by_rel = {e["rel"]: e for e in ar.resolve_registry("source")}
+        entry = dict(by_rel["pos.loyalty_point_transactions"])
+        if not entry.get("source_hold"):
+            r.fail("the source registry holds the derived-state ledger",
+                   "resolve_registry('source') produced an entry with no "
+                   "source_hold — the delete this check exists to stop is "
+                   "enableable again")
+            return
+        entry["rel"] = rel["loyalty_point_transactions"]
+        entry["parent"] = rel["transactions"]
+        entry.pop("blocking_children", None)
+        entry.pop("chain", None)      # not under test here; see the docstring
+        registry = ar.apply_source_graph(src, [entry])
+        print(f"  source hold — scratch schema {HOLD_SRC}, window {days}d")
+
+        # ── the held entry plans nothing and takes nothing ──────────────────
+        # `planned` keeps its meaning everywhere else in this tool: the rows the
+        # DATE predicate selects. What a held entry changes is `deleted` (0) and
+        # the `held`/`reason` pair that says why — the same shape a family-held
+        # parent has, so the audit row is comparable across runs.
+        planned = next(x for x in ar.plan(src, registry, days, log=lambda *_: None)
+                       if x["relation"] == rel["loyalty_point_transactions"])
+        if planned["planned"] != 3 or planned.get("held") != 3:
+            r.fail("a held entry counts what it keeps",
+                   f"planned={planned['planned']} held={planned.get('held')!r} "
+                   f"(both must be 3: the predicate selects all three)")
+        elif "HARD-42" not in (planned.get("reason") or ""):
+            r.fail("a held entry carries its reason", f"{planned.get('reason')!r}")
+        else:
+            r.ok("a held entry counts what it keeps and carries its reason",
+                 f"planned=held=3, reason names HARD-42")
+        rows = ar.apply(src, registry, days, ar.DEFAULT_MAX_ROWS,
+                        family=registry, log=lambda *_: None)
+        deleted = sum(x["deleted"] for x in rows)
+        left = _count(src, rel["loyalty_point_transactions"])
+        if deleted or left != 3:
+            r.fail("apply() takes nothing from a held relation",
+                   f"deleted={deleted}, left={left}")
+        else:
+            r.ok("apply() takes nothing from a held relation",
+                 "0 deleted, all 3 ledger rows still there")
+
+        # ── the CONTROL: the same entry without the hold takes them ─────────
+        unheld = dict(entry)
+        unheld.pop("source_hold", None)
+        control = ar.apply_source_graph(src, [unheld])
+        rows = ar.apply(src, control, days, ar.DEFAULT_MAX_ROWS,
+                        family=control, log=lambda *_: None)
+        deleted = sum(x["deleted"] for x in rows)
+        left = _count(src, rel["loyalty_point_transactions"])
+        if deleted != 3 or left != 0:
+            r.fail("without the hold the same delete takes all three", 
+                   f"deleted={deleted}, left={left} — the fixture cannot prove "
+                   f"the hold, or the hold is being applied to the wrong thing")
+        else:
+            r.ok("without the hold the same delete takes all three",
+                 "deleted=3, left=0 — the +42 prefix delete the hold prevents")
+    finally:
+        try:
+            with src.cursor() as cur:
+                cur.execute(f"DROP SCHEMA IF EXISTS {HOLD_SRC} CASCADE")
+            src.commit()
+        except Exception as exc:                          # noqa: BLE001 - diagnostic
+            print(f"cleanup: could not drop {HOLD_SRC} ({exc})")
+        src.close()
+
+
 GRAIN = "retention_grain"
 GRAIN_SRC = "retention_grain_src"
 # The relation the day-split is about: the one whose per-day pairing test
@@ -1251,6 +1381,7 @@ def main() -> int:
     # ── 7. the chain rule: a sequence may only be pruned as a SUFFIX ──────────
     check_chain_edw(ar, r)
     check_chain_source(ar, r)
+    check_source_hold(ar, r)
     # ── 8. a DAY is deleted whole, or not at all (an instant cutoff splits it) ─
     check_grain_edw(ar, r)
     check_grain_source(ar, r)

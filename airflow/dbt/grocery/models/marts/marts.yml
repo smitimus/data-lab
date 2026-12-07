@@ -503,10 +503,22 @@ models:
       DERIVED from the ledger (verisim t_4df9f782 / data-lab t_063a3625): the
       source recomputes pos.loyalty_members.points_balance as
       SUM(points_earned - points_redeemed) over the member's ledger rows after
-      every batch and at the end of every backfill pass. So this column and a
-      recomputation from stg_pos_loyalty_point_transactions agree BY
-      CONSTRUCTION — a disagreement is stale raw, not a second definition — and a
-      member with no ledger row reads 0.
+      every batch and at the end of every backfill pass, and a member with no
+      ledger row reads 0. It is therefore not a second definition of the balance —
+      it is the same sum, kept current by the source.
+
+      NOT "agree by construction with a recount of the staging ledger", and the
+      difference is measured rather than theoretical. (1) SPAN: retention prunes
+      raw_pos.loyalty_point_transactions at the raw window (32 days) while the
+      source keeps its whole chain, so a recount from
+      stg_pos_loyalty_point_transactions is a LOWER BOUND, not a reconciliation —
+      and it drifts further behind every night. (2) DRIFT: until t_0e8e2bc7
+      nothing stopped the source half from deleting ledger rows, and one pruned
+      42-point prefix row left 76 survivors each 42 points high here (verisim
+      HARD-42 = 76 rows, HARD-43 = 1 member) with the pairwise dbt test green,
+      because a constant shift per member is exactly what the pairwise form carves
+      out. The source half no longer deletes that ledger at all — every grain,
+      every window (docs/RETENTION.md §3f).
     tests:
     - not_null
   - name: total_spend
@@ -2770,10 +2782,21 @@ models:
 
     points_balance is the member's CURRENT ledger balance and is DERIVED from
     that ledger (verisim t_4df9f782 / data-lab t_063a3625): the source recomputes
-    it as SUM(points_earned - points_redeemed) after every batch, so it agrees
-    with lifetime_points_earned - lifetime_points_redeemed on this same row by
-    construction (both cover the member's whole ledger). A gap between the two is
-    a stale raw layer, not two definitions of the balance.
+    it as SUM(points_earned - points_redeemed) over the member's WHOLE chain after
+    every batch, so it is the source's own answer rather than a second definition
+    of the balance.
+
+    It is NOT comparable to lifetime_points_earned - lifetime_points_redeemed on
+    this same row, and the earlier "both cover the member's whole ledger" was
+    wrong about half the pair: those two columns sum
+    stg_pos_loyalty_point_transactions, which is pruned at the raw window
+    (retention keeps 32 days of it), while points_balance covers the whole chain
+    the source holds. A gap between the pair and this column is that WINDOW — it
+    is a lower bound, it widens as the window slides, and it is not stale raw.
+    The other thing that used to move this column was external: until t_0e8e2bc7
+    the source half of retention deleted ledger rows, which left 76 survivors 42
+    points high (verisim HARD-43 = 1 member) with the pairwise dbt test green. It
+    does not delete them at all now (docs/RETENTION.md §3f).
 
     WHICH CLOCK RECENCY IS MEASURED ON (t_7b8b7610): both ends are the BUSINESS
     clock. last_activity_date is int_loyalty_enriched.activity_date (the parent
@@ -2903,9 +2926,12 @@ models:
       Outstanding points obligation: sum of points_balance over active members on
       the 'ALL' row, the tier total on a tier row. points_balance is DERIVED from
       the ledger (verisim t_4df9f782 / data-lab t_063a3625) — the source
-      recomputes it as SUM(points_earned - points_redeemed) per member after every
-      batch — so this figure and one recomputed from the ledger agree by
-      construction, and the two are not independent estimates to be reconciled.
+      recomputes it as SUM(points_earned - points_redeemed) per member over the
+      member's whole chain after every batch — so this figure is the source's own
+      answer, not an estimate data-lab computes a second way. It cannot be
+      reconciled against a recount of the staging ledger: retention prunes that at
+      the raw window (32 days), so a recount is a LOWER BOUND and falls further
+      behind every night (docs/RETENTION.md §3f).
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1

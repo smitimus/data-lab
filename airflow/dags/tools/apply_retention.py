@@ -109,6 +109,34 @@ luck. So the cutoff is now **truncated to the start of the business day**
 the instant each relation was actually cut at. The price is at most 23 hours of extra
 retention per relation and it is the safe direction: the day that is kept is kept
 whole.
+
+…and a relation whose DERIVED state lives in another table is not deleted at the
+source at all (t_0e8e2bc7). The three rules above make a row's neighbourhood atomic
+and the chain rule keeps the identity BETWEEN consecutive rows, but neither can keep
+an ABSOLUTE one. verisim DERIVES two things from `pos.loyalty_point_transactions`:
+each surviving row's `balance_after` (its HARD-42 — the member's running sum from
+zero) and `pos.loyalty_members.points_balance` (its HARD-43 — the member's ledger
+total). Delete a member's OLDEST row and every survivor keeps a balance that still
+counts it, and no later row records what was there. Measured on dev/106 2026-12-07
+after ONE row (42 points, `32453747-007c-4757-bab0-0f4500000001`) was taken by the
+`t_8c0c6bbf` proof run: HARD-42 **76** offenders (one member, constant delta +42) and
+HARD-43 **1** member (`84354ef6-…`: 4,940 against a ledger total of 4,898), still
+there ~8 h later with every dbt test GREEN — `assert_loyalty_points_balance` is
+PAIRWISE and carves out each member's first surviving row, which is exactly the
+carve-out the chain rule relies on, so it cannot be evidence for the absolute form.
+There is NO source-side re-derive entry point to call (measured: 0 functions in
+`pos`, `control`, `public`); the recompute lives in the generator's batch writer, so
+a delete here is unrepairable by this tool. Meanwhile the nightly source half was
+taking 496–2,150 ledger rows a night (`ops.retention_runs` on the source).
+
+So `SOURCE_HELD` refuses the delete for that relation, for every grain and window:
+`--target source` still reads the contract, still holds the relation's PARENT rows
+through the real foreign key (a held child keeps its transaction — that is the FK's
+own rule, not a new one), and still prunes every other relation. The EDW's raw copy
+is UNCHANGED: it is a mirror with no derived state over it, so the storage lever this
+tool exists for is untouched. The price is what the source no longer drops — measured
+on dev/106 2026-12-07: 155 ledger rows and 149 transactions older than a 31-day
+cutoff, in a 561 MB source whose ledger is 14 MB at 46,621 rows.
 """
 from __future__ import annotations
 
@@ -327,6 +355,28 @@ SOURCE_OVERRIDES: dict[str, dict] = {
                                    "parent": "raw_inv.dsd_deliveries",
                                    "parent_key": "dsd_delivery_id",
                                    "parent_date_col": "delivery_date"},
+}
+
+# Relations the SOURCE half must never delete, whatever the window (t_0e8e2bc7).
+# Keyed by the EDW relation name, like the registry, and applied by
+# `resolve_registry` the same way `SOURCE_OVERRIDES` is — so the EDW entry stays
+# exactly as it is (the raw layer IS still pruned; see the module docstring).
+#
+# The test is not "does this table look dangerous" but "does something DERIVE a
+# value from the rows this delete would remove, and can that value be re-derived
+# afterwards". `pos.loyalty_point_transactions` fails it: verisim derives each
+# surviving row's `balance_after` and the member's `points_balance` from the whole
+# chain, there is no source-side entry point to recompute them (0 functions in
+# `pos`/`control`/`public`), and the recompute only happens for the members the
+# generator's NEXT batch touches — so a member that never shops again keeps the
+# drift forever. A chain-suffix rule keeps the identity between neighbours and is
+# still blind to a constant shift per member (that is what HARD-42/43 are).
+SOURCE_HELD: dict[str, str] = {
+    "raw_pos.loyalty_point_transactions": (
+        "verisim derives balance_after (HARD-42) and "
+        "pos.loyalty_members.points_balance (HARD-43) from the whole chain and has "
+        "no source-side re-derive entry point, so a delete here strands an absolute "
+        "drift nothing can repair (t_0e8e2bc7)"),
 }
 
 
@@ -1491,6 +1541,14 @@ def resolve_registry(target: str, only: list[str] | None = None) -> list[dict]:
             entry["rel"] = to_source_name(entry["rel"])
             if is_parent_mode(entry):
                 entry["parent"] = to_source_name(entry["parent"])
+            # A held relation keeps its place in the graph (its FK still holds its
+            # parent) and loses its delete: see `SOURCE_HELD` and the held branch
+            # in `plan`/`apply`/`verify`. Set AFTER the mapping, because both
+            # `plan` and `apply` key off `item["rel"]`.
+            hold = SOURCE_HELD.get(item["rel"])
+            if hold:
+                entry["source_hold"] = hold
+
             # The source DB's columns are REAL timestamp/date types, not the text
             # dlt lands. The regex-guarded cast below is for the EDW only; applied
             # to a timestamptz it is `operator does not exist: timestamp with time
@@ -1510,6 +1568,19 @@ def resolve_registry(target: str, only: list[str] | None = None) -> list[dict]:
     return out
 
 
+def held_count(cur, item: dict, cutoff) -> int:
+    """How many rows a HELD entry would have taken — the price of the policy.
+
+    Reported so a held relation is visibly held rather than silently absent from
+    the plan: `0 planned` on its own reads as "nothing old enough", which is the
+    opposite of what is happening. Returns 0 for a relation the ingest has not
+    built yet (the same `absent` rule the rest of the tool uses).
+    """
+    if not exec_or_absent(cur, count_sql(item, guard=False), {"cutoff": cutoff}):
+        return 0
+    return cur.fetchone()[0]
+
+
 def plan(conn, registry: list[dict], days: int, log=print) -> list[dict]:
     rows = []
     with conn.cursor() as cur:
@@ -1519,6 +1590,24 @@ def plan(conn, registry: list[dict], days: int, log=print) -> list[dict]:
             # and split it (t_b3ab4bc4). `cutoff_for` keeps it to one statement per
             # distinct grain.
             cutoff = cutoff_for(cur, cutoffs, days, item)
+            if item.get("source_hold"):
+                # Held at the source: the rows older than the cutoff are KEPT, so
+                # this entry plans nothing by design (`SOURCE_HELD`, t_0e8e2bc7).
+                kept = held_count(cur, item, cutoff)
+                rows.append({
+                    "relation": item["rel"],
+                    "mode": item.get("mode", "date"),
+                    "by": item.get("date_col") or item.get("parent"),
+                    "grain": grain_of(item),
+                    "cutoff": cutoff.isoformat(),
+                    "planned": kept,
+                    "held": kept,
+                    "reason": item["source_hold"],
+                })
+                log(f"  {item['rel']:38s} {kept:>12,}  HELD at source — kept by "
+                    f"policy, never deleted")
+                continue
+
             # Unguarded: the plan is "what is older than the window", and a parent
             # held by a surviving child becomes deletable in the same run, once
             # that child is gone (children are processed first).
@@ -1558,6 +1647,19 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
         cutoffs: dict = {}
         for item in registry:
             cutoff = cutoff_for(cur, cutoffs, days, item)
+            if item.get("source_hold"):
+                # No DELETE is built for a held relation, let alone run: the row
+                # the plan would have taken is the one verisim cannot re-derive
+                # (`SOURCE_HELD`). Recorded with 0/0 so the audit keeps a line for
+                # every relation the policy has an opinion about.
+                kept = held_count(cur, item, cutoff)
+                rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
+                             "grain": grain_of(item),
+                             "planned": kept, "deleted": 0, "held": kept,
+                             "reason": item["source_hold"]})
+                log(f"  {item['rel']:38s} {kept:,} row(s) older than the cutoff "
+                    f"KEPT — held at source, never deleted")
+                continue
             # The candidate count (unguarded) is what `--max-rows` guards: it is
             # "everything older than the window on this relation", independent of
             # whether a child currently holds some of it.
@@ -1635,6 +1737,18 @@ def verify(conn, registry: list[dict], days: int,
         cutoffs: dict = {}
         for item in registry:
             cutoff = cutoff_for(cur, cutoffs, days, item)
+            if item.get("source_hold"):
+                # Not clean and not dirty: held. Reported as `skipped` with the
+                # reason, exactly like an absent relation, so a green verify is
+                # never read as "the policy reached everywhere" — this relation has
+                # older rows ON PURPOSE (`SOURCE_HELD`, t_0e8e2bc7).
+                rows.append({"relation": item["rel"], "cutoff": cutoff.isoformat(),
+                             "grain": grain_of(item),
+                             "remaining_older_than_cutoff": 0,
+                             "skipped": "held at source — kept by policy",
+                             "held": held_count(cur, item, cutoff),
+                             "reason": item["source_hold"]})
+                continue
             if not exec_or_absent(cur, count_sql(item, registry=family),
                                   {"cutoff": cutoff}):
                 # Absent, not clean: report it as skipped so a green verify cannot
@@ -1888,6 +2002,17 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(refusal)
 
     registry = resolve_registry(args.target, args.table)
+    # A held relation has no delete to narrow: `--table` naming it is a request the
+    # policy refuses by design, and it is refused BEFORE anything connects so the
+    # answer is the same on a host with no driver (`SOURCE_HELD`, t_0e8e2bc7).
+    if args.target == "source" and args.table:
+        held_named = [e for e in registry if e.get("source_hold")]
+        if held_named:
+            raise SystemExit(
+                f"REFUSED: {held_named[0]['rel']} is not deleted at the source. "
+                f"{held_named[0]['source_hold']}. Its raw copy in the EDW is still "
+                f"pruned; run --target edw for that half. See docs/RETENTION.md §3d.")
+
     # The graph a relation's FAMILY is computed over (t_713d0342). It stays the
     # FULL registry — `--table` narrows what is deleted, not what is connected —
     # and every entry is the same dict object, so annotating one annotates both.
@@ -2056,7 +2181,17 @@ def main(argv: list[str] | None = None) -> int:
                 wanted = {e["rel"] for e in registry}
                 graph = [e for e in graph if e["rel"] in wanted]
             registry = graph
-            report["source_delete_order"] = [e["rel"] for e in registry]
+            held = [e for e in registry if e.get("source_hold")]
+            if held:
+                # The delete order is what this run will DELETE in, so a held
+                # relation is not in it — it is in `source_held`, with its reason,
+                # where the report can say why a relation the registry lists is not
+                # pruned here (t_0e8e2bc7).
+                report["source_held"] = {e["rel"]: e["source_hold"] for e in held}
+                for e in held:
+                    print(f"held at source — {e['rel']}: {e['source_hold']}")
+            report["source_delete_order"] = [
+                e["rel"] for e in registry if not e.get("source_hold")]
             report["source_parent_guards"] = {
                 e["rel"]: [c["rel"] for c in e.get("blocking_children") or []]
                 for e in registry if e.get("blocking_children")}
@@ -2104,6 +2239,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"retention verify — target={args.target} window={days}d "
                   f"({_cutoff_summary(rows)})")
             for r in rows:
+                if r.get("skipped"):
+                    print(f"  {r['relation']:38s} {'—':>12}  skipped — {r['skipped']}")
+                    continue
                 flag = "STILL THERE" if r["remaining_older_than_cutoff"] else "clean"
                 print(f"  {r['relation']:38s} {r['remaining_older_than_cutoff']:>12,}  {flag}")
             report["ok"] = not dirty

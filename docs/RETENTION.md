@@ -891,6 +891,13 @@ So a chain ages out as a suffix, and the identity holds across all of it — the
 surviving row has no predecessor, which is the carve-out the test already makes for a
 member's first priced row. Nothing is re-derived by the delete.
 
+**Necessary, not sufficient.** The rule keeps the identity BETWEEN neighbours. It
+cannot keep an ABSOLUTE one: deleting a member's *oldest* row is a legitimate prefix,
+and every survivor keeps a `balance_after` that still counts it — so the chain is
+pairwise perfect and every row is wrong by the same constant. That is what verisim's
+HARD-42 (prefix sum from zero) and HARD-43 (`points_balance` = ledger total) assert,
+and it is why the source half no longer deletes this relation at all: **§3f**.
+
 It needs no fixpoint: a row survives iff its parent's key is in the family's
 recent-key set the family guard already builds (the parent's own row is a member of
 that set when it is itself inside the window), so one subquery answers both
@@ -908,10 +915,25 @@ transaction was deleted cannot be joined and is a hole of the other kind.
 be re-derived from them; `verisim/grocery/scripts/fix_loyalty_balance_after_source.sql`
 re-derives `balance_after` from the rows that REMAIN (and clamps a redemption the
 remaining chain cannot fund), which is exactly what the generator does after a forced
-backfill. Measured on dev/106 before/after: 193 pairwise breaks → 0, HARD-40/43 0,
-and a second pass writes nothing. The affected rows are the tail of each member's
-chain: **295 of 7,689 members** with ledger rows, 172 shifted by one constant (one
-hole) and 123 by more (several nights' holes), 7,394 untouched.
+backfill. Measured on dev/106 before/after: 193 pairwise breaks → 0, and a second pass
+writes nothing. The affected rows are the tail of each member's chain: **295 of 7,689
+members** with ledger rows, 172 shifted by one constant (one hole) and 123 by more
+(several nights' holes), 7,394 untouched.
+
+**What that repair does NOT buy.** It repairs what a hole had already shifted, at the
+moment it runs. It cannot repair a hole made *after* it, and nothing schedules a second
+run — the nightly delete is earlier in the day than any repair. Measured on dev/106,
+2026-12-07: the repair ran (231 member balances rewritten), then one `--target source`
+delete at **01:26:12** took exactly ONE ledger row — `32453747-007c-4757-bab0-0f4500000001`,
+42 points, its member's OLDEST — and left **HARD-42 = 76 offenders** (one member, constant
++42) and **HARD-43 = 1 member** (`84354ef6-…`: `points_balance` 4,940 against a ledger
+total of 4,898). Still 8 h later, and still **0 pairwise breaks**: the pairwise test
+carves out each member's first surviving row, which is exactly the carve-out the suffix
+rule relies on. The three checks were re-run on the source at 12:10Z with the generator's
+own harness (`python -m generator.tests.cross_schema_integrity`): 84/88, the four
+failures being HARD-42, HARD-43 and two unrelated classes (SEMA-33/SEMA-35, §3f's
+closing note). The conclusion is not "repair harder" — a delete at the source cannot be
+repaired from the rows that remain. **§3f** is the fix.
 
 Two things are needed to land that in the EDW, in this order:
 
@@ -1074,6 +1096,101 @@ Measured on the slot, 2026-12-07 01:46:40 EST — an off-schedule instant:
   is what puts the boundary inside the live data (the CLI refuses below 32 by design);
   the code path is `apply()` unchanged, so what differs between the two rows is only
   the grain.
+
+### 3f. A relation whose state is DERIVED elsewhere is not deleted at the source (t_0e8e2bc7)
+
+Every rule above makes a row's **neighbourhood** atomic. None of them makes a
+**derivation** atomic, and one relation in this registry is derived:
+
+> `pos.loyalty_members.points_balance` = `SUM(points_earned - points_redeemed)` over
+> the member's whole ledger (verisim HARD-43), and each ledger row's `balance_after` =
+> that same running sum up to it (HARD-42).
+
+Both are computed by the generator's batch writer, from the ledger it holds. Delete a
+ledger row at the source and nothing re-derives either one: the survivors keep a
+balance that still counts the deleted row, and the member column keeps it forever if
+the member never shops again. That is not a hole a repair can close — the row that
+carries the evidence is gone.
+
+**Measured, and missed by every guard.** dev/106, 2026-12-07, one `--target source`
+delete at 01:26:12 (window 31) took **one** row —
+`32453747-007c-4757-bab0-0f4500000001`, 42 points, its member's *oldest*. That is a
+legitimate **prefix** for the §3d suffix rule (no older row survived), and the result
+was:
+
+| check | offenders | shape |
+|---|---|---|
+| HARD-40 (sign / never negative) | 0 | — |
+| HARD-42 (prefix sum from zero, `(COALESCE(transaction_dt,-inf), pt_id)`) | **76** | one member, constant **+42** on every surviving row |
+| HARD-43 (`points_balance` = ledger total) | **1** | `84354ef6-…`: 4,940 vs 4,898 |
+
+…and `assert_loyalty_points_balance` stayed **green**: it is PAIRWISE and carves out
+each member's first surviving row, which is precisely the carve-out the suffix rule
+relies on. A per-member constant shift is invisible to it *by construction*, so the
+pairwise green was never evidence about the absolute form. The drift was still there
+~8 h later (re-measured 12:10Z).
+
+**Why the tool cannot fix it, and what it does instead.** There is no source-side
+re-derive entry point to call: measured, 0 functions in `pos`/`control`/`public`; the
+recompute lives in the generator (`settle_loyalty_ledger`), runs for the members a
+batch touches, and is reachable only through the generator. So `SOURCE_HELD` in
+`apply_retention.py` names the relation and the source half never deletes it:
+
+* the contract read, the window refusal and the FK parent guard all still run — a held
+  child **keeps its transaction**, which is the source's own FK rule, not a new one;
+* every other relation is pruned exactly as before;
+* the **EDW half is unchanged**: `raw_pos.loyalty_point_transactions` is still pruned
+  (measured 135 rows planned at a 32-day window on dev/106). The raw layer is a mirror
+  with no derived state over it, which is why the storage lever this tool exists for
+  is unaffected by the hold;
+* a run reports it in three places: the log line (`HELD at source — kept by policy`),
+  the JSON report (`source_held` with the reason, and `held`/`reason` on the relation's
+  own row), and `--verify`, which prints `skipped — held at source` instead of `clean`
+  so a green verify is never read as "the policy reached everywhere". The audit row in
+  `ops.retention_runs` is `planned = <rows older than the cutoff>, deleted = 0` — the
+  same shape a family-held parent has;
+* `--table pos.loyalty_point_transactions --target source` is a **REFUSAL** before
+  anything connects; the raw copy is pruned with `--target edw`.
+
+**The price, measured** (dev/106, 2026-12-07 12:15Z, 31-day window): **155** ledger
+rows and **149** `pos.transactions` rows older than the cutoff are now kept where they
+used to go. That is 14 MB of ledger (46,621 rows) in a 561 MB source database, growing
+by roughly the nightly delete rate — 496–2,150 ledger rows a night before this change.
+
+**Proving it.** `test_retention_registry.py` checks 26 pins the hold (the reason names
+HARD-42/43, the source registry marks exactly it, the EDW does not, all three
+operations branch before the delete is built, and `--table` is refused).
+`test_retention_guard_live.py`'s `check_source_hold` runs the REAL entry against typed
+source columns and asserts the CONTROL: with the hold the three-row +42 fixture is
+untouched (`0 deleted`), without it the same delete takes all three — so a green run
+cannot mean "there was nothing to take". Measured on dev/106 after the change: registry
+60/60, live 41/41, and a real `--target source --apply` deleted **0** rows with the
+ledger reporting `155 KEPT`, while HARD-40/42/43 read 0 before *and* after it.
+
+**Repairing what already drifted.** `verisim/grocery/scripts/fix_loyalty_balance_after_source.sql`
+(verisim `3d5e184`, sha256 `0bb29240…`) re-derives the chain from the rows that remain
+for every member and re-sets `points_balance`; where the re-derived chain cannot fund a
+redemption, the vendor's rule cuts the **redemption amount** back rather than leaving a
+negative balance (HARD-40 wins over the amount). Applied to dev/106 on 2026-12-07 with a
+snapshot of the member's 77 ledger rows taken first (`ops.ledger_backup_20261207_t0e8e2bc7`):
+`UPDATE 3` ledger rows (2 `balance_after`, 1 `points_redeemed` −42), `UPDATE 0` member
+rows — the clamp preserved that member's 4,940 total — then HARD-40/42/43 all **0** and a
+second pass writing nothing. This is a **one-off repair, not a policy**: it cannot repair
+a delete that happens after it runs, which is why the delete is off.
+
+**What would lift the hold.** A callable source-side re-derive (a `pos` function or an
+API route that re-chains the members a delete touched and re-sets `points_balance`),
+plus a contract statement that an external delete requires it. Carded upstream; until
+then this relation is read-only at the source.
+
+**A note on the other source-side failures.** The same harness reports **SEMA-33**
+(60 transactions whose header no longer agrees with its surviving lines, 2026-10-24…29)
+and **SEMA-35** (13 days with sales and no punch stream, 2026-10-24…11-05). Both are
+residue from deletes made before the family (§3c) and day (§3e) rules landed: every
+offender is ≥32 days old, i.e. outside every current window, and the dbt side already
+quarantines the same band (`pos_header_lines_since` = 2026-10-30, §3c). They are not
+repaired by this change and are carded separately; HARD-40/42/43 are the checks this
+section is about.
 
 ### 4. A relation that is not loaded yet is skipped, not a crash
 

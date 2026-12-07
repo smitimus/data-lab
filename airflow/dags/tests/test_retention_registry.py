@@ -949,6 +949,97 @@ def main() -> int:
         r.ok("every cutoff_sql consumer names its grain",
              "no consumer leans on the cutoff default")
 
+    # ── 26. a relation with DERIVED state is NOT deleted at the source ────────
+    #      (t_0e8e2bc7). verisim derives `balance_after` (HARD-42) and
+    #      `pos.loyalty_members.points_balance` (HARD-43) from the whole ledger and
+    #      publishes no source-side re-derive entry point, so a source delete
+    #      strands an absolute drift no later run can repair: measured on dev/106
+    #      2026-12-07, ONE deleted 42-point row left HARD-42 = 76 offenders and
+    #      HARD-43 = 1 member, with every dbt test green. The EDW's raw copy has no
+    #      derived state over it and stays in the policy.
+    held = dict(getattr(ar, "SOURCE_HELD", {}) or {})
+    if not held:
+        r.fail("the derived-state ledger is held at source",
+               "SOURCE_HELD is empty — the source delete that strands HARD-42/43 "
+               "is back on")
+    else:
+        unknown = sorted(set(held) - {e["rel"] for e in reg})
+        thin = sorted(k for k, why in held.items() if not (why or "").strip())
+        mute = sorted(k for k, why in held.items()
+                      if "HARD-42" not in (why or "") or "HARD-43" not in (why or ""))
+        if unknown:
+            r.fail("every held relation names a registry entry", f"{unknown}")
+        elif thin:
+            r.fail("every held relation says why", f"{thin} carry no reason")
+        elif mute:
+            r.fail("the reason names the invariant it protects",
+                   f"{mute} do not name HARD-42/HARD-43 — the next reader has no "
+                   f"way to know what the hold is for")
+        else:
+            r.ok("the derived-state ledger is held at source",
+                 f"{len(held)} held: {sorted(held)} — reason names HARD-42/43")
+    marked = {e["rel"] for e in ar.resolve_registry("source") if e.get("source_hold")}
+    want = {ar.to_source_name(k) for k in held}
+    if marked != want:
+        r.fail("the source registry marks exactly the held relation",
+               f"marked={sorted(marked)} expected={sorted(want)}")
+    else:
+        r.ok("the source registry marks exactly the held relation",
+             f"{sorted(marked)} (source names)")
+    # …and the EDW half is deliberately UNCHANGED: it prunes a mirror, and the
+    # chain descriptor is still what keeps its neighbourhood atomic.
+    edw_held = [e["rel"] for e in ar.resolve_registry("edw") if e.get("source_hold")]
+    edw_ledger = next((e for e in ar.resolve_registry("edw")
+                       if e["rel"] == "raw_pos.loyalty_point_transactions"), {})
+    if edw_held:
+        r.fail("the EDW still prunes the ledger", f"held on the EDW too: {edw_held}")
+    elif not edw_ledger.get("chain"):
+        r.fail("the EDW still prunes the ledger",
+               "raw_pos.loyalty_point_transactions lost its chain descriptor")
+    else:
+        r.ok("the EDW still prunes the ledger",
+             "no hold on the EDW; chain descriptor intact")
+    # The hold has to sit on the DELETE path, not next to it: a branch after the
+    # statement is built is a branch that never runs.
+    blind = []
+    for fn in (ar.plan, ar.apply, ar.verify):
+        src = inspect.getsource(fn)
+        if 'get("source_hold")' not in src:
+            blind.append(f"{fn.__name__}: no held branch")
+        elif fn is ar.apply and src.index('get("source_hold")') > src.index("delete_sql("):
+            blind.append("apply: the held branch runs AFTER delete_sql() is built")
+    if blind:
+        r.fail("plan/apply/verify all stop at a held relation", "; ".join(blind))
+    else:
+        r.ok("plan/apply/verify all stop at a held relation",
+             "each has the held branch, and apply's precedes delete_sql()")
+    # `--table <held>` is a REFUSAL, and it happens before anything connects, so a
+    # run cannot half-narrow itself into the one delete the policy forbids.
+    src_name = ar.to_source_name("raw_pos.loyalty_point_transactions")
+    try:
+        ar.main(["--target", "source", "--dry-run", "--table", src_name])
+    except SystemExit as exc:
+        text = str(exc)
+        if "REFUSED" in text and "not deleted at the source" in text:
+            r.ok("--table on a held source relation is refused",
+                 text[:64] + "…")
+        else:
+            r.fail("--table on a held source relation is refused", text[:200])
+    except Exception as exc:                              # noqa: BLE001 - a connect
+        r.fail("--table on a held source relation is refused",
+               f"reached the connection ({type(exc).__name__}) instead of refusing")
+    else:
+        r.fail("--table on a held source relation is refused",
+               "the run was allowed to continue")
+    # …and the CONTROL: a source --table that is not held is not refused by it.
+    other = ar.resolve_registry("source", ["raw_pos.transactions"])
+    if any(e.get("source_hold") for e in other):
+        r.fail("the refusal is specific to the held relation",
+               "raw_pos.transactions came back held")
+    else:
+        r.ok("the refusal is specific to the held relation",
+             f"{len(other)} entr(y/ies) for raw_pos.transactions, none held")
+
     print()
     if r.failures:
         print(f"FAILED ({len(r.failures)} of {r.checks} checks):")
