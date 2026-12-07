@@ -22,10 +22,30 @@ other direction. So the claims are checked here, against the module itself, and 
 mismatch names the table. This test needs no database and no API: it imports
 support_ingest_api with airflow stubbed, which is the same trick the DAG
 parse-check uses.
+
+RUNNABLE, like every suite in this directory (t_bddc7add)
+----------------------------------------------------------
+This file used to be pytest-style with no `__main__`, so `python <file>` executed
+the module and asserted NOTHING — a green line that verified nothing, and the
+stack has no pytest to run it the other way either (`airflow-worker` has none:
+`docker exec airflow-worker python -m pip list | grep -i pytest` is empty,
+measured CT106 2026-12-07). It is now a plain-asserts script like its sibling
+`test_support_load_order.py` (and `test_support_ingest_transition.py`): `main()`
+calls every `test_*` function, prints one line per check and a `N passed, M
+failed` tally, and exits 1 on any failure. The functions stay plain `test_*`
+callables, so pytest still collects them on a machine that has one.
+
+    python3 airflow/dags/tests/test_support_ingest_contract.py
+    docker exec airflow-worker python /opt/airflow/dags/tests/test_support_ingest_contract.py
+
+`dags/tests/run_all.py` is the single entrypoint for this whole directory; this
+suite is in its `static` tier (no airflow, no psycopg2, no database, no network):
+
+    python3 airflow/dags/tests/run_all.py                # the tiers CI blocks on
+    docker exec airflow-worker python /opt/airflow/dags/tests/run_all.py --all
 """
 from __future__ import annotations
 
-import ast
 import pathlib
 import sys
 import types
@@ -355,3 +375,51 @@ def test_no_support_table_uses_a_shared_hr_route_shape():
                 f"{cfg[0]} uses {cfg[1]!r}; the support HR routes are the "
                 f"industry-generic '/support/hr/*' forms"
             )
+
+
+# ── runner ─────────────────────────────────────────────────────────────────
+#
+# Why a runner and not pytest (t_bddc7add): this stack has NO pytest — not in
+# `airflow-worker`, not on the host checkout — so a module of `test_*` functions
+# with no `__main__` is a file nothing executes. `python <file>` imports it,
+# asserts nothing, and exits 0: green, silent, and worthless. This block is what
+# makes the file's own claims RUN. It is the same shape as
+# `test_support_ingest_transition.py`'s and `test_support_load_order.py`'s:
+# plain asserts, a per-check line, a tally, exit 1 on any failure.
+#
+# The functions stay `test_*` callables on purpose — pytest collects them
+# wherever it exists — but nothing here DEPENDS on pytest. `run_all.py` in this
+# directory is the battery: it runs this file plus its 33 siblings and prints
+# `N passed, M failed`.
+
+def main() -> int:
+    checks = sorted(
+        (name, fn) for name, fn in globals().items()
+        if name.startswith("test_") and callable(fn)
+    )
+    assert checks, (
+        "no test_* functions found — this runner would report a green suite that "
+        "asserted nothing, which is the exact defect t_bddc7add filed"
+    )
+    passed, failed = 0, []
+    for name, fn in checks:
+        try:
+            fn()
+        except AssertionError as exc:
+            failed.append(name)
+            print(f"FAIL {name}: {exc}")
+        except Exception as exc:          # a raise IS a failure here
+            failed.append(name)
+            print(f"FAIL {name}: {type(exc).__name__}: {exc}")
+        else:
+            passed += 1
+            print(f"ok   {name}")
+
+    print(f"\n{passed} passed, {len(failed)} failed")
+    if failed:
+        print("failed:", failed)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -111,6 +111,95 @@ and a deep link to the run in the UI. Never the webhook URL — only its host.
   not either — the `docker exec` examples above are run **from the host**, by a
   human or a script, not from inside a container. See `docs/accepted-docker-sockets.md`.
 
+## Running the tests in `airflow/dags/tests` (t_bddc7add)
+
+34 suites live in `dags/tests/`. They are plain-asserts scripts — no pytest
+anywhere in this stack (`docker exec airflow-worker python -m pip list | grep -i
+pytest` is empty, and the host checkout has none either) — and they now have ONE
+entrypoint, which classifies each suite by what it needs:
+
+```bash
+python3 airflow/dags/tests/run_all.py                 # the static tier (CI blocks on it)
+python3 airflow/dags/tests/run_all.py --list          # tier + reason for every suite
+python3 airflow/dags/tests/run_all.py --hermetic      # prove the static tier needs nothing
+python3 airflow/dags/tests/run_all.py --only test_support_ingest_contract.py
+
+# the slot battery: everything that runs in the worker image, then the live half
+docker exec airflow-worker python /opt/airflow/dags/tests/run_all.py --all
+docker exec airflow-worker python /opt/airflow/dags/tests/run_all.py --tier live
+```
+
+| tier | suites | needs | where it runs |
+|---|---|---|---|
+| `static` | 11 | stdlib + PyYAML only — no `airflow`, no `psycopg2`, no database, no network, no docker | **blocks CI** (the static job's "dags/tests battery (blocking)" step) and runs on any checkout |
+| `worker` | 18 | the airflow image (`airflow`, `psycopg2`, the dbt tree, the `/opt/airflow/dags` layout) — still hermetic of any warehouse | `--all` inside `airflow-worker`; not GitHub CI (a hosted runner has none of it) |
+| `live` | 5 | a live EDW / source API / Airflow metadata DB; two write to a scratch schema | `--tier live` (or `--all`) on a slot |
+
+**Which suites block CI, and why those.** The 11 `static` suites are the ones a
+hosted runner can actually execute, so they are the ones a red commit cannot
+merge past. Two of them keep their own CI steps and are skipped by the battery
+there, because those steps pass a flag the battery does not
+(`test_manifest_vs_docs.py --packages-only` — the dbt package contract — and
+`test_semantic_serve_spec.py`): `--skip` says so in the log rather than running
+them twice with different arguments. The `worker` and `live` tiers block a slot
+cycle instead, not a PR: a gate that cannot pass on the runner is not a gate
+(t_0d0162a3).
+
+**What it prints** (measured 2026-12-07 on CT106 in `airflow-worker`, Python
+3.12.13; the host gives the same static line with neither `airflow` nor
+`psycopg2` installed):
+
+```
+── static tier ──────────────────────────────────────────────────────
+  PASS  test_dag_registry_guard.py             20 passed, 0 failed    0.9s
+  PASS  test_dbt_build_concurrency.py          13 passed, 0 failed    0.1s
+  PASS  test_exec_report_export.py             21 passed, 0 failed    0.4s
+  PASS  test_manifest_vs_docs.py               22 passed, 0 failed    0.1s
+  PASS  test_retention_registry.py             60 passed, 0 failed    0.2s
+  PASS  test_semantic_grain.py                 97 passed, 0 failed    0.1s
+  PASS  test_semantic_product_key.py           31 passed, 0 failed    0.1s
+  PASS  test_semantic_serve_spec.py           384 passed, 0 failed    0.3s
+  PASS  test_source_window_contract.py         78 passed, 0 failed    0.1s
+  PASS  test_support_ingest_contract.py        10 passed, 0 failed    0.0s
+  PASS  test_support_ingest_transition.py                             0.1s
+
+TOTAL: 11 passed, 0 failed, 0 skipped
+checks: 725 passed, 0 failed (from 10 suite(s) that print a tally)
+```
+
+`--hermetic` re-runs that tier with `airflow`, `psycopg2`, `requests` and `boto3`
+made unimportable — **11 passed, 0 failed, 725 checks** in the worker, which is
+what makes "these are the CI suites" a measurement rather than a claim. A suite
+that needed one of them reddens here and gets `worker` instead.
+
+`--all` in the worker on the same tree: **33 passed, 1 failed**
+(`checks: 1603 passed, 35 failed`). The red one is
+`test_incremental_watermarks.py` — a `live` suite whose "unshifted window start"
+expectations predate the retention fetch floor (`1c77828`, t_dcc91646: the
+loader now starts at `max(watermark − reach, now − retention)`), so it fails on
+every slot whose clock is past 2026-10-23. Nothing ran it between those two
+commits, which is the whole reason a battery exists; it is carded separately
+rather than fixed here.
+
+**Two rules the runner enforces, because both are this defect's neighbours:**
+
+* **A `test_*.py` on disk that the runner's registry does not name is a
+  FAILURE**, named, and so is a registry entry whose file is gone. A 35th suite
+  therefore cannot be added without someone deciding which tier it runs in.
+* **`rc=0` with no output is a FAILURE.** A suite that prints nothing has
+  reported no check — exactly how `test_support_ingest_contract.py` passed for
+  months while asserting nothing. It is a plain-asserts script now (`main()` +
+  `sys.exit(1)`, one line per check, `N passed, M failed`), like
+  `test_support_load_order.py` and `test_support_ingest_transition.py`.
+
+Each suite runs in its own subprocess on purpose: several stub `airflow`,
+`psycopg2` and `requests` into `sys.modules` to load a DAG module, and in one
+process the first suite's stubs would poison the next one's real import. The
+runner also points every child at ITS OWN tree (`DAGS_DIR`, `GIA_DAG_PATH`, the
+dbt paths, and `DAGS_DIR` on `PYTHONPATH` — the DAG modules import their
+siblings by bare name), so `python <dir>/tests/x.py` on a suite that execs the
+DAG no longer dies with `ModuleNotFoundError: No module named 'pipeline_dag'`.
+
 ## The 6-hourly cadence (who triggers the ingest)
 
 `grocery_ingest_api` and `grocery_dbt` are `schedule=None` — **nothing schedules them.**
@@ -1170,9 +1259,8 @@ Unlike the grocery suite there is no retention-registry coverage (1h/2e/2f) —
 `apply_retention.RAW_FK_EDGES` is grocery-only. The run-state checks are **not**
 deferred to another file: they are 5a–5d right here. The file a reader might
 expect to own them, `dags/tests/test_support_ingest_contract.py`, asserts registry
-claims only (no test there touches the verify task), is pytest-style with no
-`__main__`, and has no pytest or runner in this stack at all (t_bddc7add), so it
-cannot pin that shape.
+claims only — no test there touches the verify task — so 5a–5d are the only
+place that shape is pinned.
 
 Both suites add the dags root to `sys.path` themselves: Airflow's own processes
 get the bundle, but `python /opt/airflow/dags/tests/<suite>.py` puts only the

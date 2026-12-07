@@ -152,6 +152,31 @@ jobs:
       - name: Install static-check deps
         run: pip install --quiet pyyaml ruff
 
+      # BLOCKING. Every `dags/tests` suite a hosted runner can execute, behind one
+      # entrypoint (t_bddc7add). 32 of the 34 suites in that directory had no
+      # caller in CI and no runner at all, so nothing noticed that
+      # `test_support_ingest_contract.py` was pytest-style with no `__main__` and
+      # asserted NOTHING when executed — green, silent, worthless. `run_all.py`
+      # classifies every suite into tiers and refuses to run at all if a
+      # `test_*.py` on disk is not in its registry, so a 35th suite cannot repeat
+      # that.
+      #
+      # This step runs the `static` tier only: the 11 suites that need nothing but
+      # stdlib + PyYAML (no airflow, no psycopg2, no EDW, no network). The other
+      # 23 need the airflow image or a live EDW and run on a slot
+      # (`docker exec airflow-worker python /opt/airflow/dags/tests/run_all.py
+      # --all`); putting them here would be a blocking step that cannot pass,
+      # which is what t_0d0162a3 removed.
+      #
+      # `--skip` the two suites that already have their own steps above/below —
+      # those pass flags this battery does not — so nothing runs twice with
+      # different arguments. The skip is printed with its reason.
+      - name: dags/tests battery — static tier (blocking)
+        run: |
+          python airflow/dags/tests/run_all.py \
+            --skip test_manifest_vs_docs.py \
+            --skip test_semantic_serve_spec.py
+
       # ruff is run as a LINT, not as the gate. The gate on DAG correctness is
       # ci/lint_dags.py; ruff catches style and dead code so review is cheaper.
       # It runs check-only (no --fix) because this job must not mutate the tree.
