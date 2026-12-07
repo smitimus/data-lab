@@ -323,13 +323,23 @@ SELECT max(contract_value) FILTER (WHERE contract_key = 'backfill_window_days') 
 ```
 
 The same numbers answer over HTTP — `GET /{industry}/generator/contract` is served by
-all three images and grocery is the one that publishes (`published: false` from
-gas-station/support, which do not implement the contract):
+all three images, but only grocery publishes a contract, and the route keeps the two
+kinds of "no" apart with two flags. `publishes_contract` is whether this image HAS a
+contract at all (`false` from gas-station and support: their generators have no bounded
+backfill window — both refuse the `generator.backfill_window_days` knob — so they
+never write `control.generator_contract`); `published` is whether grocery has written
+it yet. So `published: true` is the running generator's numbers,
+`published: false, publishes_contract: true` is a grocery container **still seeding**
+(the values are its defaults, not a promise), and `published: false,
+publishes_contract: false` is a permanent by-design answer from gas-station/support —
+`contract` empty, a `note` saying no write is pending, and nothing to wait for
+(t_2a7996b5):
 
 ```bash
 curl -s http://verisim-grocery:8000/grocery/generator/contract
-# {"industry":"grocery","published":true,"backfill_window_days":30,
-#  "backfill_floor_date":"2026-10-30","min_source_retention_days":31,
+# {"industry":"grocery","published":true,"publishes_contract":true,
+#  "backfill_window_days":30,"backfill_floor_date":"2026-10-30",
+#  "min_source_retention_days":31,
 #  "contract":{"contract_version":"1","backfill_window_days":"30",
 #              "backfill_floor_date":"2026-10-30","min_source_retention_days":"31"}}
 ```
