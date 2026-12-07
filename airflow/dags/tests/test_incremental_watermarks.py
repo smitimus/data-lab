@@ -66,8 +66,14 @@ What it proves, and why each part is load-bearing:
 
   3. Behaviour, driven through `ingest_table` with the DB and HTTP seams stubbed
      (no EDW, no source, nothing written):
-       - each table fetches `[watermark, bound]` on its own configured bound names,
-         with the start bound passed through untouched (not shifted);
+       - each table fetches `[max(watermark - reach, now - RETENTION_DAYS),
+         bound]` on its own configured bound names. The retention floor
+         (t_dcc91646) is why the start is not simply the watermark: an OLD
+         watermark is read from `now - grocery_retention_raw_days`, and the load
+         says so (3a/3a-iii); a FRESH one is passed through untouched and
+         silently (3a-ii). Both arms are driven because only one is reachable per
+         watermark, and a suite that pins one of them is half a test
+         (t_ef10217e);
        - a populated table whose watermark column has not reached the raw table
          yet (the first load after an adoption) falls back to the bounded horizon
          *and says so at WARNING* naming the column, instead of raising
@@ -82,7 +88,10 @@ What it proves, and why each part is load-bearing:
          (t_53815d68). A cut that is not an instant is refused outright (5i/6g);
        - the reach-back mechanism still shifts a window when a table IS
          registered in `INCREMENTAL_LOOKBACK_DAYS`, so the retained branch is
-         proven working rather than dead code.
+         proven working rather than dead code — and its ARITHMETIC is exercised
+         too, by widening the retention window for one drive (2e-iii): with
+         retention > reach the subtraction is what the load sends and no floor
+         is named. 2d-ii records why no slot is in that state today.
 
   4. Live contract (needs the source). Every route really declares the bounds its
      config uses **and** really filters on them: FastAPI silently ignores unknown
@@ -629,6 +638,54 @@ def api_total(path, params):
         return json.load(r).get("total")
 
 
+# ---------------------------------------------------------------------------
+# The retention floor (t_dcc91646), and the window start it decides
+# ---------------------------------------------------------------------------
+# `ingest_table` floors EVERY window it builds — the watermark delta, the reach,
+# both fallbacks and a DAG-param start — at `now - grocery_retention_raw_days`:
+# raw may not hold a row older than the policy window, and a load that reads
+# below it re-creates rows whose parent retention has already deleted. So the
+# start a load requests is `max(watermark - reach, now - RETENTION_DAYS)`, and
+# an expectation of the bare watermark is only right on a slot where the floor
+# does not bind — never, for a fixture watermark older than the policy window.
+#
+# The expectations below therefore come from the LOADER's own floor, not from a
+# re-derived copy of the arithmetic, and both arms are driven: the OLD fixture
+# watermark (2026-09-21), where the floor binds and the load must read from it
+# and say so, and a FRESH one (yesterday), where it does not bind and the
+# watermark must go through untouched and silently. A flat expectation — always
+# the floor, or always the watermark — reddens on the other arm.
+
+def retention_floor(mod):
+    """The floor the running loader applies, read from the loader itself."""
+    return mod._retention_floor()
+
+
+def floor_start(mod, watermark, reach_days=0):
+    """`max(watermark - reach_days, now - RETENTION_DAYS)` — `ingest_table`'s rule."""
+    start, _ = mod._parse_window(watermark)
+    return max(start - timedelta(days=reach_days), mod._retention_floor())
+
+
+def start_is(mod, got, want, tolerance=timedelta(seconds=120)):
+    """True when the requested `got` start is `want`, up to clock drift.
+
+    The floor is `now - N days`, evaluated by the loader a moment before this
+    comparison, so two calls are never equal to the microsecond. `tolerance`
+    covers that, and the day-truncation of a `*_date` bound (no route driven
+    here takes one — every bound below is ISO).
+    """
+    if not isinstance(got, str) or not got:
+        return False
+    try:
+        start, _ = mod._parse_window(got)
+    except (TypeError, ValueError):
+        return False
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    return abs(start - want) <= tolerance
+
+
 def main():
     gia = load(f"{DAGS_DIR}/grocery_ingest_api.py", "gia_watermarks")
 
@@ -796,39 +853,127 @@ def main():
     check("2d the reach is at least this DAG's own history horizon (1 year), so it "
           "covers any source younger than that",
           bool(lookback) and all(d >= 365 for d in lookback.values()), str(lookback))
+    # 2d-ii. The consequence, said out loud because it is structural rather than a
+    # stale expectation (t_ef10217e): every registered reach is LONGER than the
+    # retention window, so `max(watermark - reach, now - RETENTION_DAYS)` is the
+    # floor for any watermark older than the policy window — for a table loaded
+    # an hour ago as much as for a month-old one. The reach is therefore inert as
+    # a fetch widener BY CONSTRUCTION. It is kept, and NOT derived from the
+    # retention policy, for the two jobs it still does: it bounds the band
+    # `[floor, window start)` that `_assert_no_stranded_rows` measures (7d/7e),
+    # and it covers the source's whole span of the watermark clock (4e). Deriving
+    # it from retention would make both of those vacuous.
+    check("2d-ii every registered reach is longer than the retention window, so the "
+          "floor — not the reach — sets the fetch start; the reach still bounds the "
+          "stranded-row band and the source's span",
+          all(d > gia._retention_floor_days() for d in lookback.values()),
+          f"reach={lookback} retention={gia._retention_floor_days()}d")
 
+    # Two fixtures, because only ONE arm of the floor is reachable per watermark:
+    # an OLD watermark the floor clamps, and a FRESH one it leaves alone.
+    # `cut_now` is the read instant an as-of or snapshot-bound route is handed —
+    # in production that is the sibling's read, i.e. now, never a neighbour of a
+    # stale watermark (pairing the two would invert the window).
     wm = "2026-09-21T00:59:45.810233-04:00"
+    wm_fresh = (datetime.now(timezone.utc)
+                - timedelta(days=1)).replace(microsecond=0).isoformat()
+    cut_now = (datetime.now(timezone.utc)
+               - timedelta(minutes=2)).replace(microsecond=0).isoformat()
 
     # The mechanism, driven on the table that actually uses it: the window is
-    # [watermark - reach, now]. (It used to be proven on a hand-picked stand-in
-    # because the registry was empty; now the shipped registration is the proof.)
-    got = drive(gia, "timeclock_events", wm)
-    want_start = (datetime.fromisoformat(wm)
+    # [max(watermark - reach, floor), now]. (It used to be proven on a hand-picked
+    # stand-in because the registry was empty; now the shipped registration is the
+    # proof.)
+    cap = _Capture()
+    got = drive(gia, "timeclock_events", wm, log_capture=cap)
+    want_start = floor_start(gia, wm, lookback["timeclock_events"])
+    want_reach = (datetime.fromisoformat(wm)
                   - timedelta(days=lookback["timeclock_events"])).isoformat()
-    check("2e the registered table fetches [watermark - reach, now]",
-          got.get("start_dt") == want_start,
-          f"start_dt={got.get('start_dt')} want={want_start}")
+    check("2e the registered table fetches [max(watermark - reach, retention "
+          "floor), now]",
+          start_is(gia, got.get("start_dt"), want_start),
+          f"start_dt={got.get('start_dt')} want={want_start.isoformat()}")
+    # ... and the branch that subtracts a reach says which bound won: it names the
+    # start the reach produced, the policy window, and the start it read instead.
+    # 2d-ii says the floor always wins for this reach; this is the loader SAYING so.
+    floor_lines = [r.getMessage() for r in cap.records
+                   if "retention floor" in r.getMessage()]
+    check("2e-ii ... and the reach branch says the floor won, naming the start the "
+          "reach produced (`watermark - reach`) and the policy window",
+          len(floor_lines) == 1 and "reach window" in floor_lines[0]
+          and want_reach in floor_lines[0]
+          and f"{gia._retention_floor_days()} day(s)" in floor_lines[0],
+          " | ".join(floor_lines)[:300] or "no floor line logged")
+    # 2e-iii. The OTHER arm of the same branch, reachable only on a slot whose
+    # retention window is WIDER than the reach (none is, by 2d-ii): then
+    # `watermark - reach` is above the floor and the subtraction itself is what
+    # the load sends, with no floor line. Without this the arithmetic that the
+    # reach exists for is unobservable — which is the state t_ef10217e found.
+    saved_floor = gia._retention_floor
+    setattr(gia, "_retention_floor",
+            lambda: datetime.now(timezone.utc) - timedelta(days=1200))
+    try:
+        cap = _Capture()
+        got = drive(gia, "timeclock_events", wm, log_capture=cap)
+    finally:
+        setattr(gia, "_retention_floor", saved_floor)
+    check("2e-iii with a retention window wider than the reach, the reach is what "
+          "the load sends — the subtraction is exercised, not just floored",
+          got.get("start_dt") == want_reach
+          and not [r for r in cap.records if "retention floor" in r.getMessage()],
+          f"start_dt={got.get('start_dt')} want={want_reach}")
 
     # ------------------------------------------------------------------
     # 3. behaviour — the window the loader actually requests
     # ------------------------------------------------------------------
     # The end bound is driven with the cut the DAG body would supply: empty for
     # the ordinary routes (they end at their own task start), the child's instant
-    # for an as-of route.
-    cut_wm = (datetime.fromisoformat(wm) + timedelta(minutes=5)).isoformat()
+    # for an as-of route — a read instant, i.e. now (`cut_now`).
     for label, routes, want in sets:
         for task_id in routes:
             start_param, end_param = configs[task_id][7], configs[task_id][8]
-            got = drive(gia, task_id, wm, **as_of_kwargs(gia, task_id, cut_wm))
-            check(f"3a {task_id} fetches [watermark, now] on its configured bounds, "
-                  f"unshifted",
-                  got.get(start_param) == wm and end_param in got
+            got = drive(gia, task_id, wm, **as_of_kwargs(gia, task_id, cut_now))
+            check(f"3a {task_id} fetches [max(watermark, retention floor), now] on "
+                  f"its configured bounds — the stale watermark is floored, not sent",
+                  start_is(gia, got.get(start_param),
+                           max(datetime.fromisoformat(wm), retention_floor(gia)))
+                  and end_param in got
                   and "start_dt" not in got and "end_dt" not in got,
                   str(got))
             end = got.get(end_param, "")
             check(f"3b {task_id} keeps the end bound after the watermark",
                   end and datetime.fromisoformat(end) > datetime.fromisoformat(wm),
                   f"{end_param}={end}")
+        # 3a-ii. The other arm. A watermark INSIDE the retention window is sent
+        # untouched and logs nothing: the floor is a lower bound, not a
+        # reformatting. This is what a flat "always the floor" expectation
+        # reddens on, and it is the arm every ordinary daily run takes.
+        for task_id in routes:
+            start_param, end_param = configs[task_id][7], configs[task_id][8]
+            cap = _Capture()
+            got = drive(gia, task_id, wm_fresh, log_capture=cap,
+                        **as_of_kwargs(gia, task_id, cut_now))
+            shifts = [r.getMessage() for r in cap.records
+                      if "retention floor" in r.getMessage()]
+            check(f"3a-ii {task_id} with a FRESH watermark sends it unshifted and "
+                  f"logs no floor shift",
+                  got.get(start_param) == wm_fresh
+                  and end_param in got and not shifts,
+                  f"{start_param}={got.get(start_param)} want={wm_fresh} "
+                  f"floor_lines={len(shifts)}")
+
+    # 3a-iii. And when it does bite, it says so: the requested start, the policy
+    # window and the start it read instead. A silent shift is a window an
+    # operator cannot recognise in the task log.
+    cap = _Capture()
+    drive(gia, "pos_transactions", wm, log_capture=cap)
+    named = [r.getMessage() for r in cap.records if "retention floor" in r.getMessage()]
+    check("3a-iii a floored watermark window says so — naming the requested start, "
+          "the policy window and the start it read instead",
+          len(named) == 1 and wm in named[0]
+          and f"{gia._retention_floor_days()} day(s)" in named[0]
+          and "watermark window" in named[0],
+          " | ".join(named)[:300] or "no floor line logged")
 
     # A populated table whose watermark column has not reached the raw table yet
     # (the first load after an adoption) cannot watermark: it must fall back —
@@ -843,14 +988,18 @@ def main():
             cfg = configs[task_id]
             cap = _Capture()
             got = drive(gia, task_id, wm, raw_cols=[cfg[4], "some_date_col"],
-                        log_capture=cap, **as_of_kwargs(gia, task_id, cut_wm))
+                        log_capture=cap, **as_of_kwargs(gia, task_id, cut_now))
             start_param = cfg[7]
             start = got.get(start_param, "")
-            lo = datetime.now(timezone.utc) - timedelta(days=gia.INCREMENTAL_FALLBACK_DAYS + 1)
-            hi = datetime.now(timezone.utc) - timedelta(days=gia.INCREMENTAL_FALLBACK_DAYS - 1)
+            # The fallback horizon is 365 days, i.e. also below the retention
+            # window, so the floor is the start that reaches the route — the same
+            # `max(...)` rule as every other branch, not a special case.
+            horizon = (datetime.now(timezone.utc)
+                       - timedelta(days=gia.INCREMENTAL_FALLBACK_DAYS))
             check(f"3c {task_id}: a raw table without {cfg[6]} falls back to the "
-                  f"bounded horizon instead of raising",
-                  start and lo < datetime.fromisoformat(start) < hi,
+                  f"bounded horizon — floored at the retention window — instead of "
+                  f"raising",
+                  start_is(gia, start, max(horizon, retention_floor(gia))),
                   f"{start_param}={start}")
             warned = [r.getMessage() for r in cap.records if r.levelno >= logging.WARNING]
             check(f"3d {task_id}: the fallback is announced at WARNING with the "
@@ -880,10 +1029,12 @@ def main():
             got = drive(gia, task_id, wm, params=params,
                         **as_of_kwargs(gia, task_id, cluster_cut, cluster_cut))
             check(f"3e {task_id}: an explicit param window is passed through onto "
-                  f"its configured bounds"
+                  f"its configured bounds — its START floored at the retention "
+                  f"window, since a reload may not re-read raw history the policy "
+                  f"has deleted"
                   + (" — except the END, which stays the cluster's instant"
                      if held else ""),
-                  got.get(configs[task_id][7]) == params["start_dt"]
+                  start_is(gia, got.get(configs[task_id][7]), retention_floor(gia))
                   and got.get(configs[task_id][8]) == want_end, str(got))
 
     # ------------------------------------------------------------------
@@ -1068,16 +1219,26 @@ def main():
     # report as its read cut (5g/5h).
     param_end = "2100-01-01T00:00:00"
 
+    # Sections 5/6 drive the as-of and snapshot-bound routes with the FRESH
+    # watermark: their window is anchored on a clock that is read NOW, so pairing
+    # it with a two-month-old fixture would invert the window (start floored at
+    # `now - RETENTION_DAYS`, end at a cut five minutes after the old watermark).
+    # The floor-shift arm on these same routes is 3a's, which asserts the start
+    # and nothing about the end.
+    cut_fresh = (datetime.fromisoformat(wm_fresh)
+                 + timedelta(minutes=5)).isoformat()
+
     for route, decl in sorted(as_of.items()):
         cfg = configs.get(route)
         provider = decl.get("bounded_by")
         end_param = cfg[8] if cfg else None
         # The provider's instant, and a SIBLING child's instant five minutes
         # later: the route must take the provider's, not the latest of its cuts.
-        provider_cut = cut_wm
-        sibling_cut = (datetime.fromisoformat(wm) + timedelta(minutes=10)).isoformat()
+        provider_cut = cut_fresh
+        sibling_cut = (datetime.fromisoformat(wm_fresh)
+                       + timedelta(minutes=10)).isoformat()
         cap = {}
-        got = drive(gia, route, wm,
+        got = drive(gia, route, wm_fresh,
                     **as_of_kwargs(gia, route, provider_cut, sibling_cut),
                     capture=cap)
         check(f"5b {route}'s window ends at {provider}'s cut, not the latest of "
@@ -1086,9 +1247,11 @@ def main():
               f"{end_param}={got.get(end_param)} provider={provider_cut} "
               f"sibling={sibling_cut}")
         check(f"5c {route}'s window starts at its {decl.get('state_clock')} "
-              f"watermark, so a state change on an old row is a delta",
-              got.get(cfg[7] if cfg else None) == wm,
-              f"{cfg[7] if cfg else None}={got.get(cfg[7] if cfg else None)}")
+              f"watermark — a fresh one, so the floor does not bind and nothing is "
+              f"shifted — so a state change on an old row is a delta",
+              got.get(cfg[7] if cfg else None) == wm_fresh,
+              f"{cfg[7] if cfg else None}={got.get(cfg[7] if cfg else None)} "
+              f"want={wm_fresh}")
         check(f"5d {route}'s returned cut is its own window end — the instant the "
               f"routes that reference IT are bounded by",
               cap.get("cut") == provider_cut, f"cut={cap.get('cut')}")
@@ -1105,7 +1268,7 @@ def main():
         # what a wide-window run asks for). A real instant, not the param end: the
         # provider's cut IS its read instant under a param window (5h).
         cap = {}
-        got = drive(gia, route, wm,
+        got = drive(gia, route, wm_fresh,
                     params={"start_dt": "2000-01-01T00:00:00",
                             "end_dt": param_end},
                     **as_of_kwargs(gia, route, provider_cut, sibling_cut),
@@ -1161,10 +1324,14 @@ def main():
               f"cut={cut} end_dt={param_end} drove {started.isoformat()} → "
               f"{finished.isoformat()}")
         # The reload itself still covers everything: only the CUT moved, so a
-        # wide window keeps meaning what the README says it means.
-        check(f"5h-ii {provider}'s param window still sends the operator's bounds "
-              f"(the fix moved the cut, not the coverage)",
-              got.get(configs[provider][7]) == "2000-01-01T00:00:00"
+        # wide window keeps meaning what the README says it means. Its START is
+        # the retention floor, not the operator's 2000-01-01 — the same `max(...)`
+        # rule as every other branch, and the reason a full reload no longer
+        # refills raw with history the policy deleted (t_dcc91646).
+        check(f"5h-ii {provider}'s param window still sends the operator's END "
+              f"bound — with the START floored at the retention window (the fix "
+              f"moved the cut, not the coverage)",
+              start_is(gia, got.get(configs[provider][7]), retention_floor(gia))
               and got.get(configs[provider][8]) == param_end, str(got))
         break
 
@@ -1278,9 +1445,9 @@ def main():
     for route, instant_route in sorted(snap.items()):
         cfg = configs.get(route)
         end_param = cfg[8] if cfg else None
-        instant_cut = cut_wm
+        instant_cut = cut_fresh
         cap = {}
-        got = drive(gia, route, wm,
+        got = drive(gia, route, wm_fresh,
                     **as_of_kwargs(gia, route, instant_cut), capture=cap)
         # Not its own task start: the bound IS the instant, so the row it loads
         # and the row the state route loaded were read at one point in time.
@@ -1292,9 +1459,10 @@ def main():
         # the column its config names (a row after the instant is delayed, not
         # lost — its insert clock is above the next watermark).
         check(f"6c {route} still windows on its own clock ({cfg[6] if cfg else None}) "
-              f"from its own watermark",
-              cfg is not None and got.get(cfg[7]) == wm,
-              f"{cfg[7] if cfg else None}={got.get(cfg[7] if cfg else None)}")
+              f"from its own watermark — fresh, so the floor does not bind",
+              cfg is not None and got.get(cfg[7]) == wm_fresh,
+              f"{cfg[7] if cfg else None}={got.get(cfg[7] if cfg else None)} "
+              f"want={wm_fresh}")
         check(f"6d {route}'s returned cut is that same instant — the cluster's one "
               f"instant",
               cap.get("cut") == instant_cut, f"cut={cap.get('cut')}")
@@ -1356,33 +1524,45 @@ def main():
     win_start = "2026-09-30T00:59:39.001639-04:00"
     win_end = "2026-09-30T18:13:40.168904+00:00"
 
-    def guard_with(source_answers, edw_answers):
+    def guard_with(source_answers, edw_answers, floor=None):
         src = _ScriptedConn(source_answers)
         edw = _ScriptedConn(edw_answers)
         # setattr, not attribute assignment: the module is loaded dynamically.
-        saved = getattr(gia, "_source_conn")
+        saved = getattr(gia, "_source_conn", None)
         setattr(gia, "_source_conn", lambda: src)
         try:
             gia._assert_no_stranded_rows(
                 "timeclock_events", "timeclock.events", "created_at", edw,
-                "raw_timeclock", "events", "event_id", "event_dt", win_start, win_end)
+                "raw_timeclock", "events", "event_id", "event_dt", win_start, win_end,
+                retention_floor=floor)
         except Exception as exc:  # noqa: BLE001 — the caller decides
             return f"{type(exc).__name__}: {exc}", src, edw
         finally:
-            setattr(gia, "_source_conn", saved)
+            if saved is None:
+                delattr(gia, "_source_conn")
+            else:
+                setattr(gia, "_source_conn", saved)
         return None, src, edw
 
     the_two = [("2026-09-27 00:25:00-04", "2026-09-27 18:16:35-04", "k1"),
                ("2026-09-27 01:04:00-04", "2026-09-27 18:16:35-04", "k2")]
-    err, src, edw = guard_with([(2,), the_two], [(0,), []])
+    # The band is [retention floor, window start), not `everything below the
+    # window` (t_dcc91646): a row below the floor is one retention deleted on
+    # purpose, and counting it would red every load of a floored table for the
+    # policy working. Pinned with an explicit floor so the SQL is exact rather
+    # than a moving `now - N days`.
+    probe_floor = datetime(2026, 10, 20, tzinfo=timezone.utc)
+    err, src, edw = guard_with([(2,), the_two], [(0,), []], floor=probe_floor)
     check("7d a stranded row fails the load, naming the key, the row, the reach and "
           "the way out",
           err is not None and "event_id=k1" in err and "2026-09-27 00:25:00-04" in err
           and "365 day(s)" in err and "full reload" in err and src.closed,
           str(err)[:240])
-    check("7e ... and it compared this run's own window bounds against the source, "
-          "then asked raw for the candidates",
-          any(p == [win_start, win_end] for _, p in src.queries if p)
+    check("7e ... and it compared this run's own window bounds against the source — "
+          "in the band [retention floor, window start) — then asked raw for the "
+          "candidates",
+          any(p == [win_start, probe_floor.isoformat(), win_end]
+              for _, p in src.queries if p)
           and any("ANY" in sql for sql, _ in edw.queries),
           str([p for _, p in src.queries if p]))
 
@@ -1475,9 +1655,12 @@ def main():
     # in TABLE_CONFIGS, this pins what the tuple makes the loader do.
     for task_id in RETIRED_REACHES:
         got = drive(gia, task_id, wm)
-        check(f"7o {task_id} fetches [MAX(created_at), now] on created_after/"
-              f"created_before, unshifted, sending no business-date bound",
-              got.get("created_after") == wm and "created_before" in got
+        check(f"7o {task_id} fetches [max(MAX(created_at), retention floor), now] on "
+              f"created_after/created_before, subtracting no reach, sending no "
+              f"business-date bound",
+              start_is(gia, got.get("created_after"),
+                       max(datetime.fromisoformat(wm), retention_floor(gia)))
+              and "created_before" in got
               and not ({"start_date", "end_date", "start_dt", "end_dt"} & set(got))
               and task_id not in gia.INCREMENTAL_LOOKBACK_DAYS,
               str(got))

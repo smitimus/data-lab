@@ -369,6 +369,21 @@ FETCH_RETRY_BACKOFF = 2.0  # seconds; exponential per attempt, capped at 30s
 # `now - grocery_retention_raw_days`, which is still months more than the watermark
 # alone can bound.
 #
+# SO A REACH LONGER THAN THE RETENTION WINDOW NEVER WIDENS THE FETCH, BY
+# CONSTRUCTION (t_ef10217e). The reach is deliberately NOT derived from the
+# retention policy — it stays 365 days — and the consequence is the one thing a
+# reader of the window log has to know: for any watermark older than the policy
+# window, `max(watermark - reach, now - RETENTION_DAYS)` IS the floor, and for a
+# watermark inside it the watermark itself is, so the reach moves the start in
+# neither case. That is fine, and it is not a leftover: the reach is what bounds
+# the residue band `[retention floor, window start)` that
+# `_assert_no_stranded_rows` measures — the only place a row the reach cannot
+# carry is ever detected — and it is what covers the source's whole span of the
+# watermark clock (test 4e). Deriving it from retention would shrink that band to
+# nothing and make both assertions vacuous. The subtraction is still exercised
+# (test 2e-iii widens the floor for one drive), so a slot that raises
+# `grocery_retention_raw_days` above the reach gets the arithmetic, not the floor.
+#
 # What the reach still cannot take is guarded, not assumed:
 # `_assert_no_stranded_rows` runs after every load of a registered table and
 # fails it when the source holds a row below the reach that was already written
