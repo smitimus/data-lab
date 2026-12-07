@@ -25,15 +25,14 @@
 -- on test/107 and 0 over 36,298 on dev/106, and `support_dbt` ran green over that
 -- stage on both slots — 107 at `manual__2026-12-07T12:56:15Z` (07:56 EST), 106 at
 -- `manual_t_e2095aa8_dbt` (03:33 EST), `PASS=27 WARN=0 ERROR=0` in marts each.
--- The source agrees: join `survey.surveys` in the source database `support`
--- (service/host `verisim-support`, schema `survey`) to `support.tickets` /
--- `voice.calls` / `chat.sessions` on that same channel-typed key and it gives 0
--- unresolved of 37,702 on 107 and 0 of 36,332 on 106. That source relation is LIVE
--- — the generator keeps writing to it — so those two counts grow by tens per hour;
--- the staged counts are what each slot's last ingest read. The strict reading
--- therefore has no false positive on a fully ingested slot. It is still not a build
--- gate, because the window condition is one an OPERATOR can create with no
--- corruption anywhere:
+-- The source agrees: the same channel-typed join of `survey.surveys` in the source
+-- database `support` (service/host `verisim-support`, schema `survey`) with
+-- `support.tickets` / `voice.calls` / `chat.sessions` gives 0 unresolved of 37,702
+-- on 107 and 0 of 36,332 on 106. That source relation is LIVE — the generator keeps
+-- writing to it — so those two counts grow by tens per hour; the staged counts are
+-- what each slot's last ingest read. The strict reading therefore has no false
+-- positive on a fully ingested slot. It is still not a build gate, because the
+-- window condition is one an OPERATOR can create with no corruption anywhere:
 --
 --   * the interaction parents are INCREMENTAL, and a params-windowed load —
 --     `conf {"start_dt": ..., "end_dt": ...}` — takes the `not delta` branch in
