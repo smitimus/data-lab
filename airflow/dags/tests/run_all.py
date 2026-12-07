@@ -41,11 +41,7 @@ THE TIERS, and which of them block CI
 `static` — hermetic: stdlib + PyYAML, no `airflow`, no `psycopg2`, no `requests`,
            no database, no network, no docker. These are the suites a hosted CI
            runner can execute, so these BLOCK CI (`.github/workflows/
-           data-lab-ci.yml`, step "dags/tests battery (blocking)"). Two of them
-           keep their own CI step and are skipped here by default because that
-           step passes a flag this battery does not:
-           `test_manifest_vs_docs.py --packages-only` and
-           `test_semantic_serve_spec.py` (--skip both from CI; see --skip).
+           data-lab-ci.yml`, step "dags/tests battery (blocking)").
 
 `worker` — needs the airflow image: the `airflow` package, `psycopg2`, the dbt
            tree, `/opt/airflow/dags` layout. Hermetic in the sense that no
@@ -57,6 +53,31 @@ THE TIERS, and which of them block CI
 `live`  — needs a live EDW / source API / Airflow metadata DB, and several write
            to a scratch schema. Run on a slot, never in CI:
            `run_all.py --tier live` (or `--all` inside the worker).
+
+TWO `static` SUITES READ THE REPO TREE, WHICH THE WORKER DOES NOT MOUNT
+----------------------------------------------------------------------
+`test_manifest_vs_docs.py` reads `AGENTS.md`, `docs/` and the dbt one-liners;
+`test_semantic_serve_spec.py` reads `superset/setup.py` (the seed). Neither is in
+the airflow image: `airflow-worker` mounts `<repo>/airflow/dags` at
+`/opt/airflow/dags` and `<repo>/airflow/dbt` at `/opt/airflow/dbt` and NOTHING
+else (`airflow/compose.yaml`), so the `find_repo_root()` both suites call finds no
+repo above `/opt/airflow/dags/tests`. Measured on dev/CT106, 2026-12-07, tree at
+main 11b9dbf (t_4e9ae68c): the seed spec resolved its seed to the hardcoded
+`/opt/data-lab/superset/setup.py`, failed 4 checks on a file the container does
+not have, and put a permanent `FAIL` line in EVERY slot's `--all` battery — while
+`test_manifest_vs_docs.py` printed `SKIP no doc claims checked`, exited 0 and
+reported a green line that had verified nothing.
+
+So a repo-tree suite is SKIPPED where the tree is not there (`REPO_TREE_FILES`),
+with the reason printed and counted in `skipped` — the same treatment a tier gets
+when its prerequisite is missing. Never silent: the header says whether the tree
+was found, and `--only <suite>` in that environment is a FAILURE, because a suite
+asked for by name and then skipped verified nothing. Running the battery from a
+checkout runs both (they resolve their own paths there and need no flag — a
+`--superset` argument could not help, the runner derives its paths from this file
+and would be missing the identical tree), and CI runs each on its own step
+(`OWN_CI_STEP`). Passing the suite a path the CONTAINER cannot see is not an
+option, so this is the whole contract.
 
 A tier whose prerequisite this environment lacks is SKIPPED with the reason and
 counted, never silently dropped — `--all` on the host prints
@@ -103,6 +124,72 @@ DAGS_DIR = HERE.parent                      # /opt/airflow/dags, or <repo>/airfl
 DBT_ROOT = DAGS_DIR.parent / "dbt"          # /opt/airflow/dbt,  or <repo>/airflow/dbt
 
 TIERS = ("static", "worker", "live")
+
+
+def find_repo_root(start):
+    """The checkout root above `start`, or None.
+
+    The SAME predicate the two repo-tree suites use (`AGENTS.md` +
+    `airflow/dbt/grocery`), because the battery must decide whether a suite CAN
+    run with exactly the question the suite asks itself — a different test here
+    would either skip a suite that would have run, or run one that cannot.
+    `airflow-worker` mounts `<repo>/airflow/dags` at `/opt/airflow/dags` and
+    `<repo>/airflow/dbt` at `/opt/airflow/dbt` and nothing else, so from
+    `/opt/airflow/dags/tests` this walks past `/opt` and finds nothing.
+    """
+    d = start
+    for _ in range(6):
+        if (d / "AGENTS.md").is_file() and (d / "airflow" / "dbt" / "grocery").is_dir():
+            return d
+        if d.parent == d:
+            break
+        d = d.parent
+    return None
+
+
+REPO_ROOT = find_repo_root(HERE)
+
+# Suites whose input is the REPO TREE — outside the two directories the worker
+# mounts — with the files that must exist under the repo root for them to work.
+# See "TWO `static` SUITES READ THE REPO TREE" in the module docstring: measured
+# on dev/CT106 (t_4e9ae68c), running them where the tree is absent gave one
+# permanent red line (4 failed checks on /opt/data-lab/superset/setup.py, which
+# the container does not have) and one vacuous green (`SKIP no doc claims
+# checked`, exit 0). They run from a checkout and on CI's own steps; where the
+# tree is not mounted the battery skips them WITH the reason, and `--only` on
+# one is a failure.
+REPO_TREE_FILES = {
+    "test_manifest_vs_docs.py": ("AGENTS.md",),
+    "test_semantic_serve_spec.py": ("superset/setup.py",),
+}
+
+
+def repo_tree_missing(name):
+    """Why `name` cannot run here, or None if it can.
+
+    Not a widening of `find_repo_root()` to guess a path — either the marker
+    files are under a root this file can see, or the suite is skipped. A
+    `--superset` argument pointing into the repo would not help: the runner
+    resolves paths from this file, exactly as the suite does, so inside the
+    worker it is missing the identical tree.
+    """
+    files = REPO_TREE_FILES.get(name)
+    if not files:
+        return None
+    if REPO_ROOT is None:
+        missing = list(files)
+        where = (f"no repo root above {HERE}; airflow-worker mounts only "
+                 f"dags/ and dbt/")
+    else:
+        missing = [f for f in files if not (REPO_ROOT / f).is_file()]
+        if not missing:
+            return None
+        where = f"missing under the repo root at {REPO_ROOT}"
+    hint = ""
+    if name in OWN_CI_STEP:
+        hint = f" — run it from a checkout: {OWN_CI_STEP[name]}"
+    return (f"needs {', '.join(missing)} from the repo tree ({where}){hint}")
+
 
 # name -> (tier, why the tier). The reason is shown by --list and printed on a
 # skip, so it has to say what the suite actually needs.
@@ -216,9 +303,11 @@ ENV_TEMPLATES = {
     },
 }
 
-# The two suites CI runs on their own steps, which pass flags this battery does
-# not. They stay in `static` (they are hermetic) and are skipped here by default
-# so a CI run does not execute them twice with different arguments.
+# The two suites CI runs on its OWN steps, from a checkout, with the commands
+# below. They are NOT skipped by default everywhere: a checkout runs them (see
+# REPO_TREE_FILES). Where the repo tree is not mounted they are skipped with the
+# reason, and this command is what the skip line points at. CI passes --skip for
+# both so nothing runs twice with different arguments.
 OWN_CI_STEP = {
     "test_manifest_vs_docs.py":
         "python airflow/dags/tests/test_manifest_vs_docs.py --packages-only",
@@ -409,12 +498,19 @@ def main(argv=None):
     known = sorted(on_disk - set(unclassified))
 
     if args.list_only:
+        repo_marks = {}
+        for name in REPO_TREE_FILES:
+            reason = repo_tree_missing(name)
+            repo_marks[name] = ("" if reason is None
+                                else f"   [SKIPPED HERE: {reason.split(';')[0]}]")
         for name in sorted(SUITES):
             tier, why = SUITES[name]
             mark = "" if name in on_disk else "   [MISSING ON DISK]"
-            print(f"{tier:6s} {name:38s} {why}{mark}")
+            print(f"{tier:6s} {name:38s} {why}{mark}{repo_marks.get(name, '')}")
         print(f"\n{len(SUITES)} registered, {len(on_disk)} on disk, "
               f"{len(unclassified)} unclassified, {len(phantom)} missing")
+        print("repo tree: " + (str(REPO_ROOT) if REPO_ROOT else
+                               f"NONE above {HERE} — repo-tree suites are skipped"))
         if unclassified:
             print(f"UNCLASSIFIED (nothing would run them): {unclassified}")
         if phantom:
@@ -440,16 +536,34 @@ def main(argv=None):
     for name in sorted(skipped & selected):
         selected.discard(name)
 
+    # A suite whose input is the REPO TREE is skipped where the tree is not
+    # mounted (see REPO_TREE_FILES). It is printed with the reason and counted,
+    # and --only on it is still a failure: a suite asked for by name and then
+    # skipped verified nothing. This is NOT a default skip — a checkout runs it.
+    auto_skips = {}
+    for name in sorted(selected):
+        reason = repo_tree_missing(name)
+        if reason:
+            auto_skips[name] = reason
+    if auto_skips:
+        selected -= set(auto_skips)
+        skipped |= set(auto_skips)
+
     env = dict(os.environ)
     blocker_dir = None
     if args.hermetic:
         blocker_dir = tempfile.mkdtemp(prefix="run_all_hermetic_")
         env = hermetic_env(blocker_dir)
 
+    def skip_reason(name):
+        return auto_skips.get(name) or OWN_CI_STEP.get(name, "skipped by --skip")
+
     print(f"dags/tests battery — {HERE}")
     print(f"airflow package: {'yes' if can_import('airflow') else 'no'} | "
           f"psycopg2: {'yes' if can_import('psycopg2') else 'no'}"
           + (" | HERMETIC (airflow/psycopg2/requests/boto3 blocked)" if args.hermetic else ""))
+    print("repo tree: " + (str(REPO_ROOT) if REPO_ROOT else
+                           f"NONE above {HERE} — repo-tree suites are skipped"))
     print()
 
     failures, skipped_rows = [], []
@@ -483,16 +597,18 @@ def main(argv=None):
                 if name in explicit:
                     failures.append((name, unavailable, ""))
             for name in skips:
-                print(f"  SKIP  {name:38s} {OWN_CI_STEP.get(name, 'skipped by --skip')}")
-                skipped_rows.append((name, OWN_CI_STEP.get(name, "--skip")))
+                print(f"  SKIP  {name:38s} {skip_reason(name)}")
+                skipped_rows.append((name, skip_reason(name)))
                 if name in explicit:
-                    failures.append((name, "asked for by name and then skipped", ""))
+                    failures.append((name, "asked for by name and then skipped: "
+                                     + skip_reason(name), ""))
             continue
         for name in skips:
-            print(f"  SKIP  {name:38s} {OWN_CI_STEP.get(name, 'skipped by --skip')}")
-            skipped_rows.append((name, OWN_CI_STEP.get(name, "--skip")))
+            print(f"  SKIP  {name:38s} {skip_reason(name)}")
+            skipped_rows.append((name, skip_reason(name)))
             if name in explicit:
-                failures.append((name, "asked for by name and then skipped", ""))
+                failures.append((name, "asked for by name and then skipped: "
+                                 + skip_reason(name), ""))
         for name in rows:
             result, output, problem = run_one(name, child_env(name, env), args.timeout)
             if args.verbose and output.strip():
