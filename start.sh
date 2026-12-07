@@ -326,6 +326,50 @@ else
     echo "        schema was NOT checked against the image (the tree predates 261025)."
 fi
 
+# 4c. Verisim Support — the contact-centre source (t_f335d8ce).
+#
+#    Same shape as grocery: one all-in-one container (postgres + API + UI +
+#    generator) on its own ports — 5501 postgres, 8013 api, 8503 ui — so both
+#    industries run side by side on one slot. The image is pinned BY DIGEST in
+#    verisim-support/compose.yaml (release 1.3.8, source commit 264ad15); the
+#    reviewed record is docs/image-pins.lock and the two move together.
+#
+#    Why it belongs BEFORE airflow: this stack owns `datalab_shared`, the network
+#    airflow-worker joins, and `support_ingest_api` addresses the source as
+#    `verisim-support` — a service name, never the host's IP (t_05b48b69: a stale
+#    IP does not fail the ingest, it silently ingests a DIFFERENT instance's
+#    dataset). A source that is not up makes those tasks fail to resolve, which is
+#    the behaviour we want; an IP would have made them succeed against wrong data.
+#
+#    A fresh ${CONF}/verisim-support backfills ~30 days and then switches to
+#    realtime by itself; there is no backfill flag and nothing to seed here.
+start_or_fail verisim-support
+# 4d. Is the health probe in force the image's own? (t_14321053, t_f335d8ce)
+#
+#    The same gate the grocery step runs, and the same failure policy. The stack
+#    declares no `healthcheck:` of its own (deliberately — a compose block
+#    REPLACES the image's), so what is in force must be the image's
+#    generator-aware probe. A pin that predates it (verisim < 100c2bd) leaves the
+#    container `Up` with NO health status at all — silence, not health — and a
+#    generator that died seconds after its last tick reads fine for the rest of
+#    the window.
+if [ -x "$STACKS/scripts/check-health-probe.sh" ]; then
+    echo ""
+    echo "--- verisim-support: is the health probe the image's own? ---"
+    SUPPORT_PROBE_RC=0
+    bash "$STACKS/scripts/check-health-probe.sh" --container verisim-support || SUPPORT_PROBE_RC=$?
+    if [ "$SUPPORT_PROBE_RC" != 0 ]; then
+        echo "WARNING: the health probe on verisim-support is not the image's own." >&2
+        echo "         Either the pin predates verisim 100c2bd, or" >&2
+        echo "         verisim-support/compose.yaml has grown a 'healthcheck:' block" >&2
+        echo "         that replaces it. Both are the defect t_14321053 closed." >&2
+        fail_stack "verisim-support health probe" "$SUPPORT_PROBE_RC"
+    fi
+else
+    echo "  note: scripts/check-health-probe.sh is not in this tree — the health"
+    echo "        probe in force on verisim-support was NOT compared to the image's."
+fi
+
 # 5. Airflow — workflow orchestrator.
 #    Runs grocery_ingest_api (API → EDW raw), grocery_dbt (dbt transform),
 #    and grocery_complete_pipeline (both in sequence).
@@ -474,5 +518,6 @@ echo "Notes:"
 echo "  - Airflow runs DB migrations on first start (1-2 min)"
 echo "  - Superset dashboard import runs in background (~10-15 min); check /tmp/superset-import.log"
 echo "  - verisim-grocery self-bootstraps its grocery DB on first start"
+echo "  - verisim-support self-bootstraps its support DB on first start (30-day backfill, then realtime)"
 echo "  - dbt Docs: runs 'dbt docs generate' on startup (~30s) then serves on port 8082"
 echo ""

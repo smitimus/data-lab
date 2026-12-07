@@ -91,7 +91,7 @@ nano global.env
 sed -i "s|YOUR_HOSTNAME|$(hostname -s)|g" global.env
 
 # Generate .env files from templates
-for d in airflow postgres superset cloudbeaver homepage dbt-docs dockhand verisim-grocery; do
+for d in airflow postgres superset cloudbeaver homepage dbt-docs dockhand verisim-grocery verisim-support; do
   cp $d/.env.example $d/.env
 done
 
@@ -198,6 +198,7 @@ Each service has its own README with access details, config files, and usage not
 | dbt Docs | [dbt-docs/compose.yaml](dbt-docs/compose.yaml) |
 | Dockhand | [dockhand/README.md](dockhand/README.md) |
 | Verisim Grocery | [verisim-grocery/README.md](verisim-grocery/README.md) |
+| Verisim Support | [verisim-support/compose.yaml](verisim-support/compose.yaml) — contact-centre source, pinned by digest; ports 5501/8013/8503 |
 
 ---
 

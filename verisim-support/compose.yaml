@@ -6,30 +6,38 @@
 # service name — never through the host's IP (t_05b48b69: a stale IP makes an
 # ingest read a DIFFERENT instance's dataset instead of failing).
 #
-# ── NOT DEPLOYABLE YET, AND THE `image:` LINE SAYS WHY ──
-# `smiti/verisim-support` DOES NOT EXIST on Docker Hub (verified 404 on
-# 2026-10-04) and no digest of it exists to pin. The verisim repo's
-# build-and-push.sh owns publishing that image; pushing it from data-lab is not
-# possible and would mean publishing another project's artefact from here.
+# ── PINNED BY DIGEST, SOURCE COMMIT AND TAGS RECORDED (t_f335d8ce) ──
+# `smiti/verisim-support` was 404 on Docker Hub until verisim-dev published it
+# (t_a77de3ce). The `image:` line below names the published BYTES, not a tag —
+# the same rule grocery follows, and for the same measured reason (a floating
+# `:latest` once had dev and test running different bytes under one tag,
+# t_9f544379/t_6543a6fe).
 #
-# So the image line below is a PLACEHOLDER TAG, deliberately NOT a digest, and it
-# is marked with a comment rather than left to look pinned. This is the one
-# deviation from the grocery stack's rule (grocery is pinned BY DIGEST, and that
-# rule exists because a floating `:latest` cost two incidents — dev and test
-# running different bytes under the same tag, t_9f544379/t_6543a6fe).
+#   digest (OCI index, what `image:` names)
+#     smiti/verisim-support@sha256:02d09759f4621467c12293989f930cff45985f6046687a2eaa39294d5a876612
+#   linux/amd64 manifest
+#     sha256:74b1c22cbbed580e625df5569d7662aa66009f5d56653db553d8f05022e0874c
+#   published tags, both resolving to the index digest above: `1.3.8`, `latest`
+#   source commit: origin/main 264ad15b363d1407369efcf3e8c5d9881bc4bed9 (VERSION 1.3.8)
+#   reviewed record: docs/image-pins.lock (same commit, as its update path requires)
 #
-# THE PROMOTE-TO-DIGEST STEP IS NOT OPTIONAL and is the whole reason this file
-# says what it says: once verisim-dev publishes `smiti/verisim-support`, replace
-# `image:` with the digest they report, record it in the comment block the way
-# grocery's does, and only then add this stack to start.sh's order. Until then
-# `docker compose up` here either pulls an unrelated image under this tag or
-# fails — and it must not be started by init.sh in that state, which is why
-# start.sh is NOT modified by this card either.
+# Verified before pinning, from a host that does not build this image (dev/106):
+# anonymous `docker manifest inspect` and `docker pull` BY DIGEST both succeed;
+# the image carries the generator-aware HEALTHCHECK (verisim >= 100c2bd,
+# t_14321053); and it boots to `mode: realtime` with support's 14 data tables
+# populated (t_a77de3ce's comment carries the boot, registry and 14/14 evidence).
 #
-# Take a build from verisim >= 100c2bd: that is the line of commits whose images
-# carry the generator-aware HEALTHCHECK (t_14321053). This stack declares no
-# `healthcheck:` of its own — see the note at the service — so an older build
-# would run with no health probe at all.
+# The ref carries NO `${VERISIM_IMAGE_PREFIX:-…}` indirection, deliberately and
+# unlike grocery: these bytes are recorded from Docker Hub only (docs/image-pins.lock
+# names the Hub ref and nothing else), and no support mirror is published from the
+# data-lab side — copying another project's artefact into the estate registry is
+# verisim's call, not ours (t_f6ce3eed). Honouring a slot's grocery prefix here
+# would therefore render an un-pullable ref on a slot that points grocery at the
+# LAN registry.
+#
+# A RE-PIN IS TWO FILES IN ONE COMMIT: this `image:` line AND its line in
+# docs/image-pins.lock, or `e2e-testing/verify-image-pins.sh` fails check D —
+# a digest that is not in the reviewed record is an unaudited redeploy.
 #
 # Ports differ from grocery so both industries can run side by side on one slot:
 #   grocery  postgres 5499, api 8010, ui 8501
@@ -41,9 +49,9 @@ services:
 
   verisim-support:
     container_name: verisim-support
-    # PLACEHOLDER TAG — NOT A DIGEST PIN. See the header: the image does not exist
-    # yet, and the promote-to-digest step is required before this stack is started.
-    image: smiti/verisim-support:t_f42c1bd4-placeholder
+    # PINNED BY DIGEST (index), tags `1.3.8`/`latest`, source commit 264ad15.
+    # Do not replace this with a tag: a tag can move with no edit and no diff.
+    image: smiti/verisim-support@sha256:02d09759f4621467c12293989f930cff45985f6046687a2eaa39294d5a876612
     pull_policy: missing
     ports:
       - "${VERISIM_SUPPORT_POSTGRES_PORT:-5501}:5432"
@@ -74,14 +82,13 @@ services:
     # Two consequences of this deletion, both load-bearing:
     #   * the image MUST be built from verisim >= 100c2bd. An older build carries
     #     no probe, and this stack would then read `Up` with no health status at
-    #     all — silence, not health. When the publish card (t_a77de3ce) reports a
-    #     digest, take one from that line of commits.
-    #   * when this stack is wired into start.sh (it is not yet — the image is a
-    #     placeholder), it must also run
-    #     `scripts/check-health-probe.sh --container verisim-support`, exactly as
-    #     the grocery step does, so a pin without a probe fails the boot instead of
-    #     going unmonitored. That is the gate verisim-grocery already uses
-    #     (t_14321053); it is stack-agnostic on purpose.
+    #     all — silence, not health. The pinned image is 1.3.8 (commit 264ad15),
+    #     which is four releases past that line and carries the probe.
+    #   * start.sh runs `scripts/check-health-probe.sh --container verisim-support`
+    #     right after this step (t_f335d8ce), exactly as the grocery step does, so
+    #     a pin without a probe fails the boot instead of going unmonitored. That
+    #     is the gate verisim-grocery already uses (t_14321053); it is
+    #     stack-agnostic on purpose.
     volumes:
       - ${CONF}/verisim-support:/var/lib/postgresql/data
     restart: unless-stopped

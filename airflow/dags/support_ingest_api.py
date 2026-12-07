@@ -145,13 +145,15 @@ log = logging.getLogger(__name__)
 # source held 98,112). Service DNS either resolves inside the stack or the task
 # fails, which is the behaviour we want.
 #
-# Default is the compose service name on the support stack's own network. When
-# the support stack is joined to `datalab_shared` (see verisim-support/compose.yaml
-# in the deploy config this card adds), that name resolves from airflow-worker
-# too. `SUPPORT_API_URL` exists so a slot can point at a host-published port
-# without a code change — and so the DAG can be pointed at the standalone image's
-# 8013 without editing this file.
-SUPPORT_API_URL = os.getenv("SUPPORT_API_URL", "http://verisim-support-dev-api:8000")
+# Default is the DEPLOY stack's compose service name — one all-in-one container
+# named `verisim-support` (verisim-support/compose.yaml) that publishes the API on
+# 8000 and postgres on 5432 on the same network. That stack is joined to
+# `datalab_shared`, so the name resolves from airflow-worker too, and start.sh now
+# brings it up before airflow (t_f335d8ce). `SUPPORT_API_URL`/`SUPPORT_DB_HOST`
+# exist so a slot can point at a different stack without a code change — e.g. the
+# verisim repo's own dev stack, whose services are `verisim-support-dev-api` /
+# `verisim-support-dev-postgres`.
+SUPPORT_API_URL = os.getenv("SUPPORT_API_URL", "http://verisim-support:8000")
 
 # The support source DB, for the one-sided reconciliation below. No sslmode,
 # deliberately, and for exactly the reason grocery_ingest_api's VERISIM_DB has
@@ -161,7 +163,7 @@ SUPPORT_API_URL = os.getenv("SUPPORT_API_URL", "http://verisim-support-dev-api:8
 # `verisim` role, not the EDW's `postgres` superuser, so the blast radius of a
 # sniff is smaller than the EDW's. Documented residual, not an oversight.
 SUPPORT_DB = {
-    "host": os.getenv("SUPPORT_DB_HOST", "verisim-support-dev-postgres"),
+    "host": os.getenv("SUPPORT_DB_HOST", "verisim-support"),
     "port": int(os.getenv("SUPPORT_DB_PORT", "5432")),
     "dbname": os.getenv("SUPPORT_DB_NAME", "support"),
     "user": os.getenv("SUPPORT_DB_USER", "verisim"),
