@@ -1,4 +1,4 @@
-{{ config(tags=['post_intermediate']) }}
+{{ config(severity='warn', tags=['post_intermediate']) }}
 -- Tag: reads int_support_interactions, so this must run AFTER run_intermediate.
 -- The staging test step excludes the tag: dbt's eager indirect selection would
 -- otherwise pull it in on the strength of its staging ref and run it against a
@@ -18,10 +18,36 @@
 -- id, or a contact our EDW does not hold because it predates the ingest window.
 -- Both are worth a row; neither should be silently averaged into an NPS.
 --
--- Held at `severity: warn` rather than error because the second cause is a data
--- WINDOW condition, not a corruption: an interaction from before the first
--- ingested day will legitimately fail to resolve, and failing the build for that
--- would make the mart unbuildable on a partial history.
+-- Held at `severity: warn` rather than error, because the second cause is a data
+-- WINDOW condition, not a corruption. Measured 2026-12-07 on test/107 (the slot
+-- that runs this project) and on dev/106: this test returns 0 rows over 37,663
+-- staged surveys on 107, and the source agrees — 0 unresolved of 37,667
+-- `support.surveys` on 107, 0 of 36,298 on 106 (whose EDW has no surveys yet, so
+-- it is vacuously green there). The strict reading therefore has no false
+-- positive on a fully ingested slot. It is still not a build gate, because the
+-- window condition is one an OPERATOR can create with no corruption anywhere:
+--
+--   * the interaction parents are INCREMENTAL, and a params-windowed load —
+--     `conf {"start_dt": ..., "end_dt": ...}` — takes the `not delta` branch in
+--     support_ingest_api.ingest_table, which DELETES the whole raw table before
+--     reading only that window. A bounded heal on tickets/calls/sessions
+--     therefore leaves raw holding that window alone while the full survey
+--     history is still there, and every survey of a contact outside the window
+--     is unresolved through no fault of the data.
+--   * the mart already accepts that state by design: mart_support_snps_trend
+--     INNER JOINs the interaction and publishes `surveys_sent_is_estimated` to
+--     report a survey population reaching contacts the warehouse does not hold.
+--
+-- Failing the build for that would make the marts unbuildable on a partial
+-- history — the permanently-red gate this repo has ruled out. Grocery's
+-- `assert_e2e_fk_integrity` is `warn` for the same class (ingest lag, not
+-- corruption). `warn` is not silent: dbt logs `WARN <n>` with this test's name
+-- and the path to its compiled SQL and exits 0 (measured on the probe project:
+-- `Done. PASS=0 WARN=1 ERROR=0`, exit 0, against `ERROR=1`/exit 1 at `error`), so
+-- the survey_ids behind a warning are one run of that query away — `warn`
+-- reports the count, not the rows. Promote this to `error` once the source
+-- guarantees resolvability AND no ingest path can leave an interaction table
+-- windowed.
 
 select
     s.survey_id,
