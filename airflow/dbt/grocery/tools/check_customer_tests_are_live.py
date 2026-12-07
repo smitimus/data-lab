@@ -56,14 +56,17 @@ dependency of the ingest DAG):
     docker cp airflow/dbt/grocery/tools/check_customer_tests_are_live.py <slot>:/tmp/
     docker exec airflow-worker python3 /tmp/check_customer_tests_are_live.py
 
+That copy has no repo above it, so the test sources are resolved from the
+container mount instead (`/opt/airflow/dbt/grocery/tests`, overridable with
+`DBT_PROJECT_DIR`) — see `TESTS_DIR` below. The first line of the run prints
+which directory it read, so the source is never implicit.
+
 Exit 0 = every case returned exactly its expected `failure_kind` set. Exit 1 =
 an arm returned nothing, returned a kind it should not have, a file's arm count
 no longer matches this control, or the test could not be run at all.
 
 It creates and drops its own `ctl_customers` / `ctl_members` / `ctl_households`
-relations and touches nothing else in the warehouse. The test sources are read
-from `TESTS_DIR`, which defaults to the dbt `tests/` directory relative to
-this file — so run it from the repo, or override `TESTS_DIR`.
+relations and touches nothing else in the warehouse.
 """
 import importlib.util
 import os
@@ -72,10 +75,48 @@ import re
 import sys
 
 # The test sources, found relative to this file rather than hard-coded to a
-# scratch path, so the control runs from the repo as committed. Overridable
-# because the container copy at /tmp/ has no repo around it.
-TESTS_DIR = pathlib.Path(os.environ.get("TESTS_DIR", "")) if os.environ.get(
-    "TESTS_DIR") else pathlib.Path(__file__).resolve().parents[1] / "tests"
+# scratch path, so the control runs from the repo as committed. A copy at
+# `/tmp/check_…py` (the documented invocation, see the docstring and README) has
+# no repo above it: `parents[1]` is then `/`, so the repo-layout candidate is
+# `/tests`, which does not exist. That used to be the ONLY candidate, so the
+# documented invocation could not run at all (t_7e0a01f1). The second candidate
+# is the project as the container mounts it, which is what makes the documented
+# `/tmp` copy work. An explicit `TESTS_DIR` overrides both AND is honoured as
+# given — a wrong override is a refusal, never a silent fallback to another
+# tree. Mirrors `EDW_TOOLS_CANDIDATES` below.
+
+
+def _layout_tests_dir():
+    here = pathlib.Path(__file__).resolve()
+    return here.parents[1] / "tests" if len(here.parents) > 1 else pathlib.Path("/tests")
+
+
+TESTS_DIR_LAYOUT = _layout_tests_dir()
+TESTS_DIR_MOUNT = pathlib.Path(
+    os.environ.get("DBT_PROJECT_DIR") or "/opt/airflow/dbt/grocery"
+) / "tests"
+
+
+def tests_dir_candidates():
+    """`(path, how it was found)` in precedence order: repo layout, then mount."""
+    return (
+        (TESTS_DIR_LAYOUT, "the repo layout above this file"),
+        (TESTS_DIR_MOUNT, f"the container mount {TESTS_DIR_MOUNT.parent}"),
+    )
+
+
+def resolve_tests_dir():
+    """The dbt `tests/` directory to read, and how it was found."""
+    explicit = os.environ.get("TESTS_DIR")
+    if explicit:
+        return pathlib.Path(explicit), "TESTS_DIR"
+    for path, how in tests_dir_candidates():
+        if path.is_dir():
+            return path, how
+    return TESTS_DIR_LAYOUT, "no candidate exists"
+
+
+TESTS_DIR, TESTS_DIR_SOURCE = resolve_tests_dir()
 
 # The EDW credential has ONE owner: `airflow/dags/tools/edw.py` (t_e80cce98). This
 # control used to build a fourth connection dict of its own — host/port/user plus
@@ -545,9 +586,16 @@ def expected_arms():
 
 def main() -> int:
     failures = []
+    print(f"TESTS_DIR {TESTS_DIR} (from {TESTS_DIR_SOURCE})")
     if not TESTS_DIR.is_dir():
-        print(f"FAIL TESTS_DIR does not exist: {TESTS_DIR} — set it to the dbt "
-              f"tests/ directory")
+        if TESTS_DIR_SOURCE == "TESTS_DIR":
+            print(f"FAIL TESTS_DIR does not exist: {TESTS_DIR} — set it to the "
+                  f"dbt tests/ directory")
+        else:
+            checked = "; ".join(
+                f"{path} ({how})" for path, how in tests_dir_candidates())
+            print(f"FAIL no dbt tests/ directory found — set TESTS_DIR to it. "
+                  f"Checked: {checked}")
         return 1
 
     # Static first, so a structural drift is named even when the EDW is
@@ -610,8 +658,9 @@ def main() -> int:
                 if extra:
                     detail.append("UNEXPECTED " + ", ".join(sorted(extra)))
                 failures.append(f"{name} [{defect}]: " + "; ".join(detail))
-                print(f"FAIL {name}: {len(got)} of {len(expected)} expected "
-                      f"failure_kind(s) for {what}")
+                print(f"FAIL {name}: {len(rows)} row(s), {len(got)} "
+                      f"failure_kind(s) returned where {len(expected)} were "
+                      f"expected for {what}")
                 print(f"       {'; '.join(detail)}")
             else:
                 print(f"OK   {name}: {len(got)}/{len(expected)} expected "

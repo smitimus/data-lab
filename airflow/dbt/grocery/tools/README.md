@@ -47,6 +47,12 @@ python3 airflow/dags/tools/check_ingest_registry.py
 python3 airflow/dags/tools/check_source_contract.py <data-lab-repo> <rev> <verisim>/grocery/generator/schema.sql [<verisim>/support/generator/schema.sql ...] [--api <verisim>/base/api/main.py]
 ```
 
+The two `pyyaml` checks read `AGENTS.md` two levels above the dbt project, so
+they need a FULL checkout (`<repo>/AGENTS.md`) and a Python with `pyyaml`:
+`uv run --with pyyaml` supplies the package. A slot's own `python3` does not have
+it, and `airflow-worker` is not a substitute — the mount is `/opt/airflow`, so the
+guard resolves `/opt/AGENTS.md` and refuses by design (measured, t_7e0a01f1).
+
 | Tool | What it fails on |
 |---|---|
 | `check_source_contract.py` | The two-sided verisim/source contract, read from committed bytes: a `SOURCE_RELATIONS` entry whose relation no source `schema.sql` creates (the direction that breaks a load), a `TABLE_CONFIGS` row with no relation, and the source tables nothing ingests. Pass EVERY `schema.sql` — verisim has three (`grocery/`, `support/`, `gas-station/`) and the DAG reads all three, so comparing against `grocery/` alone reports the support and vendor routes as phantom entries. `ast`-parses the registry, never regexes it: a regex over the DAG file also matches data-lab's own dbt tables, which once produced six phantom "source relations". It REPORTS both directions and always exits 0 — gate on the reported count, not the exit code. `control.*` is listed, never flagged. Add `--api <verisim>/base/api/main.py` for the **routes** half: a relation can be in every `schema.sql` and still answer HTTP 404, because verisim exposes relations under `@app.get` decorators and nothing binds them to a table. That gap reached production as a 2-hour stalled sensor (t_28b047b8), so it is worth running the flag. Note that `schema.sql` presence is NOT servability, and that verisim declares industry routes under two spellings (`/{industry}/hr/locations` and `/grocery/pos/departments`, both on `main`) — the check matches the union, because comparing raw strings reports all 41 registry entries absent and normalising to the parameterised form alone reports 28. |
@@ -99,8 +105,14 @@ docker cp airflow/dbt/grocery/tools/check_customer_tests_are_live.py <slot>:/tmp
 docker exec airflow-worker python3 /tmp/check_customer_tests_are_live.py
 ```
 
-Both drop and recreate their own `ctl_*` tables and touch nothing else in the
-warehouse.
+The `/tmp` copy has no repo above it, so the control resolves the test sources
+from the container mount (`/opt/airflow/dbt/grocery/tests`, override with
+`DBT_PROJECT_DIR`) instead of from its own path. Run it from the repo and the
+repo's own `tests/` wins; set `TESTS_DIR` to point it anywhere else. It prints
+the directory it read on the first line, so the source is never implicit.
+
+The live control drops and recreates its own `ctl_*` tables and touches nothing
+else in the warehouse.
 
 One more, and it exists because of a build this card actually broke:
 
