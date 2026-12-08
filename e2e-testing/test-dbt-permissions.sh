@@ -289,7 +289,7 @@ else
     # session may legitimately be mid-edit in this tree, and flagging its work as
     # a permission failure is noise that trains people to ignore this check. So
     # assert on `diff --summary`'s "mode change" lines specifically.
-    MODE_CH="$(probe "git -C /opt/data-lab -c safe.directory=/opt/data-lab diff --summary -- airflow/dbt | grep -c 'mode change'")"
+    MODE_CH="$(probe "git -C /opt/data-lab -c safe.directory=/opt/data-lab diff --summary -- airflow/dbt | grep -c 'mode change'" || true)"
     case "$MODE_CH" in
       ''|*[!0-9]*) skp "git mode probe inconclusive ('$MODE_CH')" ;;
       0) ok "git records NO mode change under airflow/dbt (core.fileMode is satisfied)" ;;

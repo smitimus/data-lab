@@ -675,11 +675,19 @@ tree` (`checks: 18 failures: 5`), plain vs `-e` diff 0, `checks`/`failures` equa
 both modes. Static mode is untouched: `checks: 9 failures: 0` /
 `=== all 35 checks passed ===`, plain differential 0 lines.
 
-The same runtime block has one **pre-existing** capture of that shape,
+The same runtime block had one **pre-existing** capture of that shape,
 `test-dbt-permissions.sh:292` (`MODE_CH="$(probe "git … | grep -c 'mode change'")"`:
-`grep -c` exits 1 on a clean tree, so the assignment aborts under `bash -e` before
-the git and dbt-parse halves can report). It is unchanged by this sweep — the
-original `6456183` tree stops at the same line — and is filed separately.
+`grep -c` exits 1 on a clean tree — the good case — so the assignment aborted
+under `bash -e` before the git and dbt-parse halves could report). This sweep left
+it alone (the original `6456183` tree stops at the same line) and it was filed as
+`t_06b711cb`, which landed `|| true` on that capture. Measured on a throwaway copy
+under `bash -e --runtime` with docker denied: 19 lines and no verdict before, 31
+lines and `checks: 18 failures: 5` / `FAIL` after, now including
+`ok git records NO mode change` and `BAD dbt parse fails against the tightened
+tree`. What the capture *measures* is unchanged: ''/non-numeric still reads `skp`,
+`0` ok and `n` as `BAD  git sees n mode change(s)`, a `chmod +x` red control still
+reports that BAD line rather than `skp` (byte-identical pre/post fix), and plain
+mode is a 0-line differential with and without `--runtime`.
 
 The same body was measured red in sequence under load before
 `t_3229d512` fixed the first four suites (`FAIL (9 of 26 checks)` in
