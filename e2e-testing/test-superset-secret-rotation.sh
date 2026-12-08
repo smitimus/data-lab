@@ -310,9 +310,9 @@ check "capture recorded the .env.bak key" \
 check "capture did NOT duplicate the running container's key into a second line" \
   "$([ "$(grep -Fxc "$KA" "$(KEYRING_OF "$FX")")" = 1 ] && echo 0 || echo 1)"
 check "capture prints a sha for each key" \
-  "$(printf '%s' "$OUT" | grep -q "sha=$(printf '%s' "$KC" | sha256sum | cut -c1-12)" && echo 0 || echo 1)"
+  "$(grep -q "sha=$(printf '%s' "$KC" | sha256sum | cut -c1-12)" <<< "$OUT" && echo 0 || echo 1)"
 check "capture never prints a key value" \
-  "$(printf '%s' "$OUT" | grep -qE "$KA|$KB|$KC" && echo 1 || echo 0)"
+  "$(grep -qE "$KA|$KB|$KC" <<< "$OUT" && echo 1 || echo 0)"
 check_eq "the key ring is 0600" "$(stat -c %a "$(KEYRING_OF "$FX")" 2>/dev/null)" 600
 OUT2="$(run_fixture "$FX" "$FX/scripts/superset-secret-key.sh" capture 2>&1)"
 check "a second capture is idempotent (still 2 keys)" \
@@ -324,7 +324,7 @@ check_eq "record exits 0" "$?" 0
 check "record puts the key in the key ring" \
   "$(grep -Fxq "$KD" "$(KEYRING_OF "$FX")" && echo 0 || echo 1)"
 check "record never prints the key" \
-  "$(printf '%s' "$OUT3" | grep -qF "$KD" && echo 1 || echo 0)"
+  "$(grep -qF "$KD" <<< "$OUT3" && echo 1 || echo 0)"
 # a placeholder refused with exit 2 is EXPECTED here; `set -o pipefail` makes the
 # pipeline's status that 2, which would abort the run under an inherited `set -e`
 ph_rc=0
@@ -413,7 +413,7 @@ check_eq "drain moved the value to the live key" \
 check "drain cleared the marker" \
   "$([ ! -f "$(PENDING_OF "$FX")" ] && echo 0 || echo 1)"
 check "start.sh calls drain after the superset stack starts" \
-  "$(awk '/^start_or_fail superset$/{f=1;next} f&&/superset-secret-key\.sh" drain/{print "yes";exit}' "$START" | grep -q yes && echo 0 || echo 1)"
+  "$(grep -q yes < <(awk '/^start_or_fail superset$/{f=1;next} f&&/superset-secret-key\.sh" drain/{print "yes";exit}' "$START") && echo 0 || echo 1)"
 echo
 
 # ---------------------------------------------------------------------------
@@ -466,22 +466,22 @@ BEFORE="$(sha256sum "$FX/global.env" | cut -d' ' -f1)"
 OUT="$(run_fixture "$FX" "$FX/scripts/superset-secret-key.sh" guard 2>&1)"
 check_eq "guard exits 0 when a candidate key is recorded" "$?" 0
 check "guard reports the ciphertext it found" \
-  "$(printf '%s' "$OUT" | grep -q '1 row(s) hold encrypted connection secrets' && echo 0 || echo 1)"
+  "$(grep -q '1 row(s) hold encrypted connection secrets' <<< "$OUT" && echo 0 || echo 1)"
 check "guard says the rotation can be re-encrypted" \
-  "$(printf '%s' "$OUT" | grep -q 'key ring holds 1 candidate key(s)' && echo 0 || echo 1)"
+  "$(grep -q 'key ring holds 1 candidate key(s)' <<< "$OUT" && echo 0 || echo 1)"
 check_eq "guard changes nothing" "$(sha256sum "$FX/global.env" | cut -d' ' -f1)" "$BEFORE"
 # a real key in global.env means there is no rotation in progress at all
 sed -i "s|^${SK}=.*|${SK}=${KA}|" "$FX/global.env"
 OUT="$(run_fixture "$FX" "$FX/scripts/superset-secret-key.sh" guard 2>&1)"
 check_eq "guard exits 0 when no rotation is in progress" "$?" 0
 check "guard says why it did not judge" \
-  "$(printf '%s' "$OUT" | grep -q 'no rotation in progress' && echo 0 || echo 1)"
+  "$(grep -q 'no rotation in progress' <<< "$OUT" && echo 0 || echo 1)"
 # no docker at all: unknown, not a refusal (a clone with no stack must still install)
 FX2="$(mkfixture p5b)"
 OUT="$( cd "$FX2" && DOCKER_CMD="$WORK/nonexistent-docker" bash "$FX2/scripts/superset-secret-key.sh" guard 2>&1 )"
 check_eq "guard exits 0 when it cannot ask (docker absent)" "$?" 0
 check "guard says so rather than pretending" \
-  "$(printf '%s' "$OUT" | grep -q 'cannot tell' && echo 0 || echo 1)"
+  "$(grep -q 'cannot tell' <<< "$OUT" && echo 0 || echo 1)"
 echo
 
 # ---------------------------------------------------------------------------

@@ -722,14 +722,14 @@ check "install.sh still defines patch_global_secret()" \
 check "install.sh still defines patch_global_secret_if_missing()" \
   "$(grep -q '^patch_global_secret_if_missing() {' "$WORK/patch-fns.sh" && echo 0 || echo 1)"
 check "install.sh still calls patch_global_secret for every generated secret" \
-  "$(for k in $KEYS_GENERATED; do grep -q "^  patch_global_secret $k " "$ROOT/install.sh" || echo miss; done | grep -q miss && echo 1 || echo 0)"
+  "$(misses="$(for k in $KEYS_GENERATED; do grep -q "^  patch_global_secret $k " "$ROOT/install.sh" || echo miss; done)"; grep -q miss <<< "$misses" && echo 1 || echo 0)"
 # The console/source passwords take the OTHER rule, and the call has to be there
 # for the same reason the CloudBeaver one had to be (t_29683062): compose now
 # refuses to start on an empty/missing value, so a fresh install that generated
 # these but never patched them into global.env would sync the SENTINEL into every
 # service .env and the stack would not come up.
 check "install.sh calls patch_global_secret_if_missing for each console credential" \
-  "$(for k in $KEYS_CONSOLE; do grep -q "^  patch_global_secret_if_missing $k " "$ROOT/install.sh" || echo miss; done | grep -q miss && echo 1 || echo 0)"
+  "$(misses="$(for k in $KEYS_CONSOLE; do grep -q "^  patch_global_secret_if_missing $k " "$ROOT/install.sh" || echo miss; done)"; grep -q miss <<< "$misses" && echo 1 || echo 0)"
 # That assertion is not belt-and-braces for the CloudBeaver pair (t_29683062):
 # when compose.yaml's :? guard landed while install.sh did NOT patch CB_ADMIN_*,
 # a fresh install shipped GENERATE_ME_SECRET straight into cloudbeaver/.env and
@@ -1532,7 +1532,7 @@ doc_cred_allowed() {   # <root> -> the hits a DOC_ALLOW marker covers
       [ -n "$entry" ] || continue
       path="${entry%%|*}"; marker="${entry#*|}"
       [ "$rel" = "$path" ] || continue
-      printf '%s' "$text" | grep -Eq -- "$marker" || continue
+      grep -Eq -- "$marker" <<< "$text" || continue
       printf '%s\n' "$hit"
       continue 2
     done <<< "$DOC_ALLOW"

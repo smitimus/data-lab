@@ -89,7 +89,7 @@ assert_no_leak() {  # assert_no_leak <label> <text> — no live value may appear
   local leaked="" v
   while IFS= read -r v; do
     [ -n "$v" ] || continue
-    printf '%s' "$2" | grep -qF -- "$v" && leaked="$leaked $v"
+    grep -qF -- "$v" <<< "$2" && leaked="$leaked $v"
   done <<< "$LIVE"
   [ -z "$leaked" ] && ok "$1: no live value printed" || bad "$1: a live value was printed"
 }

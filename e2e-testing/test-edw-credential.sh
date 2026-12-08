@@ -254,7 +254,8 @@ cred_line="$(grep -n 'check-edw-credential\.sh"' "$START" | head -1 | cut -d: -f
     && check "…and BEFORE the next stack starts (a failure stops the boot early)" 0 \
     || check "…and BEFORE the next stack starts (a failure stops the boot early)" 1
 # The failure has to reach the shared policy, or a red credential is a warning.
-sed -n '/check-edw-credential\.sh" || CRED_RC/,/^fi$/p' "$START" | grep -qF 'fail_stack "edw credential"' \
+grep -qF 'fail_stack "edw credential"' \
+  < <(sed -n '/check-edw-credential\.sh" || CRED_RC/,/^fi$/p' "$START") \
     && check "a failing assertion goes through fail_stack (counted by --continue-on-error)" 0 \
     || check "a failing assertion goes through fail_stack (counted by --continue-on-error)" 1
 bash -n "$START" && check "start.sh still parses" 0 || check "start.sh still parses" 1

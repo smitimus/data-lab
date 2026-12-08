@@ -95,9 +95,12 @@ run_case() {  # run_case <name> <mode> <want_exit> <expect_substr> <forbid_subst
     [ "$rc" = "$want" ] && rc_ok=0 || true
   fi
   check "exit code = $want" "$rc_ok"
-  [ -n "$expect" ] && { printf '%s' "$out" | grep -qF "$expect"; check "output contains '$expect'" $?; }
+  if [ -n "$expect" ]; then
+    if grep -qF "$expect" <<< "$out"; then check "output contains '$expect'" 0
+    else check "output contains '$expect'" 1; fi
+  fi
   if [ -n "$forbid" ]; then
-    if printf '%s' "$out" | grep -qF "$forbid"; then check "output must NOT contain '$forbid'" 1
+    if grep -qF "$forbid" <<< "$out"; then check "output must NOT contain '$forbid'" 1
     else check "output must NOT contain '$forbid'" 0; fi
   fi
 }
@@ -113,7 +116,7 @@ echo "$out" | grep -vE '^\s*$' | tail -10 | sed 's/^/    | /'
 echo "  --- exit=$rc"
 # a bare `[` here would abort the run under `set -e` before the check counts it
 check "exit code = 3 (not capable)" "$([ "$rc" = 3 ] && echo 0 || echo 1)"
-printf '%s' "$out" | grep -qF "NOT CAPABLE"; check "reports NOT CAPABLE" $?
+grep -qF "NOT CAPABLE" <<< "$out"; check "reports NOT CAPABLE" $?
 if grep -qE "generator/reset\?|drop schema|raw_before_reset" "$LOGS/nocap.calls"; then
   echo "  BAD  destructive call was made:"; sed 's/^/        /' "$LOGS/nocap.calls"; check "no destructive call" 1
 else check "no destructive call was made (nothing to undo)" 0; fi
@@ -132,8 +135,8 @@ if out=$(RESET_TEST_MODE=inflight PATH="$STUB:$PATH" LOG_DIR="$LOGS/inflight" \
 echo "$out" | grep -vE '^\s*$' | tail -12 | sed 's/^/    | /'
 echo "  --- exit=$rc"
 check "exit code = 5 (refused, distinct from a FAIL verdict)" "$([ "$rc" = 5 ] && echo 0 || echo 1)"
-printf '%s' "$out" | grep -qF "a pipeline run is in flight"; check "names the in-flight run as the reason" $?
-printf '%s' "$out" | grep -qF "REFUSED"; check "exits as a REFUSAL, not a verdict" $?
+grep -qF "a pipeline run is in flight" <<< "$out"; check "names the in-flight run as the reason" $?
+grep -qF "REFUSED" <<< "$out"; check "exits as a REFUSAL, not a verdict" $?
 # The load-bearing assertion: the cycle must have STOPPED. `--reset` never appears
 # in a docker call (phase 0's `--probe` is the only client call that may happen).
 if grep -q -- "--reset" "$LOGS/inflight.calls"; then
@@ -162,8 +165,8 @@ if out=$(RESET_TEST_MODE=resetfail PATH="$STUB:$PATH" LOG_DIR="$LOGS/resetfail" 
 echo "$out" | grep -vE '^\s*$' | tail -12 | sed 's/^/    | /'
 echo "  --- exit=$rc"
 check "exit code = 1 (phase failed)" "$([ "$rc" = 1 ] && echo 0 || echo 1)"
-printf '%s' "$out" | grep -qF "the reset did not take"; check "names the reset as the reason" $?
-if printf '%s' "$out" | grep -qF "Phase 3"; then check "stopped before phase 3 (no raw drop)" 1
+grep -qF "the reset did not take" <<< "$out"; check "names the reset as the reason" $?
+if grep -qF "Phase 3" <<< "$out"; then check "stopped before phase 3 (no raw drop)" 1
 else check "stopped before phase 3 (no raw drop)" 0; fi
 if grep -q "drop schema" "$LOGS/resetfail.calls"; then
   echo "  BAD  the raw layer was dropped despite a failed reset:"

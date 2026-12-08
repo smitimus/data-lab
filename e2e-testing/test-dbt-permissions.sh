@@ -135,7 +135,7 @@ else
 fi
 
 # The specific regression, named so the failure message says what it means.
-if printf '%s\n' "$RESOLVED_INIT" | grep -qE 'chmod[[:space:]]+-R[[:space:]]+777[[:space:]]+/opt/airflow/dbt'; then
+if grep -qE 'chmod[[:space:]]+-R[[:space:]]+777[[:space:]]+/opt/airflow/dbt' <<< "$RESOLVED_INIT"; then
   bad "the original 'chmod -R 777 /opt/airflow/dbt' is back in the entrypoint"
 else
   ok "the original 'chmod -R 777 /opt/airflow/dbt' is gone"
@@ -143,7 +143,7 @@ fi
 
 # The fix must be present, not merely the bug absent — otherwise deleting the
 # whole block would pass and leave dbt unwritable for the running stack.
-if printf '%s\n' "$RESOLVED_INIT" | grep -qE 'chmod[[:space:]]+-R[[:space:]]+o-w[[:space:]]+/opt/airflow/dbt'; then
+if grep -qE 'chmod[[:space:]]+-R[[:space:]]+o-w[[:space:]]+/opt/airflow/dbt' <<< "$RESOLVED_INIT"; then
   ok "entrypoint strips the world-write bit (chmod -R o-w)"
 else
   bad "entrypoint does not strip the world-write bit — it may have just been deleted"
@@ -268,8 +268,8 @@ else
       SVC="${PAIR%%|*}"; IN_CTR="${PAIR#*|}"
       # Plain `docker exec <svc> touch <path>` avoids a nested `sh -c`, whose
       # quoting ssh mangles and whose failure reads as "cannot write".
-      if probe "docker exec $SVC touch $IN_CTR/.t2948bd3a_probe && echo WROTE" \
-         | grep -q WROTE; then
+      wrote="$(probe "docker exec $SVC touch $IN_CTR/.t2948bd3a_probe && echo WROTE")"
+      if grep -q WROTE <<< "$wrote"; then
         ok "$SVC (the uid it actually runs as) can still write the dbt tree"
         WRITERS_OK=$((WRITERS_OK+1))
       else
@@ -306,8 +306,8 @@ else
     fi
 
     # dbt itself must still parse the tree it is pointed at.
-    if probe "docker exec airflow-worker sh -c \"cd /opt/airflow/dbt/grocery && dbt parse --profiles-dir /opt/airflow/dbt --no-use-colors\"" \
-         | grep -qiE 'error|cannot|permission denied'; then
+    parse_out="$(probe "docker exec airflow-worker sh -c \"cd /opt/airflow/dbt/grocery && dbt parse --profiles-dir /opt/airflow/dbt --no-use-colors\"")"
+    if grep -qiE 'error|cannot|permission denied' <<< "$parse_out"; then
       bad "dbt parse fails against the tightened tree"
     else
       ok "dbt parse succeeds against the tightened tree"
@@ -363,7 +363,7 @@ else
       # (the git index is not bind-mounted into this container); here we assert the
       # mode stays valid rather than a specific value, since init owns the exact one.
       EM="$(stat -c '%a' "$TDIR"/models/marts/mart_daily_revenue.sql)"
-      if printf '%s' "$EM" | grep -q '[1357]$'; then
+      if grep -q '[1357]$' <<< "$EM"; then
         ok "block preserved the exec bit (mode $EM — git-clean)"
       else
         bad "block stripped the exec bit (mode $EM) — this dirties core.fileMode=true"

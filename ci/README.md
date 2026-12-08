@@ -443,16 +443,202 @@ Proof, all measured on `c999e95` plus this change:
   would ship charts'` over a log that printed that line, `74 passed, 2 failed`.
   One new suite per loaded step run is why the rest is a card and not a footnote.
 
-**Still latent, carded rather than swept here:** after this change 83 `| grep -q`
-lines remain in 24 `pipefail` scripts under `e2e-testing/` (113 in 28 before it;
-the five files above — four suites plus `repair-timeclock-break-pairs.sh` — now
-carry none of the offender-emitting ones). The shape is only fatal when the writer
-emits more than one write, and two wired suites are structurally exposed by that
-test: `test-superset-provisioning.sh` (1 — measured firing, above) and
-`test-verisim-reset-cycle.sh` (7). `full-cycle.sh:1620` (`printf '%s\n' "$seen" |
-grep -qx "$dag"`, the phase-9 arm read-back) is the highest-consequence one left —
-a false negative there prints a misleading "no catch-up run was minted for …" NOTE
-about a DAG that was armed.
+#### The sweep: every `| grep -q` site measured, the exposed ones converted (t_23009e4b)
+
+The four suites above are the ones a loaded step run happened to catch. This
+sweep classified **every** `| grep -q` line left in a `pipefail` script and
+converted the ones its writer makes unsafe. The counting rule — a line whose
+right-hand command is `grep` with a `-q` flag, in a file that sets `pipefail`,
+in a file with at least one non-comment hit — measures **86 lines in 24 files**
+on `6456183` (the `t_3229d512` headline says 83; that rule spells the flag
+narrower, and three of these lines carry `-qi`/`-qE`/`-qiE`).
+
+**The mechanism, measured rather than assumed.** bash flushes a builtin's output
+to a pipe **once per line**, so a single-line payload is one `write(2)` at any
+size while a multi-line one is one write per line. Replayed under the same load
+(32 busy loops on 8 cores, `loadavg` 23–35):
+
+| payload | `printf '%s' "$P" \| grep -qF` | here-string `grep -qF … <<< "$P"` |
+|---|---|---|
+| one line, 400 B / 8 KB / 60 KB | 0 / 600, 0 / 600, 0 / 600 | 0 / 600 |
+| 2 lines (85 B) | 0 / 600 | 0 / 600 |
+| 4 lines (171 B) | 4 / 600 | 0 / 600 |
+| 40 lines (1.7 KB) | 5 / 600 | — |
+| 200 lines (8.6 KB) | 23 / 600 | — |
+| 1153 lines (49.5 KB) | **359 / 600** | 0 / 600 |
+| a child that writes 4 lines 20 ms apart | **20 / 20** | — |
+
+So the exposure test is *"does the writer emit more than one write, and is the
+match before the last one"* — which in practice is **a multi-line payload, or a
+child process** (`docker ps`, `sed`, `awk`, `grep file`, `cat`, `probe …`). A
+single-line value — a credential, a mode, a ref — is safe even at 60 KB.
+
+**Per site.** A probe injected before every site in a copy of `6456183` captured
+the bytes that site's writer really emits (80 of the 83 non-comment lines; the
+other 3 are the JSON string and the two loop writers, and three more sites need a
+docker/slot branch that never ran offline); each site was then replayed 300×
+through **its own** grep flags and needle, at `loadavg` 23–33. 67 sites had a
+replayable payload and the pipe form produced **493 false negatives in 20,100
+replays** (2.5 %), 32 of the 67 sites losing at least one —
+`test-superset-provisioning.sh`'s 60 KB `absent` blob lost **221 of 300**,
+`test-secret-defaults-slot-aware.sh`'s 29 KB block lost 153 of 300. The same 67
+payloads through the here-string form: **0 misses in 20,100**, every site 300/300.
+
+| suite | line | writer | payload | pipe form lost/300 | here-string miss/300 | verdict |
+|---|---|---|---|---|---|---|
+| `e2e-test.sh` | 312 | `echo "$dbs"` | psql table list (multi-line) | - | - | FIXED |
+| `e2e-test.sh` | 318 | `echo "$datasets"` | psql table list (multi-line) | - | - | FIXED |
+| `full-cycle.sh` | 1620 | `printf '%s\n' "$seen"` | run-id list (multi-line) | - | - | FIXED |
+| `test-accepted-sockets.sh` | 431 | `printf '%s\n' "$RC_ACTUAL"` | resolver output (multi-line) | - | - | FIXED |
+| `test-cve-scan.sh` | 203 | `grep -F "dockhand@${C:0:12}…" "$REC"` | 100 B / 2 line(s) | 0 | 0 | FIXED |
+| `test-dataset-metadata-gate.sh` | 28 | `printf '%s' "$2"` | 576 B / 10 line(s) | 0 | 0 | FIXED |
+| `test-dbt-deps-provisioning.sh` | 295 | `docker inspect -f '{{.State.Running}}'` | child process | - | - | FIXED |
+| `test-dbt-permissions.sh` | 138 | `printf '%s\n' "$RESOLVED_INIT"` | 2119 B / 37 line(s) | 2 | 0 | FIXED |
+| `test-dbt-permissions.sh` | 146 | `printf '%s\n' "$RESOLVED_INIT"` | 2119 B / 37 line(s) | 1 | 0 | FIXED |
+| `test-dbt-permissions.sh` | 272 | `probe "docker exec … echo WROTE"` | child, one line | - | - | FIXED |
+| `test-dbt-permissions.sh` | 310 | `probe "docker exec … dbt parse"` | child, multi-line | - | - | FIXED |
+| `test-dbt-permissions.sh` | 366 | `printf '%s' "$EM"` | stat mode, one line | - | - | SAFE |
+| `test-docs-gate.sh` | 30 | `printf '%s' "$2"` | 459 B / 9 line(s) | 3 | 0 | FIXED |
+| `test-docs-gate.sh` | 167 | `printf '%s' "$OUT" \| grep -qF "CANNOT"` | already a here-string (the `\|\|` before grep is what the counter sees) | - | - | NOT-A-PIPELINE |
+| `test-edw-credential.sh` | 68 | `# A here-string, not `printf \| grep -q`: under pipefail grep` | - | - | - | SAFE — assertion untouched (single-write payload) |
+| `test-edw-credential.sh` | 257 | `sed -n '/check-edw-credential\.sh" \|\| CRED_RC/,/^fi$/p' "$ST` | 823 B / 15 line(s) | 6 | 0 | FIXED |
+| `test-health-probe-gate.sh` | 53 | `WEAK='{…"\| grep -qx 1"…}'` | a JSON healthcheck string, not a pipeline | - | - | NOT-A-PIPELINE |
+| `test-health-probe-gate.sh` | 94 | `printf '%s' "$OUT"` | 113 B / 1 line(s) | 0 | 0 | FIXED |
+| `test-health-probe-gate.sh` | 103 | `printf '%s' "$OUT"` | 539 B / 8 line(s) | 6 | 0 | FIXED |
+| `test-health-probe-gate.sh` | 105 | `printf '%s' "$OUT"` | 539 B / 8 line(s) | 0 | 0 | FIXED |
+| `test-health-probe-gate.sh` | 113 | `printf '%s' "$OUT"` | 650 B / 8 line(s) | 13 | 0 | FIXED |
+| `test-health-probe-gate.sh` | 115 | `printf '%s' "$OUT"` | 650 B / 8 line(s) | 4 | 0 | FIXED |
+| `test-health-probe-gate.sh` | 136 | `printf '%s' "$OUT"` | 375 B / 7 line(s) | 0 | 0 | FIXED |
+| `test-image-pins.sh` | 561 | `printf '%s\n' "$out"` | 234 B / 3 line(s) | 2 | 0 | FIXED |
+| `test-image-pins.sh` | 578 | `printf '%s\n' "$out"` | 241 B / 3 line(s) | 0 | 0 | FIXED |
+| `test-raw-contract-gate.sh` | 110 | `printf '%s\n' "$out"` | 309 B / 6 line(s) | 0 | 0 | FIXED |
+| `test-raw-contract-gate.sh` | 113 | `printf '%s\n' "$out"` | 309 B / 6 line(s) | 0 | 0 | FIXED |
+| `test-raw-contract-gate.sh` | 114 | `printf '%s\n' "$out"` | 309 B / 6 line(s) | 0 | 0 | FIXED |
+| `test-raw-contract-gate.sh` | 119 | `printf '%s\n' "$out"` | 351 B / 6 line(s) | 0 | 0 | FIXED |
+| `test-raw-contract-gate.sh` | 122 | `printf '%s\n' "$out"` | 351 B / 6 line(s) | 2 | 0 | FIXED |
+| `test-raw-contract-gate.sh` | 129 | `printf '%s\n' "$out"` | 425 B / 7 line(s) | 0 | 0 | FIXED |
+| `test-raw-contract-gate.sh` | 137 | `printf '%s\n' "$out"` | 361 B / 4 line(s) | 0 | 0 | FIXED |
+| `test-secret-defaults-slot-aware.sh` | 45 | `# here-strings, NOT `printf … \| grep -q`: grep -q exits at t` | - | - | - | SAFE — assertion untouched (single-write payload) |
+| `test-secret-defaults-slot-aware.sh` | 92 | `printf '%s' "$2"` | 28651 B / 377 line(s) | 153 | 0 | FIXED |
+| `test-secret-defaults.sh` | 182 | `# A here-string, not `printf … \| grep -q`: under `set -o pip` | - | - | - | SAFE — assertion untouched (single-write payload) |
+| `test-secret-defaults.sh` | 355 | `env_value "$GLOBAL" CB_ADMIN_PASSWORD` | 19 B / 2 line(s) | 0 | 0 | SAFE — assertion untouched (single-write payload) |
+| `test-secret-defaults.sh` | 447 | `printf '%s' "$(env_value "$GLOBAL" "$k")"` | 28 B / 1 line(s) | 0 | 0 | SAFE — assertion untouched (single-write payload) |
+| `test-secret-defaults.sh` | 484 | `printf '%s' "$v"` | 18 B / 1 line(s) | 0 | 0 | SAFE — assertion untouched (single-write payload) |
+| `test-secret-defaults.sh` | 493 | `printf '%s' "$v"` | 22 B / 1 line(s) | 0 | 0 | SAFE — assertion untouched (single-write payload) |
+| `test-secret-defaults.sh` | 607 | `printf '%s' "$CB_PASS"` | 24 B / 1 line(s) | 0 | 0 | SAFE — assertion untouched (single-write payload) |
+| `test-secret-defaults.sh` | 609 | `printf '%s' "$CB_PASS"` | 24 B / 1 line(s) | 0 | 0 | SAFE — assertion untouched (single-write payload) |
+| `test-secret-defaults.sh` | 626 | `printf '%s' "$(env_value "$WORK/global.env" "$k")"` | 32 B / 1 line(s) | 0 | 0 | SAFE — assertion untouched (single-write payload) |
+| `test-secret-defaults.sh` | 725 | `for … done \| grep -q miss` | loop writer, rewritten to a here-string | - | - | FIXED |
+| `test-secret-defaults.sh` | 732 | `for … done \| grep -q miss` | loop writer, rewritten to a here-string | - | - | FIXED |
+| `test-secret-defaults.sh` | 1114 | `printf '%s' "$v"` | 32 B / 1 line(s) | 0 | 0 | SAFE — assertion untouched (single-write payload) |
+| `test-secret-defaults.sh` | 1163 | `printf '%s' "$(env_value "$f" "$k")"` | 32 B / 1 line(s) | 0 | 0 | SAFE — assertion untouched (single-write payload) |
+| `test-secret-defaults.sh` | 1535 | `printf '%s' "$text"` | 157 B / 1 line(s) | 0 | 0 | FIXED |
+| `test-secret-rotation-edw-minio.sh` | 75 | `printf '%s\n' "$OUT1"` | 7787 B / 132 line(s) | 0 | 0 | FIXED |
+| `test-secret-rotation-edw-minio.sh` | 76 | `printf '%s\n' "$OUT1"` | 7787 B / 132 line(s) | 2 | 0 | FIXED |
+| `test-secret-rotation-edw-minio.sh` | 94 | `printf '%s\n' "$OUT2"` | 4178 B / 117 line(s) | 2 | 0 | FIXED |
+| `test-secret-rotation-edw-minio.sh` | 106 | `printf '%s\n' "$OUT3"` | 6664 B / 117 line(s) | 4 | 0 | FIXED |
+| `test-seed-chart-identity.sh` | 34 | `printf '%s' "$2"` | 5538 B / 64 line(s) | 3 | 0 | FIXED |
+| `test-seed-chart-identity.sh` | 37 | `printf '%s' "$2"` | 5538 B / 64 line(s) | 4 | 0 | FIXED |
+| `test-seed-concurrent-writers.sh` | 38 | `printf '%s' "$2"` | 2088 B / 39 line(s) | 10 | 0 | FIXED |
+| `test-seed-concurrent-writers.sh` | 39 | `printf '%s' "$2"` | 2088 B / 39 line(s) | 0 | 0 | FIXED |
+| `test-seed-concurrent-writers.sh` | 472 | `cat "$WORK/a.log" "$WORK/b.log"` | 621 B / 7 line(s) | 0 | 0 | FIXED |
+| `test-seed-concurrent-writers.sh` | 535 | `printf '%s' "$LP"` | 157 B / 1 line(s) | 0 | 0 | FIXED |
+| `test-seed-concurrent-writers.sh` | 540 | `printf '%s' "$LP"` | 157 B / 1 line(s) | 0 | 0 | FIXED |
+| `test-seed-lookup.sh` | 35 | `printf '%s' "$2"` | 1420 B / 27 line(s) | 3 | 0 | FIXED |
+| `test-seed-lookup.sh` | 36 | `printf '%s' "$2"` | 1420 B / 27 line(s) | 1 | 0 | FIXED |
+| `test-start-postgres-gate.sh` | 101 | `printf '%s' "$OUT"` | 67 B / 1 line(s) | 0 | 0 | SAFE — assertion untouched (single-write payload) |
+| `test-superset-provisioning.sh` | 55 | `printf '%s' "$2"` | 1288 B / 18 line(s) | 7 | 0 | FIXED |
+| `test-superset-provisioning.sh` | 56 | `printf '%s' "$2"` | 60223 B / 1154 line(s) | 221 | 0 | FIXED |
+| `test-superset-provisioning.sh` | 262 | `printf '%s' "$out"` | 868 B / 11 line(s) | 12 | 0 | FIXED |
+| `test-superset-secret-rotation.sh` | 313 | `printf '%s' "$OUT"` | 373 B / 5 line(s) | 3 | 0 | FIXED |
+| `test-superset-secret-rotation.sh` | 315 | `printf '%s' "$OUT"` | 373 B / 5 line(s) | 2 | 0 | FIXED |
+| `test-superset-secret-rotation.sh` | 327 | `printf '%s' "$OUT3"` | 79 B / 2 line(s) | 1 | 0 | FIXED |
+| `test-superset-secret-rotation.sh` | 416 | `awk '/^start_or_fail superset$/{f=1;next} f&&/superset-secre` | - | - | - | FIXED |
+| `test-superset-secret-rotation.sh` | 469 | `printf '%s' "$OUT"` | 130 B / 2 line(s) | 7 | 0 | FIXED |
+| `test-superset-secret-rotation.sh` | 471 | `printf '%s' "$OUT"` | 130 B / 2 line(s) | 0 | 0 | FIXED |
+| `test-superset-secret-rotation.sh` | 478 | `printf '%s' "$OUT"` | 81 B / 1 line(s) | 0 | 0 | FIXED |
+| `test-superset-secret-rotation.sh` | 484 | `printf '%s' "$OUT"` | 198 B / 3 line(s) | 0 | 0 | FIXED |
+| `test-verisim-reset-cycle.sh` | 98 | `printf '%s' "$out"` | 438 B / 7 line(s) | 0 | 0 | FIXED |
+| `test-verisim-reset-cycle.sh` | 100 | `printf '%s' "$out"` | 438 B / 7 line(s) | 1 | 0 | FIXED |
+| `test-verisim-reset-cycle.sh` | 116 | `printf '%s' "$out"` | 480 B / 7 line(s) | 2 | 0 | FIXED |
+| `test-verisim-reset-cycle.sh` | 135 | `printf '%s' "$out"` | 853 B / 13 line(s) | 4 | 0 | FIXED |
+| `test-verisim-reset-cycle.sh` | 136 | `printf '%s' "$out"` | 853 B / 13 line(s) | 7 | 0 | FIXED |
+| `test-verisim-reset-cycle.sh` | 165 | `printf '%s' "$out"` | 771 B / 13 line(s) | 2 | 0 | FIXED |
+| `test-verisim-reset-cycle.sh` | 166 | `printf '%s' "$out"` | 771 B / 13 line(s) | 2 | 0 | FIXED |
+| `verify-image-pins.sh` | 408 | `printf '%s' "$nref"` | one line (111 B) | - | - | SAFE |
+| `verify-image-pins.sh` | 433 | `printf '%s' "$ref"` | one line (26 B) | - | - | SAFE |
+| `verify-image-pins.sh` | 518 | `printf '%s\n' "$LOCK_KEYS"` | - | - | - | FIXED |
+| `verify-image-pins.sh` | 520 | `printf '%s\n' "$LOCK_KEYS"` | 674 B / 8 line(s) | 1 | 0 | FIXED |
+| `verify-image-pins.sh` | 707 | `run_on_host 'docker version'` | child, one line | - | - | FIXED |
+| `verify-registry-recovery.sh` | 187 | `run_local image inspect` | child, one line | - | - | FIXED |
+| `verify-registry-recovery.sh` | 231 | `run_host image inspect` | child, one line | - | - | FIXED |
+
+**What is left, and why it is safe.** 17 lines in 5 files still match the
+counter after the sweep, and none is an exposed site. (Where a site was rewritten
+on the structural argument — a child writer, or a branch that never ran offline —
+its measured columns carry the payload it emits but no loss figure.)
+
+* **12 are single-write assertions, left alone on purpose** —
+  `test-secret-defaults.sh` lines 355/447/484/493/607/609/626/1114/1163
+  (`env_value … | grep -qx admin`, `printf '%s' "$v" | grep -qE "$PLACEHOLDER_RE"`,
+  …), `test-start-postgres-gate.sh:101`, `verify-image-pins.sh:408/433`. Each
+  payload is one line, so the writer makes one `write(2)`; each measured 0/300
+  in the replay above.
+* `test-secret-defaults.sh:725/732` are the two loop writers, rebuilt as
+  `misses="$(for … )"; grep -q miss <<< "$misses"`. The counter still lists them
+  only because the line also carries `|| echo miss … grep -q`.
+* `test-docs-gate.sh:167` is already a here-string — the counter is matching the
+  `||` in `[ "$RC" = "2" ] || grep -qF "CANNOT" <<< "$OUT"`.
+* `test-health-probe-gate.sh:53` is the `WEAK` JSON healthcheck string — data
+  the suite writes into a compose file, not a pipeline.
+
+**No assertion was weakened, and no suite changed its answer.** Verdict line and
+assertion count are identical pre/post for every suite that prints a tally
+(`test-raw-contract-gate.sh` 12, `test-health-probe-gate.sh` 14,
+`test-docs-gate.sh` 27, `test-dataset-metadata-gate.sh` 30,
+`test-seed-chart-identity.sh` 26, `test-seed-concurrent-writers.sh` 35,
+`test-seed-lookup.sh` 31, `test-superset-provisioning.sh` 76,
+`test-superset-secret-rotation.sh` 65, `test-verisim-reset-cycle.sh` 5 cases/18,
+`test-edw-credential.sh` 39, `test-dbt-permissions.sh` PASS,
+`test-image-pins.sh` 26, `test-secret-defaults.sh` 225 …), and a plain-mode
+**output differential over all 42 suites is 0 lines** after normalising the tree
+path, run ids, temp paths, ports, random probe-schema/archive names and
+durations — 42 files compared, 0 differing. (`test-accepted-sockets.sh` prints the
+count of `e2e-testing/logs/` trees it pruned, so the comparison is only stable
+when both trees are in the same state; re-running it alone in both gives identical
+output.)
+
+**Red controls, one per rewritten shape**, each on a throwaway copy of the tree:
+
+| shape | control | result |
+|---|---|---|
+| helper `contains()` (here-string) | needle `…documented grain` → `…grain-X` | `26 passed, 1 failed` |
+| helper `absent()` | `absent seed … "Should_Not_Be_Imported"` → `"seed"` | `75 passed, 1 failed`, `FAIL seed: should not say 'seed'` |
+| `$(grep … <<< "$OUT" && echo 0 \|\| echo 1)` | health-probe needle `…health check` → `…check-X` | `PROBE-GATE TESTS: FAIL (1 of 14 assertions)` |
+| `grep -qF … <<< "$out"; check … $?` | `"NOT CAPABLE"` → `"NOT CAPABLE-X"` | `RESET-CYCLE TESTS: FAIL (1 of 18 assertions)` |
+| BRE regex `grep -q '^PASS …' <<< "$out"` | `^PASS` → `^XPASS` | `11 passed, 1 failed` |
+| `grep -q pat file1 file2` (no pipe at all) | `seed lock acquired after` → `… X` | `34 passed, 1 failed` |
+| `grep -qx -- "$dag" <<< "$seen"` (phase 9) | `"$dag"` → `"X$dag"` | `ARMED-DAG TESTS: FAIL (1 of 33 assertions)` |
+
+**The step body is green under `loadavg` ≈ 8 — measured, not assumed.** The 30
+`bash e2e-testing/test-*.sh` commands of the "Offline e2e-tree guards" step,
+extracted verbatim and run as `bash -e` (what the runner does) in **one reused
+clone**, twice, with 8 busy loops on 8 cores (`loadavg` 6.9–10.0):
+
+| run | rc | wall | `loadavg` at end | FAIL/BAD lines |
+|---|---|---|---|---|
+| 1 | **0** | 292 s | 9.53 / 6.89 / 7.02 | 0 |
+| 2 | **0** | 307 s | 9.99 / 8.78 / 7.82 | 0 |
+
+Every verdict line is accounted for: 25 of the 30 print one (listed in the table
+above); the five that print no tally — `test-cloudbeaver-seed.sh`,
+`test-cve-scan.sh`, `test-harness-quoting.sh`, `test-init-sh-wipe-guard.sh`,
+`test-pg-tls.sh` — report per-case `ok` lines and exit 0, and rc 0 was checked for
+each. The same body was measured red in sequence under load before
+`t_3229d512` fixed the first four suites (`FAIL (9 of 26 checks)` in
+`test-repair-timeclock-break-pairs.sh`, then `74 passed, 2 failed` in
+`test-superset-provisioning.sh`); neither red reproduces now.
+
 
 **What is deliberately NOT wired — the other 8 suites, measured on the same
 tree.** None of them hangs (`timeout 180`, slowest 70 s). Every remaining

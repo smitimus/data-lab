@@ -515,9 +515,9 @@ else
   while IFS='|' read -r stackdir ln ref dig probed_repo; do
     repo="${ref%@sha256:*}"
     key="$repo@$dig"
-    if printf '%s\n' "$LOCK_KEYS" | grep -Fxq "$key"; then
+    if grep -Fxq "$key" <<< "$LOCK_KEYS"; then
       ok "$stackdir/compose.yaml:$ln digest matches the reviewed record (${dig:7:12}…)"
-    elif printf '%s\n' "$LOCK_KEYS" | grep -Fq "$repo@"; then
+    elif grep -Fq "$repo@" <<< "$LOCK_KEYS"; then
       bad "$stackdir/compose.yaml:$ln digest does NOT match the reviewed record"
       note "  compose file: $dig"
       note "  reviewed:     $(printf '%s\n' "$LOCK_KEYS" | grep -F "$repo@" | head -1 | sed 's/.*@//')"
@@ -704,7 +704,7 @@ if [ -n "$HOST" ]; then
   # exactly ONE image and reports success — a check that verifies 1 of 5 and looks
   # like it verified all of them. -n redirects ssh's stdin from /dev/null.
   run_on_host() { ssh -n "${SSH_OPTS[@]}" "$HOST" "$@" 2>&1; }
-  if ! run_on_host 'docker version --format "{{.Server.Version}}"' | grep -qE '^[0-9]'; then
+  if ! grep -qE '^[0-9]' < <(run_on_host 'docker version --format "{{.Server.Version}}"'); then
     bad "cannot query docker on $HOST (ssh or docker permission failure)"
   else
     # One stack can pin SEVERAL images (minio pins both the server and mc). The

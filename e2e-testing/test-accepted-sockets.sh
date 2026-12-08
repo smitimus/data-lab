@@ -428,7 +428,7 @@ PY
       check "red control: the copy's stacks resolve" 1
       sed 's/^/       /' "$RC_LOG"
       echo "       a control whose resolver cannot read the mutated stack proves nothing"
-    elif printf '%s\n' "$RC_ACTUAL" | grep -q 'airflow/compose.yaml|airflow-scheduler'; then
+    elif grep -q 'airflow/compose.yaml|airflow-scheduler' <<< "$RC_ACTUAL"; then
       # Resolver picked the mount up — now assert the accepted-set comparison rejects it.
       if [ "$RC_ACTUAL" = "$ACCEPTED" ]; then
         check "red control is REJECTED by the accepted-set check" 1

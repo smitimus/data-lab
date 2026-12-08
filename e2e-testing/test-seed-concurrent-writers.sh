@@ -35,8 +35,8 @@ PASS=0; FAIL=0
 ok()  { echo "  PASS  $*"; PASS=$((PASS + 1)); }
 bad() { echo "  FAIL  $*"; FAIL=$((FAIL + 1)); }
 rc_is() { if [ "$2" = "$3" ]; then ok "$1: exit $2"; else bad "$1: exit $2 (want $3)"; fi; }
-contains() { if printf '%s' "$2" | grep -qF -- "$3"; then ok "$1: $3"; else bad "$1: missing '$3'"; fi; }
-absent() { if printf '%s' "$2" | grep -qF -- "$3"; then bad "$1: should not say '$3'"; else ok "$1: no '$3'"; fi; }
+contains() { if grep -qF -- "$3" <<< "$2"; then ok "$1: $3"; else bad "$1: missing '$3'"; fi; }
+absent() { if grep -qF -- "$3" <<< "$2"; then bad "$1: should not say '$3'"; else ok "$1: no '$3'"; fi; }
 
 for f in "$SEED" "$RECONCILE" "$LOCKLIB"; do
     [ -f "$f" ] || { echo "missing $f"; exit 1; }
@@ -469,7 +469,7 @@ check_locked() { if [ "$1" = "1" ]; then ok "exactly one chart row exists ($1)";
 check_locked "$N"
 WAITED="$(cat "$WORK/a.log" "$WORK/b.log" | grep -c 'another Superset seed is running' || true)"
 if [ "${WAITED:-0}" -ge 1 ]; then ok "the second seed logged that it waited"; else bad "no seed logged a wait (lock not exercised)"; fi
-if cat "$WORK/a.log" "$WORK/b.log" | grep -q 'seed lock acquired after'; then ok "the waiting seed reports the lock it acquired"; else bad "no 'seed lock acquired after' line"; fi
+if grep -q 'seed lock acquired after' "$WORK/a.log" "$WORK/b.log"; then ok "the waiting seed reports the lock it acquired"; else bad "no 'seed lock acquired after' line"; fi
 
 echo
 echo "== red control: the same two processes with a NO-OP lock must duplicate =="
@@ -532,12 +532,12 @@ PY
     chmod 555 "$WORK/ro"
     LP="$(python3 "$WORK/lock_probe.py" "$WORK/ro" 2>&1)"
     chmod 755 "$WORK/ro"
-    if printf '%s' "$LP" | grep -qF "True"; then
+    if grep -qF "True" <<< "$LP"; then
         ok "the lock fell back to the uid-writable pip-extra/ file"
     else
         bad "no fallback lock was created: $LP"
     fi
-    if printf '%s' "$LP" | grep -qF "WARNING: could not open the seed lock"; then
+    if grep -qF "WARNING: could not open the seed lock" <<< "$LP"; then
         bad "the fallback should not have needed the give-up warning"
     else
         ok "no give-up warning on a slot with only pip-extra/ writable"

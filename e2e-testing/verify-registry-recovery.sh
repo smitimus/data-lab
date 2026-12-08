@@ -184,7 +184,7 @@ for rel in "${CRITICAL[@]}"; do
 
     # 2. what this host holds
     here_img="no"
-    if run_local image inspect "$ref" --format '{{.Id}}' | grep -q '^sha256:'; then
+    if grep -q '^sha256:' < <(run_local image inspect "$ref" --format '{{.Id}}'); then
       here_img="yes"
     fi
 
@@ -228,7 +228,7 @@ for rel in "${CRITICAL[@]}"; do
       ref="$(expand_ref "$(printf '%s' "${hit#*:}" \
         | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/[[:space:]]*#.*$//; s/[[:space:]]+$//')")"
       case "$ref" in *@sha256:*) ;; *) continue ;; esac
-      if run_host image inspect "$ref" --format '{{.Id}}' | grep -q '^sha256:'; then
+      if grep -q '^sha256:' < <(run_host image inspect "$ref" --format '{{.Id}}'); then
         say "        holds  ${ref##*/@}"
       else
         say "        MISSING ${ref##*/@}  <-- it would pull this on next compose up"

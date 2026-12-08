@@ -72,8 +72,8 @@ val() { sed -n "s/^$2=//p" "$1" | head -1 | sed -E 's/[[:space:]]+#.*$//; s/[[:s
 echo "== part 1: rotation of the three published defaults (with the live comment shape)"
 F1="$WORK/one"; make_fixture "$F1" postgres admin adminadmin
 OUT1=$(cd "$F1" && bash generate-secrets.sh 2>&1)
-printf '%s\n' "$OUT1" | grep -q 'POSTGRES_PASSWORD held a published default' && pass "POSTGRES_PASSWORD recognised as a published default" || fail "POSTGRES_PASSWORD not recognised as a published default"
-printf '%s\n' "$OUT1" | grep -q 'S3_ACCESS_KEY/S3_SECRET_KEY held a published default' && pass "S3 pair recognised through its trailing comment" || fail "S3 pair NOT rotated (trailing-comment trap)"
+grep -q 'POSTGRES_PASSWORD held a published default' <<< "$OUT1"  && pass "POSTGRES_PASSWORD recognised as a published default" || fail "POSTGRES_PASSWORD not recognised as a published default"
+grep -q 'S3_ACCESS_KEY/S3_SECRET_KEY held a published default' <<< "$OUT1"  && pass "S3 pair recognised through its trailing comment" || fail "S3 pair NOT rotated (trailing-comment trap)"
 PG1=$(val "$F1/global.env" POSTGRES_PASSWORD); S3A1=$(val "$F1/global.env" S3_ACCESS_KEY); S3S1=$(val "$F1/global.env" S3_SECRET_KEY)
 [ "$PG1" != postgres ] && pass "POSTGRES_PASSWORD replaced" || fail "POSTGRES_PASSWORD still the published default"
 [ "${#PG1}" -ge 16 ] && pass "POSTGRES_PASSWORD length ${#PG1} >= 16" || fail "POSTGRES_PASSWORD too short (${#PG1})"
@@ -91,7 +91,7 @@ done
 echo "== part 2: idempotence — a second run skips all three on a real host"
 OUT2=$(cd "$F1" && bash generate-secrets.sh 2>&1)
 for k in POSTGRES_PASSWORD S3_ACCESS_KEY S3_SECRET_KEY; do
-  printf '%s\n' "$OUT2" | grep -q "$k already set — skip" && pass "$k: second run reports 'already set — skip'" || fail "$k: second run did not report skip"
+  grep -q "$k already set — skip" <<< "$OUT2"  && pass "$k: second run reports 'already set — skip'" || fail "$k: second run did not report skip"
 done
 eq "second run changed nothing (POSTGRES_PASSWORD)" "$(val "$F1/global.env" POSTGRES_PASSWORD)" "$PG1"
 eq "second run changed nothing (S3_ACCESS_KEY)" "$(val "$F1/global.env" S3_ACCESS_KEY)" "$S3A1"
@@ -103,7 +103,7 @@ OUT3=$(cd "$F2" && bash generate-secrets.sh 2>&1)
 eq "PG per-host value untouched" "$(val "$F2/global.env" POSTGRES_PASSWORD)" "alreadyPerHostValue0123456789abcd"
 eq "S3 access per-host value untouched" "$(val "$F2/global.env" S3_ACCESS_KEY)" "alreadyhostkey"
 eq "S3 secret per-host value untouched" "$(val "$F2/global.env" S3_SECRET_KEY)" "alreadyhostsecret"
-printf '%s\n' "$OUT3" | grep -q 'S3_ACCESS_KEY already set — skip' && pass "negative control reported a skip" || fail "negative control did not report a skip"
+grep -q 'S3_ACCESS_KEY already set — skip' <<< "$OUT3"  && pass "negative control reported a skip" || fail "negative control did not report a skip"
 
 echo "== part 4: sentinel values (a tree that ships sentinels, not defaults)"
 F3="$WORK/three"

@@ -52,8 +52,8 @@ export PATH="$H/bin-provisioning:$PATH"
 PASS=0; FAIL=0
 ok()  { echo "  PASS  $*"; PASS=$((PASS + 1)); }
 bad() { echo "  FAIL  $*"; FAIL=$((FAIL + 1)); }
-contains() { if printf '%s' "$2" | grep -qF -- "$3"; then ok "$1: $3"; else bad "$1: missing '$3'"; fi; }
-absent()  { if printf '%s' "$2" | grep -qF -- "$3"; then bad "$1: should not say '$3'"; else ok "$1: no '$3'"; fi; }
+contains() { if grep -qF -- "$3" <<< "$2"; then ok "$1: $3"; else bad "$1: missing '$3'"; fi; }
+absent()  { if grep -qF -- "$3" <<< "$2"; then bad "$1: should not say '$3'"; else ok "$1: no '$3'"; fi; }
 rc_is() { if [ "$2" = "$3" ]; then ok "$1: exit $2"; else bad "$1: exit $2 (want $3)"; fi; }
 
 # The seed is launched by compose, and superset_dashboards() refuses to run
@@ -259,7 +259,7 @@ else
   gate_out() { "$PY" "$ROOT/superset/verify_registry_coverage.py" \
                  --registry-only --registry "$1" 2>&1; }
   if out="$(gate_out "$ROOT/reporting/registry.yml")"; then rc=0; else rc=$?; fi
-  if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q "PyYAML is required"; then
+  if [ "$rc" -ne 0 ] && grep -q "PyYAML is required" <<< "$out"; then
     echo "  SKIP  PyYAML is not installed here (the gate refuses to run without it)"
   else
     rc_is registry-real "$rc" 0

@@ -31,10 +31,10 @@ ok()  { echo "  PASS  $*"; PASS=$((PASS + 1)); }
 bad() { echo "  FAIL  $*"; FAIL=$((FAIL + 1)); }
 rc_is() { if [ "$2" = "$3" ]; then ok "$1: exit $2"; else bad "$1: exit $2 (want $3)"; fi; }
 contains() { # label haystack needle
-  if printf '%s' "$2" | grep -qF -- "$3"; then ok "$1: $3"; else bad "$1: missing '$3'"; fi
+  if grep -qF -- "$3" <<< "$2"; then ok "$1: $3"; else bad "$1: missing '$3'"; fi
 }
 absent() { # label haystack needle
-  if printf '%s' "$2" | grep -qF -- "$3"; then bad "$1: should not say '$3'"; else ok "$1: no '$3'"; fi
+  if grep -qF -- "$3" <<< "$2"; then bad "$1: should not say '$3'"; else ok "$1: no '$3'"; fi
 }
 
 cat > "$WORK/driver.py" <<'PY'

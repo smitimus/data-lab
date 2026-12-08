@@ -107,26 +107,26 @@ run_gate() {  # run_gate <tree> -> "PASS/FAIL …" lines only
 }
 
 out="$(STUB_RC=0 run_gate "$TREE")"
-printf '%s\n' "$out" | grep -q '^PASS  raw landzone contract current' \
+grep -q '^PASS  raw landzone contract current' <<< "$out"  \
   && pass "guard exit 0 -> the phase records a PASS" \
   || fail "guard exit 0 did not record a PASS (got: $(printf '%s' "$out" | tr '\n' ';'))"
-printf '%s\n' "$out" | grep -q -- 'ARGV .*--require' \
-  && printf '%s\n' "$out" | grep -q -- 'ARGV .*--psql-cmd docker exec -i postgres psql' \
+grep -q -- 'ARGV .*--require' <<< "$out"  \
+  && grep -q -- 'ARGV .*--psql-cmd docker exec -i postgres psql' <<< "$out"  \
   && pass "the stub saw --require and the docker-exec psql transport on the real invocation" \
   || fail "the invocation the stub received did not carry --require/--psql-cmd"
 
 out="$(STUB_RC=1 run_gate "$TREE")"
-printf '%s\n' "$out" | grep -q '^FAIL  raw landzone contract' \
+grep -q '^FAIL  raw landzone contract' <<< "$out"  \
   && pass "guard exit 1 -> the phase records a FAIL (the cycle goes red)" \
   || fail "guard exit 1 did not record a FAIL (got: $(printf '%s' "$out" | tr '\n' ';'))"
-printf '%s\n' "$out" | grep -q '^PASS  raw landzone' \
+grep -q '^PASS  raw landzone' <<< "$out"  \
   && fail "guard exit 1 also recorded a PASS" \
   || pass "guard exit 1 records no PASS"
 
 # The exact message that made the CI step unreachable, through this path: it must
 # still be a FAIL, never a skip dressed as success.
 out="$(STUB_UNREACHABLE=1 run_gate "$TREE")"
-printf '%s\n' "$out" | grep -q '^FAIL  raw landzone contract' \
+grep -q '^FAIL  raw landzone contract' <<< "$out"  \
   && pass "'EDW unreachable' is a FAIL through the phase, not a skip" \
   || fail "'EDW unreachable' did not fail the phase — that is the CI defect restored"
 
@@ -134,7 +134,7 @@ printf '%s\n' "$out" | grep -q '^FAIL  raw landzone contract' \
 # must fail the phase: an unwatched comparison is not a green one.
 mkdir -p "$WORK/empty"
 out="$(run_gate "$WORK/empty")"
-printf '%s\n' "$out" | grep -q '^FAIL  raw landzone contract' \
+grep -q '^FAIL  raw landzone contract' <<< "$out"  \
   && pass "a missing guard fails the phase instead of passing silently" \
   || fail "a missing guard did not fail the phase"
 

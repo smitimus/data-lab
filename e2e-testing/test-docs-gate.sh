@@ -27,7 +27,7 @@ PASS=0; FAIL=0
 ok()  { echo "  PASS  $*"; PASS=$((PASS + 1)); }
 bad() { echo "  FAIL  $*"; FAIL=$((FAIL + 1)); }
 rc_is() { if [ "$2" = "$3" ]; then ok "$1: exit $2"; else bad "$1: exit $2 (want $3)"; fi; }
-contains() { if printf '%s' "$2" | grep -qF -- "$3"; then ok "$1: $3"; else bad "$1: missing '$3'"; fi; }
+contains() { if grep -qF -- "$3" <<< "$2"; then ok "$1: $3"; else bad "$1: missing '$3'"; fi; }
 
 # ------------------------------------------------------------------ fixtures
 # A minimal but REAL-shaped manifest: `meta.grain` is where dbt puts a
@@ -164,7 +164,7 @@ contains no-manifest "$OUT" "CANNOT RUN: no manifest"
 grep -qF 'docs_gate.py' "$VERIFY" && ok "verify_docs.sh runs the gate" || bad "verify_docs.sh does not run the gate"
 if OUT="$(bash "$VERIFY" --project "$WORK" 2>&1 < /dev/null)"; then RC=0; else RC=$?; fi
 # with no manifest under $WORK/target it must be loud, not silent
-if [ "$RC" = "2" ] || printf '%s' "$OUT" | grep -qF "CANNOT"; then
+if [ "$RC" = "2" ] || grep -qF "CANNOT" <<< "$OUT"; then
     ok "verify_docs.sh fails loudly when it cannot read a manifest"
 else
     bad "verify_docs.sh returned $RC with no manifest and said: $OUT"

@@ -309,13 +309,13 @@ phase_7_verify_superset() {
     PASS_7=false; FAIL_REASON_7="Could not obtain access token"; log "PHASE 7: FAILED - $FAIL_REASON_7"; return
   fi
   dbs=$(curl -s -H "Authorization: Bearer $TOKEN" http://${IP}:${SUPERSET_PORT}/api/v1/database/)
-  if echo "$dbs" | grep -qi grocery; then
+  if grep -qi grocery <<< "$dbs"; then
     log "Superset grocery database found"
   else
     PASS_7=false; FAIL_REASON_7="Grocery database not found in Superset"; log "PHASE 7: FAILED - $FAIL_REASON_7"; return
   fi
   datasets=$(curl -s -H "Authorization: Bearer $TOKEN" http://${IP}:${SUPERSET_PORT}/api/v1/dataset/)
-  if echo "$datasets" | grep -qi mart; then
+  if grep -qi mart <<< "$datasets"; then
     PASS_7=true
     log "Superset mart datasets discovered"
   else

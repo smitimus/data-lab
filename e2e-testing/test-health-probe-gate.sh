@@ -91,7 +91,7 @@ run_gate() { # run_gate <mode> [extra args...] -> OUT, RC
 run_gate match --container verisim-grocery
 check "image probe + no override: PASSES" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
 check "  ...and says the probe is the image's own" \
-  "$(printf '%s' "$OUT" | grep -qF "runs the image's own health check" && echo 0 || echo 1)"
+  "$(grep -qF -- "runs the image's own health check" <<< "$OUT"  && echo 0 || echo 1)"
 
 # --- 2. a pin that predates the probe --------------------------------------
 # The tracked fallback (1.3.6) is exactly this. Deleting the compose block is
@@ -100,9 +100,9 @@ check "  ...and says the probe is the image's own" \
 run_gate oldpin --container verisim-grocery
 check "image with NO probe (old pin): FAILS" "$([ "$RC" = 1 ] && echo 0 || echo 1)"
 check "  ...names the omission, not just a non-zero exit" \
-  "$(printf '%s' "$OUT" | grep -qF 'carries no HEALTHCHECK' && echo 0 || echo 1)"
+  "$(grep -qF -- 'carries no HEALTHCHECK' <<< "$OUT"  && echo 0 || echo 1)"
 check "  ...names the remedy (re-pin to a build from verisim >= 100c2bd)" \
-  "$(printf '%s' "$OUT" | grep -qF 'pin-image.sh sha256:<digest>' && echo 0 || echo 1)"
+  "$(grep -qF -- 'pin-image.sh sha256:<digest>' <<< "$OUT"  && echo 0 || echo 1)"
 
 # --- 3. a compose block that overrides with a weaker probe -----------------
 # This is the defect this card closed: pre-fix, verisim-grocery/compose.yaml
@@ -110,9 +110,9 @@ check "  ...names the remedy (re-pin to a build from verisim >= 100c2bd)" \
 run_gate override --container verisim-grocery
 check "compose override (weaker probe): FAILS" "$([ "$RC" = 1 ] && echo 0 || echo 1)"
 check "  ...names the override and both commands" \
-  "$(printf '%s' "$OUT" | grep -qF 'OVERRIDDEN' && printf '%s' "$OUT" | grep -qF 'psql -U verisim' && echo 0 || echo 1)"
+  "$(grep -qF -- 'OVERRIDDEN' <<< "$OUT" && grep -qF -- 'psql -U verisim' <<< "$OUT"  && echo 0 || echo 1)"
 check "  ...points at the 'healthcheck:' block as the thing to delete" \
-  "$(printf '%s' "$OUT" | grep -qF 'Delete the block' && echo 0 || echo 1)"
+  "$(grep -qF -- 'Delete the block' <<< "$OUT"  && echo 0 || echo 1)"
 
 # --- 4. the silent copy: same command, different interval ------------------
 # A reviewer reading the YAML would call this "aligned". It is still an override:
@@ -133,7 +133,7 @@ check "unreadable image: exit 2, not 'the image has no probe'" "$([ "$RC" = 2 ] 
 # --- 6. usage ---------------------------------------------------------------
 OUT="$(bash "$GATE" --help 2>&1)"; RC=$?
 check "--help exits 0 and documents the exit codes" \
-  "$([ "$RC" = 0 ] && printf '%s' "$OUT" | grep -qF 'exit 2 = could not ask' && echo 0 || echo 1)"
+  "$([ "$RC" = 0 ] && grep -qF -- 'exit 2 = could not ask' <<< "$OUT"  && echo 0 || echo 1)"
 
 # --- 7. the tree this ships with declares no healthcheck -------------------
 # A text check for `healthcheck:` would trip over the compose file's own comments

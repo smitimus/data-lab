@@ -1617,7 +1617,11 @@ phase_arm() {
   printf '%s\n' "$new_runs" | sed 's/^/  arm run: /'
   seen=$(printf '%s\n' "$new_runs" | awk 'NF { print $1 }')
   for dag in $catchup; do
-    printf '%s\n' "$seen" | grep -qx "$dag" || absent="$absent $dag"
+    # `grep <<< "$seen"`, not `printf '%s\n' "$seen" | grep -qx`: under `set -o
+    # pipefail` grep's early exit kills the writer and the pipeline reports 141
+    # for a MATCH, which turned an armed DAG into a misleading "no catch-up run
+    # was minted" NOTE on a loaded host (t_3229d512, infra pitfall 30).
+    grep -qx -- "$dag" <<< "$seen" || absent="$absent $dag"
   done
   [ -n "$absent" ] && echo "  NOTE: no catch-up run was minted for$absent (the arm still stands)"
   if printf '%s\n' "$new_runs" | awk '$3 == "failed" { f=1 } END { exit !f }'; then
