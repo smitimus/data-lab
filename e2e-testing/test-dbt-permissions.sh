@@ -288,21 +288,55 @@ else
     # diverged from origin/main. Content edits are a different matter: another
     # session may legitimately be mid-edit in this tree, and flagging its work as
     # a permission failure is noise that trains people to ignore this check. So
-    # assert on `diff --summary`'s "mode change" lines specifically.
-    MODE_CH="$(probe "git -C /opt/data-lab -c safe.directory=/opt/data-lab diff --summary -- airflow/dbt | grep -c 'mode change'" || true)"
+    # assert on `diff --summary`'s "mode change" lines specifically — but a count
+    # only when GIT answered. `probe` folds stderr into the pipe, so a bare
+    # `… | grep -c` prints 0 for a git that could not answer at all (no repo,
+    # safe.directory refused, git binary missing), and 0 reads as "clean".
+    GIT_ANSWER=1
+    GIT_WHY=""
+    if GIT_PREFIX="$(probe "git -C /opt/data-lab -c safe.directory=/opt/data-lab rev-parse --show-prefix")"; then
+      # A deployed tree with no `.git` of its own that sits inside another
+      # checkout answers rc 0 with an unmatched pathspec — a clean-looking answer
+      # about the WRONG tree. Require /opt/data-lab to BE the repository root.
+      if [ -n "$GIT_PREFIX" ]; then
+        GIT_ANSWER=0
+        GIT_WHY="repo root is not /opt/data-lab — prefix '${GIT_PREFIX%%$'\n'*}'"
+      fi
+    else
+      GIT_RC=$?
+      GIT_FIRST="${GIT_PREFIX%%$'\n'*}"
+      GIT_ANSWER=0
+      GIT_WHY="git could not resolve a repository — exit $GIT_RC${GIT_FIRST:+: $GIT_FIRST}"
+    fi
+    if [ "$GIT_ANSWER" -eq 1 ]; then
+      if GIT_DIFF="$(probe "git -C /opt/data-lab -c safe.directory=/opt/data-lab diff --summary -- airflow/dbt")"; then
+        MODE_CH="$(grep -c 'mode change' <<< "$GIT_DIFF" || true)"
+      else
+        GIT_RC=$?
+        GIT_FIRST="${GIT_DIFF%%$'\n'*}"
+        GIT_ANSWER=0
+        GIT_WHY="git diff failed — exit $GIT_RC${GIT_FIRST:+: $GIT_FIRST}"
+      fi
+    fi
+    [ "$GIT_ANSWER" -eq 1 ] || MODE_CH=""
     case "$MODE_CH" in
-      ''|*[!0-9]*) skp "git mode probe inconclusive ('$MODE_CH')" ;;
+      ''|*[!0-9]*) skp "git mode probe inconclusive (${GIT_WHY:-count is not a number: $MODE_CH})" ;;
       0) ok "git records NO mode change under airflow/dbt (core.fileMode is satisfied)" ;;
       *) bad "git sees $MODE_CH mode change(s) under airflow/dbt — exec bit diverges from the index"
          probe "git -C /opt/data-lab -c safe.directory=/opt/data-lab diff --summary -- airflow/dbt" | sed 's/^/         /' ;;
     esac
     # Reported, not asserted: content edits here are normally another session's
     # live work, and a number helps the next reader tell "someone is editing" from
-    # "the permissions are wrong".
-    CONTENT="$(probe "git -C /opt/data-lab -c safe.directory=/opt/data-lab status --porcelain -- airflow/dbt | wc -l")"
-    if [ -n "$CONTENT" ] && [ "$CONTENT" != "0" ]; then
-      echo "  --   $CONTENT content change(s) under airflow/dbt (not asserted here:"
-      echo "       another session's work, or a real edit — check who owns them)"
+    # "the permissions are wrong". Same trap as above — `wc -l` would count git's
+    # error text as "changes" — so report nothing when git did not answer.
+    if [ "$GIT_ANSWER" -eq 0 ]; then
+      echo "  --   content diff not reported (the git probe above did not answer)"
+    else
+      CONTENT="$(probe "git -C /opt/data-lab -c safe.directory=/opt/data-lab status --porcelain -- airflow/dbt | wc -l")"
+      if [ -n "$CONTENT" ] && [ "$CONTENT" != "0" ]; then
+        echo "  --   $CONTENT content change(s) under airflow/dbt (not asserted here:"
+        echo "       another session's work, or a real edit — check who owns them)"
+      fi
     fi
 
     # dbt itself must still parse the tree it is pointed at.

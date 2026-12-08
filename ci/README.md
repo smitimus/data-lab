@@ -483,6 +483,10 @@ replays** (2.5 %), 32 of the 67 sites losing at least one —
 `test-superset-provisioning.sh`'s 60 KB `absent` blob lost **221 of 300**,
 `test-secret-defaults-slot-aware.sh`'s 29 KB block lost 153 of 300. The same 67
 payloads through the here-string form: **0 misses in 20,100**, every site 300/300.
+Line numbers are the site's line in the tree measured, except
+`test-dbt-permissions.sh`, refreshed after `t_c867b3cd` inserted the git-root probe
+above them (`:310` → `:343`, `:366` → `:399`; `:272` → `:271` from an earlier
+commit).
 
 | suite | line | writer | payload | pipe form lost/300 | here-string miss/300 | verdict |
 |---|---|---|---|---|---|---|
@@ -495,9 +499,9 @@ payloads through the here-string form: **0 misses in 20,100**, every site 300/30
 | `test-dbt-deps-provisioning.sh` | 295 | `docker inspect -f '{{.State.Running}}'` | child process | - | - | FIXED |
 | `test-dbt-permissions.sh` | 138 | `printf '%s\n' "$RESOLVED_INIT"` | 2119 B / 37 line(s) | 2 | 0 | FIXED |
 | `test-dbt-permissions.sh` | 146 | `printf '%s\n' "$RESOLVED_INIT"` | 2119 B / 37 line(s) | 1 | 0 | FIXED |
-| `test-dbt-permissions.sh` | 272 | `probe "docker exec … echo WROTE"` | child, one line | - | - | FIXED |
-| `test-dbt-permissions.sh` | 310 | `probe "docker exec … dbt parse"` | child, multi-line | - | - | FIXED |
-| `test-dbt-permissions.sh` | 366 | `printf '%s' "$EM"` | stat mode, one line | - | - | SAFE |
+| `test-dbt-permissions.sh` | 271 | `probe "docker exec … echo WROTE"` | child, one line | - | - | FIXED |
+| `test-dbt-permissions.sh` | 343 | `probe "docker exec … dbt parse"` | child, multi-line | - | - | FIXED |
+| `test-dbt-permissions.sh` | 399 | `printf '%s' "$EM"` | stat mode, one line | - | - | SAFE |
 | `test-docs-gate.sh` | 30 | `printf '%s' "$2"` | 459 B / 9 line(s) | 3 | 0 | FIXED |
 | `test-docs-gate.sh` | 167 | `printf '%s' "$OUT" \| grep -qF "CANNOT"` | already a here-string (the `\|\|` before grep is what the counter sees) | - | - | NOT-A-PIPELINE |
 | `test-edw-credential.sh` | 68 | `# A here-string, not `printf \| grep -q`: under pipefail grep` | - | - | - | SAFE — assertion untouched (single-write payload) |
@@ -661,7 +665,7 @@ errexit). `|| true` keeps the output, so the diagnostic and the verdict are
 unchanged in plain mode, and stops errexit from eating them:
 `test-dbt-deps-provisioning.sh:295` (`docker inspect … .State.Running`),
 `test-dbt-permissions.sh:271` (`probe "docker exec … touch …"`) and
-`test-dbt-permissions.sh:309` (`probe "docker exec … dbt parse …"`). Measured on
+`test-dbt-permissions.sh:343` (`probe "docker exec … dbt parse …"`). Measured on
 this host with docker denied, in throwaway copies whose local probe fails:
 `test-dbt-deps-provisioning.sh --runtime` under `bash -e` stops after the
 `--- 9. runtime:` header on `a08f54f` (45 non-blank lines — `grep -c .`; `wc -l`
@@ -669,14 +673,15 @@ gives 54 — no BAD, rc 1) and prints
 `BAD: container airflow-worker is not running — runtime mode needs a live slot` on
 the fixed tree (46 non-blank lines, `wc -l` 55, rc 1, byte-identical to plain
 mode); the two permissions
-captures likewise go from a silent abort at `:271` / `:309` to
+captures likewise go from a silent abort at `:271` / `:343` to
 `BAD … cannot write the dbt tree` ×3 and `BAD dbt parse fails against the tightened
 tree` (`checks: 18 failures: 5`), plain vs `-e` diff 0, `checks`/`failures` equal in
 both modes. Static mode is untouched: `checks: 9 failures: 0` /
 `=== all 35 checks passed ===`, plain differential 0 lines.
 
 The same runtime block had one **pre-existing** capture of that shape,
-`test-dbt-permissions.sh:292` (`MODE_CH="$(probe "git … | grep -c 'mode change'")"`:
+`test-dbt-permissions.sh:292` (the line as it stood at `6456183`/`c7d95f4`:
+`MODE_CH="$(probe "git … | grep -c 'mode change'")"`:
 `grep -c` exits 1 on a clean tree — the good case — so the assignment aborted
 under `bash -e` before the git and dbt-parse halves could report). This sweep left
 it alone (the original `6456183` tree stops at the same line) and it was filed as
@@ -688,6 +693,29 @@ tree`. What the capture *measures* is unchanged: ''/non-numeric still reads `skp
 `0` ok and `n` as `BAD  git sees n mode change(s)`, a `chmod +x` red control still
 reports that BAD line rather than `skp` (byte-identical pre/post fix), and plain
 mode is a 0-line differential with and without `--runtime`.
+
+**That capture still read `ok` when git could not answer ABOUT THIS TREE**
+(`t_c867b3cd`). `probe` folds git's stderr into the pipe, so the count came from
+`grep`, never from git: two shapes were measured on the `c7d95f4` file, docker
+denied. (1) A deployed directory with **no `.git` of its own inside another
+checkout** — `git -C <deploy> diff --summary -- airflow/dbt` exits **0** with an
+unmatched pathspec, so the suite printed `ok git records NO mode change`
+(`checks: 18 failures: 5`) about a tree git never looked at. (2) A `git` that
+exits 128 **silently** — also `ok`. The capture now takes git's own status (an
+`if out="$(probe …)"` per call, never the pipeline's), and requires
+`git rev-parse --show-prefix` to be EMPTY before it trusts a count, i.e.
+`/opt/data-lab` must BE the repository root; every non-answer goes to `skp` with
+the first line of git's message (bounded, not the 7 KB usage block). Measured,
+`bash -e --runtime`, old vs new: (1) `--   git mode probe inconclusive (repo root
+is not … — prefix 'deploy/')` (`checks: 17 failures: 5`, verdict reached), (2) the
+same line naming `exit 128`; a genuine non-repo keeps its `skp` but drops from 166
+log lines to 32; the clean repo, the `chmod +x` red control and plain mode (with
+and without `--runtime`) are **0-line differentials** (`checks: 18 failures: 5`
+and `checks: 9 failures: 0` unchanged). `CONTENT` (`status --porcelain | wc -l`)
+had the same hole one line down — `wc` counted git's error text as "changes" —
+so it now reports nothing when the probe above did not answer. Not closed, on
+purpose: a root that IS the repo but does not track `airflow/dbt` still counts 0;
+no deploy produces that shape, and closing it needs a third probe.
 
 The same body was measured red in sequence under load before
 `t_3229d512` fixed the first four suites (`FAIL (9 of 26 checks)` in
