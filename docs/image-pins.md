@@ -215,13 +215,32 @@ The script probes reachability (`ssh … true`) before it looks for trivy, so an
 authentication, host or DNS failure is reported as `cannot reach <host> over ssh: …`
 and exit 2, never as "trivy is not installed".
 
+**The command above cannot overwrite a record.** If `docs/cve-scan-$(date -u +%F).md`
+already exists — a second scan on a UTC day that already has one, which is exactly what
+a bump-then-rescan day produces — the script exits 2 naming that file and writes
+nothing (the check runs before the scanner probe, so it costs no scan and reads the
+same whether or not the slot is reachable). Re-run with the UTC hour in the name:
+
+```bash
+bash e2e-testing/cve-scan.sh --host root@192.168.3.7 \
+  --ssh-key ~/.ssh/hermes_migration --out docs/cve-scan-$(date -u +%FT%H%MZ).md
+```
+
+Both records then stay committed, because both are cited: a record is evidence of
+*when* a set of bytes was measured, not a mutable current state, so an older scan of
+bytes that have since been re-pinned is still the row source for that pin
+(`t_389a518d`; [`cve-scan-2026-12-07.md`](cve-scan-2026-12-07.md) and the same day's
+[`cve-scan-2026-12-07T2146Z.md`](cve-scan-2026-12-07T2146Z.md) are that pair).
+Deleting the old record is only correct when nothing cites it and it is superseded —
+and then the files that cite it move in the same commit.
+
 Read the summary before you commit the record: `scanned: <N>` must account for every
 entry in the lock, and the table must hold one row per entry, in lock order. The
 script enforces that now — a run that accounts for fewer entries than the lock has
 exits 2 and moves its short record out of the way to `<out>.partial`, so nothing at the
 record path claims to cover the whole set (`t_aaee8d1d`: the `--host` arm used to scan
 the first image only, because the ssh inside the loop ate the loop's own stdin).
-`bash e2e-testing/test-cve-scan.sh` is the offline guard for that.
+`bash e2e-testing/test-cve-scan.sh` is the offline guard for both invariants.
 
 **4. Edit BOTH files in ONE commit** — the `image:` line in the stack's
 `compose.yaml` **and** the matching line in `docs/image-pins.lock` — and put the
@@ -281,7 +300,10 @@ day, which read the lock before that re-pin and so carries `f05528c1c63b…` (1.
 the grocery row. Two records for one day is the cadence working — a bump is exactly
 when step 3 says to re-scan — and the older one is still cited by name for the 1.3.9
 bytes, so neither may be overwritten: a second same-day record takes its UTC hour in
-the name (`docs/cve-scan-2026-12-07T2146Z.md`), never the bare date.
+the name (`docs/cve-scan-2026-12-07T2146Z.md`), never the bare date. That is enforced,
+not merely written down — `cve-scan.sh` exits 2 rather than replace an existing record
+(`t_389a518d`), so the 21:46Z run that produced this pair could not have destroyed the
+20:33Z one even without a hand-chosen `--out`.
 
 [`cve-scan-2026-10-01.md`](cve-scan-2026-10-01.md) is the earlier record of the same
 minio/mc/dockhand bytes — it reads lower because the Trivy database moves daily:

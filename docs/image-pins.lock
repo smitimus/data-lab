@@ -29,6 +29,10 @@
 #       docker run --rm <repo>@<new-digest> --version
 #  3. Scan it (see docs/image-pins.md — this is the step that makes a bump a review):
 #       bash e2e-testing/cve-scan.sh
+#     The script REFUSES to overwrite an existing record (exit 2, naming the file),
+#     because a record is cited by name and a second scan must not replace the first.
+#     A second scan on a UTC day that already has one takes the UTC hour in its name:
+#       bash e2e-testing/cve-scan.sh --out docs/cve-scan-$(date -u +%FT%H%MZ).md
 #  4. Edit BOTH files in ONE commit: the `image:` line in the stack's compose.yaml
 #     AND the line below. Write what the bump is and why in the commit message.
 #  5. Prove it on both slots, reading the digest back off the running container:

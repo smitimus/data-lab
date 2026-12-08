@@ -203,7 +203,7 @@ jobs:
       # no assertion was added, removed or weakened (plain-mode verdicts and
       # counts are byte-identical to origin/main).
       #   test-armed-dags.sh           70.28 s  ARMED-DAG TESTS: PASS (33 assertions)
-      #   test-cve-scan.sh              1.40 s  test-cve-scan.sh: PASS (47 assertions)
+      #   test-cve-scan.sh              2.10 s  test-cve-scan.sh: PASS (64 assertions)
       #   test-dataset-metadata-gate    0.29 s  test-dataset-metadata-gate.sh: 30 passed, 0 failed
       #   test-docs-gate.sh             0.54 s  test-docs-gate.sh: 27 passed, 0 failed
       #   test-full-cycle-drain.sh      5.25 s  DRAIN TESTS: PASS (38 assertions)

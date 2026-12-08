@@ -226,7 +226,7 @@ under `unshare -rn` **and** `bash -e`:
 | suite | wall | verdict line it prints |
 |---|---|---|
 | `test-armed-dags.sh` | 70.28 s | `ARMED-DAG TESTS: PASS (33 assertions)` |
-| `test-cve-scan.sh` | 1.40 s | `test-cve-scan.sh: PASS (47 assertions)` |
+| `test-cve-scan.sh` | 2.1 s | `test-cve-scan.sh: PASS (64 assertions)` |
 | `test-dataset-metadata-gate.sh` | 0.29 s | `test-dataset-metadata-gate.sh: 30 passed, 0 failed` |
 | `test-docs-gate.sh` | 0.54 s | `test-docs-gate.sh: 27 passed, 0 failed` |
 | `test-full-cycle-drain.sh` | 5.25 s | `DRAIN TESTS: PASS (38 assertions)` |
@@ -304,7 +304,7 @@ under `bash -e`:
 | suite | mutation applied to the tree it guards | result |
 |---|---|---|
 | `test-armed-dags.sh` | drop `support_dbt` from `full-cycle.sh`'s `ARM_NO_SCHEDULE_DAGS` | **rc 1** — `BAD  ARMED_DAGS equals the recorded contract (missing:support_dbt …)` |
-| `test-cve-scan.sh` | the shortfall invariant in `cve-scan.sh` exits 0 instead of 2 | **rc 1** — `BAD  the invariant turns the truncation into exit 2 — wanted [2], got [0]`; `FAIL (1 of 47 assertions)` |
+| `test-cve-scan.sh` | the shortfall invariant in `cve-scan.sh` exits 0 instead of 2 | **rc 1** — `BAD  the invariant turns the truncation into exit 2 — wanted [2], got [0]`; `FAIL (1 of 64 assertions)` |
 | `test-dataset-metadata-gate.sh` | `superset/verify_dataset_metadata.sh` exits 0 before doing anything | **rc 1** — `FAIL  clean: missing 'OK: all 2 dataset(s) in 'mart' match the EDW column-for-column'` |
 | `test-docs-gate.sh` | `e2e-testing/lib/docs_gate.py` exits 0 before doing anything | **rc 1** — `FAIL  clean: missing 'all 2 models described with a documented grain'` |
 | `test-full-cycle-drain.sh` | `competing_dag_runs()` turns an unreadable metadata DB into `return 0` | **rc 1** — `BAD  competing runs: unreadable metadata db → rc 2 (unknown, not clean)`; `FAIL (1 of 38)` |

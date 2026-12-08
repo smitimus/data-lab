@@ -532,7 +532,12 @@ bash cve-scan.sh [--host <t>] [--ssh-key <k>]   # Trivy CVE scan of the pinned i
                                 # ENTRY; a run that accounts for fewer entries than the
                                 # lock has is exit 2 and moves its short record to
                                 # <out>.partial, so nothing at the record path claims the
-                                # set (t_aaee8d1d). See docs/image-pins.md.
+                                # set (t_aaee8d1d). It NEVER overwrites an existing
+                                # record: a target that is already there is exit 2 naming
+                                # the file and suggesting a UTC-hour name, because these
+                                # records are committed evidence other files cite by name
+                                # (t_389a518d) — see docs/image-pins.md step 3.
+                                # See docs/image-pins.md.
 
 bash test-cve-scan.sh           # offline guard for cve-scan.sh's image loop
                                 # (t_aaee8d1d). Its ssh stub DRAINS STDIN exactly as
@@ -548,7 +553,13 @@ bash test-cve-scan.sh           # offline guard for cve-scan.sh's image loop
                                 # A self-check re-plants the pre-fix loop and requires
                                 # the guard to catch it — including that the short record
                                 # does NOT stay at the record path (it lands on .partial).
-                                # No trivy, no docker, no ssh,
+                                # Cases 9-11 are the record-refusal guard (t_389a518d):
+                                # a default name that already holds a record is refused
+                                # with that file left byte-identical, the control (no
+                                # record for today) still writes the dated name, and an
+                                # explicit --out is refused the same way; a self-check
+                                # disables just that condition and shows the planted
+                                # record being destroyed. No trivy, no docker, no ssh,
                                 # no network (~2 s).
 
 bash e2e-test.sh                # data-correctness checks against a running stack
