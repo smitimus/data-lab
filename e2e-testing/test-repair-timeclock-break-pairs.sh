@@ -66,7 +66,17 @@ printf 'docker %s\n' "$*" >> "$CALLS"
 
 case "$1" in
   ps)
-    printf '%s\n' verisim-grocery postgres airflow-scheduler airflow-worker
+    # Deliberately SLOW, one write per name. `docker ps | grep -qx` is unsound
+    # under `set -o pipefail`: grep -q exits on its match, the writer takes
+    # SIGPIPE (141) on the rest of its output, and the pipeline reads as "not
+    # running" — measured 348/1500 and 467/1500 false negatives on a loaded host
+    # (t_3229d512). Writing the names in separate writes with a gap makes that
+    # window DETERMINISTIC, so the pipeline shape the script must not use fails
+    # here every time instead of flaking on CI under load.
+    printf '%s\n' verisim-grocery; sleep 0.02
+    printf '%s\n' postgres; sleep 0.02
+    printf '%s\n' airflow-scheduler; sleep 0.02
+    printf '%s\n' airflow-worker
     exit 0 ;;
   exec)
     shift
@@ -77,10 +87,12 @@ case "$1" in
       psql)
         # A literal SQL argument means it travels in the args (the dag_run poll);
         # otherwise the body arrives on stdin and must be read before answering.
-        if printf '%s' "$*" | grep -q 'dag_run'; then
-          printf 'success\n'
-          exit 0
-        fi
+        # `case`, not `printf … | grep -q`: that shape is the same pipefail/
+        # SIGPIPE trap as `ps` above, and a false negative here would fall
+        # through to reading STDIN and answer the poll with the wrong fixture.
+        case "$*" in
+          *dag_run*) printf 'success\n'; exit 0 ;;
+        esac
         sql="$(cat)"
         printf -- '-- stdin --\n%s\n' "$sql" >> "$CALLS"
         case "$sql" in

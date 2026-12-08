@@ -130,6 +130,14 @@ check() {  # check <label> <condition-result>
   if [ "$2" = 0 ]; then echo "  ok   $1"; else echo "  BAD  $1"; FAILS=$((FAILS + 1)); fi
 }
 
+# has <haystack> <needle> -> 0 when the needle is in the text. A here-string, not
+# `printf | grep -q`: under `set -o pipefail` grep's early exit kills the writer
+# and the pipeline reports 141 for a match (infra pitfall 30) — the same helper
+# the two credential guards carry. Measured 3/1500 false negatives on a loaded
+# host, which is how this suite went red with `BAD  output contains 'the mart
+# probe returned nothing'` over an $out that printed exactly that (t_3229d512).
+has() { grep -qF -- "$2" <<< "$1"; }
+
 grep_log() {  # grep_log <logfile> <substring> -> 0 if present
   grep -qF "$2" "$1"
 }
@@ -164,9 +172,17 @@ run_case() {  # run_case <name> <mode> <want_exit> <expect_substr> <forbid_subst
     [ "$rc" = "$want" ] && rc_ok=0 || true
   fi
   check "exit code = $want" "$rc_ok"
-  [ -n "$expect" ] && { printf '%s' "$out" | grep -qF "$expect"; check "output contains '$expect'" $?; }
+  # The two text verdicts are CONDITIONS, not bare commands: a false result must
+  # be counted by `check`, and as a bare command it would abort the run under an
+  # inherited `set -e` before `check` saw it (the same class the wave-2 fix
+  # treated). `has` is the pipe-free form — with `printf … | grep -q` a match
+  # could still report 141 and turn a passing case red (t_3229d512).
+  if [ -n "$expect" ]; then
+    if has "$out" "$expect"; then check "output contains '$expect'" 0
+    else check "output contains '$expect'" 1; fi
+  fi
   if [ -n "$forbid" ]; then
-    if printf '%s' "$out" | grep -qF "$forbid"; then check "output must NOT contain '$forbid'" 1
+    if has "$out" "$forbid"; then check "output must NOT contain '$forbid'" 1
     else check "output must NOT contain '$forbid'" 0; fi
   fi
 }

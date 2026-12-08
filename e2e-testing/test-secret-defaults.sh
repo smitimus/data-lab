@@ -178,6 +178,15 @@ check_eq() { # check_eq <label> <got> <want>
   CHECKS=$((CHECKS + 1))
   if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  BAD  $1 (got '$2', want '$3')"; FAILS=$((FAILS + 1)); fi
 }
+# has / has_line <haystack> <needle> -> 0 when present (substring / whole line).
+# A here-string, not `printf … | grep -q`: under `set -o pipefail` grep's early
+# exit kills the writer and the pipeline reports 141 for a MATCH — so a site that
+# prints an offender on a non-match reports the key/doc as offending for a block
+# that contains it. Measured 3/1500 on a ~400-byte blob at load 25-32, 0/3000
+# unloaded, and 1 red run in 12 of THIS suite at load 32 — which is how part 10
+# reported both console keys as undeclared on a clean compose file (t_3229d512).
+has() { grep -qF -- "$2" <<< "$1"; }
+has_line() { grep -qxF -- "$2" <<< "$1"; }
 redact() {   # redact <value> — how a secret value is reported: length + digest
   printf 'len=%s sha256=%s' \
     "$(printf '%s' "$1" | wc -c | tr -d ' ')" \
@@ -1358,7 +1367,7 @@ airflow_env_offenders() {  # <compose file> -> one KEY per consumer key not decl
   local f="$1" k block
   block="$(airflow_anchor_env "$f")"
   for k in $P10_KEYS; do
-    printf '%s\n' "$block" | grep -qF "    $k: \${$k:?" || printf '%s\n' "$k"
+    has "$block" "    $k: \${$k:?" || printf '%s\n' "$k"
   done
 }
 
@@ -1534,7 +1543,7 @@ doc_cred_offenders() {   # <root> -> the hits no DOC_ALLOW marker covers
   allowed="$(doc_cred_allowed "$1")"
   while IFS= read -r hit; do
     [ -n "$hit" ] || continue
-    printf '%s\n' "$allowed" | grep -qxF -- "$hit" || printf '%s\n' "$hit"
+    has_line "$allowed" "$hit" || printf '%s\n' "$hit"
   done < <(doc_cred_hits "$1")
 }
 
@@ -1569,7 +1578,7 @@ echo "       COVERS $(printf '%s\n' "$MD_LIST" | grep -c .) tracked *.md via $MD
 check_eq "the prose scan covers the docs this class touches" \
   "$(for d in README.md cloudbeaver/README.md minio/README.md reporting/README.md \
             docs/metadata-db-retention.md docs/edw-credential.md e2e-testing/README.md; do
-       printf '%s\n' "$MD_LIST" | grep -qxF -- "$d" || printf '%s ' "$d"
+       has_line "$MD_LIST" "$d" || printf '%s ' "$d"
      done)" ""
 
 check_eq "no tracked *.md states a published credential as a live one" \

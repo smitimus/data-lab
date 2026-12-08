@@ -34,6 +34,14 @@ check() {   # check <label> <condition-result>
   if [ "$2" = 0 ]; then echo "  ok   $1"; else echo "  BAD  $1"; FAILS=$((FAILS + 1)); fi
 }
 
+# has <haystack> <needle> -> 0 when the needle is in the text. A here-string, not
+# `printf | grep -q`: under pipefail grep's early exit kills the writer and the
+# pipeline reports 141 for a match (infra pitfall 30) — the same helper the two
+# credential guards carry. Measured while chasing this suite's 1-of-38 flake
+# (t_3229d512): 3/1500 false negatives on a ~400-byte blob at load ~25-32, 0/3000
+# unloaded, which is why it only ever showed up inside the 30-suite step.
+has() { grep -qF -- "$2" <<< "$1"; }
+
 echo "=== full-cycle.sh phase-6 slot drain"
 echo "script: $SCRIPT"
 
@@ -130,9 +138,9 @@ run_drain() {  # run_drain <name> [args...] -> sets OUT/RC
 D=$(scenario clear); : > "$D/resp.1"; : > "$D/rows.txt"
 run_drain clear
 check "clean slot: accepted (rc 0)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
-printf '%s' "$OUT" | grep -qF "slot clear — nothing was in flight (clean slot, no run drained)" \
+has "$OUT" "slot clear — nothing was in flight (clean slot, no run drained)" \
   && check "clean slot: says no run was drained" 0 || check "clean slot: says no run was drained" 1
-printf '%s' "$OUT" | grep -qF "drained run_id(s)" \
+has "$OUT" "drained run_id(s)" \
   && check "clean slot: does not claim a drained run" 1 || check "clean slot: does not claim a drained run" 0
 
 # 2. THE DEFECT: the scheduler's catch-up run (and the dbt run it triggers) are in
@@ -147,15 +155,15 @@ printf '%s\n' "grocery_complete_pipeline $CATCHUP failed end=2026-09-21 17:26:00
                "grocery_dbt $DBT_RUN failed end=2026-09-21 17:25:40-04" > "$D/rows.txt"
 run_drain catchup
 check "catch-up run: drained (rc 0)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
-printf '%s' "$OUT" | grep -qF "waiting on grocery_complete_pipeline $CATCHUP running" \
+has "$OUT" "waiting on grocery_complete_pipeline $CATCHUP running" \
   && check "catch-up run: the pipeline run is reported while it waits" 0 || check "catch-up run: the pipeline run is reported while it waits" 1
-printf '%s' "$OUT" | grep -qF "waiting on grocery_dbt $DBT_RUN running" \
+has "$OUT" "waiting on grocery_dbt $DBT_RUN running" \
   && check "catch-up run: the dbt run it triggers is reported too" 0 || check "catch-up run: the dbt run it triggers is reported too" 1
-printf '%s' "$OUT" | grep -qF "slot clear after" \
+has "$OUT" "slot clear after" \
   && check "catch-up run: reports clearing the slot after the wait" 0 || check "catch-up run: reports clearing the slot after the wait" 1
-printf '%s' "$OUT" | grep -qF "drained run_id(s): $CATCHUP $DBT_RUN" \
+has "$OUT" "drained run_id(s): $CATCHUP $DBT_RUN" \
   && check "catch-up run: both run_ids are listed in the summary" 0 || check "catch-up run: both run_ids are listed in the summary" 1
-printf '%s' "$OUT" | grep -qF "grocery_dbt $DBT_RUN failed end=2026-09-21 17:25:40-04" \
+has "$OUT" "grocery_dbt $DBT_RUN failed end=2026-09-21 17:25:40-04" \
   && check "catch-up run: the drained run's FINAL state is reported" 0 || check "catch-up run: the drained run's FINAL state is reported" 1
 
 # 3. THE SETTLE WINDOW: the slot reads empty because the scheduler has not created
@@ -169,11 +177,11 @@ printf '%s\n' "grocery_complete_pipeline $CATCHUP running" > "$D/resp.2"   # …
 printf '%s\n' "grocery_complete_pipeline $CATCHUP success end=2026-09-21 17:30:00-04" > "$D/rows.txt"
 run_drain late
 check "late catch-up run: still drained (rc 0)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
-printf '%s' "$OUT" | grep -qF "confirming a clear slot for 2s" \
+has "$OUT" "confirming a clear slot for 2s" \
   && check "late catch-up run: the first empty reading is only a confirmation window" 0 || check "late catch-up run: the first empty reading is only a confirmation window" 1
-printf '%s' "$OUT" | grep -qF "waiting on grocery_complete_pipeline $CATCHUP running" \
+has "$OUT" "waiting on grocery_complete_pipeline $CATCHUP running" \
   && check "late catch-up run: the run that appeared late is still drained" 0 || check "late catch-up run: the run that appeared late is still drained" 1
-printf '%s' "$OUT" | grep -qF "drained run_id(s): $CATCHUP" \
+has "$OUT" "drained run_id(s): $CATCHUP" \
   && check "late catch-up run: it is named in the summary" 0 || check "late catch-up run: it is named in the summary" 1
 
 # 4. a slot that never comes to rest fails the phase rather than queueing the
@@ -185,9 +193,9 @@ printf '%s\n' "grocery_dbt $DBT_RUN running" > "$D/resp.1"
 DRAIN_MAX_MIN=0
 run_drain stuck
 check "stuck slot: gives up (rc 1)" "$([ "$RC" = 1 ] && echo 0 || echo 1)"
-printf '%s' "$OUT" | grep -qF "TIMEOUT after 0m — the slot never came to rest" \
+has "$OUT" "TIMEOUT after 0m — the slot never came to rest" \
   && check "stuck slot: says the slot never came to rest" 0 || check "stuck slot: says the slot never came to rest" 1
-printf '%s' "$OUT" | grep -qF "grocery_dbt $DBT_RUN running" \
+has "$OUT" "grocery_dbt $DBT_RUN running" \
   && check "stuck slot: names what it was still waiting on" 0 || check "stuck slot: names what it was still waiting on" 1
 
 # 5. an unreadable metadata db must not be mistaken for an empty slot (the same
@@ -197,7 +205,7 @@ printf '%s\n' "__PSQL_ERROR__" > "$D/resp.1"
 : > "$D/rows.txt"
 run_drain nodb
 check "unreadable metadata db: gives up (rc 1)" "$([ "$RC" = 1 ] && echo 0 || echo 1)"
-printf '%s' "$OUT" | grep -qF "airflow metadata db unreadable" \
+has "$OUT" "airflow metadata db unreadable" \
   && check "unreadable metadata db: says so" 0 || check "unreadable metadata db: says so" 1
 
 # 6. the reader's exclude argument is the exact run_id, not a substring: while the
@@ -208,8 +216,8 @@ printf '%s\n' "grocery_complete_pipeline manual_fullcycle_1790025357 queued" \
 : > "$D/rows.txt"
 export FC_STUB_STATE="$D"
 OWN="$(inflight_dag_runs manual_fullcycle_1790025357)"
-check "exclude: the cycle's own run is not reported as competing" "$(printf '%s' "$OWN" | grep -q "manual_fullcycle_1790025357" && echo 1 || echo 0)"
-check "exclude: the other run is still reported" "$(printf '%s' "$OWN" | grep -qF "grocery_dbt $DBT_RUN running" && echo 0 || echo 1)"
+check "exclude: the cycle's own run is not reported as competing" "$(has "$OWN" manual_fullcycle_1790025357 && echo 1 || echo 0)"
+check "exclude: the other run is still reported" "$(has "$OWN" "grocery_dbt $DBT_RUN running" && echo 0 || echo 1)"
 
 # 7. the mid-cycle watcher's reader. A cycle's own ingest/dbt children are NOT
 #    competing runs — the first live run of this drain reported its own
@@ -222,16 +230,16 @@ printf '%s\n' "grocery_complete_pipeline scheduled__2026-09-21T18:00:00+00:00 ru
 export FC_STUB_STATE="$D"
 OUT="$(competing_dag_runs manual_fullcycle_1790029737)"; RC=$?
 check "competing runs: an answer is accepted (rc 0)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
-printf '%s' "$OUT" | grep -qF "scheduled__2026-09-21T18:00:00+00:00 running (scheduled)" \
+has "$OUT" "scheduled__2026-09-21T18:00:00+00:00 running (scheduled)" \
   && check "competing runs: a scheduler-created run is reported" 0 || check "competing runs: a scheduler-created run is reported" 1
-printf '%s' "$OUT" | grep -qF "operator_triggered" \
+has "$OUT" "operator_triggered" \
   && check "competing runs: an operator-triggered child is not reported" 1 || check "competing runs: an operator-triggered child is not reported" 0
 Q=$(cat "$D/compete.log" 2>/dev/null)
-printf '%s' "$Q" | grep -qF "run_type is distinct from 'operator_triggered'" \
+has "$Q" "run_type is distinct from 'operator_triggered'" \
   && check "competing runs: the SQL filters on run_type (not after the fact)" 0 || check "competing runs: the SQL filters on run_type (not after the fact)" 1
-printf '%s' "$Q" | grep -qF "and run_id <> 'manual_fullcycle_1790029737'" \
+has "$Q" "and run_id <> 'manual_fullcycle_1790029737'" \
   && check "competing runs: the SQL excludes the cycle's own run" 0 || check "competing runs: the SQL excludes the cycle's own run" 1
-printf '%s' "$Q" | grep -qF "'grocery_complete_pipeline','grocery_dbt','grocery_ingest_api'" \
+has "$Q" "'grocery_complete_pipeline','grocery_dbt','grocery_ingest_api'" \
   && check "competing runs: the SQL is scoped to the tracked DAGs" 0 || check "competing runs: the SQL is scoped to the tracked DAGs" 1
 
 # a slot where nothing competes reads as empty (no invented warning)
@@ -256,14 +264,16 @@ AWK_PHASE=$(awk '
   inp && /if ! drain_slot; then/ {print "drain"; exit}
 ' "$SCRIPT")
 check "phase_pipeline calls drain_slot" "$([ "$AWK_PHASE" = drain ] && echo 0 || echo 1)"
-check "phase_pipeline drains before it triggers the cycle's run" "$(awk '
+DRAIN_ORDER=$(awk '
   /^phase_pipeline\(\) \{/ {inp=1}
   inp && /if ! drain_slot; then/ {d=NR}
   inp && /curl -s -X POST/ {t=NR; print (d && d < t) ? "yes" : "no"; exit}
-' "$SCRIPT" | grep -qx yes && echo 0 || echo 1)"
-check "wait_dag_run reports a competing run (RACE)" "$(sed -n '/^wait_dag_run() {/,/^}/p' "$SCRIPT" | grep -q 'RACE: ' && echo 0 || echo 1)"
+' "$SCRIPT")
+check "phase_pipeline drains before it triggers the cycle's run" "$([ "$DRAIN_ORDER" = yes ] && echo 0 || echo 1)"
+WAIT_FN=$(sed -n '/^wait_dag_run() {/,/^}/p' "$SCRIPT")
+check "wait_dag_run reports a competing run (RACE)" "$(has "$WAIT_FN" 'RACE: ' && echo 0 || echo 1)"
 check "wait_dag_run asks competing_dag_runs, not every in-flight run" \
-  "$(sed -n '/^wait_dag_run() {/,/^}/p' "$SCRIPT" | grep -q 'competing_dag_runs "\$run"' && echo 0 || echo 1)"
+  "$(has "$WAIT_FN" 'competing_dag_runs "$run"' && echo 0 || echo 1)"
 check "phase_pipeline reports the competing runs it saw" "$(grep -qF '$COMPETING_RUNS' "$SCRIPT" && echo 0 || echo 1)"
 
 echo

@@ -158,11 +158,21 @@ starts as (
 
 echo "=== timeclock break pairs — $LABEL"
 echo
+# One `docker ps`, matched in-shell. `docker ps | grep -qx "$c"` is NOT usable
+# under `set -o pipefail`: grep -q exits as soon as it matches, the writer is
+# then killed by SIGPIPE (141) on its remaining output, and the pipeline reports
+# FAILURE for a container that is running. Measured on a loaded host: 348/1500
+# and 467/1500 false negatives — the script refused a healthy slot with
+# "container 'postgres' is not running — is this a slot?" (t_3229d512).
+if ! PS_NAMES="$(docker ps --format '{{.Names}}')"; then
+  echo "docker ps failed — cannot tell whether the stack is up" >&2
+  exit 1
+fi
 for c in "$SRC_CONTAINER" "$EDW_CONTAINER" "$AIRFLOW_CONTAINER"; do
-  if ! docker ps --format '{{.Names}}' | grep -qx "$c"; then
-    echo "container '$c' is not running — is this a slot?" >&2
-    exit 1
-  fi
+  case $'\n'"$PS_NAMES"$'\n' in
+    *$'\n'"$c"$'\n'*) ;;
+    *) echo "container '$c' is not running — is this a slot?" >&2; exit 1 ;;
+  esac
 done
 
 echo "--- SOURCE ($SRC_CONTAINER / timeclock.events) — unpaired (employee, day) pairs"

@@ -326,6 +326,134 @@ under `bash -e`:
 | `test-verisim-reset-cycle.sh` | an incapable image exits 0 while still printing NOT CAPABLE | **rc 1** — `BAD  exit code = 3 (not capable)`; `RESET-CYCLE TESTS: FAIL (1 of 18)` |
 | `test-dbt-deps-provisioning.sh` | `provision_dbt_packages()` returns 0 without provisioning | **rc 1** — `BAD  alpha/dbt_packages holds its 2 packages`; `=== 11 of 35 checks FAILED ===` |
 
+#### The one-assertion flake in this step: `grep -q` under `pipefail` (t_3229d512)
+
+The step was measured in one heavily-reused clone for the wave-2 review — eight
+runs of the same step body — and two of the eight went red, each in a
+**different** suite and each on a **single** assertion:
+`test-full-cycle-drain.sh` → `BAD  catch-up run: reports clearing the slot after
+the wait`, `DRAIN TESTS: FAIL (1 of 38 assertions)`; and, on that run's first
+attempt, `test-repair-timeclock-break-pairs.sh` → `FAIL (5 of 26 checks)`.
+Neither reproduced per suite (drain 0/12 and 0/10, repair 0/60 and 0/10) and both
+were 5/5 in fresh clones — the shape of a host-load flake. A **third** suite,
+`test-full-cycle-guard.sh`, produced the same red on the first step-body run taken
+for *this* card (under `loadavg` ≈ 8): `BAD  output contains 'the mart probe
+returned nothing'` over an `$out` that printed exactly that sentence. A **fourth**,
+`test-secret-defaults.sh`, produced it on the second step-body run: part 10's red
+control reported `got 'SUPERSET_ADMIN_PASSWORD AIRFLOW_WWW_USER_PASSWORD ', want
+'SUPERSET_ADMIN_PASSWORD '` — i.e. it named a key as undeclared on a compose block
+that declares it. It is a real race, and it lives in the **pipeline idiom**, not
+in the timing:
+
+```bash
+printf '%s' "$X" | grep -qF "needle"               # 20 of these in the drain suite
+docker ps --format '{{.Names}}' | grep -qx "$c"    # the repair tool's container check
+```
+
+All of these scripts run `set -uo pipefail`. `grep -q` exits the moment it matches; the
+writer is then killed by SIGPIPE on whatever it had left to write, and `pipefail`
+reports the PIPELINE as failed (`PIPESTATUS=141 0`) for a string that plainly
+contains the needle. Measured on this host, 1500 iterations per shape at
+`/proc/loadavg` 25–32, and 3000 unloaded:
+
+| pipeline shape | false negatives, loaded | unloaded |
+|---|---|---|
+| `printf '%s' "$X" \| grep -qF …` (≈400-byte blob, needle mid-string) | **3 / 1500** | 0 / 3000 |
+| `docker ps --format '{{.Names}}' \| grep -qx postgres` | **348 / 1500**, **467 / 1500** | 0 / 3000 |
+| the same question asked without a pipeline (here-string `has` / `case`) | **0 / 1500** | — |
+
+The drain suite asks ~20 such questions per run, so a 0.2 % per-pipeline rate is a
+~4 % per-run risk: rare enough to survive a per-suite repeat loop, common enough
+to hit a 30-suite step on a busy box.
+
+Reproduced in a loop rather than per suite, in one clone under deliberate load
+(32 busy loops on 8 cores, `loadavg` ≈ 25), **pre-fix** tree:
+
+| suite | runs | red | signature |
+|---|---|---|---|
+| `test-full-cycle-drain.sh` | 20 | **3** | `FAIL (1 of 38 assertions)` — and a DIFFERENT assertion each time (`the dbt run it triggers is reported too`, `names what it was still waiting on`, `says the slot never came to rest`), each with its neighbouring assertions on the SAME `$OUT` passing. Only the pipeline status can differ there. |
+| `test-repair-timeclock-break-pairs.sh` | 20 | **18** | `FAIL (4 … 16 of 26 checks)`, every lost check inside a whole `run` block headed `container 'postgres' is not running — is this a slot?` — including two runs at exactly the card's `FAIL (5 of 26 checks)` |
+| `test-full-cycle-guard.sh` | 30 | **3** | `FAIL (1 of 40 assertions)` — again a DIFFERENT `output contains '…'` each time (`42 marts populated (…)`, `raw empty-ish (0)`, `pipeline in flight — cannot verify`), each over an `$out` that printed the needle. Its blobs are multi-KB, so its per-run rate is higher than the drain suite's; the step-body red above is one of the four observations. |
+| `test-secret-defaults.sh` | 12 | **1** | the step-body run's own `got 'SUPERSET_ADMIN_PASSWORD AIRFLOW_WWW_USER_PASSWORD ', want 'SUPERSET_ADMIN_PASSWORD '` — `airflow_env_offenders()` reports a key as undeclared whenever the `printf "%s\n" "$block" \| grep -qF` pipeline returns 141 over a block that contains the declaration (2 KB of `environment:`). Observed twice: once in a step-body run and once in this loop. |
+
+**The repair half is a defect in the shipped tool, not only in its test.** Under
+load `repair-timeclock-break-pairs.sh` refused a healthy slot with a message that
+names the wrong cause.
+
+Fixed without touching an assertion:
+
+* `test-full-cycle-drain.sh` reads each captured blob with a `has` helper — the
+  same `grep -qF -- "$2" <<< "$1"` here-string the two credential guards already
+  carry (infra pitfall 30) — instead of `printf | grep -q`.
+* `repair-timeclock-break-pairs.sh` takes **one** `docker ps` into a variable and
+  matches the container names in-shell (`case $'\n'"$PS_NAMES"$'\n' in
+  *$'\n'"$c"$'\n'*)`). That is also a better check than three separate calls, and
+  it separates "docker ps failed" from "the container is not up".
+* `test-full-cycle-guard.sh` reads its two text verdicts the same way (`has`), and
+  turns the `[ -n "$expect" ] && { … ; check $?; }` line into an `if` so a false
+  result is COUNTED instead of aborting under an inherited `-e` — the one
+  non-blocking caveat the wave-2 review recorded.
+* `test-secret-defaults.sh` converts the three sites that print an OFFENDER on a
+  non-match (they are the ones a false negative turns into a red verdict): the
+  airflow `environment:` block probe, the `DOC_ALLOW` hit matcher, and the
+  tracked-md coverage check. Its remaining `| grep -q` sites read a single short
+  value, i.e. one write, which cannot lose the race.
+* `test-repair-timeclock-break-pairs.sh`'s stub writes its four container names in
+  **separate writes with a 20 ms gap**, so the forbidden pipeline fails there
+  deterministically on every run instead of only on a loaded host: the pre-fix
+  script against the new stub is `FAIL (16 of 26 checks)`, every block headed
+  `container 'verisim-grocery' is not running`, while the fixed script is
+  `PASS (26 checks)`. Its `psql` branch also matches `dag_run` with `case` rather
+  than `printf | grep -q` for the same reason (a false negative there falls
+  through to reading STDIN and answers the poll with the wrong fixture). The stub
+  costs the suite ~0.23 s (0.22 s → 0.45 s).
+
+Proof, all measured on `c999e95` plus this change:
+
+* **verdict lines and counts unchanged**: `DRAIN TESTS: PASS (38 assertions)`,
+  `PASS (26 checks)`. A plain-mode output differential against the pre-fix suites
+  is **0 lines** for the drain suite and differs only in the
+  `run_id: manual__repair_timeclock_<UTC second>` stamp for the repair suite
+  (38 ok / 26 ok lines on both sides).
+* **red controls still red**, one per rewritten shape, against a doctored copy of
+  `full-cycle.sh` (and, for `test-secret-defaults.sh`, against the shipped files
+  with the mutation reverted afterwards): `slot clear after` → `slot clear for`
+  gives `BAD  catch-up run: reports clearing the slot after the wait`;
+  `|| return 2` → `|| return 0` in `competing_dag_runs()` gives `BAD  competing
+  runs: unreadable metadata db → rc 2 (unknown, not clean)`; the SQL's `run_type
+  is distinct from 'operator_triggered'` → `is not null` gives `BAD  competing
+  runs: the SQL filters on run_type (not after the fact)` — each `FAIL (1 of 38
+  assertions)`; deleting `SUPERSET_ADMIN_PASSWORD:` from `airflow/compose.yaml`
+  gives `BAD  x-airflow-common declares the console credentials the DAGs read …
+  (got 'SUPERSET_ADMIN_PASSWORD ', want '')` plus 2 cascading BADs; and dropping
+  `docs/` from the suite's own `md_files()` gives `BAD  the prose scan covers the
+  docs this class touches (got 'docs/metadata-db-retention.md
+  docs/edw-credential.md ', want '')`.
+* **repeat runs under the reproducing load, after the fix**: 30/30 green for each
+  of `test-full-cycle-drain.sh`, `test-full-cycle-guard.sh` and
+  `test-repair-timeclock-break-pairs.sh`, and 12/12 for `test-secret-defaults.sh`
+  (0 red in all four) — same harness and same load as the pre-fix table above.
+  `test-secret-defaults.sh` is the 225-assertion suite; its count is unchanged.
+* **the whole 30-suite step body**: rc 0 in 200 s in the now-reused clone, every
+  verdict line present. It is **not** green under load yet, and that is the point
+  of the next paragraph: each of the three step-body runs taken under `loadavg`
+  ≈ 8 found the class in a *different, then-unfixed* suite — `test-full-cycle-guard.sh`
+  and `test-secret-defaults.sh` (both fixed here) and then
+  `test-superset-provisioning.sh`, `FAIL  nomart: missing 'deferred: seeding now
+  would ship charts'` over a log that printed that line, `74 passed, 2 failed`.
+  One new suite per loaded step run is why the rest is a card and not a footnote.
+
+**Still latent, carded rather than swept here:** after this change 83 `| grep -q`
+lines remain in 24 `pipefail` scripts under `e2e-testing/` (113 in 28 before it;
+the five files above — four suites plus `repair-timeclock-break-pairs.sh` — now
+carry none of the offender-emitting ones). The shape is only fatal when the writer
+emits more than one write, and two wired suites are structurally exposed by that
+test: `test-superset-provisioning.sh` (1 — measured firing, above) and
+`test-verisim-reset-cycle.sh` (7). `full-cycle.sh:1620` (`printf '%s\n' "$seen" |
+grep -qx "$dag"`, the phase-9 arm read-back) is the highest-consequence one left —
+a false negative there prints a misleading "no catch-up run was minted for …" NOTE
+about a DAG that was armed.
+
 **What is deliberately NOT wired — the other 8 suites, measured on the same
 tree.** None of them hangs (`timeout 180`, slowest 70 s). Every remaining
 exclusion is a *dependency* reason, not an `-e` one — that row is gone because
