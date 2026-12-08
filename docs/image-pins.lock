@@ -467,6 +467,9 @@ smiti/verisim-support@sha256:480ffb6b859171dab969e52c7d5d845e75a22ff82b4a05260aa
 # A COUNT IS A DATED RECORD, not a standing claim: the Trivy DB moves daily, so do
 # not carry these numbers across a bump — re-run it, and record the new outcome:
 #   bash e2e-testing/cve-scan.sh --host root@192.168.3.7 --out docs/cve-scan-<date>.md
+# The script will not overwrite a record that already exists, so a second scan on a
+# UTC day that has one takes the UTC hour in the name instead:
+#   bash e2e-testing/cve-scan.sh --host root@192.168.3.7 --out docs/cve-scan-<date>T<HHMM>Z.md
 # The trailing note on the pin line below was written before this scan (it recorded
 # the 261116 pin); it now names this record and its counts. The pin's digest text
 # itself is untouched by this edit.
