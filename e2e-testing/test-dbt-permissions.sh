@@ -268,7 +268,7 @@ else
       SVC="${PAIR%%|*}"; IN_CTR="${PAIR#*|}"
       # Plain `docker exec <svc> touch <path>` avoids a nested `sh -c`, whose
       # quoting ssh mangles and whose failure reads as "cannot write".
-      wrote="$(probe "docker exec $SVC touch $IN_CTR/.t2948bd3a_probe && echo WROTE")"
+      wrote="$(probe "docker exec $SVC touch $IN_CTR/.t2948bd3a_probe && echo WROTE" || true)"
       if grep -q WROTE <<< "$wrote"; then
         ok "$SVC (the uid it actually runs as) can still write the dbt tree"
         WRITERS_OK=$((WRITERS_OK+1))
@@ -306,7 +306,7 @@ else
     fi
 
     # dbt itself must still parse the tree it is pointed at.
-    parse_out="$(probe "docker exec airflow-worker sh -c \"cd /opt/airflow/dbt/grocery && dbt parse --profiles-dir /opt/airflow/dbt --no-use-colors\"")"
+    parse_out="$(probe "docker exec airflow-worker sh -c \"cd /opt/airflow/dbt/grocery && dbt parse --profiles-dir /opt/airflow/dbt --no-use-colors\"" || true)"
     if grep -qiE 'error|cannot|permission denied' <<< "$parse_out"; then
       bad "dbt parse fails against the tightened tree"
     else

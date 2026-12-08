@@ -292,7 +292,7 @@ else
     echo "--- 9. runtime: delete a project's dbt_packages and let start.sh rebuild it ---"
     [ -f "$ROOT/start.sh" ] || { echo "BAD: no start.sh at $ROOT"; exit 1; }
     for c in airflow-worker postgres; do
-        running="$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)"
+        running="$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null || true)"
         if ! grep -q true <<< "$running"; then
             echo "BAD: container $c is not running — runtime mode needs a live slot"; exit 1
         fi

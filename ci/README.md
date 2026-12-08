@@ -623,18 +623,58 @@ output.)
 **The step body is green under `loadavg` ≈ 8 — measured, not assumed.** The 30
 `bash e2e-testing/test-*.sh` commands of the "Offline e2e-tree guards" step,
 extracted verbatim and run as `bash -e` (what the runner does) in **one reused
-clone**, twice, with 8 busy loops on 8 cores (`loadavg` 6.9–10.0):
+clone**, four times, with 8 busy loops on 8 cores (`loadavg` 6.9–11.3):
 
-| run | rc | wall | `loadavg` at end | FAIL/BAD lines |
-|---|---|---|---|---|
-| 1 | **0** | 292 s | 9.53 / 6.89 / 7.02 | 0 |
-| 2 | **0** | 307 s | 9.99 / 8.78 / 7.82 | 0 |
+| run | tree | rc | wall | `loadavg` at end | FAIL/BAD lines |
+|---|---|---|---|---|---|
+| 1 | `a08f54f` | **0** | 292 s | 9.53 / 6.89 / 7.02 | 0 |
+| 2 | `a08f54f` | **0** | 307 s | 9.99 / 8.78 / 7.82 | 0 |
+| 3 | final commit | **0** | 285 s | 11.29 / 9.32 / 6.97 | 0 |
+| 4 | final commit | **0** | 262 s | 9.39 / 9.52 / 7.66 | 0 |
 
-Every verdict line is accounted for: 25 of the 30 print one (listed in the table
-above); the five that print no tally — `test-cloudbeaver-seed.sh`,
-`test-cve-scan.sh`, `test-harness-quoting.sh`, `test-init-sh-wipe-guard.sh`,
-`test-pg-tls.sh` — report per-case `ok` lines and exit 0, and rc 0 was checked for
-each. The same body was measured red in sequence under load before
+Every verdict line is accounted for: **all 30 print a final verdict/summary line and
+exit 0**. Measured in one pass that ran each suite on its own and recorded its `rc`
+and its last output line: 30 of 30 `rc 0`, 30 of 30 with a final line, and those 30
+final lines are byte-identical between the two loaded runs and the unloaded pass.
+Five were wrongly described as tally-less in an earlier draft of this paragraph —
+they print `CLOUDBEAVER SEED: PASS`, `test-cve-scan.sh: PASS (64 assertions)`,
+`HARNESS QUOTING GUARD: PASS (8 self-check cases)`, `PASS=10 FAIL=0` /
+`init.sh will not wipe a populated _conf/ without a human or --wipe.` (init-sh-wipe
+guard), and `=== Result: 0 failure(s) ===` / `All Postgres TLS invariants hold.`
+(pg-tls). `test-dbt-permissions.sh` prints
+`PASS — the dbt tree is not world-writable and the stack can still write it`, and
+`test-accepted-sockets.sh` prints
+`PASS — socket holders match docs/accepted-docker-sockets.md`; the other 23 print
+their usual `<SUITE> TESTS: PASS (n …)` or `n passed, 0 failed` line.
+
+**Runtime-mode captures carry `|| true` — a different trap, same class.** Three
+`x="$(…)"` captures added by the sweep sit in `--runtime` branches and adopted the
+command substitution's non-zero status, so a suite run under `bash -e` (how the
+step invokes them) exited *silently* before printing its BAD line — where the
+`if ! … | grep -q` pipeline they replaced could not (`if` conditions never trip
+errexit). `|| true` keeps the output, so the diagnostic and the verdict are
+unchanged in plain mode, and stops errexit from eating them:
+`test-dbt-deps-provisioning.sh:295` (`docker inspect … .State.Running`),
+`test-dbt-permissions.sh:271` (`probe "docker exec … touch …"`) and
+`test-dbt-permissions.sh:309` (`probe "docker exec … dbt parse …"`). Measured on
+this host with docker denied, in throwaway copies whose local probe fails:
+`test-dbt-deps-provisioning.sh --runtime` under `bash -e` stops after the
+`--- 9. runtime:` header on `a08f54f` (45 lines, no BAD, rc 1) and prints
+`BAD: container airflow-worker is not running — runtime mode needs a live slot` on
+the fixed tree (46 lines, rc 1, byte-identical to plain mode); the two permissions
+captures likewise go from a silent abort at `:271` / `:309` to
+`BAD … cannot write the dbt tree` ×3 and `BAD dbt parse fails against the tightened
+tree` (`checks: 18 failures: 5`), plain vs `-e` diff 0, `checks`/`failures` equal in
+both modes. Static mode is untouched: `checks: 9 failures: 0` /
+`=== all 35 checks passed ===`, plain differential 0 lines.
+
+The same runtime block has one **pre-existing** capture of that shape,
+`test-dbt-permissions.sh:292` (`MODE_CH="$(probe "git … | grep -c 'mode change'")"`:
+`grep -c` exits 1 on a clean tree, so the assignment aborts under `bash -e` before
+the git and dbt-parse halves can report). It is unchanged by this sweep — the
+original `6456183` tree stops at the same line — and is filed separately.
+
+The same body was measured red in sequence under load before
 `t_3229d512` fixed the first four suites (`FAIL (9 of 26 checks)` in
 `test-repair-timeclock-break-pairs.sh`, then `74 passed, 2 failed` in
 `test-superset-provisioning.sh`); neither red reproduces now.
