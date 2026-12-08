@@ -644,8 +644,13 @@ guard), and `=== Result: 0 failure(s) ===` / `All Postgres TLS invariants hold.`
 (pg-tls). `test-dbt-permissions.sh` prints
 `PASS — the dbt tree is not world-writable and the stack can still write it`, and
 `test-accepted-sockets.sh` prints
-`PASS — socket holders match docs/accepted-docker-sockets.md`; the other 23 print
-their usual `<SUITE> TESTS: PASS (n …)` or `n passed, 0 failed` line.
+`PASS — socket holders match docs/accepted-docker-sockets.md`. The other 23 were
+each checked for a final line in the same pass, but not all in one of those two
+shapes: 12 print `<SUITE> TESTS: PASS (n …)`, 8 print `n passed, 0 failed`, and 3
+print a shorter line — `SECRET-ROTATION TESTS: PASS`
+(`test-secret-rotation-edw-minio.sh`), `PASS (26 checks)`
+(`test-repair-timeclock-break-pairs.sh`) and `PASS=18 FAIL=0`
+(`test-slot-policy.sh`).
 
 **Runtime-mode captures carry `|| true` — a different trap, same class.** Three
 `x="$(…)"` captures added by the sweep sit in `--runtime` branches and adopted the
@@ -659,9 +664,11 @@ unchanged in plain mode, and stops errexit from eating them:
 `test-dbt-permissions.sh:309` (`probe "docker exec … dbt parse …"`). Measured on
 this host with docker denied, in throwaway copies whose local probe fails:
 `test-dbt-deps-provisioning.sh --runtime` under `bash -e` stops after the
-`--- 9. runtime:` header on `a08f54f` (45 lines, no BAD, rc 1) and prints
+`--- 9. runtime:` header on `a08f54f` (45 non-blank lines — `grep -c .`; `wc -l`
+gives 54 — no BAD, rc 1) and prints
 `BAD: container airflow-worker is not running — runtime mode needs a live slot` on
-the fixed tree (46 lines, rc 1, byte-identical to plain mode); the two permissions
+the fixed tree (46 non-blank lines, `wc -l` 55, rc 1, byte-identical to plain
+mode); the two permissions
 captures likewise go from a silent abort at `:271` / `:309` to
 `BAD … cannot write the dbt tree` ×3 and `BAD dbt parse fails against the tightened
 tree` (`checks: 18 failures: 5`), plain vs `-e` diff 0, `checks`/`failures` equal in
