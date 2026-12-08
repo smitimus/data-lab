@@ -275,9 +275,10 @@ as a child `bash` — measured `wrapper_opts=ehB` / `child_opts=hBc`, i.e. **`-e
 does not cross into the child**. The `-e` bar is kept anyway because it is the
 conservative superset: a suite that aborts under `-e` would fail the step on any
 runner that inlines the suite (a single-script `shell: bash` body, a `source`, a
-future merge into one step). After this wave **all 42 suites are `-e`-green**
-(measured individually, in a fresh clone); the difference is no longer a reason
-to exclude a suite.
+future merge into one step). After this wave the **21 suites that aborted are
+green under `-e`** (measured individually, in a fresh clone), so the option is no
+longer a reason to exclude a suite; the eight still excluded are excluded for a
+dependency reason, not this one.
 
 **Wave 1 red controls — one per newly wired guard.** Each mutation was applied to
 a throwaway clone of `fe0a73b`, the suite run under `bash -e`, and the tree
