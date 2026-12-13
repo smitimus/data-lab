@@ -79,9 +79,18 @@ echo
 # DATA does.
 echo "=== [4c] chart-data gate (every placed chart returns rows) ==="
 CHART_GATE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/verify_dashboard_charts.py"
+# The admin credential is the SLOT's (generate-secrets.sh rotates it into
+# global.env; superset-init creates the admin user with it), never the published
+# literal — measured on the first fresh sandbox (pr-1/140, 2026-12-13, card
+# t_f1603425): admin/admin answered 401 here and turned an otherwise-green verify
+# red. It is PIPED in rather than passed in argv or `-e NAME=…`, so it lands in
+# neither a process list nor this file.
+SUP_USER="$(awk -F= '$1=="SUPERSET_ADMIN_USERNAME"{print substr($0,index($0,"=")+1); exit}' "$HERE/../global.env" 2>/dev/null)"
+[ -n "$SUP_USER" ] || SUP_USER=admin
 if docker exec superset python3 -c "import requests" >/dev/null 2>&1; then
     docker cp "$CHART_GATE" superset:/tmp/verify_dashboard_charts.py >/dev/null
-    if docker exec superset python3 /tmp/verify_dashboard_charts.py; then
+    if docker exec -i superset python3 /tmp/verify_dashboard_charts.py --username "$SUP_USER" --pw-stdin \
+         < <(awk -F= '$1=="SUPERSET_ADMIN_PASSWORD"{print substr($0,index($0,"=")+1); exit}' "$HERE/../global.env"); then
         echo "chart-data gate: OK"
     else
         echo "chart-data gate: FAILED — a chart renders empty or errors (see above)"
