@@ -429,9 +429,9 @@ source's must never go below the generator's published minimum. Both directions 
 refusals in the tool, not conventions.
 
 **The schedule** (t_6159aa95, extended by t_dcc91646 and t_228c84fa): the DAG runs nine
-tasks, EDW first —
+tasks — the load interlock `wait_for_loads_at_rest` gates a chain that is EDW first —
 
-    plan → apply_raw → prune_orphans → verify → report_source_window → apply_source_retention → verify_source → refresh_rederived
+    wait_for_loads_at_rest → plan → apply_raw → prune_orphans → verify → report_source_window → apply_source_retention → verify_source → refresh_rederived
 
 — because once the EDW has dropped a day, the origin holds the only copy of it, so the EDW
 must have deleted *and verified clean* before the source loses anything, and the mirror of
@@ -1501,14 +1501,26 @@ last, in a TOPOLOGICAL order**. Today that is six routes:
 hr_employees → hr_locations`.
 
 The order is topological and **not a DFS pre-order** (t_7182a9d9): a pre-order is a
-topological order only while the ancestor graph is a tree. With two paths into one parent
-(`A→B, A→C, B→D, C→D`) the first version emitted `A, B, D, C` and read the parent `D`
-before the child `C`, which re-opens the same orphan class. Today's ancestor graph *is* a
-tree, so the two agree; the next relation to gain a repair need not be, which is why the
-scope is read from the registry instead of hardcoded. The implementation is Kahn's
-algorithm over the subgraph reachable from the re-derived route, with the old pre-order
-kept only as the TIE-BREAK — so today's order is unchanged and only a shape the pre-order
-got wrong is reordered. A cycle in `REFERENCING_ROUTES` is a `RuntimeError`, not an order.
+topological order only while the ancestor graph is a tree, and today's is not one. The
+subgraph reachable from the re-derived route is **6 routes and 6 edges** — a tree of six
+nodes would have five — and it already contains a diamond: `hr_locations` is reachable by
+two paths, `pos_transactions → hr_locations` and
+`pos_transactions → hr_employees → hr_locations`, so `pos_transactions` has two parents.
+The first version was a pre-order over each node's parents in sorted order; on the fixture
+above (`A→B, A→C, B→D, C→D`) it emitted `A, B, D, C` and read the parent `D` before the
+child `C`, which re-opens the same orphan class. The two orders agree on today's graph only
+by the TIE-BREAK: the pre-order visits `hr_employees` before `hr_locations`, which happens
+to be a valid topological order. Walk the same parents in reverse-sorted order and it emits
+`pos_loyalty_point_transactions → pos_transactions → hr_locations → hr_employees`, violating
+the edge (`hr_employees`, `hr_locations`) — so today's agreement is alphabetical, and a
+rename or an edge move would end it. That is why the scope is read from the registry
+instead of hardcoded. The implementation is Kahn's algorithm over the subgraph reachable
+from the re-derived route, with the old pre-order kept only as the TIE-BREAK: only a shape
+where the pre-order emits a parent before its child is reordered. Today's diamond is not
+that shape — the tie-break happens to save it, which is why today's six-route order is
+unchanged. A cycle in `REFERENCING_ROUTES` is a `RuntimeError`, not an order. (The
+module docstring and `read_order()`'s still call today's graph a tree; that is a code-side
+prose defect filed as t_09ed0fc0 — the measurement above is the doc's source.)
 
 **The gate, the report, the timeout.** `verify_source >> refresh_rederived` — the mirror is
 the one task behind the source half's verify, and it must never run against a source whose
@@ -1516,8 +1528,9 @@ prune did not commit its repair (the delete commits only with HARD-40/42/43 at 0
 task writes `/opt/airflow/data/retention-refresh.json`, named by `--run-id '{{ run_id }}'`
 from the DAG, with one entry per relation: `status` (`refreshed` / `refused` / `failed`),
 `source_rows`, the rows written, and the parent routes it covered. Its `execution_timeout`
-is **60 minutes**, above the DAG's 30-minute default, because a full re-read of the ledger
-plus its five referenced routes is the largest read in this DAG. `--dry-run` and `--table`
+is **60 minutes**, above the DAG's 30-minute default and the same override
+`apply_raw_retention` and `apply_source_retention` carry, because it re-reads the ledger (a
+full reload) plus its five referenced routes. `--dry-run` and `--table`
 make it safe to rehearse by hand:
 
 ```bash
