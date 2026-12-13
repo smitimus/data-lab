@@ -77,6 +77,28 @@ const EXIT_TILES = 1;
 const EXIT_WRONG_PAGE = 2;
 const EXIT_HARNESS = 3;
 
+
+/**
+ * The Superset admin password, from the environment — or a harness refusal.
+ *
+ * It is per slot: generate-secrets.sh writes SUPERSET_ADMIN_PASSWORD into
+ * global.env and superset-init creates the admin user with it, so the published
+ * `admin` this fell back to answers 401 on every fresh install. Measured on the
+ * first fresh `pr` sandbox (pr-1/140, 2026-12-13, card t_f1603425): the scan
+ * could not log in at all, which reads as a platform failure rather than the
+ * missing input it is. Exit 3 (harness) and say what to pass.
+ */
+function adminPassword() {
+  const pw = env.SUPERSET_PASSWORD;
+  if (!pw) {
+    console.error('dom-scan: SUPERSET_PASSWORD is not set — pass the slot\'s Superset '
+      + 'admin password (global.env SUPERSET_ADMIN_PASSWORD); the published "admin" '
+      + 'default 401s on every slot that ran generate-secrets.sh.');
+    process.exit(EXIT_HARNESS);
+  }
+  return pw;
+}
+
 const DASH_BASE = '/superset/dashboard';
 
 const env = process.env;
@@ -443,7 +465,7 @@ async function main() {
   const superset = new Superset(args.host, port);
   log(`dom-scan | ${superset.base} | dashboards: ${args.targets.length ? args.targets.join(',') : '(all published, discovered via API)'}`);
 
-  const auth = await superset.login(env.SUPERSET_USER || 'admin', env.SUPERSET_PASSWORD || 'admin');
+  const auth = await superset.login(env.SUPERSET_USER || 'admin', adminPassword());
   log(`login: POST /login/ -> ${auth.status}, session cookie minted, /api/v1/me -> ${auth.user}`);
 
   const all = await superset.listDashboards();
