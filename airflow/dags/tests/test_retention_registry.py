@@ -1589,12 +1589,18 @@ def main() -> int:
     #      The mirror reads the re-derived relation and then the routes it references,
     #      parents LAST, so a parent's coverage end covers the child's read instant. The
     #      first version emitted on VISIT (a pre-order), and a pre-order is a topological
-    #      order only while the ancestor graph is a tree: with two paths into one parent
-    #      it read the parent BEFORE its child, re-opening the orphan class measured on
-    #      dev/106 2026-12-09 08:11Z (one ledger row whose parent transaction had not
-    #      been read since 06:01Z). Latent today — SOURCE_REDERIVE has one relation and
-    #      its ancestors are a tree — and reachable the day a second relation gains a
-    #      repair, which is why the scope is read from the registry at all.
+    #      order only where it happens to emit every child before the parent it
+    #      references: with two paths into one route it read the parent BEFORE its child,
+    #      re-opening the orphan class measured on dev/106 2026-12-09 08:11Z (one ledger
+    #      row whose parent transaction had not been read since 06:01Z). Latent today,
+    #      but not by shape — the subgraph reachable from pos_loyalty_point_transactions
+    #      is 6 routes and 6 edges (a tree of six would have five) and already contains a
+    #      diamond, pos_transactions -> hr_locations and pos_transactions -> hr_employees
+    #      -> hr_locations, so pos_transactions has two parents. The two orders agree
+    #      today only because the pre-order walks parents in sorted order and so emits
+    #      hr_employees before hr_locations; the same walk in reverse-sorted order emits
+    #      hr_locations first and violates that edge. The teeth check below reports the
+    #      old pre-order's diamond (D before C) for the same reason.
     diamond = [("A", "B"), ("A", "C"), ("B", "D"), ("C", "D")]
     edges = registry_edges()
     real: list[str] = []

@@ -54,7 +54,15 @@ last, in a TOPOLOGICAL order — for every declared edge the child is read befor
 parent it references. A DFS pre-order is not that order: when two paths reach one
 parent (`A→B, A→C, B→D, C→D`) it emits `A, B, D, C` and reads the parent `D` before
 the child `C`, which re-opens the same orphan class (t_7182a9d9). Today's ancestor
-graph is a tree, so the two agree; the next relation to gain a repair need not be.
+graph is NOT a tree, so the agreement between the two is not structural: the subgraph
+reachable from `pos_loyalty_point_transactions` is 6 routes and 6 edges (a tree of six
+would have five) and already contains a diamond — `pos_transactions → hr_locations`
+and `pos_transactions → hr_employees → hr_locations` — so `pos_transactions` has two
+parents. What makes the two orders agree on this registry is the pre-order's SORTED
+parent walk reaching `hr_employees` before `hr_locations`, which happens to be a valid
+topological order: alphabetical luck, not shape. A pre-order reorders nothing today;
+it would re-open the orphan class for any registry where it emits a parent before its
+child.
 
 WHAT IT REFUSES:
   * a `--table` that is not in `SOURCE_REDERIVE` — the mirror exists for re-derived
@@ -190,16 +198,23 @@ def read_order(route: str, edges: list[tuple[str, str]] | None = None) -> list[s
     says (incremental stays incremental — only the re-derived relation needs a reload).
 
     The order is TOPOLOGICAL, not a DFS pre-order (t_7182a9d9). The first version
-    appended a node as it was visited, which is a pre-order; a pre-order is only a
-    topological order when the ancestor graph is a tree. With two paths into one
-    parent — `A→B, A→C, B→D, C→D` — it emitted `A, B, D, C` and read the parent `D`
-    before the child `C`, re-opening the very orphan class above. That becomes reachable
-    the day a second relation gains a repair and its ancestor graph is a diamond, which
-    is why the scope is read from the registry instead of hardcoded. So: Kahn's algorithm
-    over the subgraph reachable from `route`, emitting a parent only once every route
-    that references it has been emitted. The old pre-order is kept as the TIE-BREAK
-    (lowest pre-order index first), so the order for a tree — today's graph — is
-    unchanged, and only a shape the pre-order got wrong is reordered.
+    appended a node as it was visited, which is a pre-order, and a pre-order is a
+    topological order only while it happens to emit every child before the parent it
+    references. With two paths into one route — `A→B, A→C, B→D, C→D` — it emitted
+    `A, B, D, C` and read the parent `D` before the child `C`, re-opening the very
+    orphan class above. That shape is not hypothetical: the subgraph reachable from
+    `pos_loyalty_point_transactions` on today's registry is 6 routes and 6 edges (a tree
+    of six would have five) and already contains a diamond — `pos_transactions →
+    hr_locations` and `pos_transactions → hr_employees → hr_locations` — so
+    `pos_transactions` has two parents — the shape is already here, not a future risk.
+    That is why the scope is read from the registry instead of hardcoded. So: Kahn's
+    algorithm over the subgraph reachable from `route`, emitting a parent only once every
+    route that references it has been emitted. The old pre-order is kept as the TIE-BREAK
+    (lowest pre-order index first). It reorders nothing today, but not because the shape
+    is a tree: the pre-order's SORTED parent walk reaches `hr_employees` before
+    `hr_locations`, which happens to be a valid topological order, so the two agree by
+    that tie-break. Only a registry where the pre-order emits a parent before its child
+    is reordered.
 
     `edges` is `REFERENCING_ROUTES` by default; the test passes its own list so the
     ordering can be proved without importing the DAG module (which builds a DAG).
