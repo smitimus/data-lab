@@ -68,17 +68,22 @@ fail_stack() {
 #
 # THE REGISTRY SENTINEL IS NAMED HERE, BEFORE THE PULL (t_4188a74d)
 #
-# minio/compose.yaml writes its image refs as
-# `${MINIO_REGISTRY:-registry.invalid}/admin/{minio,mc}@sha256:…`. `registry.invalid`
-# is an RFC 2606 name that can never resolve, and global.env ships exactly that
-# value on purpose (the public mirror must not name the estate's registry) — so a
-# slot whose global.env was never given the real host renders the sentinel, and
-# `docker pull` used to fail with
+# A stack may write its image refs as
+# `${SOME_REGISTRY:-registry.invalid}/…`. `registry.invalid` is an RFC 2606 name
+# that can never resolve, and global.env used to ship exactly that value on purpose
+# (the public mirror must not name the estate's registry) — so a slot whose
+# global.env was never given the real host rendered the sentinel, and `docker pull`
+# used to fail with
 #     failed to resolve reference "registry.invalid/admin/minio@sha256:…"
 # which names neither the variable nor the file, and made a *configuration gap*
 # read as an image problem (measured on CT107, then CT106, t_4188a74d). The
 # images are not missing: the HOST is unset. Say so here, before the pull, and
 # never let a sentinel stack be reported as merely "failed to start".
+#
+# NO LIVE STACK RENDERS A SENTINEL SINCE 261209 (t_2c9dfdd8): the minio stack's two
+# private pins were the only ones, and the objectstore stack that replaced it pins
+# public digests. The guard stays because it is the correct diagnosis for the shape,
+# and because it goes out with the rest of the registry apparatus in one piece.
 sentinel_refs() { # DIR — the rendered image refs whose registry host is reserved
     docker compose -f "$1/compose.yaml" config --images 2>/dev/null \
         | grep -E '(^|/)registry\.invalid/' || true
@@ -111,7 +116,7 @@ start_or_fail() {
             echo "           python3 $STACKS/global-env-sync.py     # into $name/.env" >&2
             echo "       install.sh asks for the host as INTERNAL_REGISTRY; the deploy path" >&2
             echo "       (infra/scripts/app-layer.sh) sets it for a slot it provisions." >&2
-            echo "       See minio/README.md, 'MINIO_REGISTRY — the one thing a fresh slot must set'." >&2
+            echo "       See docs/image-pins.md (the sentinel is NOT PROBED under --online)." >&2
             fail_stack "$name (registry sentinel)" 1
             return 0
         fi
@@ -605,10 +610,13 @@ converge_dbt_tree_modes
 start_or_fail dbt-docs
 assert_dbt_uid_agreement || fail_stack "dbt-docs / airflow-worker uid agreement" 1
 
-# 10. MinIO — S3-compatible object storage (data-lab#35 report export target).
+# 10. Object storage — RustFS, S3-compatible (data-lab#35 report export target).
 #     Standalone; joins postgres_network so airflow-worker reaches it at
-#     http://minio:9000. The export DAG uploads executive-report CSVs here.
-start_or_fail minio
+#     http://objectstore:9000. The export DAG uploads executive-report CSVs here.
+#     Replaced the minio stack on 2026-12-09 (t_2c9dfdd8, docs/rustfs.md): one
+#     public digest-pinned image, so there is no registry-sentinel path for it —
+#     the guard below still exists for the follow-up that removes it.
+start_or_fail objectstore
 
 echo ""
 if [ "$FAILURES" -gt 0 ]; then

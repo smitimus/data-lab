@@ -38,7 +38,7 @@ KNOWN_777_SUBSTR='chmod -R 777 /opt/airflow/dbt'
 declare -A GUARDED=(
     [airflow/logs]="airflow services (uid \$AIRFLOW_UID:gid 0) write task logs"
     [superset/pip-extra]="superset-init (uid 1000) pip-installs psycopg2-binary"
-    [minio]="minio (uid 0) stores S3 objects - executive report exports"
+    [objectstore]="objectstore (RustFS, uid 10001) stores S3 objects - executive report exports"
 )
 
 # --- Files exempt from the repo scan ------------------------------------------

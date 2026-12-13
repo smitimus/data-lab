@@ -61,7 +61,7 @@ included; **exactly one absent → the run refuses, exit 4, before any write**.
 The missing half cannot be reconstructed from `global.env`, and inventing it
 would write a pair no process holds — the same file/service divergence the mode
 exists to stop. Recover the live pair instead:
-`docker exec minio printenv MINIO_ROOT_USER MINIO_ROOT_PASSWORD`.
+`docker exec objectstore printenv RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY`.
 
 
 ## The reset cycle — fresh SOURCE data on an already-built slot (t_48de0c91)
@@ -298,16 +298,19 @@ bash test-start-postgres-gate.sh # offline tests for start.sh's postgres readine
                                 # bytes; nothing is started or stopped)
 
 bash test-start-registry-sentinel.sh # offline tests for start.sh's registry-sentinel
-                                # guard (t_4188a74d): minio's pins render
-                                # ${MINIO_REGISTRY:-registry.invalid}, and a slot whose
-                                # global.env still carried the committed sentinel failed
-                                # phase 4 with "failed to resolve reference
+                                # guard (t_4188a74d): a stack whose image refs render
+                                # `${MINIO_REGISTRY:-registry.invalid}` renders the
+                                # committed sentinel, and a slot that still carried it
+                                # failed phase 4 with "failed to resolve reference
                                 # registry.invalid/admin/minio@sha256:…" — which names
                                 # neither the variable nor the file. Asserts a sentinel
                                 # stack is refused BEFORE any pull/up, that the message
                                 # names MINIO_REGISTRY + global.env + the sync step, that
                                 # --continue-on-error counts it and moves on, and that a
-                                # real host still pulls and starts exactly as before
+                                # real host still pulls and starts exactly as before.
+                                # Runs on its own FIXTURE stack (261209, t_2c9dfdd8): no
+                                # live stack interpolates MINIO_REGISTRY any more, so the
+                                # guard's coverage must not depend on the tree.
                                 # (stub docker; start_or_fail is extracted from the
                                 # shipped start.sh; nothing is pulled or started)
 
@@ -518,12 +521,29 @@ bash test-image-pins.sh         # the NEGATIVE tests for the checker above: ever
                                 # is caught on a push rather than when someone
                                 # remembers to type the command.
 
+bash test-rustfs-battery.sh     # the RustFS swap gate (t_ed910a6f): boots the
+                                # digest-pinned rustfs/rustfs on a disposable
+                                # container and measures what the S3 path needs —
+                                # CRUD, credential rejection, 1,200-key pagination,
+                                # 64 MB multipart with a checksum, 20 concurrent
+                                # writers, presigned GET, presigned POST policy
+                                # enforcement, versioning, then SIGKILL (exit 137)
+                                # and restart on the same data dir with the
+                                # snapshot's counts and checksums re-read. Exit 2
+                                # (never a skip) when docker, boto3 or the pull is
+                                # unavailable; --fault wrong-secret|bad-bucket is
+                                # the non-vacuity control and must exit 1.
+                                # Needs docker + boto3; touches no stack file.
+                                # Numbers and the one S3 deviation: docs/rustfs.md
+
 bash cve-scan.sh [--host <t>] [--ssh-key <k>]   # Trivy CVE scan of the pinned image set (t_c7a88c03).
                                 # Reads docs/image-pins.lock — the reviewed set, not
                                 # the compose files — and writes a dated record to
                                 # docs/cve-scan-YYYY-MM-DD.md. Needs trivy where the
-                                # images are: pass --host for minio, whose bytes exist
-                                # only on the slots. --ssh-key is passed to every ssh
+                                # images are: pass --host for a slot-only image, or for
+                                # an image no host has pulled yet — a pin that is public
+                                # (rustfs, aws-cli since 261209) can be pulled anywhere.
+                                # --ssh-key is passed to every ssh
                                 # (with IdentitiesOnly=yes) so the documented command
                                 # works with no ambient agent. A missing trivy is exit
                                 # 2, never a clean result; ssh that cannot reach the
@@ -1068,6 +1088,34 @@ development loop (dev, CT106 / <dev-slot>).
   verdict. (The guard reads the last ended `grocery_ingest_api` /
   `grocery_complete_pipeline` run from `dag_run`; a platform that is empty behind
   a *successful* load still FAILs — that is a data problem.)
+
+## The RustFS swap gate — `test-rustfs-battery.sh` (t_ed910a6f)
+
+MinIO's community edition is over (`minio/minio` archived 2026-04-25, no security
+release since `RELEASE.2025-09-07`, and the two pinned images existed in no public
+registry — hence `MINIO_REGISTRY`). The replacement is RustFS, and this gate was its
+admission test: the stack did not move until the battery was green against the pinned
+digest. **It moved on 2026-12-09 (t_2c9dfdd8)** — `objectstore/compose.yaml` runs that
+exact digest, and the battery stays as the re-run gate whenever the pin is bumped.
+
+```bash
+bash e2e-testing/test-rustfs-battery.sh; echo "exit=$?"     # 0
+bash e2e-testing/test-rustfs-battery.sh --fault wrong-secret; echo "exit=$?"  # 1
+```
+
+It is **not** a phase of `full-cycle.sh`, deliberately: a cycle runs on a slot
+whose job is the platform's data, while this gate wants a disposable container, a
+pull from Docker Hub and boto3 on the host. It is the pre-swap admission test —
+run it when the pin moves, and after the swap the `objectstore/` stack's own
+smoke test is the caller that keeps the running service honest. It stays a
+standalone command any slot (or workstation) can run: it writes nothing outside a
+temp dir and one container, and `--keep` leaves both for diagnosis. The measured
+numbers, the `..`/`//`/control-character refusal, and the SeaweedFS/VersityGW
+comparison live in `docs/rustfs.md`.
+
+Requirements: `docker` (the daemon, not just the CLI), `curl`, and a `python3`
+whose `boto3` imports — pass `--python` or `BATTERY_PYTHON` otherwise. Missing
+boto3 is exit 2, never a skip.
 
 ## The dbt view swap — `test-staging-view-swap.sh` (t_b48af51f)
 

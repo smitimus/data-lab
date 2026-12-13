@@ -143,7 +143,7 @@ DASHBOARD_ID = (
 # values this tree published until then: they stay as the last resort so the DAG
 # still imports on a slot that predates the deploy, and they no longer
 # authenticate anywhere the generated pair is live.
-S3_ENDPOINT = os.environ.get("S3_ENDPOINT", "http://minio:9000")
+S3_ENDPOINT = os.environ.get("S3_ENDPOINT", "http://objectstore:9000")
 S3_ACCESS_KEY = os.environ.get("S3_ACCESS_KEY", "admin")
 S3_SECRET_KEY = os.environ.get("S3_SECRET_KEY", "adminadmin")
 S3_BUCKET = os.environ.get("S3_BUCKET", "reports")

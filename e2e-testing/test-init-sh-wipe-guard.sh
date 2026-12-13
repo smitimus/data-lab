@@ -33,7 +33,7 @@ make_tree() {
              "$root"/postgres \
              "$root"/dbt-docs \
              "$root"/homepage \
-             "$root"/minio \
+             "$root"/objectstore \
              "$root"/cloudbeaver/workspace/GlobalConfiguration/.dbeaver \
              "$root"/dockhand \
              "$root"/airflow/{logs,config,plugins,data}

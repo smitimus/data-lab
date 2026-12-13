@@ -53,48 +53,28 @@
 # Repo is the registry-qualified path with NO tag and NO digest. One line per image.
 # `#` starts a comment. verify-image-pins.sh parses this file; keep the format.
 
-# --- minio: republished to a registry we own 261001 ---------------------------
-# Registry-retired upstream: quay 401s the whole minio namespace and Docker Hub
-# deleted the repo, so these bytes existed ONLY in dev 106's and test 107's image
-# stores. A `docker system prune` on either slot was unrecoverable.
-# Fixed (t_03f13a8f) by pushing both images to the estate's own registry, under
-# the `admin/` namespace. The host itself is NOT written here or in compose.yaml:
-# both are written as `${MINIO_REGISTRY}`, which each slot supplies. Measured
-# 261004 — NO public registry serves these digests (docker.io/smiti/minio 404,
-# docker.io/minio/minio 401, quay 401, public.ecr.aws 401, mirror.gcr.io 404,
-# ghcr.io no-token), so there is no public default that resolves; `MINIO_REGISTRY`
-# is a genuine fresh-slot requirement, not a publishing convenience.
+# --- objectstore: RustFS + aws-cli, PUBLIC and digest-pinned, 261209 ----------
+# t_2c9dfdd8 swapped the MinIO stack for RustFS. This section used to record
+# MinIO's two privately republished images
+# (`${MINIO_REGISTRY:-registry.invalid}/admin/{minio,mc}`) and the registry
+# indirection that went with them: `minio/minio` and `minio/mc` were retired
+# upstream (quay 401s the whole namespace, Docker Hub deleted the repos), so the
+# bytes existed only on dev 106 and test 107 and had to be republished into a
+# registry this estate controls.
 #
-# The keys below must therefore be byte-identical to the `image:` values in
-# compose.yaml, interpolation included — verify-image-pins.sh compares the two as
-# exact strings, after reducing each `${VAR:-default}` group to its default (see the
-# revision note below).
+# RustFS removes the cause, so BOTH keys below are public and carry no `${…}`
+# group — a fresh clone resolves them with no slot-supplied value, and the
+# registry apparatus that outlived this swap is removed by a follow-up card.
+# The decision record, the 15-check battery and the dated numbers are in
+# docs/rustfs.md; the swap's own evidence (221 pre-existing keys read, 5 content
+# hashes unchanged, one fresh export run) is on t_2c9dfdd8.
 #
-# REVISED 261116 (t_3ad51939) — "byte-identical" now means byte-identical AFTER each
-# `${VAR:-default}` group is reduced to its default, on both sides. The old rule is
-# what silently un-checked the verisim pin: compose carried
-# `${VERISIM_IMAGE_DIGEST:-sha256:b19b…}` and this file carried `sha256:b19b…`, so
-# the two texts differed for one pin, the ref no longer contained a literal
-# `@sha256:` at all, and the checker classified the most safety-critical pin in the
-# repo as "a VERSION tag, not a digest" and skipped every check on it. Both sides
-# are now reduced before comparing, so: a `${VAR:-default}` group still works and is
-# still the preferred form for a value a slot supplies; a group with NO default
-# (`${VAR}`) is a hard failure, because a pin whose address depends on a slot's
-# environment cannot be compared to this record; and writing the resolved literal
-# (`docker.io/smiti/verisim-grocery@sha256:…`) is now equally valid, which is why
-# "do not tidy it away" is no longer a correctness requirement (the minio entries
-# keep the interpolation because a reader needs to see the value is slot-supplied).
-#
-# The digests BELOW are new real manifest digests, not the old local-only values.
-# The old pins (14cea493…, a7fe349e…) were image IDs / config digests — provable
-# because RepoDigests equalled .Id on both slots — so they were never re-resolvable
-# manifests and could only ever match a host that already had the bytes. These are
-# the digests the registry now serves, so a fresh slot can pull them.
-# Runtime is unchanged: same config digest, same 9/6 layers, same versions. A slot
-# is still verified against 14cea493… / a7fe349e… by `docker inspect`, because
-# that is what a container reports.
-${MINIO_REGISTRY:-registry.invalid}/admin/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2	# RELEASE.2025-09-07T16-13-09Z (commit 07c3a429bfed) — republished 261001; config digest 14cea493…, 9 layers
-${MINIO_REGISTRY:-registry.invalid}/admin/mc@sha256:eb4ea9884b77704230e2423e9004d2fa738dc272876b9cc41a297d29443b8780	# RELEASE.2025-08-13T08-35-41Z (commit 7394ce0dd2a8) — republished 261001; config digest a7fe349e…, 6 layers
+# `amazon/aws-cli` is here because `objectstore-init` pins it too: it replaced
+# `minio/mc` in the one-shot bucket bootstrap (head-bucket || create-bucket).
+# A stack may pin several images — verify-image-pins.sh compares per IMAGE, not
+# per stack — so both lines are required.
+rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c	# 1.0.7 (2026-11-26, revision 03c8a173) — MULTI-ARCH INDEX digest; amd64 child sha256:d56a18b7…; Docker Hub, pullable anonymously. Admission test: e2e-testing/test-rustfs-battery.sh 15/15 + SIGKILL/restart on the same data dir, 2026-12-09 (docs/rustfs.md). Runs as uid/gid 10001; console at /rustfs/console/; API on 9000, console on 9001. CVE 0 CRITICAL / 7 HIGH / 4 MEDIUM — docs/cve-scan-2026-12-09.md, ACCEPTED (1.0.7 is the current release; the count is base-image packages, same class as every other row).
+amazon/aws-cli@sha256:3919b7efc68a94246b3b602a2dfb80ebfe4335374bce8132ba2f5fea6892e184	# 2.43.5 (2026-12-08) — index digest, amd64 child sha256:a477f3b8…; the one-shot bucket bootstrap in objectstore/compose.yaml (it replaced minio/mc, which is deleted from Docker Hub and 401s on quay). Verified 2026-12-09 against the pinned RustFS image: --endpoint-url resolves path-style, head-bucket → 404 on a missing bucket, create-bucket → {"Location":"/reports"}, head-bucket again → exit 0. CVE 0 / 0 / 0 — docs/cve-scan-2026-12-09.md.
 
 # --- dockhand: pinned 261001, and the case that proves the finding -----------
 # `:latest` had ALREADY moved before this pin: on 2026-09-30 Docker Hub's

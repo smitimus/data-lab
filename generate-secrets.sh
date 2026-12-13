@@ -49,8 +49,8 @@
 #                            inventing it would write a pair no process holds —
 #                            the same file/service divergence this mode exists to
 #                            stop. The recovery is to read the live pair out of
-#                            the running container (`docker exec minio printenv
-#                            MINIO_ROOT_USER MINIO_ROOT_PASSWORD`) and write it
+#                            the running container (`docker exec objectstore printenv
+#                            RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY`) and write it
 #                            back, or to rotate the pair deliberately.
 # Under the default (rotating) mode the pair still moves TOGETHER: if either
 # member is absent or a published default, both are regenerated, because a
@@ -242,9 +242,11 @@ generate_s3_access_key() {
 }
 
 # MINIO_MIN_SECRET_LEN
-# MinIO's documented minimum for MINIO_ROOT_PASSWORD. The shipped default was
-# 'adminadmin' purely because 'admin' is below this floor; a generator that
-# produced 5 characters would leave a host whose MinIO never comes up.
+# The 8-character floor this repo has always generated for S3_SECRET_KEY. It was
+# MinIO's hard minimum — a shorter value left a host whose MinIO never came up, and
+# the shipped default is 'adminadmin' rather than 'admin' purely because of it.
+# RustFS does not document a floor, but the floor stays: lowering it buys nothing and
+# would make a rollback to the MinIO stack unbootable. (t_2c9dfdd8)
 MINIO_MIN_SECRET_LEN=8
 
 # --- Env file helpers --------------------------------------------------------
@@ -469,18 +471,18 @@ if [[ "$NO_ROTATE" == true ]]; then
     S3S_PRE_MISSING=false
     is_missing "$S3S_PRE" && S3S_PRE_MISSING=true
     if [[ "$S3A_PRE_MISSING" != "$S3S_PRE_MISSING" ]]; then
-        err "REFUSING: the MinIO root pair is half-present in global.env."
+        err "REFUSING: the object-storage root pair (S3_ACCESS_KEY/S3_SECRET_KEY) is half-present in global.env."
         err "  S3_ACCESS_KEY: $(describe_credential "$S3A_PRE")" \
             "— S3_SECRET_KEY: $(describe_credential "$S3S_PRE")"
-        err "  These two lines are ONE credential. A running MinIO holds both in"
+        err "  These two lines are ONE credential. A running RustFS holds both in"
         err "  its process, and this file records only half of them, so the run"
         err "  cannot repair the pair without inventing a value the service does"
         err "  not have. Nothing was written."
         err "  Recover the live pair, then write the missing line back:"
-        err "    docker exec minio printenv MINIO_ROOT_USER MINIO_ROOT_PASSWORD"
+        err "    docker exec objectstore printenv RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY"
         err "  Or rotate the pair deliberately: set BOTH in global.env (keeping the"
         err "  published default you meant to keep is not an option on this path),"
-        err "  run global-env-sync.py, then recreate minio + minio-init."
+        err "  run global-env-sync.py, then recreate objectstore + objectstore-init."
         exit 4
     fi
 fi
@@ -853,14 +855,15 @@ else
     info "POSTGRES_PASSWORD already set — skip"
 fi
 
-# S3_ACCESS_KEY / S3_SECRET_KEY (MinIO root user + password — unique pair)
+# S3_ACCESS_KEY / S3_SECRET_KEY (object-storage root user + password — unique pair)
 # Were concrete `admin` / `adminadmin` in global.env's body (t_521f96b2). Both are
 # sentinels now.
 #
-# Unlike the keys above, rotating MinIO's root credential destroys nothing: it
+# Unlike the keys above, rotating this root credential destroys nothing: it
 # invalidates previously-issued credentials, which is the intent, and no stored
 # ciphertext is keyed on it. So this one is safe to regenerate — the consumer is
-# just the minio + minio-init containers, which read it at start.
+# just the objectstore + objectstore-init containers (RustFS since t_2c9dfdd8),
+# which read it at start.
 S3A_EXISTING=$(get_env "$GLOBAL_ENV" "S3_ACCESS_KEY")
 S3S_EXISTING=$(get_env "$GLOBAL_ENV" "S3_SECRET_KEY")
 S3A_SHIPPED=false
@@ -906,9 +909,9 @@ else
     # shipped default was 'adminadmin' because MinIO would not start on 'admin'.
     # Flag it without touching it — it is this host's live credential.
     if [[ -n "$S3S_EXISTING" && "${#S3S_EXISTING}" -lt "$MINIO_MIN_SECRET_LEN" ]]; then
-        warn "S3_SECRET_KEY is ${#S3S_EXISTING} chars — below MinIO's ${MINIO_MIN_SECRET_LEN}-char floor."
-        warn "  A live MinIO cannot have started on that value, so check what is actually"
-        warn "  in minio/.env before assuming this is the running credential."
+        warn "S3_SECRET_KEY is ${#S3S_EXISTING} chars — below the ${MINIO_MIN_SECRET_LEN}-char floor this repo generates."
+        warn "  A server honouring that floor cannot have started on that value, so check"
+        warn "  what is actually in objectstore/.env before assuming this is the running credential."
     fi
 fi
 
@@ -935,18 +938,18 @@ if [[ "$NO_ROTATE" == true ]]; then
     fi
     if is_shipped_credential "$S3A_NOW" || is_shipped_credential "$S3S_NOW"; then
         warn "--no-rotate: S3_ACCESS_KEY/S3_SECRET_KEY still carry a published default — KEPT whole."
-        warn "  A running MinIO bootstrapped its root user from those values at start;"
-        warn "  changing the file alone would leave MinIO on the old pair. Rotate"
+        warn "  A running RustFS bootstrapped its root user from those values at start;"
+        warn "  changing the file alone would leave the server on the old pair. Rotate"
         warn "  deliberately (change BOTH lines), then:"
-        warn "    python3 global-env-sync.py && docker compose -f minio/compose.yaml up -d --force-recreate"
-        warn "  (minio + minio-init are the only consumers that read the pair at boot)."
+        warn "    python3 global-env-sync.py && docker compose -f objectstore/compose.yaml up -d --force-recreate"
+        warn "  (objectstore + objectstore-init are the only consumers that read the pair at boot)."
     fi
     if [[ "$S3_GENERATED_HERE" == true ]]; then
-        warn "--no-rotate filled an entirely absent MinIO root pair (S3_ACCESS_KEY/S3_SECRET_KEY)."
-        warn "  A MinIO that is already running still holds the pair it bootstrapped"
-        warn "  with; recreate minio + minio-init to adopt the values written here. If"
-        warn "  this host's MinIO was already serving, the live pair is authoritative:"
-        warn "    docker exec minio printenv MINIO_ROOT_USER MINIO_ROOT_PASSWORD"
+        warn "--no-rotate filled an entirely absent object-storage root pair (S3_ACCESS_KEY/S3_SECRET_KEY)."
+        warn "  A RustFS that is already running still holds the pair it bootstrapped"
+        warn "  with; recreate objectstore + objectstore-init to adopt the values written here. If"
+        warn "  this host's object store was already serving, the live pair is authoritative:"
+        warn "    docker exec objectstore printenv RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY"
     fi
 fi
 

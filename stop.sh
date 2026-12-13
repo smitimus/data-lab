@@ -22,7 +22,27 @@ stop() {
 
 echo "=== Stopping all stacks ==="
 
-stop minio           # S3 storage — standalone; stop first (reverse of start order)
+# Retired stacks — containers the tree no longer names (t_2c9dfdd8, 261209).
+#
+# `docker compose down` can only name a stack whose compose file is in the tree,
+# and the minio stack's file left it when objectstore/ replaced it. A slot that has
+# not been through the swap still has `minio` + `minio-init` running and BOUND to
+# host ports 9000/9001, so leaving them would make the next `start.sh` fail on the
+# bind and read as a platform fault instead of an upgrade step. Removing the
+# containers is enough for a rollback: the old compose file is in git (and in the
+# operator's rollback copy) and recreates both from the same image and data dir.
+retire_legacy_containers() {
+    local c
+    for c in minio minio-init; do
+        docker inspect "$c" >/dev/null 2>&1 || continue
+        echo "  removing retired container: $c (replaced by objectstore/objectstore-init)"
+        docker rm -f "$c" >/dev/null
+    done
+}
+
+retire_legacy_containers
+
+stop objectstore     # S3 storage (RustFS) — standalone; stop first (reverse of start order)
 
 # Stacks are stopped in reverse start order so that dependents are torn down
 # before the services they depend on.  Stopping postgres before Airflow, for

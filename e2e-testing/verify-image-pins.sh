@@ -16,11 +16,12 @@
 #   3. PINNED, LOCALLY-ONLY          the digest cannot be re-resolved anywhere, but
 #                                     this host holds the exact bytes
 #
-# State 3 is a real, distinct state and NOT a failure. minio is in it: quay 401s the
-# whole minio namespace and Docker Hub deleted it, so the pinned digest exists only
-# on dev 106 and test 107 (see minio/README.md). The remedy is vendoring the bytes
-# (t_03f13a8f), and this script is what notices when a slot has lost them — a prune
-# on either host turns a passing state 3 into a hard failure, which is the point.
+# State 3 is a real, distinct state and NOT a failure. MinIO was in it until
+# 261209: quay 401s the whole minio namespace and Docker Hub deleted it, so the
+# pinned digests existed only on dev 106 and test 107. That stack is gone
+# (t_2c9dfdd8) and every pin is now publicly resolvable, but the state stays in the
+# taxonomy because the remedy it names — vendoring the bytes (t_03f13a8f) — is what
+# a prune on a slot would still require, and this script is what notices.
 #
 # A grep cannot see that difference. That is the whole reason this file exists.
 #
@@ -85,7 +86,7 @@
 # v1.0.48 changes the bytes that name means with no change to the file, and the only
 # way to notice is to resolve the tag and compare — which is what step D does for
 # the digest anyway. Pinning the digest and recording the version in a comment
-# (the convention in minio/compose.yaml) gives both: bytes that cannot move, and a
+# (the convention in objectstore/compose.yaml) gives both: bytes that cannot move, and a
 # human-readable version that survives a re-pin.
 #
 # WHY THE DEFAULT, NOT THE TEXT — `${VAR:-…}` is reduced before comparing

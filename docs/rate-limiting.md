@@ -19,7 +19,7 @@ per-service, and only two of the published ports have any inbound limit at all.
 | 8088 | superset | **per-path**: login 10/min, SQL Lab 5/min, everything else 50/s, `/health` unlimited | `superset/superset_config.py` |
 | 8501 / 8010 / 5499 | verisim-grocery | none | — |
 | 8978 | cloudbeaver | **none** | — |
-| 9000 / 9001 | minio | none | — |
+| 9000 / 9001 | objectstore (RustFS) | none | — |
 
 ## Why there is no edge layer
 
@@ -171,10 +171,11 @@ Stated plainly rather than left for the next audit to rediscover:
   ad-hoc SQL IDE on the LAN, so it is the same exposure SQL Lab has, with the
   `admin`/`admin` credential problem from card H3 on top. No rate-limit or
   throttle knob exists in its conf, and no `CB_*` env var exposes one.
-* **dbt-docs (8082), minio (9000/9001), verisim (8010/8501), dockhand (3000) and
+* **dbt-docs (8082), objectstore (9000/9001), verisim (8010/8501), dockhand (3000) and
   homepage (80) are unthrottled** and mostly cheap, so the practical risk is low.
-  MinIO is the exception worth noting: 9000/9001 publish the object-store admin
-  console, and its root credential is generated per host into `global.env`
+  The object store is the exception worth noting: 9000/9001 publish its admin
+  console (RustFS at `/rustfs/console/` since t_2c9dfdd8; MinIO before that), and its
+  root credential is generated per host into `global.env`
   (`S3_ACCESS_KEY`/`S3_SECRET_KEY`) instead of shipping as a default, so the
   console is a real admin surface behind a per-install secret.
 * **No edge means no defence in depth.** Every limit here is per-service and

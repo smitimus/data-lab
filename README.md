@@ -122,16 +122,16 @@ done
 #
 # The same caution applies to the three published-default credentials
 # (POSTGRES_PASSWORD / S3_ACCESS_KEY / S3_SECRET_KEY), one step harder: the
-# Postgres ROLE and MinIO's root user were bootstrapped from them at first
-# start and do not follow global.env, so on an instance that is already up use
+# Postgres ROLE and the object store's root user were bootstrapped from them at
+# first start and do not follow global.env, so on an instance that is already up use
 #   bash generate-secrets.sh --no-rotate
 # which fills absent keys only and keeps a published default in place. Rotate
 # those deliberately (ALTER USER, then the file, then recreate the consumers) —
 # see "Secrets" in global.env and docs/edw-credential.md.
-# S3_ACCESS_KEY/S3_SECRET_KEY are one MinIO root credential: --no-rotate fills
-# an entirely absent pair and keeps a present one whole, but REFUSES a
-# half-present pair (exit 4, nothing written) — read the live pair from the
-# running MinIO (`docker exec minio printenv MINIO_ROOT_USER MINIO_ROOT_PASSWORD`)
+# S3_ACCESS_KEY/S3_SECRET_KEY are one root credential (RustFS since t_2c9dfdd8):
+# --no-rotate fills an entirely absent pair and keeps a present one whole, but
+# REFUSES a half-present pair (exit 4, nothing written) — read the live pair from
+# the running container (`docker exec objectstore printenv RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY`)
 # instead of inventing the missing half.
 bash generate-secrets.sh
 ```

@@ -1067,7 +1067,7 @@ i8_fixture() { # i8_fixture <dir>
   # install.sh strips it before classifying and that reader is under test here.
   printf 'S3_ACCESS_KEY=admin   # ${S3_ACCESS_KEY} - MinIO root user (default)\n' >> "$d/global.env"
   printf 'S3_SECRET_KEY=adminadmin   # ${S3_SECRET_KEY} - MinIO root password (>=8 chars)\n' >> "$d/global.env"
-  for svc in postgres minio airflow superset dbt-docs; do
+  for svc in postgres objectstore airflow superset dbt-docs; do
     mkdir -p "$d/$svc"
     cp "$ROOT/$svc/compose.yaml" "$ROOT/$svc/.env.example" "$d/$svc/"
     cp "$d/$svc/.env.example" "$d/$svc/.env"
@@ -1136,7 +1136,7 @@ check "global-env-sync.py runs on the fixture tree" $?
 for k in $KEYS_CRED; do
   case "$k" in
     POSTGRES_PASSWORD) I8_CONSUMERS="postgres superset airflow dbt-docs" ;;
-    S3_*)              I8_CONSUMERS="minio airflow" ;;
+    S3_*)              I8_CONSUMERS="objectstore airflow" ;;
   esac
   for svc in $I8_CONSUMERS; do
     check_eq_secret "$svc/.env $k follows global.env" \
@@ -1576,7 +1576,7 @@ echo "       COVERS $(printf '%s\n' "$MD_LIST" | grep -c .) tracked *.md via $MD
 # Scope, asserted: the docs this class is about have to be inside the scan, or a
 # filter that silently dropped a directory would report a clean tree.
 check_eq "the prose scan covers the docs this class touches" \
-  "$(for d in README.md cloudbeaver/README.md minio/README.md reporting/README.md \
+  "$(for d in README.md cloudbeaver/README.md objectstore/README.md reporting/README.md \
             docs/metadata-db-retention.md docs/edw-credential.md e2e-testing/README.md; do
        has_line "$MD_LIST" "$d" || printf '%s ' "$d"
      done)" ""

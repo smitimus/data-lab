@@ -1,0 +1,143 @@
+# Object storage — RustFS (the MinIO replacement, t_2c9dfdd8)
+#
+# 260720 - added as MinIO, for data-lab#35 (executive report CSV export target).
+# 261001 - MinIO's images were pinned by digest and republished into a registry
+#          this estate controls (t_03f13a8f); its history is in git, not here.
+# 261209 - THE SWAP. MinIO's community edition is over (`minio/minio` archived
+#          2026-04-25, no security release since RELEASE.2025-09-07). RustFS is
+#          one public, digest-pinnable image, so this stack carries no registry
+#          indirection at all; the indirection the old one needed is history
+#          (docs/registry-sentinel.md).
+#
+# Standalone service; joins postgres_network so airflow-worker reaches it at
+# http://objectstore:9000. The console is served under /rustfs/console/ and is
+# exposed on the host at ${IP}:9001.
+#
+# WHY THE IMAGE IS PINNED BY DIGEST, NOT BY TAG
+#   `rustfs/rustfs:1.0.7` is a moving target the moment 1.0.8 publishes, and the
+#   bytes this stack runs are the bytes e2e-testing/test-rustfs-battery.sh
+#   measured (15/15 protocol checks + SIGKILL/restart durability on the same data
+#   directory, 2026-12-09; docs/rustfs.md). The digest below is the MULTI-ARCH
+#   INDEX digest, so it resolves on amd64 and arm64 hosts; the amd64 child is
+#   sha256:d56a18b7… . Version 1.0.7, revision 03c8a173, built 2026-11-26.
+#
+# WHY THE DATA DIRECTORY IS ${CONF}/objectstore AND OWNED BY 10001
+#   The image runs as the `rustfs` user (uid/gid 10001) and defaults
+#   RUSTFS_VOLUMES=/data. A rootful Docker bind mount hands it a root-owned
+#   directory it cannot write `.rustfs.sys` into, so init.sh chowns
+#   ${CONF}/objectstore to 10001:10001 instead of leaving it world-writable.
+#   RustFS reads the existing MinIO on-disk layout directly (measured 2026-12-09:
+#   221/221 keys of dev/106's live data directory, including keys carrying `:`
+#   and `%`), so the swap moves no objects.
+#
+# CREDENTIALS: the same one pair. RUSTFS_ACCESS_KEY/RUSTFS_SECRET_KEY are wired
+# from S3_ACCESS_KEY/S3_SECRET_KEY, which global.env already carries per host
+# (generate-secrets.sh). No new secret is introduced and the export DAG keeps
+# reading the same two names.
+
+services:
+  objectstore:
+    container_name: objectstore
+    image: rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    pull_policy: missing
+    # WHY THE NOFILE BUDGET IS PINNED: SOFT 65536, HARD 524288
+    #   With the daemon's default (soft 1024) RustFS disables its per-disk file
+    #   descriptor cache and opens each object file per read — every boot logged
+    #   `WARN std fd cache disabled: RLIMIT_NOFILE soft limit too low for 512
+    #   fds/disk; using open-per-read` on the 24 h soak (docs/rustfs.md). It costs
+    #   throughput, not correctness, but it is the wrong default for a slot that
+    #   carries the stack's real load. The SOFT limit is the number that check
+    #   reads, so it is pinned at 65536 = 128x the 512 fds/disk the store asks for.
+    #   The hard limit is pinned too, because a container cannot lift its soft
+    #   limit above its hard one and inheriting it would leave the budget to the
+    #   daemon — but at 524288, the hard limit these daemons already hand out
+    #   (measured 2026-12-10: test/107's untouched container and dev/106's
+    #   pre-change container both read `Max open files 1024 524288`). So this pin
+    #   raises the soft limit and reduces nothing; a LOWER hard would cap a busier
+    #   multi-volume slot, which needs 512 fds per disk.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 524288
+    environment:
+      RUSTFS_VOLUMES: /data
+      # No default on purpose: a blank fails loudly at start instead of booting a
+      # server whose credentials nobody knows (the pair is generated per host).
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is not set — run generate-secrets.sh}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY is not set — run generate-secrets.sh}
+    volumes:
+      - ${CONF}/objectstore:/data
+    ports:
+      - "${OBJECTSTORE_PORT:-9000}:9000"
+      - "${OBJECTSTORE_CONSOLE_PORT:-9001}:9001"
+    healthcheck:
+      # The image ships curl (/usr/bin/curl), and RustFS answers /health with
+      # {"service":"rustfs-endpoint","status":"ok",…}. A plain TCP open would be a
+      # weaker claim, and this is the probe objectstore-init waits on before it
+      # creates the bucket. Verified against 1.0.7 on 2026-12-09.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:9000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: always
+    labels:
+      - homepage.group=${HOMEPAGE_GROUP}
+      - homepage.name=Object Storage
+      - homepage.icon=mdi-bucket-outline
+      # RustFS serves its console under /rustfs/console/ — the bare root of :9001
+      # answers 403 AccessDenied, so a tile pointing at / would be a dead link.
+      - homepage.href=http://${IP}:${OBJECTSTORE_CONSOLE_PORT:-9001}/rustfs/console/
+      - homepage.description=S3 object storage (RustFS) — generated (global.env)
+    networks:
+      - postgres_network
+
+  # One-shot bucket provisioning, idempotent: create only when head-bucket says
+  # the bucket is absent.
+  #
+  # WHY THIS IS NOT `mc` ANY MORE
+  #   The old minio-init ran `mc alias set` + `mc mb --ignore-existing`.
+  #   `minio/mc` is deleted from Docker Hub and 401s on quay, so that bootstrap
+  #   could only ever run on a host that already held the bytes — and it was one
+  #   of the two images the estate had to republish privately. amazon/aws-cli is
+  #   public, digest-pinnable, and speaks the same SigV4 API the server serves.
+  #   `--endpoint-url` resolves path-style against a custom endpoint, which is
+  #   what RustFS expects (verified 2026-12-09 against the pinned image:
+  #   head-bucket on a missing bucket → 404, create-bucket → {"Location":"/reports"},
+  #   head-bucket again → exit 0). The one-shot shape survives; only the client
+  #   changes.
+  objectstore-init:
+    container_name: objectstore-init
+    # Pinned by digest: tag 2.43.5, index sha256:3919b7ef…, amd64 child a477f3b8… .
+    image: amazon/aws-cli@sha256:3919b7efc68a94246b3b602a2dfb80ebfe4335374bce8132ba2f5fea6892e184
+    pull_policy: missing
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is not set — run generate-secrets.sh}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY is not set — run generate-secrets.sh}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-reports}
+      S3_ENDPOINT_URL: http://objectstore:9000
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      # `$$` because these must be expanded by the CONTAINER's shell at run time,
+      # not interpolated by compose from the project environment: with a single `$`
+      # compose substitutes an empty string (measured with `docker compose config`
+      # on 2026-12-09) and the endpoint becomes "".
+      - |
+        until aws --endpoint-url "$$S3_ENDPOINT_URL" s3api list-buckets >/dev/null 2>&1; do
+          sleep 1
+        done
+        aws --endpoint-url "$$S3_ENDPOINT_URL" s3api head-bucket --bucket "$$S3_BUCKET" 2>/dev/null \
+          || aws --endpoint-url "$$S3_ENDPOINT_URL" s3api create-bucket --bucket "$$S3_BUCKET"
+        echo "objectstore-init: bucket '$$S3_BUCKET' ready."
+    depends_on:
+      objectstore:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - postgres_network
+
+networks:
+  postgres_network:
+    external: true
+    name: postgres_postgres_network

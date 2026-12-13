@@ -57,7 +57,7 @@ What each mode proves:
 | Mode | Proves | Needs |
 |---|---|---|
 | default | no floating tag; every pin is a well-formed digest; `pull_policy` present; record matches `image-pins.lock` (each `${VAR:-default}` reduced to its default on both sides) | nothing |
-| `--online` | each pinned digest **still resolves** in its registry — probed at the host the *environment* supplies for an interpolated ref, always at the digest the *tree* pins. A pin whose host is still a reserved `.invalid` sentinel is reported as **not probed** (named and counted, never a failure and never silent) | network, plus the hop variable for sentinel-referenced images (`MINIO_REGISTRY`) |
+| `--online` | each pinned digest **still resolves** in its registry — probed at the host the *environment* supplies for an interpolated ref, always at the digest the *tree* pins. A pin whose host is still a reserved `.invalid` sentinel is reported as **not probed** (named and counted, never a failure and never silent). Since 261209 no pinned ref carries a sentinel (MinIO's two did; the objectstore stack is public), so the not-probed path has no live caller — it stays because it is the correct handling of a `.invalid` host, and its unit coverage is cases 11–14 of `test-image-pins.sh` | network |
 | `--host <t>` | the **running** container's image id equals the pin, read from `docker` | ssh + docker on the target |
 | `--require-digest` | version tags fail too (not H6; opt-in) | — |
 
@@ -69,12 +69,17 @@ matches a running slot is reported as **divergence**, not silently accepted.
 ### Interpolated refs are compared by their DEFAULT
 
 An `image:` line may name its registry host or its digest through compose
-interpolation — `${MINIO_REGISTRY:-registry.invalid}/admin/minio@sha256:…`,
+interpolation — `${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:…`,
 `…/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:…}`. A slot supplies the real value
-in its `.env` (for `MINIO_REGISTRY`, the deploy path does it: `infra/scripts/app-layer.sh`
-step 4 sets it beside `IP`, and `start.sh` refuses a sentinel stack by name rather than
-letting the pull fail opaquely — see `minio/README.md`); the default is what a clone
+in its `.env` (for `VERISIM_IMAGE_PREFIX`, the deploy path does it:
+`infra/scripts/app-layer.sh` sets the prefix beside `IP`); the default is what a clone
 with no `.env` gets.
+
+MinIO's two pins used to be the other example, written as
+`${MINIO_REGISTRY:-registry.invalid}/admin/minio@sha256:…`. They are gone with the stack
+(t_2c9dfdd8): the objectstore stack pins public digests with no `${…}` group at all, so
+`registry.invalid` now appears in no live ref. `MINIO_REGISTRY` itself is still in
+`global.env` — it is removed with the rest of the registry apparatus by a follow-up card.
 
 `verify-image-pins.sh` therefore reduces every `${VAR:-default}` group to `default`
 on **both** sides — the compose `image:` line and the lock key — before it classifies
@@ -108,13 +113,13 @@ default fails as not-checkable, and a resolved-literal lock key still passes.
 ### `--online` probes the host the environment supplies — and says when it cannot
 
 Checks A–D use the default and nothing else, because they ask about the *tree*. Check E
-asks a *registry* a question, and for minio the default is not an address:
-`${MINIO_REGISTRY:-registry.invalid}` resolves to `registry.invalid`, a reserved
-(RFC 2606) name that can never resolve, because no public registry serves those
-digests. Handing it to the probe produced a transport error and a **standing false
-failure**: `--online` could not exit 0 on a correct tree, anywhere — including on a
-slot, since the documented slot procedure supplied nothing. A gate that always fails
-is a gate people learn to skip, so check E alone resolves interpolation against the
+asks a *registry* a question, and a default is not always an address:
+`${MINIO_REGISTRY:-registry.invalid}` used to resolve to `registry.invalid`, a reserved
+(RFC 2606) name that can never resolve, because no public registry served those digests.
+Handing it to the probe produced a transport error and a **standing false failure**:
+`--online` could not exit 0 on a correct tree, anywhere — including on a slot, since the
+documented slot procedure supplied nothing. A gate that always fails is a gate people learn
+to skip, so check E alone resolves interpolation against the
 **environment** (compose precedence: exported wins, otherwise the default) and probes
 that host. Two limits, both deliberate:
 
@@ -136,20 +141,25 @@ conflated:
 | does not resolve | the registry answered, and the digest is gone | **failure** (unless `--allow-unreachable`) |
 | not probed | the host is the committed sentinel — no slot told this run where its registry is | neither: counted and named |
 
-To make the two minio pins probeable, supply the variable the ref interpolates:
+**No live pin is in the sentinel state since 261209.** MinIO's two were; the objectstore
+stack pins public digests, so a plain `--online` now probes every pin on every tree. The
+not-probed path is kept because a `.invalid` host is still the correct thing to refuse to
+probe, and it is exercised by a fixture rather than by the tree (cases 11–14 of
+`e2e-testing/test-image-pins.sh`, which plant a sentinel ref and a stub probe, so they hold
+with no network).
+
+For an interpolated ref whose host a slot supplies, name the variable the ref uses — the
+live example is the verisim prefix:
 
 ```bash
-MINIO_REGISTRY=<registry-host> bash e2e-testing/verify-image-pins.sh --online
+VERISIM_IMAGE_PREFIX=<host>/<namespace> bash e2e-testing/verify-image-pins.sh --online
 # on a slot, from the tree whose global.env carries the value:
 set -a; . ./global.env; set +a; bash e2e-testing/verify-image-pins.sh --online
 ```
 
-That is worth doing rather than accepting the skip: with the host supplied, a digest
+That is worth doing rather than accepting a skip: with the host supplied, a digest
 re-pointed in **both** files — the shape that leaves check D nothing to compare — is
-still caught by the probe, and without it, that pin is unverified. Measured 261116:
-the re-pointed tree passes with the sentinel and **FAILS** with the host supplied.
-Cases 11–14 of `e2e-testing/test-image-pins.sh` hold all of this with a stub probe, so
-they hold with no network.
+still caught by the probe, and without it, that pin is unverified.
 
 ### The three states, and why the distinction matters
 
@@ -168,16 +178,13 @@ A grep cannot tell these apart, which is the whole reason the script exists:
 3. **Pinned, locally-only** — consequence of (2): the bytes exist only where they
    already are. Before 261001, dev 106 and test 107 were the only holders of both
    minio images, so a prune on either was unrecoverable. **No pin is in this state
-   now**: python, dockhand, homepage and verisim resolve from a public registry
-   (re-measured 261207), and minio's two resolve through the estate's own `admin/*`
-   namespace — but only once `MINIO_REGISTRY` is supplied. The tracked default is
-   `registry.invalid`, deliberately unresolvable, so `--online` off-slot reports
-   those two as **not probed** — named, counted, and neither a pass nor a failure
-   (see the `--online` section above). Supplying `MINIO_REGISTRY` turns them into
-   real probes; `e2e-testing/verify-registry-recovery.sh` asks the registry *and* the
-   local image store, so it can tell "registry says no" from "this host holds it".
-   The state stays in the taxonomy because the next orphan will look exactly like
-   this.
+   now**: python, dockhand, homepage, verisim, rustfs and the aws-cli bootstrap all
+   resolve from a public registry (re-measured 261207/261209); the two MinIO pins that
+   used to sit here were removed with the stack on 261209 (t_2c9dfdd8), and nothing
+   pinned today needs a slot-supplied host. The state stays in the taxonomy because
+   the next orphan will look exactly like this — `e2e-testing/verify-registry-recovery.sh`
+   still asks the registry *and* the local image store, so it can tell "registry says
+   no" from "this host holds it".
 
 `--allow-unreachable` downgrades state 2 to a warning. It is off by default because
 the point of surfacing it is that the rebuild path is broken and needs an owner.
@@ -274,34 +281,43 @@ decision. Re-run the CVE scan whenever a bump happens — Trivy's database moves
 daily, so a scan result is a dated record, not a standing claim, and the committed
 `docs/cve-scan-*.md` files are that history.
 
-## Current state (2026-10-01; homepage re-pinned 2026-12-06; verisim-support re-pinned 2026-12-07; verisim-grocery re-pinned 2026-12-07 to 1.3.10)
+## Current state (scan 2026-12-09; objectstore re-pinned 2026-12-09 to RustFS 1.0.7; verisim-grocery re-pinned 2026-12-07 to 1.3.10)
 
 | image | pin | registry | CVE (CRIT/HIGH) |
 |---|---|---|---|
-| `$MINIO_REGISTRY/admin/minio` | `a1a8bd4ac40a…` | **reachable** (republished 261001) | 9 / 127 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
-| `$MINIO_REGISTRY/admin/mc` | `eb4ea9884b77…` | **reachable** (republished 261001) | 2 / 58 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
-| `fnsys/dockhand` | `63ffc7dd086f…` (v1.0.48) | reachable | 4 / 39 — [scan 2026-12-07](cve-scan-2026-12-07.md) (0 / 7 on 2026-10-01 against this same digest: the Trivy DB moved, the bytes did not) |
-| `ghcr.io/gethomepage/homepage` | `62d91aa40aaa…` (v2.9.1) | reachable | 0 / 27 — [scan 2026-12-07](cve-scan-2026-12-07.md) (v2.4.0 read 2 / 18 on 2026-10-01; the new bytes are a newer Node base, and CRITICAL is now 0) |
-| `$VERISIM_IMAGE_PREFIX/verisim-grocery` | `341c874bd6de…` (1.3.10) | **Docker Hub yes, estate registry NO** — `infra/verisim-grocery@sha256:341c874b…` and tag `1.3.10` answer 404 on 261207, as 1.3.9's `f05528c1…` still does, while the `ed2ada0f…` (1.3.8) and `45bdc612…` (1.3.6) controls answer 200; the estate mirror of both releases is carded as `t_1082970b` | 6 / 150 — [scan 2026-12-07 21:46Z](cve-scan-2026-12-07T2146Z.md) (1.3.10's own bytes; the 20:33Z [scan](cve-scan-2026-12-07.md) carries the 1.3.9 row `f05528c1…` at the same 6 / 150 — generator-source-only change, measured not assumed) |
-| `smiti/verisim-support` | `480ffb6b8591…` (1.3.9) | **reachable** (Docker Hub, published 2026-12-07) | 6 / 150 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
-| `python:3.12-slim` | `5e2bdb1b0d54…` (3.12.16) | reachable (Docker Hub, re-measured 261207) | 0 / 55 — [scan 2026-12-07](cve-scan-2026-12-07.md) |
+| `rustfs/rustfs` | `69bd3c4d8d79…` (1.0.7) | reachable (Docker Hub; no indirection since 261209) | 0 / 7 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
+| `amazon/aws-cli` | `3919b7efc68a…` (2.43.5) | reachable (Docker Hub) | 0 / 0 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
+| `fnsys/dockhand` | `63ffc7dd086f…` (v1.0.48) | reachable | 4 / 39 — [scan 2026-12-09](cve-scan-2026-12-09.md) (0 / 7 on 2026-10-01 against this same digest: the Trivy DB moved, the bytes did not) |
+| `ghcr.io/gethomepage/homepage` | `62d91aa40aaa…` (v2.9.1) | reachable | 0 / 29 — [scan 2026-12-09](cve-scan-2026-12-09.md) (v2.4.0 read 2 / 18 on 2026-10-01; the new bytes are a newer Node base, and CRITICAL is now 0) |
+| `$VERISIM_IMAGE_PREFIX/verisim-grocery` | `341c874bd6de…` (1.3.10) | **Docker Hub yes, estate registry NO** — `infra/verisim-grocery@sha256:341c874b…` and tag `1.3.10` answer 404 on 261207, as 1.3.9's `f05528c1…` still does, while the `ed2ada0f…` (1.3.8) and `45bdc612…` (1.3.6) controls answer 200; the estate mirror of both releases is carded as `t_1082970b` | 6 / 150 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
+| `smiti/verisim-support` | `480ffb6b8591…` (1.3.9) | **reachable** (Docker Hub, published 2026-12-07) | 6 / 150 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
+| `python:3.12-slim` | `5e2bdb1b0d54…` (3.12.16) | reachable (Docker Hub, re-measured 261207) | 0 / 55 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
 
 The registry host is written as the env indirection each compose file uses
-(`$MINIO_REGISTRY`, `$VERISIM_IMAGE_PREFIX`) rather than as a literal, because the
-published copy of this repository must not name the internal host. The digest is the
-cross-registry identity, and `$VERISIM_IMAGE_PREFIX` defaults to Docker Hub — where
-this repo is fully functional and needs no internal host at all.
+(`$VERISIM_IMAGE_PREFIX`) rather than as a literal, because the published copy of
+this repository must not name the internal host. The digest is the cross-registry
+identity, and `$VERISIM_IMAGE_PREFIX` defaults to Docker Hub — where this repo is
+fully functional and needs no internal host at all. The objectstore rows carry no
+indirection at all: both of its images are public (261209, `t_2c9dfdd8`), which is why
+`$MINIO_REGISTRY` appears in no row any more.
 
 Every count above is the count in the dated scan its row cites. The newest record is
-[`cve-scan-2026-12-07T2146Z.md`](cve-scan-2026-12-07T2146Z.md) (Trivy 0.75.0 on test
-107, all seven locked images scanned, none skipped), taken after the 1.3.10 re-pin;
-[`cve-scan-2026-12-07.md`](cve-scan-2026-12-07.md) is the 20:33Z run of the same UTC
-day, which read the lock before that re-pin and so carries `f05528c1c63b…` (1.3.9) in
-the grocery row. Two records for one day is the cadence working — a bump is exactly
-when step 3 says to re-scan — and the older one is still cited by name for the 1.3.9
-bytes, so neither may be overwritten: a second same-day record takes its UTC hour in
-the name (`docs/cve-scan-2026-12-07T2146Z.md`), never the bare date. That is enforced,
-not merely written down — `cve-scan.sh` exits 2 rather than replace an existing record
+[`cve-scan-2026-12-09.md`](cve-scan-2026-12-09.md) (Trivy 0.75.0 on test 107, all seven
+locked images scanned, none skipped, `not-scanned: 0`), taken when the objectstore pins
+entered the lock. Its two new rows are the reason to read the counts as dated:
+`rustfs@69bd3c4d…` reads 0 CRITICAL / 7 HIGH / 4 MEDIUM and `aws-cli@3919b7ef…` reads
+clean. **The 7 HIGH on RustFS is an ACCEPTED finding, not an oversight** — 1.0.7 is the
+current release, the count is base-image packages, and `docs/rustfs.md` records the
+decision; re-scan on the next re-pin rather than carrying these numbers forward.
+[`cve-scan-2026-12-07T2146Z.md`](cve-scan-2026-12-07T2146Z.md) remains the record for
+the 1.3.10 grocery bytes as the lock stood before this swap, and
+[`cve-scan-2026-12-07.md`](cve-scan-2026-12-07.md) is the 20:33Z run of that day, which
+read the lock before the 1.3.10 re-pin and so carries `f05528c1c63b…` (1.3.9) in the
+grocery row. Two records for one day is the cadence working — a bump is exactly when
+step 3 says to re-scan — and the older one is still cited by name for the 1.3.9 bytes,
+so neither may be overwritten: a second same-day record takes its UTC hour in the name
+(`docs/cve-scan-2026-12-07T2146Z.md`), never the bare date. That is enforced, not merely
+written down — `cve-scan.sh` exits 2 rather than replace an existing record
 (`t_389a518d`), so the 21:46Z run that produced this pair could not have destroyed the
 20:33Z one even without a hand-chosen `--out`.
 
@@ -323,10 +339,11 @@ The three registry pins moved on 2026-10-01 and the CVE counts travelled with th
 same config digests (`14cea493…`, `a7fe349e…`), same 9/6 and 1 layers, same versions.
 `quay.io/minio/minio@sha256:14cea493d9a3…` was **retired** (quay 401s the whole `minio`
 namespace) and `smiti/verisim-grocery@sha256:39f53c449f3b…` was **orphaned** (alive repo,
-that digest under no tag — a force-push or re-publish had dropped it). Both now resolve
-under the estate's own `admin/*` namespace (`$MINIO_REGISTRY/admin/*`,
-`t_03f13a8f`), so state 1 above is what a fresh slot gets. The old values are kept in
-`docs/image-pins.lock` as the history.
+that digest under no tag — a force-push or re-publish had dropped it). The grocery pin now
+resolves under the estate's own `infra/*` namespace (`t_03f13a8f`, `t_62b06c60`), so state 1
+above is what a fresh slot gets for it. The MinIO half of that relocation is history: the
+stack was replaced by RustFS on 261209 (t_2c9dfdd8) and both MinIO keys left
+`image-pins.lock` with it. The old values are kept in git as the history.
 
 That relocation covered the 2026-09-21 grocery bytes only. The pin has since moved
 four releases — `45bdc612…` / 1.3.6 (2026-11-16), `ed2ada0f…` / 1.3.8 (2026-12-01),
@@ -339,19 +356,24 @@ pull until the mirror lands (`t_1082970b`).
 
 Two things that scan is evidence of, not a suggestion:
 
-- **minio/mc is the sharp end.** `minio-init` runs `mc` as a one-shot on every
-  `compose up` with the S3 root credentials in its environment, and the pinned
-  binary carries 2 CRITICAL / 58 HIGH (2 / 51 in the 2026-10-01 record). Republishing
-  made the vulnerable build *recoverable*, not *upgradable*: no registry serves any
-  other version of it, so upgrading is still a vendor-or-build decision (build a
-  patched image and publish that, rather than a re-pin). `t_03f13a8f`.
+- **`minio/mc` was the sharp end, and that is why it is gone.** `minio-init` ran `mc`
+  as a one-shot on every `compose up` with the S3 root credentials in its environment,
+  and the pinned binary carried 2 CRITICAL / 58 HIGH (2 / 51 in the 2026-10-01 record).
+  Republishing made the vulnerable build *recoverable*, not *upgradable*: no registry
+  serves any other version of it, so upgrading was a vendor-or-build decision
+  (`t_03f13a8f`). The resolution was to remove the dependency rather than patch it —
+  `objectstore-init` now uses public, digest-pinned `amazon/aws-cli` for the same
+  head-bucket/create-bucket bootstrap (t_2c9dfdd8).
 - **These counts are dominated by the base OS**, not by application code, which is
   why the fix for a future finding is nearly always a re-pin rather than a patch.
 
 ## Related
 
-- `minio/README.md` — why those two images could not be re-pulled, and what republished
-  them to the estate's own `admin/*` namespace on 261001, in full.
+- `objectstore/README.md` — the current stack: why RustFS, the pin, the data dir, the
+  uid contract and the rollback path.
+- `docs/rustfs.md` — the decision record and the admission battery behind that pin.
+  (`minio/README.md`, the retired stack's record of why its two images could not be
+  re-pulled, is in git history at the swap commit `t_2c9dfdd8`.)
 - `e2e-testing/test-source-pin.sh` — the older, verisim-specific pin check. Kept:
   it asserts the data-contract properties of that one stack (pull_policy, no other
   stack claiming the same container_name). `verify-image-pins.sh` is repo-wide and

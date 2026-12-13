@@ -52,12 +52,13 @@ domain.
 
 **Delivery pivoted to S3 (data-lab#35/#36).** Instead of Superset email, the
 daily exec digest exports each of the exec dashboard's 8 KPI charts as a CSV (plus a
-`manifest.json`) into the MinIO `s3://reports/exec-report/<date>/` bucket. The
+`manifest.json`) into the object store's `s3://reports/exec-report/<date>/` bucket. The
 export runs from the Airflow DAG **`exec_report_s3_export`**
 (`airflow/dags/exec_report_s3_export_dag.py`, `airflow/dags/export_exec_report.py`),
-scheduled `0 6 * * *`. MinIO is provisioned in `minio/compose.yaml` (bucket
-`reports`; the root credential is `S3_ACCESS_KEY`/`S3_SECRET_KEY` from `global.env`,
-generated per host — see `minio/README.md`). The dashboard is resolved **by title**
+scheduled `0 6 * * *`. The store is RustFS since 2026-12-09 (`t_2c9dfdd8`; it was
+MinIO), provisioned in `objectstore/compose.yaml` (bucket `reports`; the root
+credential is `S3_ACCESS_KEY`/`S3_SECRET_KEY` from `global.env`, generated per host —
+see `objectstore/README.md`). The dashboard is resolved **by title**
 ("Store — Executive Performance Overview"), never by id — ids drift across reseeds
 (13 when this section was first written, 10 after the 2026-08 reseed, 11 on the
 rebuilt dev/106 of 2026-11-16), which is why a hardcoded id here would be a time bomb.
@@ -78,13 +79,13 @@ That gap is worth keeping in view. Until 2026-11-15 the DAG was paused on both s
 `infra/scripts/app-layer.sh` step 8's unpause list did not name it and this script only
 *checks* `is_paused` (it reports the state, it does not change it). A provisioned slot
 therefore delivered no daily export and looked exactly as healthy as one that did. The last
-export in MinIO before the fix was `exec-report/2026-10-01/` on dev/106; test/107's
+export in the object store before the fix was `exec-report/2026-10-01/` on dev/106; test/107's
 `reports` bucket is empty.
 
 **Decision: it runs on every slot**, not a manual/opt-in job. Nothing about it
-is slot-specific — MinIO is one of app-layer's 17 required containers, `minio-init`
-creates the `reports` bucket, and `global.env` carries the `S3_*` keys the DAG defaults
-to, on both slots. Two cards carry the fix:
+is slot-specific — the object store is one of app-layer's required containers,
+`objectstore-init` creates the `reports` bucket, and `global.env` carries the `S3_*` keys
+the DAG defaults to, on both slots. Two cards carry the fix:
 
 * **t_79c54bc0** (data-lab) — **done.** The DAG could not succeed as originally written:
   unpausing it fires the current `06:00Z` interval, and both attempts failed in ~2 s with
@@ -144,8 +145,8 @@ slot's truth, not a bug in the script: the fix there is a deploy, not an edit he
 
 (Superset's built-in `/api/v1/report/` email/PDF blueprint is intentionally
 **not** used — Superset 4.1.2's `/chart/data` endpoint is broken server-side,
-and the stock image has no headless browser for screenshots. The Airflow + MinIO path
-is the right one; the SQL-Lab step in the middle of it is what t_79c54bc0 removes, and
+and the stock image has no headless browser for screenshots. The Airflow + object-storage
+path is the right one; the SQL-Lab step in the middle of it is what t_79c54bc0 removes, and
 the rate limit above is why it cannot stay.)
 
 ## Regenerating docs

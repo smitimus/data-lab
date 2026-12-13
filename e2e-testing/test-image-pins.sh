@@ -144,19 +144,23 @@ rm -rf "$d"
 # --- 9b. a STALE lock key whose ref carries `${…}` still fails ----------------
 # The regression for the check-D reverse direction. It compared lock keys with an
 # awk REGEXP built from the repo path, so any ref containing a metacharacter never
-# matched: minio/verisim pins now start `${MINIO_REGISTRY:-registry.invalid}/…`,
-# and `${`, `}` and `-` are all pattern syntax. The result was the check calling a
-# fully consistent tree divergent (3 spurious "no compose file pins it" failures on
-# a green tree).
+# matched: pins written as `${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/…` carry `${`,
+# `}` and `-`, all pattern syntax. The result was the check calling a fully
+# consistent tree divergent (3 spurious "no compose file pins it" failures on a
+# green tree).
 #
 # This case pins the direction that actually matters: now that the comparison is a
 # fixed-string `index()`, an interpolated key that IS stale must still be caught. A
 # naive "make the regexp tolerate `${}`" fix would have passed the green tree and
 # silently stopped detecting stale records for exactly these refs.
+#
+# REBASED 261209 (t_2c9dfdd8): the case used to drop `minio/compose.yaml`, whose two
+# `${MINIO_REGISTRY:-registry.invalid}/…` keys were the interpolated ones. That stack
+# is gone and the objectstore pins are literal, so the case now drops
+# `verisim-grocery/compose.yaml` — the one remaining stack whose ref is interpolated.
 d="$(fresh)"
-# Drop the minio stack's compose file but leave BOTH interpolated lock keys behind.
-rm -f "$d/minio/compose.yaml"
-expect "stale INTERPOLATED lock key (minio removed) FAILS" fail "$(run "$d")"
+rm -f "$d/verisim-grocery/compose.yaml"
+expect "stale INTERPOLATED lock key (verisim-grocery removed) FAILS" fail "$(run "$d")"
 grep -q "no compose file pins it" /tmp/pinout.$$ \
   && echo "         (named the stale interpolated record — the fix did not blind the check)" \
   || echo "         MISSING the stale-record diagnosis"
@@ -166,17 +170,19 @@ rm -rf "$d"
 # The other half of the pair: the interpolated keys must not trip the check while
 # the tree is consistent, or the fix above would be "detecting" nothing at all.
 d="$(fresh)"
-grep -hE '^[[:space:]]*image:' "$SRC"/minio/compose.yaml \
-  | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//' \
-  | grep -E '@sha256:' | sed -E 's#/@sha256:.*#@#' > /tmp/interp-keys.$$
+# Only real lock entries, not the prose above them: comment lines mention
+# `verisim-grocery@sha256:…` too, and a key derived from one of those would strip
+# to an empty pattern — which `grep -f` reads as "match everything".
+grep -E '^[^#]*verisim-grocery@sha256:' "$d/docs/image-pins.lock" \
+  | sed -E 's/[[:space:]]*#.*$//; s/[[:space:]]+$//' > /tmp/interp-keys.$$
 if [ -s /tmp/interp-keys.$$ ]; then
   grep -v -F -f /tmp/interp-keys.$$ "$d/docs/image-pins.lock" > "$d/docs/image-pins.lock.new" \
     && mv "$d/docs/image-pins.lock.new" "$d/docs/image-pins.lock"
-  rm -f "$d/minio/compose.yaml"
+  rm -f "$d/verisim-grocery/compose.yaml"
   expect "consistent tree with interpolated keys removed PASSES" pass "$(run "$d")"
   rm -f /tmp/interp-keys.$$
 else
-  FAIL=$((FAIL+1)); printf '  %sBAD%s  could not derive the interpolated minio keys from compose\n' "$RED" "$OFF"
+  FAIL=$((FAIL+1)); printf '  %sBAD%s  could not derive the interpolated verisim-grocery lock key\n' "$RED" "$OFF"
 fi
 rm -rf "$d"
 
@@ -238,21 +244,22 @@ expect "lock key written as the resolved literal still PASSES" pass "$(run "$d")
 rm -rf "$d"
 
 # --- 10. a stack with no image: line at all must not pass silently ----------
-# Both images of a stack must be removed, and the LOCK edit has to follow the same
+# Every image of a stack must be removed, and the LOCK edit has to follow the same
 # shape. `sed '/minio/d'` was the whole edit when this case was written, and it
 # stopped being enough the moment minio pinned a SECOND image (admin/mc, added by
-# t_03f13a8f): `/minio/d` matches only the minio line, so the admin/mc lock entry
+# t_03f13a8f): `/minio/d` matches only the minio line, so the dead lock entry
 # survived while its compose file did not — and check D's reverse direction
 # correctly reported the record as stale, failing this case on a green tree.
 # The checker was right and the fixture was wrong. Grep the LOCK for the images of
-# the stacks being removed, by digest key, so adding a third pinned image to any
-# stack cannot silently break this case again.
-d="$(fresh)"; rm -f "$d/dockhand/compose.yaml" "$d/minio/compose.yaml"
+# the stacks being removed, by digest key, so adding a second pinned image to any
+# stack cannot silently break this case again — which is exactly what the swap did
+# to objectstore (rustfs + amazon/aws-cli, 261209).
+d="$(fresh)"; rm -f "$d/dockhand/compose.yaml" "$d/objectstore/compose.yaml"
 # Drop every lock line naming an image of a removed stack: the compose files that
 # were just deleted list exactly those refs. Fixed-string matching (`grep -F`), so
 # nothing in a registry path or a digest is ever read as a pattern — the regex
 # address forms (`\# re@#d`, `\|re@d`) either drop every line or abort on the `@`.
-grep -hE '^[[:space:]]*image:' "$SRC"/dockhand/compose.yaml "$SRC"/minio/compose.yaml \
+grep -hE '^[[:space:]]*image:' "$SRC"/dockhand/compose.yaml "$SRC"/objectstore/compose.yaml \
   | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/[[:space:]]+#.*$//; s/[[:space:]]+$//' \
   | grep -E '@sha256:' | sed -E 's#/@sha256:.*#@#' > /tmp/removed-keys.$$
 if [ ! -s /tmp/removed-keys.$$ ]; then
@@ -275,17 +282,26 @@ else
 fi
 rm -rf "$d"
 
-# --- 11-14. --online: the sentinel is NOT PROBED, a supplied host IS -----------
-# t_606fd550. Until 261116 `--online` could not pass on ANY correct tree: minio's
-# registry is `${MINIO_REGISTRY:-registry.invalid}` and the committed default is a
-# reserved, by-design unresolvable name, so check E handed it to the registry probe
-# and failed on the transport error — a standing false failure in the mode
-# docs/image-pins.md prescribes for proving a pin on a slot.
+# --- 11-14. --online: a sentinel host is NOT PROBED, a supplied host IS --------
+# t_606fd550. Until 261116 `--online` could not pass on ANY correct tree: the
+# minio stack's registry was `${MINIO_REGISTRY:-registry.invalid}` and the
+# committed default is a reserved, by-design unresolvable name, so check E handed
+# it to the registry probe and failed on the transport error — a standing false
+# failure in the mode docs/image-pins.md prescribes for proving a pin on a slot.
 #
 # These cases need NO network. The probe is replaced by a stub that records exactly
 # what check E asked for and answers on request, which is what makes the assertions
 # possible at all: the point of the fix is *which host and which digest* gets probed,
 # and that is only observable by watching the call.
+#
+# REBASED 261209 (t_2c9dfdd8): the minio stack WAS the only sentinel ref in the
+# tree, and it is gone — every live pin is public now. Deleting these cases would
+# drop the coverage of check E's sentinel handling, which is still code the gate
+# runs and docs/image-pins.md still documents; leaving them pointed at minio would
+# have made them assert against a file that no longer exists (13 and 14 would have
+# gone red on a green tree). So each case PLANTS one synthetic sentinel stack into
+# a throwaway copy: the mechanism is exercised against a real fixture, and the live
+# tree carries no sentinel at all.
 mkstub() { # <dir> -> writes a network-free registry-digest.sh into the copy
   cat > "$1/e2e-testing/lib/registry-digest.sh" <<'STUB'
 #!/usr/bin/env bash
@@ -298,12 +314,28 @@ echo "OK $1@$2"; exit 0
 STUB
 }
 
-# 11. no MINIO_REGISTRY: the sentinel pins are NOT PROBED, said out loud, and the run
+# The fixture pin. A synthetic 64-hex digest, and an owner the live tree never
+# names, so a failure here can only be about the sentinel logic.
+SENT_DIG="sha256:$(printf 'c%.0s' $(seq 1 64))"
+SENT_KEY='${TEST_SENTINEL_REGISTRY:-registry.invalid}/test/sentinel@'"$SENT_DIG"
+plant_sentinel() { # <dir> -> adds a stack whose registry host IS the sentinel
+  mkdir -p "$1/sentinelprobe"
+  {
+    echo 'services:'
+    echo '  sentinelprobe:'
+    echo '    image: '"$SENT_KEY"
+    echo '    pull_policy: missing'
+  } > "$1/sentinelprobe/compose.yaml"
+  printf '%s\t%s\n' "$SENT_KEY" '# fixture: the only sentinel ref in this copy' \
+    >> "$1/docs/image-pins.lock"
+}
+
+# 11. no host supplied: the sentinel pin is NOT PROBED, said out loud, and the run
 #     PASSES. Both halves matter — failing is the bug being fixed, and passing
 #     silently would turn a skip into a green light.
-d="$(fresh)"; mkstub "$d"; : > "$d/calls.log"
+d="$(fresh)"; plant_sentinel "$d"; mkstub "$d"; : > "$d/calls.log"
 code="$(STUB_LOG="$d/calls.log" run "$d" --online)"
-expect "--online with no MINIO_REGISTRY PASSES (sentinel not probed)" pass "$code"
+expect "--online with no host supplied PASSES (sentinel not probed)" pass "$code"
 grep -q "NOT PROBED" /tmp/pinout.$$ \
   && echo "         (said which pins were not probed, and why)" \
   || echo "         MISSING the not-probed note"
@@ -323,19 +355,16 @@ else
 fi
 rm -rf "$d"
 
-# 12. MINIO_REGISTRY supplied: the probe goes to THAT host, with the digest the TREE
-#     pins. Both halves are the fix: expanding the host is what makes the documented
-#     slot procedure possible, and NOT expanding the digest is what keeps a
-#     re-pointed pin red regardless of what the environment happens to say.
-d="$(fresh)"; mkstub "$d"; : > "$d/calls.log"
-code="$(MINIO_REGISTRY=mirror.example.net:5000 STUB_LOG="$d/calls.log" run "$d" --online)"
-expect "--online with MINIO_REGISTRY supplied PASSES" pass "$code"
-grep -qxF "mirror.example.net:5000/admin/minio sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2" "$d/calls.log" \
-  && echo "         (probed the supplied host with the pinned minio digest)" \
-  || echo "         BAD: did not probe mirror.example.net:5000/admin/minio with the tree digest"
-grep -qxF "mirror.example.net:5000/admin/mc sha256:eb4ea9884b77704230e2423e9004d2fa738dc272876b9cc41a297d29443b8780" "$d/calls.log" \
-  && echo "         (and admin/mc, at the same host)" \
-  || echo "         BAD: mc was not probed at the supplied host"
+# 12. host supplied: the probe goes to THAT host, with the digest the TREE pins.
+#     Both halves are the fix: expanding the host is what makes the documented slot
+#     procedure possible, and NOT expanding the digest is what keeps a re-pointed
+#     pin red regardless of what the environment happens to say.
+d="$(fresh)"; plant_sentinel "$d"; mkstub "$d"; : > "$d/calls.log"
+code="$(TEST_SENTINEL_REGISTRY=mirror.example.net:5000 STUB_LOG="$d/calls.log" run "$d" --online)"
+expect "--online with the host supplied PASSES" pass "$code"
+grep -qxF "mirror.example.net:5000/test/sentinel $SENT_DIG" "$d/calls.log" \
+  && echo "         (probed the supplied host with the pinned fixture digest)" \
+  || echo "         BAD: did not probe mirror.example.net:5000/test/sentinel with the tree digest"
 grep -q "registry.invalid" "$d/calls.log" \
   && echo "         BAD: the sentinel was still probed as well" \
   || echo "         (the sentinel default was not probed — the host won)"
@@ -355,11 +384,11 @@ rm -rf "$d"
 #     AND lock are edited together, so check D cannot see it — only asking the
 #     registry can, which is precisely what supplying a host buys.
 OTHER=sha256:aeb119a8ad1082e112396b9fad60e83419318dfe6bd84ecccf99f6339a169cfc
-d="$(fresh)"; mkstub "$d"; : > "$d/calls.log"
-sed -i "s|admin/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2|admin/minio@$OTHER|" \
-  "$d/minio/compose.yaml" "$d/docs/image-pins.lock"
-code="$(MINIO_REGISTRY=mirror.example.net:5000 STUB_LOG="$d/calls.log" \
-        STUB_FAIL="mirror.example.net:5000/admin/minio@$OTHER" run "$d" --online)"
+d="$(fresh)"; plant_sentinel "$d"; mkstub "$d"; : > "$d/calls.log"
+sed -i "s|test/sentinel@$SENT_DIG|test/sentinel@$OTHER|" \
+  "$d/sentinelprobe/compose.yaml" "$d/docs/image-pins.lock"
+code="$(TEST_SENTINEL_REGISTRY=mirror.example.net:5000 STUB_LOG="$d/calls.log" \
+        STUB_FAIL="mirror.example.net:5000/test/sentinel@$OTHER" run "$d" --online)"
 expect "--online FAILS on a re-pointed digest at a supplied host" fail "$code"
 grep -q "does NOT resolve" /tmp/pinout.$$ \
   && echo "         (named the digest the registry does not serve)" \
@@ -369,9 +398,9 @@ rm -rf "$d"
 # 14. a REAL host that will not answer is still a failure, never a skip. The sentinel
 #     test is on a reserved `.invalid` name only; a broken slot must not be able to
 #     disguise itself as "registry supplied per slot".
-d="$(fresh)"; mkstub "$d"; : > "$d/calls.log"
-code="$(MINIO_REGISTRY=no-such-registry.example.test STUB_LOG="$d/calls.log" \
-        STUB_FAIL="no-such-registry.example.test/admin/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2" \
+d="$(fresh)"; plant_sentinel "$d"; mkstub "$d"; : > "$d/calls.log"
+code="$(TEST_SENTINEL_REGISTRY=no-such-registry.example.test STUB_LOG="$d/calls.log" \
+        STUB_FAIL="no-such-registry.example.test/test/sentinel@$SENT_DIG" \
         run "$d" --online)"
 expect "--online FAILS when a supplied host does not serve the pin" fail "$code"
 grep -q "NOT PROBED" /tmp/pinout.$$ \

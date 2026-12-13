@@ -256,7 +256,7 @@ eq "exit code" "$RC" 0
 # The summary must describe the state the run produced, not the one it read:
 # a filled pair is not "KEPT" (that word is for a value this run left alone).
 has   "--no-rotate reports the pair it filled" "$OUT" \
-      "--no-rotate filled an entirely absent MinIO root pair"
+      "--no-rotate filled an entirely absent object-storage root pair"
 hasnt "a filled pair is not reported as KEPT" "$OUT" "still carry a published default — KEPT"
 
 echo
@@ -282,7 +282,7 @@ has "published+absent: refusal names the access-key state" "$OUT" "S3_ACCESS_KEY
 has "published+absent: refusal names the secret state" "$OUT" "S3_SECRET_KEY: absent"
 has "published+absent: refusal says nothing was written" "$OUT" "Nothing was written."
 has "published+absent: refusal names the live-pair recovery" "$OUT" \
-    "docker exec minio printenv MINIO_ROOT_USER MINIO_ROOT_PASSWORD"
+    "docker exec objectstore printenv RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY"
 hasnt "published+absent: no rotation is claimed" "$OUT" "rotating them"
 
 MIX2=$(make_fixture "$WORK/mixed2" postgres "$SENT_S3" adminadmin)

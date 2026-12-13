@@ -36,7 +36,7 @@
 #              keeps the old value, and phase 4 then fails its own EDW assertion
 #              (t_4a1a8fe2, measured on dev/106). Phase 3 therefore asks for
 #              --no-rotate: absent keys are filled, published defaults are kept.
-#              The MinIO root pair is one credential: a wholly absent pair is
+#              The object-storage root pair is one credential: a wholly absent pair is
 #              filled, a present pair is kept whole, and a HALF-present pair is
 #              refused (exit 4) rather than invented. The deciding fact is
 #              whether anything LIVE exists: a
@@ -718,7 +718,7 @@ phase_reseed() {
     fi
     echo "  live _conf/ present (--no-wipe): generate-secrets.sh --no-rotate"
     echo "  (fills absent keys only — a published default is kept, not rotated;"
-    echo "   a half-present MinIO root pair is refused, exit 4, nothing written)"
+    echo "   a half-present object-storage root pair is refused, exit 4, nothing written)"
   else
     echo "  no live _conf/ to preserve: generate-secrets.sh (fresh secrets)"
   fi
@@ -733,22 +733,26 @@ phase_reseed() {
 
 phase_start() {
   echo "=== Phase 4: START ==="
-  # A slot whose global.env still carries the committed `registry.invalid` sentinel
-  # cannot pull the minio images, and this used to be reported as "start (some
+  # A slot whose global.env still carried the committed `registry.invalid` sentinel
+  # could not pull the minio images, and this used to be reported as "start (some
   # stacks)" — the same verdict as a stack that is genuinely down (t_4188a74d). The
   # two are not the same thing: one is missing configuration, the other is a
   # platform defect. Name the configuration gap instead, before anything starts.
+  #
+  # 261209 (t_2c9dfdd8): the objectstore stack has no sentinel — both of its images
+  # are public digests — so this now matches nothing on a correct tree. The check
+  # stays until the registry apparatus is removed: it is harmless (an empty match)
+  # and it is still the right diagnosis if any stack ever renders a sentinel again.
   local sentinel
-  sentinel="$(cd "$DATALAB" && docker compose -f minio/compose.yaml config --images 2>/dev/null \
+  sentinel="$(cd "$DATALAB" && docker compose -f objectstore/compose.yaml config --images 2>/dev/null \
               | grep -E '(^|/)registry\.invalid/' || true)"
   if [ -n "$sentinel" ]; then
-    fail "start (MINIO_REGISTRY is the committed sentinel — this slot's global.env is not configured)"
+    fail "start (a stack's registry HOST is the committed sentinel — this slot's global.env is not configured)"
     printf '%s\n' "$sentinel" | sed 's/^/      /'
     echo "      The images are not missing: the registry HOST is unset on this slot."
-    echo "      Set it, sync it, then re-run the cycle:"
-    echo "          sed -i 's|^MINIO_REGISTRY=.*|MINIO_REGISTRY=<registry-host>|' $DATALAB/global.env"
+    echo "      Set the variable the ref interpolates, sync it, then re-run the cycle:"
     echo "          (cd $DATALAB && python3 global-env-sync.py)"
-    echo "      See minio/README.md, 'MINIO_REGISTRY — the one thing a fresh slot must set'."
+    echo "      See docs/image-pins.md ('--online probes the host the environment supplies')."
     return
   fi
   (cd "$DATALAB" && bash start.sh --continue-on-error) || fail "start (some stacks)"

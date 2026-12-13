@@ -58,8 +58,8 @@ DASHBOARD_SLUG = "store_performance_exec"
 DAG_ID = "exec_report_s3_export"
 EXPECTED_CHARTS = 8  # KPI big-number cards: one per domain + points liability
 
-# MinIO defaults (mirror export_exec_report.py / global.env / minio/.env).
-S3_ENDPOINT = os.environ.get("S3_ENDPOINT", "http://minio:9000")
+# S3 defaults (mirror export_exec_report.py / global.env / objectstore/.env).
+S3_ENDPOINT = os.environ.get("S3_ENDPOINT", "http://objectstore:9000")
 S3_ACCESS_KEY = os.environ.get("S3_ACCESS_KEY", "admin")
 S3_SECRET_KEY = os.environ.get("S3_SECRET_KEY", "adminadmin")
 S3_BUCKET = os.environ.get("S3_BUCKET", "reports")

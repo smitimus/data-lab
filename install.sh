@@ -318,14 +318,13 @@ patch_global_secret_if_missing() {
 #   YOUR_TIMEZONE           → system timezone (e.g. America/New_York)
 #   YOUR_INSTALL_DIR        → path where the repo was cloned
 #   YOUR_CONF_DIR           → path where runtime config/data is stored
-#   YOUR_INTERNAL_REGISTRY  → registry host holding the minio/mc digests
-#                             (261004, t_868ff102). Prompted for, NOT guessed:
-#                             minio/compose.yaml reads ${MINIO_REGISTRY} and there
-#                             is no public default that resolves, because those
-#                             images exist in no public registry. Left unfilled it
-#                             keeps `registry.invalid`, which cannot resolve — so a
-#                             FRESH slot fails loudly at pull rather than pulling
-#                             the wrong bytes.
+#   YOUR_INTERNAL_REGISTRY  → registry host that USED to hold the minio/mc digests
+#                             (261004, t_868ff102). Since 261209 the objectstore
+#                             stack (RustFS, t_2c9dfdd8) pins PUBLIC digests and no
+#                             compose file interpolates ${MINIO_REGISTRY}, so this
+#                             substitution and the prompt below are inert on a
+#                             current tree — they are the leftover MinIO registry
+#                             apparatus, removed by a follow-up card.
 #   GENERATE_ME_FERNET_KEY  → Airflow Fernet key
 #   GENERATE_ME_SECRET      → shared session signing key
 #   GENERATE_ME_ENCRYPTION_KEY → Dockhand encryption key
@@ -888,26 +887,30 @@ main() {
   fi
 
   # --- Ask about the internal container registry ----------------------------
-  # The minio/mc images exist in no public registry, so this is the one value a
-  # fresh install genuinely cannot work without. It cannot be detected either — it
-  # is a hostname in the estate's own DNS, not a property of this machine — so it is
-  # asked for. See the YOUR_INTERNAL_REGISTRY entry in fill_env()'s header.
-  #
-  # Left blank it is NOT a problem for an upgrade (pull_policy: missing means a host
-  # holding the bytes never contacts a registry); it matters only for a host that
-  # must pull. Say so rather than blocking: a non-interactive install must still run.
+  # 261209 (t_2c9dfdd8): ASK ONLY IF A STACK STILL INTERPOLATES IT. The prompt
+  # existed because the minio/mc images lived in no public registry and
+  # ${MINIO_REGISTRY} had no default that resolved. The objectstore stack replaced
+  # them with public digests, so on a current tree the question has no consumer —
+  # asking it would be a fresh install being told to supply a value nothing reads.
+  # The grep is the condition rather than a deletion because the key, its
+  # substitution and the sentinel guard are removed as ONE unit by a follow-up card;
+  # until then this block stays correct if anything ever interpolates it again.
+  if grep -rqs 'MINIO_REGISTRY' "$INSTALL_DIR"/*/compose.yaml 2>/dev/null; then
   INTERNAL_REGISTRY="${INTERNAL_REGISTRY:-}"
   if [[ -z "$INTERNAL_REGISTRY" ]]; then
-    log "Asking for the internal registry host (needed only to PULL minio/mc)..."
+    log "Asking for the internal registry host (a stack interpolates \${MINIO_REGISTRY})..."
     printf 'Internal container registry host (blank to skip): ' >&2
     read -r INTERNAL_REGISTRY || INTERNAL_REGISTRY=""
   fi
   if [[ -n "$INTERNAL_REGISTRY" ]]; then
     log "Internal registry: ${INTERNAL_REGISTRY}"
   else
-    warn "No internal registry set. minio will render registry.invalid and cannot be"
-    warn "  PULLED on a fresh host. A host that already holds the image is unaffected."
+    warn "No internal registry set, and a compose file interpolates \${MINIO_REGISTRY}."
+    warn "  That stack will render registry.invalid and cannot be PULLED on a fresh host."
     warn "  Re-run with INTERNAL_REGISTRY=<host> or set MINIO_REGISTRY in global.env."
+  fi
+  else
+    log "Internal registry: not asked — no compose file interpolates \${MINIO_REGISTRY}"
   fi
 
   # --- Generate .env files -------------------------------------------------

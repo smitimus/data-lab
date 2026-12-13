@@ -400,9 +400,9 @@ unpause — a manual unpause fires the current interval's catch-up run (see the
 cannot-succeed section below, and `catchup=False` does not suppress it).
 
 **Decision (t_ab994210): it runs on every slot.** Nothing about the export is
-slot-specific — `minio` is one of app-layer's 17 required containers, `minio-init` creates
-the `reports` bucket idempotently, and `global.env` carries the `S3_*` keys the DAG
-defaults to, on both slots.
+slot-specific — the object store (`objectstore`) is one of app-layer's required containers,
+`objectstore-init` creates the `reports` bucket idempotently, and `global.env` carries the
+`S3_*` keys the DAG defaults to, on both slots.
 
 **It could not succeed as written; that is fixed (t_79c54bc0).** Measured on dev/106,
 2026-11-15 21:05Z: unpausing it created the missed `06:00Z` interval (as `catchup=False`

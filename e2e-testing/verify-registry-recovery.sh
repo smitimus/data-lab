@@ -74,11 +74,15 @@ say "tree:  $ROOT"
 say ""
 
 # The critical set: images whose loss stops production. Deliberately NOT "every
-# image in the repo" — a lost superset image is an outage, a lost minio image also
-# takes a scheduled DAG down, and mixing the two dilutes the alarm. Extend this list
-# when another image becomes load-bearing, and say why in a comment.
+# image in the repo" — a lost superset image is an outage, a lost object-storage
+# image also takes a scheduled DAG down, and mixing the two dilutes the alarm.
+# Extend this list when another image becomes load-bearing, and say why in a comment.
+#
+# 261209 (t_2c9dfdd8): minio/compose.yaml -> objectstore/compose.yaml. Both of that
+# stack's pins are PUBLIC now (rustfs + amazon/aws-cli on Docker Hub), so this row
+# should report reachable from any host — which is the improvement the swap bought.
 CRITICAL=(
-  "minio/compose.yaml"
+  "objectstore/compose.yaml"
   "verisim-grocery/compose.yaml"
 )
 
@@ -90,14 +94,15 @@ run_host() {
 }
 
 # Resolve compose interpolation in an image ref, so a ref written as
-# ${MINIO_REGISTRY:-registry.invalid}/admin/minio becomes a probeable hostname.
+# ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery becomes a probeable hostname.
 #
-# Needed because minio's and verisim-grocery's pins carry their registry HOST as an
-# env indirection (261004, t_868ff102 — the public mirror must not name the estate's
+# Needed because verisim-grocery's pin carries its registry HOST as an env
+# indirection (261004, t_868ff102 — the public mirror must not name the estate's
 # internal registry). Before this, the raw `${…}` text was handed to
 # registry-digest.sh as if it were a host, and every check came back UNPROVEN with
 # "probe failed" — which is the script's way of saying "I could not check", so the
-# tool silently stopped being able to check the two stacks it exists to protect.
+# tool silently stopped being able to check the stack it exists to protect.
+# (The minio pins that used to share this shape were removed on 261209, t_2c9dfdd8.)
 #
 # Only the `${VAR}` and `${VAR:-default}` forms are expanded, and only with the
 # environment this script was given; an unset var with no default is left alone and
@@ -240,7 +245,7 @@ done
 
 say "critical images checked: $ROWS"
 if [ "$ATRISK" -gt 0 ]; then
-  echo "REGISTRY RECOVERY: AT RISK — $ATRISK image(s) exist in no reachable registry. Do NOT prune; republish first (see minio/README.md)" >&2
+  echo "REGISTRY RECOVERY: AT RISK — $ATRISK image(s) exist in no reachable registry. Do NOT prune; republish first (see objectstore/README.md)" >&2
   [ "$SENTINELS" -gt 0 ] && echo "  (plus $SENTINELS more this slot has not been configured to pull)" >&2
   exit 1
 fi
@@ -251,7 +256,7 @@ fi
 # one instruction that would fix it. Still non-zero: a prune here is unrecoverable.
 if [ "$SENTINELS" -gt 0 ]; then
   echo "REGISTRY RECOVERY: NOT CONFIGURED — $SENTINELS image(s) name the unresolvable registry.invalid default, so THIS HOST cannot pull them." >&2
-  echo "  the images are not missing; set MINIO_REGISTRY in global.env (see minio/README.md)." >&2
+  echo "  the images are not missing; set the registry host the ref interpolates in global.env (no live pin interpolates one since 261209 — see objectstore/README.md)." >&2
   [ "$UNPROVEN" -gt 0 ] && echo "  plus $UNPROVEN check(s) that could not be completed (see above)." >&2
   exit 1
 fi

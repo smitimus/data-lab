@@ -29,7 +29,7 @@ services:
     # reading `RepoDigests` back on dev 106 and test 107 (identical on both).
     # Docker Hub still serves it: `GET /v2/fnsys/dockhand/manifests/<digest>`
     # returns 200, and the same digest is published as tag `v1.0.48` — so unlike
-    # minio (minio/README.md) this pin IS re-resolvable on a fresh host. The
+    # the retired MinIO pins this one IS re-resolvable on a fresh host. The
     # version is recorded here for humans; the digest is what compose resolves.
     #
     # `missing` so `compose up` uses the exact bytes named here when the host

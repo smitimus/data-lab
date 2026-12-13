@@ -194,10 +194,13 @@ esac
 # Verify after any image bump with: docker inspect superset --format '{{.Config.User}}'
 SUPERSET_UID=1000
 
-# minio/compose.yaml declares no `user:`, so the minio container runs as root
-# (uid 0) and is the only thing that mounts _conf/minio. The S3 export writes
-# through the boto3 API, never the filesystem, so nothing else needs access.
-MINIO_UID=0
+# objectstore/compose.yaml declares no `user:`, so the container runs as the
+# image's own `rustfs` user (uid/gid 10001) and is the only thing that mounts
+# _conf/objectstore. The S3 export writes through the boto3 API, never the
+# filesystem, so nothing else needs access. RustFS writes its `.rustfs.sys` metadata
+# tree into the data dir at start, so a root-owned 0755 dir (what the MinIO image,
+# uid 0, was given) is not enough — it has to be owned by 10001.
+OBJECTSTORE_UID=10001
 
 # set_owner PATH UID:GID -- chown a directory tree, best effort. init.sh normally
 # runs as root; when it does not we say so loudly instead of dying under `set -e`
@@ -503,12 +506,33 @@ seed_conf() {
     [ -f "$seedlock" ] || : > "$seedlock"
     chown "${SUPERSET_UID}:${SUPERSET_UID}" "$seedlock" 2>/dev/null || true
     chmod 664 "$seedlock"
-    # minio: S3 object storage for the data-lab#35 report export.
-    # minio/compose.yaml declares no `user:`, so the container runs as root
-    # (uid 0) and is the only writer. Owned by that uid (C5).
-    mkdir -p "$CONF/minio"
-    set_owner "$CONF/minio" "${MINIO_UID}:${MINIO_UID}"
-    chmod 750 "$CONF/minio"
+    # objectstore: S3 object storage (RustFS) for the data-lab#35 report export.
+    # The image runs as uid/gid 10001 and writes `.rustfs.sys` into the data dir,
+    # so it must own the directory; 750 rather than world-writable (C5).
+    #
+    # ADOPTING A MINIO DATA DIR (t_2c9dfdd8). A slot that ran the minio stack
+    # keeps its objects in $CONF/minio. RustFS reads that layout directly, so the
+    # first run on such a slot copies it — ONCE, into a temp dir that is renamed
+    # into place, so an interrupted copy can never leave a half-populated
+    # objectstore/ that RustFS would then serve as complete. The MinIO directory is
+    # left untouched: it is the rollback path until the soak card passes.
+    if [ ! -d "$CONF/objectstore" ] && [ -d "$CONF/minio" ]; then
+        echo "  objectstore: adopting the existing $CONF/minio data dir (copy, original kept)"
+        if rm -rf "$CONF/objectstore.tmp" 2>/dev/null \
+           && mkdir -p "$CONF/objectstore.tmp" \
+           && cp -a "$CONF/minio/." "$CONF/objectstore.tmp/" \
+           && mv "$CONF/objectstore.tmp" "$CONF/objectstore"; then
+            echo "  objectstore: copied $(du -sh "$CONF/objectstore" 2>/dev/null | cut -f1) of objects"
+        else
+            echo "  WARNING: could not copy $CONF/minio -> $CONF/objectstore." >&2
+            echo "           RustFS will start on an EMPTY data dir; copy it by hand" >&2
+            echo "           before starting the stack if those objects matter." >&2
+            rm -rf "$CONF/objectstore.tmp" 2>/dev/null || true
+        fi
+    fi
+    mkdir -p "$CONF/objectstore"
+    set_owner "$CONF/objectstore" "${OBJECTSTORE_UID}:${OBJECTSTORE_UID}"
+    chmod 750 "$CONF/objectstore"
 
     # reporting/ is a compose mount for the superset service (/app/reporting, so
     # the registry gate can read the contract; t_0f626849). Docker creates a
