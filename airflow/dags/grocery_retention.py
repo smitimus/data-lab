@@ -14,7 +14,7 @@ intermediate/mart need no task of their own — is `docs/RETENTION.md`.
 
 Both halves run every night, EDW first:
 
-    WAIT     wait_for_loads_at_rest (no ingest/pipeline run in flight)
+    WAIT     wait_for_loads_at_rest (no ingest/pipeline/dbt run in flight)
     EDW      plan (dry run) → apply_raw → prune_orphans → verify
     SOURCE   report (dry run) → apply_source → verify_source
 
@@ -98,8 +98,12 @@ if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
 # DAGs that WRITE the layers this one deletes from: the ingest fills raw_* and
-# reads the source, the umbrella pipeline owns both ends of that.
-LOAD_DAGS = ("grocery_ingest_api", "grocery_complete_pipeline")
+# reads the source, the umbrella pipeline owns both ends of that. `grocery_dbt` is
+# in the list because of the mirror (t_228c84fa): `refresh_rederived` TRUNCATES the
+# re-derived relation before re-reading it, and a dbt run holding that relation is
+# the one reader a truncate must not overlap. The umbrella triggers grocery_dbt, so
+# this normally costs nothing — it is the manual run it protects.
+LOAD_DAGS = ("grocery_ingest_api", "grocery_complete_pipeline", "grocery_dbt")
 
 # `{{ var.value.get(...) }}` rather than a required Variable: an unset Variable on
 # a freshly provisioned slot must fall back to the documented policy default, not
@@ -142,6 +146,20 @@ SOURCE_APPLY = (f"{TOOL} {PROFILES} --target source --apply --allow-source-delet
 SOURCE_VERIFY = (f"{TOOL} {PROFILES} --target source --verify "
                  f"--json {REPORT_DIR}/retention-source-verify.json "
                  f"--days {SOURCE_WINDOW_DAYS}")
+
+# The mirror for the relations the source prune RE-DERIVES (t_228c84fa). The source half
+# does not only delete: for a derived-state relation it also runs the source's repair in
+# the same transaction (`SOURCE_REDERIVE` → `pos.rechain_loyalty_ledger(uuid[])`), which
+# REWRITES `balance_after` / `points_redeemed` on rows that are already in the EDW. Those
+# rows keep their `created_at`, so the route's watermark never re-reads them and the EDW
+# copy becomes a mixture of generations — measured on dev/106 2026-12-09 as
+# `assert_loyalty_points_balance` FAIL 29, every offender a member's newest row against a
+# predecessor from an earlier generation. Reloading the relation restored 0. Only the
+# source can compute the values its repair wrote, so the mirror is a `strategy='full'`
+# reload — see `tools/refresh_rederived_relations.py`.
+REFRESH = (f"python /opt/airflow/dags/tools/refresh_rederived_relations.py "
+           f"--json {REPORT_DIR}/retention-refresh.json "
+           f"--run-id '{{{{ run_id }}}}'")
 
 default_args = {"execution_timeout": timedelta(minutes=30)}
 
@@ -249,10 +267,19 @@ with build_dag(
                                  bash_command=SOURCE_VERIFY,
                                  execution_timeout=timedelta(minutes=30))
 
+    # Last, and only after the source has verified clean: the mirror is what the EDW's
+    # copy of a re-derived relation would otherwise never see. It is a reload of the
+    # relation's own ingest route (truncate + re-read, reconciled against the source's
+    # advertised count), so it must not run against a source whose prune did not commit
+    # its repair — `verify_source` is that gate.
+    refresh = BashOperator(task_id="refresh_rederived", bash_command=REFRESH,
+                           execution_timeout=timedelta(minutes=60))
+
     # The EDW chain is a prerequisite of the source chain: once the EDW has
     # dropped a day, the origin holds the only copy of it, so the EDW must have
     # (a) deleted and (b) verified clean before the source loses anything.
     # Nothing is deleted until the loads have stopped writing the same relations
-    # (`wait_loads`), then the EDW chain, then the source chain.
+    # (`wait_loads`), then the EDW chain, then the source chain, then the mirror of
+    # what the source chain RE-DERIVED.
     wait_loads >> plan >> apply_raw >> prune >> verify \
-        >> source_report >> source_apply >> source_verify
+        >> source_report >> source_apply >> source_verify >> refresh
