@@ -22,8 +22,6 @@ except ImportError:
     import requests
 
 SUPERSET_URL = "http://superset:8088"
-USERNAME = "admin"
-PASSWORD = "admin"
 
 
 def find_grocery_db_id(token, base_url):
@@ -409,10 +407,15 @@ def _link_charts(token, base_url, dash_id, chart_ids):
 def _main():
     import argparse
 
+    # The slot's admin credential, resolved at use by its one owner (setup.py);
+    # a published literal here authenticated only on a never-rotated slot —
+    # measured 401 on the first fresh sandbox, pr-1/140, 2026-12-13.
+    from setup import USERNAME, admin_password
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--superset-url", default=SUPERSET_URL)
     parser.add_argument("--username", default=USERNAME)
-    parser.add_argument("--password", default=PASSWORD)
+    parser.add_argument("--password", default=admin_password())
     args = parser.parse_args()
 
     print("=== Missing Dashboards Creator ===\n")
