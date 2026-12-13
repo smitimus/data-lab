@@ -616,6 +616,25 @@ assert_dbt_uid_agreement || fail_stack "dbt-docs / airflow-worker uid agreement"
 #     Replaced the minio stack on 2026-12-09 (t_2c9dfdd8, docs/rustfs.md): one
 #     public digest-pinned image, so there is no registry-sentinel path for it —
 #     the guard below still exists for the follow-up that removes it.
+#
+#     A SLOT THAT RAN minio STILL HAS ITS CONTAINERS, AND THEY HOLD :9000. Compose
+#     only ever touches its own project's containers: minio was created by a compose
+#     file this tree no longer has, so `stop.sh` cannot stop it and `up -d` will not
+#     replace it — the new stack dies with
+#       Bind for 0.0.0.0:9000 failed: port is already allocated
+#     and the deploy's container count reads 17/18 with no hint why (measured on
+#     prod/109, 2026-12-13, right after the swap landed). The DATA DIR is init.sh's
+#     business: it copies _conf/minio to _conf/objectstore on first run and leaves
+#     the original as the rollback path, so removing the containers loses nothing.
+remove_legacy_minio() {
+    local legacy
+    legacy="$(docker ps -aq --filter 'name=^/minio$' --filter 'name=^/minio-init$' 2>/dev/null | tr '\n' ' ')"
+    [ -n "${legacy// /}" ] || return 0
+    echo "  objectstore: removing the minio container(s) the swap replaced (data dir kept)"
+    # shellcheck disable=SC2086 # a space-separated list of ids, deliberately unquoted
+    docker rm -f $legacy >/dev/null 2>&1 || true
+}
+remove_legacy_minio
 start_or_fail objectstore
 
 echo ""
