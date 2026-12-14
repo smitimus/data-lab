@@ -144,6 +144,7 @@ def create_chart(token, base_url, ds_id, slice_name, viz_type, params_extra):
         "adhoc_filters": [],
     }
     base_params.update(params_extra)
+    from _superset_chart_params import NON_TIME_VIZ, resolve_viz_type
     # Charts on a temporal dataset need granularity_sqla in BOTH params (used by
     # the legacy /superset/explore_json/ endpoint) and query_context (new endpoint).
     # Without it, Superset 4.x returns "Datetime column not provided" for charts
@@ -152,20 +153,20 @@ def create_chart(token, base_url, ds_id, slice_name, viz_type, params_extra):
     # Only inject for TIME-SERIES viz types; non-time-series charts (dist_bar,
     # pie, big_number, table, ...) must NOT carry a temporal column or the legacy
     # endpoint applies a broken rolling window ("Applied rolling window did not
-    # return any data").
-    NON_TIME_VIZ = {
-        "dist_bar", "pie", "big_number", "big_number_total", "table",
-        "word_cloud", "treemap", "sunburst", "sankey", "chord", "world_map",
-        "histogram", "box_plot", "heatmap", "rose", "funnel", "gauge",
-        "graph_chart", "mapbox", "deck_scatter", "deck_sandwich", "deck_path",
-        "deck_arc", "deck_grid", "deck_hex", "deck_geojson", "deck_polygon",
-        "paired_ttest", "rooted_ttest", "filter_box",
-    }
-    if (not base_params.get("granularity_sqla") and not base_params.get("granularity")
-            and token and viz_type not in NON_TIME_VIZ):
+    # return any data"). The viz lists and the substitution rule live in ONE place
+    # — superset/_superset_chart_params.py — because a local copy is how a chart
+    # ends up seeded as a time-series viz onto a dateless dataset, which the API
+    # accepts and the browser 400s (t_13f7778b).
+    declared = base_params.get("granularity_sqla") or base_params.get("granularity")
+    dttm = None
+    if token and not declared and viz_type not in NON_TIME_VIZ:
         dttm = _dataset_dttm_col(token, base_url, ds_id)
         if dttm:
             base_params["granularity_sqla"] = dttm
+    effective_viz = resolve_viz_type(viz_type, dttm or declared, slice_name)
+    if effective_viz != viz_type:
+        viz_type = effective_viz
+        base_params["viz_type"] = viz_type
     # Fix: pie and big_number charts expect singular "metric", not "metrics"
     if viz_type in ("pie", "big_number_total", "big_number"):
         if "metrics" in base_params and "metric" not in base_params:
@@ -930,7 +931,17 @@ def _main():
         {
             "key": "mart_fulfillment_pick_accuracy",
             "name": "Pick Accuracy (Fill Rate %)",
-            "viz": "bar",
+            # `pie`, NOT `bar`, and it is a property of the MART: this table's
+            # grain is one row per fulfillment and it carries no date column, and
+            # a time-series viz (`bar`) on a dataless dataset makes the browser's
+            # legacy /superset/explore_json/ call answer 400 — the tile rendered
+            # "Unexpected error" on a correctly seeded instance while
+            # /api/v1/chart/data answered 200 with 8 rows, so every API/DB gate
+            # stayed green (pr-1/140, slice 54, t_13f7778b). `pie` is the family
+            # this stack renders on any dataset. create_chart also enforces the
+            # rule (superset/_superset_chart_params.resolve_viz_type) so a future
+            # tile cannot re-introduce the shape silently.
+            "viz": "pie",
             # mart_fulfillment_pick_accuracy is grained one row per fulfillment
             # and carries NO warehouse_location_id (measured on CT107 2026-12-07):
             # grouping by it made the chart 400 with "Columns missing in dataset"

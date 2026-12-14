@@ -27,6 +27,12 @@
 #   6. the registry reader REFUSES an EMPTY contract. `dashboards: []` satisfies
 #      both directions of the coverage gate trivially, so an empty registry used
 #      to report OK and exit 0 over a live instance.
+#   7. a TIME-SERIES viz is never seeded onto a dataset with no temporal column.
+#      Such a chart answers 200 on /api/v1/chart/data and 400 on the legacy
+#      /superset/explore_json/ endpoint the browser uses, so every gate stays
+#      green while the tile renders "Unexpected error" (t_13f7778b). The rule has
+#      one owner (`superset/_superset_chart_params.resolve_viz_type`) and every
+#      seed writer applies it — asserted structurally AND behaviourally below.
 #
 #   bash e2e-testing/test-superset-provisioning.sh
 #   INSTALL_SH=/path/to/install.sh bash e2e-testing/test-superset-provisioning.sh
@@ -298,6 +304,99 @@ for gone in superset/dashboards/normalise_chart_metrics.py \
   [ -f "$ROOT/$gone" ] && bad "$gone still exists (the bundle repair should be gone)" \
                         || ok "$gone is gone"
 done
+
+echo
+echo "== a time-series viz is never seeded onto a dataset with no temporal column =="
+# `superset/_superset_chart_params.py` rule 2. The browser loads a dashboard tile
+# through the LEGACY /superset/explore_json/ endpoint, which answers 400
+# "Datetime column not provided as part of table configuration" for a `bar` chart
+# whose dataset has no temporal column — while /api/v1/chart/data answers 200 with
+# rows for the same saved chart, so the chart-data gate, the DB counts and the
+# seed's own checkmark all stay green and the tile renders "Unexpected error"
+# (pr-1/140, slice 54 "Pick Accuracy (Fill Rate %)", t_13f7778b).
+#
+# The rule has ONE owner and every writer applies it. The behavioural half uses
+# the module directly, so a future edit that "simplifies" the substitution is red
+# here rather than on a dashboard nobody opened.
+for writer in create_missing_dashboards create_grocery_ops_dashboard \
+              create_data_quality_dashboard create_support_ops_dashboard; do
+  grep -qF 'resolve_viz_type(' "$ROOT/superset/$writer.py" \
+    && ok "$writer applies the dateless-viz rule" \
+    || bad "$writer does not apply the dateless-viz rule"
+done
+if grep -q 'NON_TIME_VIZ = {' "$ROOT"/superset/create_*.py 2>/dev/null; then
+  bad "a seed script still keeps its own NON_TIME_VIZ copy (the list must have one owner)"
+else
+  ok "the viz list has one owner"
+fi
+python3 - "$ROOT/superset" > "$WORK/viz-rule.out" 2>&1 <<'PY'
+import contextlib
+import io
+import sys
+
+sys.path.insert(0, sys.argv[1])
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    from _superset_chart_params import (
+        DATELESS_VIZ_FALLBACK,
+        NON_TIME_VIZ,
+        resolve_viz_type,
+    )
+    cases = [
+        # (viz requested, dataset main_dttm_col, expected)
+        ("bar", None, DATELESS_VIZ_FALLBACK),          # the measured defect
+        ("echarts_timeseries_line", None, DATELESS_VIZ_FALLBACK),
+        ("echarts_timeseries_bar", "", DATELESS_VIZ_FALLBACK),  # empty string is not a column
+        ("bar", "report_date", "bar"),                 # dated: untouched
+        ("line", "order_date", "line"),
+        ("pie", None, "pie"),                          # non-time: untouched
+        ("dist_bar", None, "dist_bar"),
+        ("table", None, "table"),
+    ]
+    bad = []
+    for viz, dttm, want in cases:
+        got = resolve_viz_type(viz, dttm, "probe")
+        if got != want:
+            bad.append(f"{viz!r} on main_dttm_col={dttm!r} -> {got!r}, want {want!r}")
+    if DATELESS_VIZ_FALLBACK not in NON_TIME_VIZ:
+        bad.append(f"the substitute {DATELESS_VIZ_FALLBACK!r} is itself a time-series viz")
+if bad:
+    print("FAIL " + "; ".join(bad))
+else:
+    print(f"OK {len(cases)} case(s); substitute is {DATELESS_VIZ_FALLBACK!r}")
+PY
+if grep -qE '^OK ' "$WORK/viz-rule.out"; then
+  ok "resolve_viz_type: $(sed -n 's/^OK //p' "$WORK/viz-rule.out")"
+else
+  bad "resolve_viz_type: $(sed -n 's/^FAIL //p' "$WORK/viz-rule.out")"
+fi
+# The tile this card fixed, pinned by name: `bar` on this mart is the defect.
+grep -qF '"key": "mart_fulfillment_pick_accuracy"' "$ROOT/superset/create_missing_dashboards.py" \
+  && ok "the Pick Accuracy tile is still declared" \
+  || bad "the Pick Accuracy tile disappeared from the seed"
+if python3 - "$ROOT/superset/create_missing_dashboards.py" <<'PY'
+import ast
+import sys
+
+tree = ast.parse(open(sys.argv[1]).read())
+for node in ast.walk(tree):
+    if not isinstance(node, ast.Dict):
+        continue
+    fields = {}
+    for k, v in zip(node.keys, node.values):
+        if isinstance(k, ast.Constant) and k.value in ("key", "viz") and isinstance(v, ast.Constant):
+            fields[k.value] = v.value
+    if fields.get("key") == "mart_fulfillment_pick_accuracy":
+        if fields.get("viz") == "bar":
+            sys.exit(1)
+        sys.exit(0)
+sys.exit(2)  # not found
+PY
+then
+  ok "the Pick Accuracy tile does not use the time-series 'bar' viz"
+else
+  bad "the Pick Accuracy tile still uses 'bar' on a mart with no date column"
+fi
 
 echo
 echo "test-superset-provisioning.sh: $PASS passed, $FAIL failed"

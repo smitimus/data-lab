@@ -396,19 +396,16 @@ def build_chart_payload(ds_id, slice_name, viz_type, params_extra,
     }
     base_params.update(params_extra)
 
+    from _superset_chart_params import NON_TIME_VIZ, normalise_metric_params, resolve_viz_type
     # Same rule as grocery's: non-time-series viz types must NOT carry a temporal
     # column, or the legacy explore endpoint applies a broken rolling window
-    # ("Applied rolling window did not return any data").
-    NON_TIME_VIZ = {
-        "dist_bar", "pie", "big_number", "big_number_total", "table",
-        "word_cloud", "treemap", "sunburst", "sankey", "chord", "world_map",
-        "histogram", "box_plot", "heatmap", "rose", "funnel", "gauge",
-        "graph_chart", "deck_scatter", "deck_sandwich", "deck_path",
-        "deck_arc", "deck_grid", "deck_hex", "deck_geojson", "deck_polygon",
-        "filter_box",
-    }
-    if (not base_params.get("granularity_sqla") and not base_params.get("granularity")
-            and token and viz_type not in NON_TIME_VIZ):
+    # ("Applied rolling window did not return any data"); and a TIME-SERIES viz
+    # must not be seeded onto a dataset with no temporal column at all, or that
+    # endpoint answers 400 and the tile renders "Unexpected error" (t_13f7778b).
+    # Both lists and the substitution live in the shared chart-param module.
+    declared = base_params.get("granularity_sqla") or base_params.get("granularity")
+    dttm = declared
+    if not declared and token and viz_type not in NON_TIME_VIZ:
         try:
             r = requests.get(urljoin(base_url, f"/api/v1/dataset/{ds_id}"),
                              headers=headers(token), timeout=10)
@@ -416,7 +413,8 @@ def build_chart_payload(ds_id, slice_name, viz_type, params_extra,
                 cols = (r.json().get("result", {}).get("columns") or [])
                 for c in cols:
                     if c.get("is_dttm"):
-                        base_params["granularity_sqla"] = c["column_name"]
+                        dttm = c["column_name"]
+                        base_params["granularity_sqla"] = dttm
                         print(f"    auto-resolved granularity_sqla="
                               f"{c['column_name']} for '{slice_name}'")
                         break
@@ -424,7 +422,8 @@ def build_chart_payload(ds_id, slice_name, viz_type, params_extra,
             print(f"    ⚠ granularity auto-resolve failed for "
                   f"'{slice_name}': {e}")
 
-    from _superset_chart_params import normalise_metric_params
+    viz_type = resolve_viz_type(viz_type, dttm, slice_name)
+    base_params["viz_type"] = viz_type
     normalise_metric_params(viz_type, base_params, slice_name)
 
     return {

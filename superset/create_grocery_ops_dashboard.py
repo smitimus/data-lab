@@ -143,22 +143,18 @@ def build_chart_payload(ds_id, slice_name, viz_type, params_extra, token=None, b
     }
     base_params.update(params_extra)
 
+    from _superset_chart_params import NON_TIME_VIZ, normalise_metric_params, resolve_viz_type
     # Charts on a temporal dataset need granularity_sqla in params (used by the
     # legacy /superset/explore_json/ endpoint). Auto-resolve from main_dttm_col.
     # Only inject for TIME-SERIES viz types; non-time-series charts (dist_bar,
     # pie, big_number, table, ...) must NOT carry a temporal column or the legacy
     # endpoint applies a broken rolling window ("Applied rolling window did not
-    # return any data").
-    NON_TIME_VIZ = {
-        "dist_bar", "pie", "big_number", "big_number_total", "table",
-        "word_cloud", "treemap", "sunburst", "sankey", "chord", "world_map",
-        "histogram", "box_plot", "heatmap", "rose", "funnel", "gauge",
-        "graph_chart", "mapbox", "deck_scatter", "deck_sandwich", "deck_path",
-        "deck_arc", "deck_grid", "deck_hex", "deck_geojson", "deck_polygon",
-        "paired_ttest", "rooted_ttest", "filter_box",
-    }
-    if (not base_params.get("granularity_sqla") and not base_params.get("granularity")
-            and token and viz_type not in NON_TIME_VIZ):
+    # return any data"). The viz lists live in ONE place — the shared chart-param
+    # module — because a local copy is how a `bar` chart is seeded onto a dateless
+    # dataset, which the API accepts and the browser 400s (t_13f7778b).
+    declared = base_params.get("granularity_sqla") or base_params.get("granularity")
+    dttm = None
+    if token and not declared and viz_type not in NON_TIME_VIZ:
         try:
             r = requests.get(urljoin(base_url, f"/api/v1/dataset/{ds_id}"),
                               headers=headers(token), timeout=10)
@@ -168,15 +164,18 @@ def build_chart_payload(ds_id, slice_name, viz_type, params_extra, token=None, b
                     base_params["granularity_sqla"] = dttm
         except Exception:
             pass
-    
+    viz_type = resolve_viz_type(viz_type, dttm or declared, slice_name)
+    base_params["viz_type"] = viz_type
+
     # pie / big_number charts read the SINGULAR "metric"; without it the tile
     # renders "Unexpected error" forever (orderby: [[null, false]]). The rule and
     # its rationale live in ONE place — superset/_superset_chart_params.py — so
     # the seed, the offline bundle repair and the bundle's regression gate cannot
     # drift apart. Normalise unconditionally: charts seeded before the rule
     # landed are still on live instances, so the payload built here must be able
-    # to *repair* them as well as create them (see create_chart).
-    from _superset_chart_params import normalise_metric_params
+    # to *repair* them as well as create them (see create_chart). It runs AFTER
+    # the viz substitution above, because the substitution can turn a `bar` into
+    # `pie` — a family that reads the singular key.
     normalise_metric_params(viz_type, base_params, slice_name)
     
     return {
