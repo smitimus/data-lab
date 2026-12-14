@@ -3,12 +3,16 @@
 -- UNIQUE (dsd_delivery_id, product_id), so a delivery has at most one line per
 -- product.
 --
--- `quantity_delivered = 0` IS A MISSED DROP, NOT A MISSING ROW. This is the whole
--- point of the table: a line that arrives with nothing on it is the record that
--- makes the shortfall VISIBLE, which is why the source column is
--- CHECK (quantity_delivered >= 0) rather than (> 0). A `not_null` test on it
--- would be right and a "greater than zero" test would be wrong — do not "fix" this
--- column with a positivity expectation, and do not read a zero as missing data.
+-- `quantity_delivered = 0` is LEGAL AT THE SCHEMA LEVEL, but a fully missed line
+-- leaves NO ROW here. The source column is CHECK (quantity_delivered >= 0), so a
+-- zero line is representable and a `not_null` test is right while a "greater than
+-- zero" test would be wrong — but the generator only writes an item row when
+-- picked_qty > 0 (verisim suppliers.py:1349-1354), so a line the vendor delivered
+-- nothing on is not in this table at all (measured pr-1/140 2026-12-14: 0 zeros in
+-- 3,442 rows, minimum 1.0). Its record is a short_ship_event with
+-- quantity_picked = 0 and detected_source = 'dsd_delivery'. Do NOT count missed
+-- drops from `quantity_delivered = 0` here — that predicate can only ever read 0
+-- (t_09243da9). Read stg_inv_short_ship_events for that event.
 --
 -- The unit cost is the vendor's invoice cost, so `line_total` is what we were
 -- billed for what arrived; a delivery whose items sum to less than its
@@ -18,17 +22,19 @@
 --
 -- THE INBOUND-SHORTAGE DISTINCTION, restated because this table sits next to two
 -- other shortfall feeds and all three are easy to conflate:
---   * stg_inv_short_ship_events = a VENDOR could not deliver (their truck/load).
---   * this table              = a DSD line arrived EMPTY (their truck, at the
---                                shelf) — the delivery-grain expression of the
---                                same vendor failure.
+--   * stg_inv_short_ship_events = a VENDOR could not deliver a full line (their
+--                                truck/load), including a fully missed DSD line
+--                                (quantity_picked = 0).
+--   * this table              = what a DSD line ARRIVED with (their truck, at the
+--                                shelf); a fully missed line writes no row here.
 --   * stg_inv_stockout_events  = the SHOP could not sell (our shelf, empty).
--- A DSD drop that lands with a zero line produces BOTH a dsd_delivery_item at 0
--- AND, where the source books it, a short_ship_event with detected_source =
--- 'dsd_delivery'. Those are the same commercial event at two grains — which is
--- exactly why they must not be summed together as if they were independent
--- losses. `mart_vendor_performance.sql` reads short_ship_events for the fill rate
--- and this table for delivery reliability, and never adds across them.
+-- A partially short DSD line produces BOTH an item row with quantity_delivered > 0
+-- AND a short_ship_event with detected_source = 'dsd_delivery'; a fully missed line
+-- produces ONLY the short_ship_event (quantity_picked = 0). Those are the same
+-- commercial event at two grains — which is exactly why they must not be summed
+-- together as if they were independent losses. `mart_vendor_performance.sql` reads
+-- short_ship_events for the fill rate and the missed-drop counts, and this table
+-- for delivered units/value, and never adds across them.
 --
 -- `supplier_id` / `location_id` / `delivery_date` are NOT columns of
 -- inv.dsd_delivery_items: the route reaches them by joining inv.dsd_deliveries.
@@ -96,14 +102,19 @@ renamed as (
         location_name,
         product_name,
         category,
-        -- NOT NULL but explicitly allowed to be ZERO: a zero is a missed drop.
+        -- NOT NULL, and the schema allows ZERO — but the generator writes no row
+        -- for a fully missed line (see the header), so a zero is not produced.
         quantity_delivered::numeric(8,3)           as quantity_delivered,
         unit_cost::numeric(10,4)                   as unit_cost,
         line_total::numeric(12,2)                  as line_total,
-        -- The flag that makes a zero legible. Stated as a boolean rather than left
-        -- for every consumer to re-derive from `quantity_delivered = 0`, because
-        -- the distinction it protects (a missed drop vs. an unpopulated column)
-        -- is exactly the one a `coalesce(quantity_delivered, 0)` would erase.
+        -- The flag that makes a zero row legible IF the source ever writes one,
+        -- rather than left for every consumer to re-derive from
+        -- `quantity_delivered = 0`, because the distinction it protects (a
+        -- zero-quantity row vs. an unpopulated column) is exactly the one a
+        -- `coalesce(quantity_delivered, 0)` would erase. A fully missed line is
+        -- NOT expressed here — the generator writes no item row for it (see the
+        -- header) — so this is false on every row measured so far; it is kept
+        -- for a source that records a zero line.
         --
         -- ::numeric IS ON THE OPERAND, not implied by the alias above. Postgres
         -- does not expose a SELECT-list alias to a SIBLING expression, so a bare

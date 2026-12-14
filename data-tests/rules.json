@@ -106,11 +106,11 @@
     },
     {
       "column": "mart.mart_loyalty_rfm.recency_days",
-      "why": "The generator gives the SAME ~300 members a points event on EVERY simulated day: measured pr-1/140 2026-12-14, 6,632 members with 306 ever active, 288-306 active per day, and 306 distinct over all 31 activity dates. Every active member's last_activity_date is therefore the newest business day and recency_days is 0 for all of them (0..1 on a two-day dir). It is a property of the source's daily-active cohort, not a mart defect; it will only spread if the generator stops touching every member daily."
+      "why": "Source shape, not a mart defect: the generator activates a daily cohort, so every member who has ever transacted carries a last activity on the mart's newest business day. Measured pr-1/140 2026-12-14 (re-measured at review): 6,676 members, 585 distinct ever active across 31 activity dates (2026-11-14..2026-12-14), per-day distinct active members 235-585 (mean 299.6). The newest day carries the whole ever-active cohort (585) while the three preceding days sit at 288-291; the cohort grows as new members first transact, so these counts climb over time and must be re-measured rather than quoted. All 585 active members have recency_days = 0 (last_activity_date = snapshot_date); the other 6,091 members have NULL last_activity_date and NULL recency_days (never transacted). It is a property of the source's daily-active cohort, not a mart defect; it will only spread if the generator stops touching active members on the newest day."
     },
     {
       "column": "mart.mart_loyalty_rfm.last_activity_date",
-      "why": "Constant = snapshot_date for the reason above (every active member transacted on the newest business day). Companion of recency_days."
+      "why": "Equals snapshot_date for every member with activity — 585 of 6,676 measured pr-1/140 2026-12-14 — because every active member transacted on the newest business day; NULL for the 6,091 members who never transacted. Companion of recency_days."
     },
     {
       "column": "mart.mart_loyalty_rfm.snapshot_date",

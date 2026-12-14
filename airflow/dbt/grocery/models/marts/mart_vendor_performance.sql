@@ -103,12 +103,6 @@ dsd_deliveries as (
 
 ),
 
-dsd_items as (
-
-    select * from {{ ref('stg_inv_dsd_delivery_items') }}
-
-),
-
 schedules as (
 
     select * from {{ ref('stg_inv_supplier_delivery_schedules') }}
@@ -317,10 +311,15 @@ dsd_rollup as (
         -- short_ship_events.quantity_picked = 0 (t_09243da9). Keeping a
         -- `quantity_delivered = 0` count here would be a column that can only
         -- ever read 0.
+        --
+        -- DO NOT join the item feed back in. Nothing here reads an item
+        -- column, and a delivery-left-join-items fans every delivery out by
+        -- its lines: measured pr-1/140 2026-12-14, 47 deliveries became 3,442
+        -- rows, publishing dsd_delivery_count 3,442 (not 47),
+        -- dsd_units_delivered 14,685,266.000 (not 186,316.000) and
+        -- dsd_value_delivered 96,026,637.86 (not 1,217,668.06) for c5334b00.
         count(distinct d.location_id)                                 as dsd_store_count
     from dsd_deliveries d
-    left join dsd_items i
-      on i.dsd_delivery_id = d.dsd_delivery_id
     left join schedules s
       on s.schedule_id = d.schedule_id
     group by d.supplier_id

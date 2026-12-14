@@ -14,8 +14,10 @@
 --     one a paging bug in the ingest would produce — the loader pages
 --     dsd-delivery-items by `delivery_date` and reconciles against the API's own
 --     `total`, so a mismatch here means the two disagree about the row count.
---   * `total_units` is what a missed drop corrupts most visibly, because a
---     zero-quantity line is a legal row: the item is there and delivered nothing.
+--   * `total_units` catches a header that disagrees with its items. Note that a
+--     zero-quantity line is schema-legal (CHECK >= 0) but the current generator
+--     writes no item row for a fully missed line (0 of 3,442 measured, t_09243da9)
+--     — the branches below still guard a source that does write one.
 --   * `total_value` is compared at the source's own NUMERIC(14,2) scale with a
 --     half-cent tolerance — the only difference a correct row can produce through
 --     a numeric round trip. The items are NUMERIC(12,2) each and there can be

@@ -2260,12 +2260,14 @@ models:
 
   - name: stg_inv_dsd_delivery_items
     description: >
-      One row per DSD line. quantity_delivered = 0 IS A MISSED DROP, NOT A
-      MISSING ROW — that is the whole point of the table: a line that arrives
-      empty is the record that makes the shortfall visible, which is why the
-      source column is CHECK (>= 0) rather than (> 0). A not_null test is right; a
-      "greater than zero" test would be WRONG. Do not read a zero as missing data.
-      Degrades to an empty set on a slot predating the card.
+      One row per ARRIVED DSD line. `quantity_delivered = 0` is legal at the
+      schema level (CHECK >= 0), but the generator writes an item row only when
+      picked_qty > 0, so a fully missed line leaves NO ROW here (measured
+      pr-1/140 2026-12-14: 0 zeros in 3,442 rows, minimum 1.0) and is recorded
+      instead as a short_ship_event with quantity_picked = 0. A not_null test is
+      right; a "greater than zero" test would be wrong — but do not count missed
+      drops from this table (t_09243da9). Degrades to an empty set on a slot
+      predating the card.
     config:
       meta:
         grain: one row per dsd_item_id
@@ -2302,7 +2304,7 @@ models:
               to: ref('stg_locations')
               field: location_id
       - name: quantity_delivered
-        description: "NOT NULL, and explicitly allowed to be ZERO — a zero is a missed drop. is_missed_drop makes that legible."
+        description: "NOT NULL; the schema allows ZERO, but the generator writes no item row for a fully missed line (see the model description), so a zero is not produced."
         tests: [not_null]
       - name: unit_cost
         tests: [not_null]

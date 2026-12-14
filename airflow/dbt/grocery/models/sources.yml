@@ -548,9 +548,11 @@ sources:
         config:
           freshness: null   # see suppliers above — raw-relation query, same absence
 
-      # One row per DSD line. `quantity_delivered = 0` is a MISSED DROP, not a
-      # missing row — that is why the source column is CHECK (>= 0) rather than
-      # (> 0). Do not "fix" it with a positive-value test.
+      # One row per ARRIVED DSD line. The source column is CHECK (>= 0) so a zero
+      # line is legal, but the generator writes no item row for a fully missed
+      # line — it records a short_ship_event with quantity_picked = 0 instead
+      # (measured 0 zeros in 3,442 rows). Do not "fix" quantity_delivered with a
+      # positive-value test, and do not count missed drops from it (t_09243da9).
       - name: dsd_delivery_items
         meta:
           note: >
