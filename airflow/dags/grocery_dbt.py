@@ -272,9 +272,19 @@ with build_dag(
     # `path:snapshots` for the same reason as run_snapshots above, and it also
     # picks up the two singular structural tests, which `ref()` the snapshots and
     # so hang off them.
+    #
+    # `--exclude tag:post_marts` (t_3e6f304e). Eager indirect selection pulls in
+    # EVERY singular test that refs a selected snapshot, not only the snapshot's
+    # own tests: `assert_mart_labor_cost_as_of_no_fanout` refs `snap_employees`
+    # AND the two marts, so without the exclude it ran HERE — in parallel with
+    # run_marts, 23 s before run_marts built them — and the first pipeline run on
+    # a fresh slot died with `relation "mart.mart_employee_cost" does not exist`.
+    # A test that reads a mart is a `post_marts` test and rides dbt_test_marts
+    # (which selects `tag:post_marts` after run_marts); the snapshot step must
+    # exclude the tag exactly like dbt_test_sources and dbt_test_staging do.
     t_test_snapshots = BashOperator(
         task_id="dbt_test_snapshots",
-        bash_command=DBT.format(cmd="test --select path:snapshots"),
+        bash_command=DBT.format(cmd="test --select path:snapshots --exclude tag:post_marts"),
         execution_timeout=timedelta(minutes=10),
     )
 

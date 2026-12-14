@@ -3,7 +3,7 @@
 run_all.py — the one entrypoint for `airflow/dags/tests` (t_bddc7add)
 =====================================================================
 
-34 suites live in this directory. Before this file, TWO of them had a caller
+35 suites live in this directory. Before this file, TWO of them had a caller
 (`.github/workflows/data-lab-ci.yml` runs `test_manifest_vs_docs.py
 --packages-only` and `test_semantic_serve_spec.py`) and the other 32 were
 documented one command at a time in `airflow/README.md`. Nothing listed them,
@@ -299,6 +299,8 @@ SUITES = {
         "worker", "runs in airflow-dag-processor — needs the real Airflow ORM"),
     "test_capped_routes.py": (
         "worker", "imports grocery_ingest_api under real Airflow; no EDW reach"),
+    "test_dbt_grocery_test_order.py": (
+        "worker", "imports grocery_dbt.py under real Airflow + the dbt project"),
     "test_dbt_inventory.py": (
         "worker", "imports grocery_dbt.py under real Airflow + the dbt project"),
     "test_dbt_layer_test_order.py": (
@@ -354,6 +356,7 @@ SUITES = {
 ENV_TEMPLATES = {
     "test_dbt_build_concurrency.py": {"DBT_PROJECT": "{dbt}/grocery"},
     "test_dbt_inventory.py": {"DBT_PROJECT": "{dbt}/grocery"},
+    "test_dbt_grocery_test_order.py": {"DBT_PROJECT": "{dbt}/grocery"},
     "test_dbt_layer_test_order.py": {"DBT_PROJECT": "{dbt}/support"},
     "test_dbt_staging_order.py": {"DBT_PROJECT": "{dbt}/grocery"},
     "test_load_order.py": {

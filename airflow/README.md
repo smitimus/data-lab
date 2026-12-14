@@ -113,7 +113,7 @@ and a deep link to the run in the UI. Never the webhook URL — only its host.
 
 ## Running the tests in `airflow/dags/tests` (t_bddc7add)
 
-34 suites live in `dags/tests/`. They are plain-asserts scripts — no pytest
+35 suites live in `dags/tests/`. They are plain-asserts scripts — no pytest
 anywhere in this stack (`docker exec airflow-worker python -m pip list | grep -i
 pytest` is empty, and the host checkout has none either) — and they now have ONE
 entrypoint, which classifies each suite by what it needs:
@@ -1880,6 +1880,18 @@ Reverting the tree to the pre-fix single-file layout makes it fail on the
 documentation rule AND on the selection property, naming the int and mart
 entries; removing the `post_intermediate` exclusion makes it fail naming
 `assert_support_survey_interaction_resolves` and nothing else.
+
+**Grocery has the same guard:** `dags/tests/test_dbt_grocery_test_order.py`
+(t_3e6f304e). It covers the grocery DAG's own selector shapes
+(`staging`/`marts`, `source:*`, `path:snapshots`, `tag:post_marts`), including
+the snapshot step. The same eager indirect selection that pulls a multi-layer
+singular test into the staging step also pulls one into `dbt_test_snapshots`:
+`assert_mart_labor_cost_as_of_no_fanout` refs `snap_employees` AND the two
+labor marts, so `dbt test --select path:snapshots` selected it and the first
+pipeline run on a fresh pr sandbox died on `relation "mart.mart_employee_cost"
+does not exist` 23 s before `run_marts` built it. `dbt_test_snapshots` now runs
+`test --select path:snapshots --exclude tag:post_marts`, like `dbt_test_sources`
+and `dbt_test_staging`; the post_marts tests still ride `dbt_test_marts`.
 
 ## A contended layer build fails fast instead of hanging (t_916f349c)
 
