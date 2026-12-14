@@ -70,7 +70,7 @@
     },
     {
       "column": "mart.mart_labor_cost_as_of.asof_*",
-      "why": "As-of basis unavailable, BY DESIGN, on a slot younger than the SCD2 snapshot: snap_employees holds no history from before its first run, so no version window covers a labour day that predates it and the mart publishes NULL (rate_source='current_only'), not zero. Measured pr-1/140 2026-12-14 (t_09243da9): 118 versions from 2026-12-14 02:04:48-05 against a labour grain of 2026-11-16..2026-12-12, 0 of 1,539 rows covered. The block SHRINKS one day per day of running. A permanently empty block is a defect, not this state, and is caught by tests/assert_mart_labor_cost_as_of_no_fanout.sql (any labour day a snapshot version covers must be priced as-of) — if that test is red, delete this entry rather than widening it."
+      "why": "As-of basis unavailable, BY DESIGN, on a slot younger than the SCD2 snapshot: snap_employees holds no history from before its first run, so no version window covers a labour day that predates it and the mart publishes NULL (rate_source='current_only'), not zero. Measured pr-1/140 2026-12-14 (t_09243da9): 118 versions from 2026-12-14 02:04:48-05 against a labour grain of 2026-11-16..2026-12-12, 0 of 1,539 rows covered; re-measured on the reseeded 9670b5f dir (pr-1/140 2026-12-14, t_e296edbc): 126 versions all at 2026-12-14 15:21:35-05 against the same 2026-11-16..2026-12-12 grain, 0 of 1,541 rows covered. The block SHRINKS one day per day of running. A permanently empty block is a defect, not this state, and is caught by tests/assert_mart_labor_cost_as_of_no_fanout.sql (any labour day a snapshot version covers must be priced as-of) — if that test is red, delete this entry rather than widening it."
     },
     {
       "column": "mart.mart_labor_cost_as_of.department",
@@ -105,28 +105,12 @@
       "why": "Derived from asof_termination_date, so it is false everywhere while the as-of basis is unavailable. Not a missing measurement — read rate_source before reading this column."
     },
     {
-      "column": "mart.mart_loyalty_rfm.recency_days",
-      "why": "Source shape, not a mart defect: the generator activates a daily cohort, so every member who has ever transacted carries a last activity on the mart's newest business day. Measured pr-1/140 2026-12-14 (re-measured at review): 6,676 members, 585 distinct ever active across 31 activity dates (2026-11-14..2026-12-14), per-day distinct active members 235-585 (mean 299.6). The newest day carries the whole ever-active cohort (585) while the three preceding days sit at 288-291; the cohort grows as new members first transact, so these counts climb over time and must be re-measured rather than quoted. All 585 active members have recency_days = 0 (last_activity_date = snapshot_date); the other 6,091 members have NULL last_activity_date and NULL recency_days (never transacted). It is a property of the source's daily-active cohort, not a mart defect; it will only spread if the generator stops touching active members on the newest day."
-    },
-    {
-      "column": "mart.mart_loyalty_rfm.last_activity_date",
-      "why": "Equals snapshot_date for every member with activity — 585 of 6,676 measured pr-1/140 2026-12-14 — because every active member transacted on the newest business day; NULL for the 6,091 members who never transacted. Companion of recency_days."
-    },
-    {
       "column": "mart.mart_loyalty_rfm.snapshot_date",
       "why": "The as-of reference of the build: max(transaction_date), one value per mart build BY DESIGN (see the model header, t_7b8b7610). A single value is the column working — it is what tells a consumer how stale the dir is."
     },
     {
       "column": "mart.mart_vendor_performance.memos_expired",
-      "why": "Time-dependent, not structural: the generator expires an OPEN memo only once its claim_deadline has passed (suppliers.advance_credit_memos). Measured pr-1/140 2026-12-14: 8 open memos, all with deadlines 2026-12-20..2027-01-02, 0 past-due open memos — so 0 expired is correct today and stops being 0 when one lapses. Re-check this entry if it is still all-zero after 2027-01-03."
-    },
-    {
-      "column": "mart.mart_vendor_performance.memos_written_off",
-      "why": "SOURCE GAP, accepted only until it is closed: memo_status='written_off' is in the inv.supplier_credit_memos CHECK and in the API docs, but no code path in verisim ever sets it (searched the repo 2026-12-14). The mart counts a status the source cannot produce, so this reads 0 on every dataset. Filed against Verisim; remove this entry when the writer lands."
-    },
-    {
-      "column": "mart.mart_vendor_performance.dsd_deliveries_on_inactive_schedule",
-      "why": "SOURCE SHAPE: the generator seeds suppliers with is_active = TRUE and never deactivates one, and DSD deliveries are only created for active schedules. Measured pr-1/140 2026-12-14: 7 suppliers, 0 inactive; 24 schedule rows, 0 on an inactive supplier. A delivery on an inactive schedule is unrepresentable in generated data, so 0 is correct reporting — the column exists for real-world data where suppliers are retired."
+      "why": "Time-dependent, not structural: the generator expires an OPEN memo only once its claim_deadline has passed (suppliers.advance_credit_memos). Re-measured on the reseeded 9670b5f dir pr-1/140 2026-12-14 (t_e296edbc): 647 memos (paid 331, submitted 205, rejected 86, open 11, written_off 14), 11 open with deadlines 2026-12-17..2027-01-03, 0 past-due open memos — so 0 expired is correct today and stops being 0 when one lapses. Re-check this entry if it is still all-zero after 2027-01-04."
     }
   ],
   "must_not_regress": [

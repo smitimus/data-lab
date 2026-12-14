@@ -27,6 +27,21 @@
 -- would otherwise be computed against a schedule that does not apply.
 --
 -- VACUOUS on a slot predating t_57b1a1ab (both models degrade to zero rows).
+--
+-- NO `delivery_on_inactive_schedule` ARM (removed t_e296edbc, verisim t_92b4e8b9).
+-- This file carried a fourth arm that returned every delivery joined to an
+-- `is_active = false` schedule row. Until verisim 9670b5f no generated supplier was
+-- ever retired, so the arm was vacuous there; its own comment said it was "not a
+-- data error at the source". The vendor-retirement change makes that state
+-- intentional: FreshFields Produce's 12 schedule rows close on day 20 of the window,
+-- DSD deliveries keep landing against them for a 7-day wind-down, and the supplier
+-- flips inactive the day after. A schedule row carries no history, so every one of
+-- that vendor's deliveries joins the now-closed schedule (measured pr-1/140
+-- 2026-12-14 on the fresh 9670b5f dir: 45 of 45 dsd_deliveries on inactive
+-- schedules, 14 of them inside the wind-down). No predicate can tell the wind-down
+-- apart from the anomaly, so the arm could only fire on by-design data; the measure
+-- it wanted surfaced is `mart_vendor_performance.dsd_deliveries_on_inactive_schedule`.
+-- The three arms above assert the real data errors and stay error-severity.
 
 with deliveries as (
     select * from {{ ref('stg_inv_dsd_deliveries') }}
@@ -108,20 +123,3 @@ select
     'no delivery schedule exists for this vendor/store pair'
 from paired p
 where p.schedule_rows is null
-
-union all
-
--- An inactive schedule still being served a delivery. Not a data error at the
--- source — a vendor can keep delivering after its schedule row is switched off —
--- but it IS the reason an on-time rate is computed against a commitment nobody is
--- honouring any more, so it is surfaced rather than folded into "on time".
-select
-    'delivery_on_inactive_schedule',
-    d.dsd_delivery_id,
-    d.supplier_id,
-    d.delivery_date::text,
-    'the schedule row this delivery names is not active'
-from deliveries d
-join {{ ref('stg_inv_supplier_delivery_schedules') }} s
-  on s.schedule_id = d.schedule_id
-where s.is_active = false
