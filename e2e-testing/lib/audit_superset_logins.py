@@ -33,14 +33,19 @@ WHAT IT FLAGS (each finding is `<file>:<line>: <rule>: <why>`)
                             `--password` default (`default=PASSWORD`), or any
                             password-shaped keyword argument.
   login-published-fallback  `os.environ.get("<KEY>", "<literal>")` / `os.getenv` for a
-                            password-shaped key: the value the repo publishes is the
-                            fallback, which authenticates exactly where the rotation
-                            happened.
+                            password-shaped key, OR an `or "<literal>"` fallback on
+                            such a read (or in a password-shaped binding / the login
+                            payload): the value the repo publishes is the fallback,
+                            which authenticates exactly where the rotation happened.
   login-credential-source   the login call's password resolves from nowhere
                             identifiable: not the environment
                             (`SUPERSET_ADMIN_PASSWORD`), not `--pw-stdin`, not the
-                            owner helper (`setup.admin_password()`), and not a
-                            parameter of the function that logs in.
+                            owner helper (`setup.admin_password()`, or a module-local
+                            `admin_password()` that reaches the environment and has
+                            no literal return path), and not a parameter of the
+                            function that logs in. A module-local
+                            `admin_password()` that returns a literal is itself a
+                            finding: the helper's NAME is not a credential source.
 
 An EMPTY (or whitespace-only) literal is not a credential and is not a finding of
 rules 1-3 — `password=""` cannot authenticate. A file whose only password is empty
@@ -138,6 +143,22 @@ def credential_text(node: ast.AST | None) -> str | None:
     if text is None or not text.strip():
         return None
     return text
+
+
+def _literal_fallback_operand(node: ast.AST, literal_fn) -> ast.AST | None:
+    """The first operand of a `BoolOp(Or)` that is a published literal, else None.
+
+    `os.environ.get("SUPERSET_ADMIN_PASSWORD") or "<literal>"` is the Python twin
+    of the JS `env.SUPERSET_PASSWORD || '<literal>'` fallback: same credential,
+    same host rotation, same failure. Only operands AFTER the first can be a
+    fallback — the first is the value being resolved.
+    """
+    if not (isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or)):
+        return None
+    for operand in node.values[1:]:
+        if literal_fn(operand) is not None:
+            return operand
+    return None
 
 
 def _is_login_post(call: ast.Call) -> bool:
@@ -340,8 +361,190 @@ def scan_module(rel: str, src: str) -> tuple[list[int] | None, list[str], Findin
                          f"`{key}` falls back to a string literal — a host that did "
                          f"not rotate it authenticates with a published value")
 
+    # --- rule 3 (cont.): the `or "<literal>"` fallback ------------------------
+    # `os.environ.get("SUPERSET_ADMIN_PASSWORD") or "<literal>"` is semantically
+    # identical to the positional default above — the Python twin of the JS
+    # `env.SUPERSET_PASSWORD || '<literal>'` defect. Judge it in every password
+    # context: a password-shaped binding, the login payload, or an `or` whose
+    # first operand is a password env read (a helper's return, a default, ...).
+    flagged_or: set[int] = set()
+
+    def flag_or_fallback(node: ast.AST, why: str) -> None:
+        lit = _literal_fallback_operand(node, literal_default)
+        if lit is None or id(node) in flagged_or:
+            return
+        flagged_or.add(id(node))
+        findings.add(rel, getattr(lit, "lineno", getattr(node, "lineno", 0)),
+                     "login-published-fallback", why)
+
+    for node in ast.walk(tree):
+        targets: list[str] = []
+        value: ast.AST | None = None
+        if isinstance(node, ast.Assign):
+            value = node.value
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    targets.append(t.id)
+                elif isinstance(t, ast.Attribute):
+                    targets.append(t.attr)
+                elif isinstance(t, ast.Subscript):
+                    key = const_str(t.slice)
+                    if key:
+                        targets.append(key)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            value = node.value
+            t = node.target
+            if isinstance(t, ast.Name):
+                targets.append(t.id)
+            elif isinstance(t, ast.Attribute):
+                targets.append(t.attr)
+        if value is not None and any(is_password_name(t) for t in targets):
+            flag_or_fallback(
+                value,
+                "the password binding falls back with `or` to a string literal — "
+                "a host that did not rotate it authenticates with a published value")
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or) and node.values:
+            first = node.values[0]
+            if isinstance(first, ast.Call) and dotted(first.func) in _ENV_GETTERS \
+                    and first.args:
+                key = const_str(first.args[0])
+                if key and is_password_name(key):
+                    flag_or_fallback(
+                        node,
+                        f"`{key}` falls back with `or` to a string literal — a host "
+                        f"that did not rotate it authenticates with a published value")
+
+    for call in login_calls:
+        for expr in _login_password_exprs(call):
+            flag_or_fallback(
+                expr,
+                "the login payload falls back with `or` to a string literal — a "
+                "host that did not rotate it authenticates with a published value")
+
     # --- rule 4: the password has to come from SOMEWHERE ---------------------
     params = _enclosing_params(tree)
+
+    # `admin_password` is a NAME, not a source: it counts only when it is
+    # imported from the owner (`setup`, including `setup.admin_password()`) or is
+    # a module-local function that reaches the environment and has no literal
+    # return path. A helper that carries the owner's name and returns a literal
+    # would otherwise launder the published pair past rule 4 untouched.
+    setup_aliases: set[str] = set()
+    imported_from_setup = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "setup":
+            for alias in node.names:
+                if alias.name == OWNER_HELPER:
+                    imported_from_setup = True
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "setup":
+                    setup_aliases.add(alias.asname or "setup")
+        elif isinstance(node, ast.ImportFrom) and node.module is None:
+            for alias in node.names:
+                if alias.name == "setup":
+                    setup_aliases.add(alias.asname or "setup")
+
+    def env_read_in(node: ast.AST) -> bool:
+        for n in ast.walk(node):
+            if isinstance(n, ast.Call) and dotted(n.func) in _ENV_GETTERS and n.args:
+                if const_str(n.args[0]) in ENV_KEYS:
+                    return True
+        return False
+
+    def literal_return(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.AST, str] | None:
+        """(node, kind) for the first literal way out of `fn`, else None.
+
+        kind is "or_fallback" when the literal arrives through `or`, else
+        "literal". A name bound to a literal in the same function counts: the
+        return still hands back the published value.
+        """
+        local_literals: set[str] = set()
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Assign) and literal_default(n.value) is not None:
+                for t in n.targets:
+                    if isinstance(t, ast.Name):
+                        local_literals.add(t.id)
+            elif isinstance(n, ast.AnnAssign) and n.value is not None \
+                    and literal_default(n.value) is not None \
+                    and isinstance(n.target, ast.Name):
+                local_literals.add(n.target.id)
+        for n in ast.walk(fn):
+            if not isinstance(n, ast.Return) or n.value is None:
+                continue
+            branches: list[ast.AST] = [n.value]
+            if isinstance(n.value, ast.IfExp):
+                branches = [n.value.body, n.value.orelse]
+            for branch in branches:
+                if literal_default(branch) is not None:
+                    return branch, "literal"
+                if _literal_fallback_operand(branch, literal_default) is not None:
+                    return branch, "or_fallback"
+                if isinstance(branch, ast.Name) and branch.id in local_literals:
+                    return branch, "literal"
+        return None
+
+    def env_fallback_literal(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.AST | None:
+        """The literal an env read inside `fn` falls back to, if any."""
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Call) and dotted(n.func) in _ENV_GETTERS and n.args:
+                key = const_str(n.args[0])
+                if key and is_password_name(key) and len(n.args) >= 2 \
+                        and literal_default(n.args[1]) is not None:
+                    return n.args[1]
+        for n in ast.walk(fn):
+            if isinstance(n, ast.BoolOp) and isinstance(n.op, ast.Or) and n.values:
+                first = n.values[0]
+                if isinstance(first, ast.Call) and dotted(first.func) in _ENV_GETTERS \
+                        and first.args and is_password_name(const_str(first.args[0]) or ""):
+                    lit = _literal_fallback_operand(n, literal_default)
+                    if lit is not None:
+                        return lit
+        return None
+
+    def already(rel_: str, line: int, rule: str) -> bool:
+        return any(r == rel_ and l == line and k == rule
+                   for r, l, k, _ in findings.rows)
+
+    local_helpers: list[ast.FunctionDef | ast.AsyncFunctionDef] = [
+        n for n in ast.walk(tree)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and n.name == OWNER_HELPER
+    ]
+    local_helper_valid = False
+    for fn in local_helpers:
+        bad = literal_return(fn)
+        if bad is not None:
+            node, kind = bad
+            rule = ("login-published-fallback" if kind == "or_fallback"
+                    else "login-credential-source")
+            line = getattr(node, "lineno", fn.lineno)
+            if not already(rel, line, rule):
+                findings.add(
+                    rel, line, rule,
+                    f"`{OWNER_HELPER}()` is defined in this module and can return a "
+                    f"published literal; a helper that carries the owner's name must "
+                    f"resolve {ENV_KEYS[0]} and refuse when it is absent")
+            continue
+        if not env_read_in(fn):
+            findings.add(
+                rel, fn.lineno, "login-credential-source",
+                f"`{OWNER_HELPER}()` is defined in this module but never reads "
+                f"{ENV_KEYS[0]}; the login password resolves from nowhere")
+            continue
+        gutter = env_fallback_literal(fn)
+        if gutter is not None:
+            line = getattr(gutter, "lineno", fn.lineno)
+            if not already(rel, line, "login-published-fallback"):
+                findings.add(
+                    rel, line, "login-published-fallback",
+                    f"`{OWNER_HELPER}()` falls back to a string literal when the "
+                    f"environment variable is absent")
+            continue
+        local_helper_valid = True
+
+    bare_helper_ok = local_helper_valid if local_helpers else imported_from_setup
+
     sources: list[str] = []
     for node in calls:
         if dotted(node.func) in _ENV_GETTERS and node.args:
@@ -351,14 +554,17 @@ def scan_module(rel: str, src: str) -> tuple[list[int] | None, list[str], Findin
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id == OWNER_HELPER \
                 and isinstance(node.ctx, ast.Load):
-            sources.append(f"owner helper {OWNER_HELPER}()")
+            if bare_helper_ok:
+                sources.append(f"owner helper {OWNER_HELPER}()")
         elif isinstance(node, ast.Attribute) and node.attr == OWNER_HELPER \
                 and isinstance(node.ctx, ast.Load):
             # `setup.admin_password()` — the module-qualified spelling of the same
             # owner call, and the one the estate's pre-push scan accepts: a bare
             # `=` followed by the unqualified 14-character identifier is a
             # `secret-assignment` finding; a dotted receiver is not.
-            sources.append(f"owner helper {dotted(node.value)}.{OWNER_HELPER}()")
+            receiver = dotted(node.value)
+            if receiver in setup_aliases:
+                sources.append(f"owner helper {receiver}.{OWNER_HELPER}()")
         elif const_str(node) == STDIN_FLAG:
             sources.append(f"stdin {STDIN_FLAG}")
     enclosing = set()

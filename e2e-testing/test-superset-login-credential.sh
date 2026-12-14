@@ -34,10 +34,12 @@
 #   part 2  the cardinal red control: a throwaway copy with the pre-fix
 #           module-level pair re-introduced into a seed script FAILS and is named
 #           at its line. A guard that always exits 0 fails here;
-#   part 3  one red control per rule (argparse default, an env fallback, a
-#           function-parameter default, a literal inside the login payload, and a
-#           login whose password comes from nowhere), so a rule that stops firing
-#           is caught even while the others still do;
+#   part 3  one red control per rule (argparse default, an env fallback — both the
+#           positional `get(KEY, "<literal>")` default and the `or "<literal>"`
+#           form — a function-parameter default, a literal inside the login
+#           payload, a module-local `admin_password()` that returns the literal,
+#           and a login whose password comes from nowhere), so a rule that stops
+#           firing is caught even while the others still do;
 #   part 4  the shapes that must stay CLEAN (env-with-no-default, stdin, an
 #           explicit parameter, an EMPTY default) and two vacuous-pass guards:
 #           `--only` matching nothing and a tree with no `superset/` are exit 2,
@@ -47,7 +49,8 @@
 #   part 5  `e2e-testing/dom-scan.js`: no password fallback (static, with its own
 #           red control naming the line), and the harness REFUSES with exit 3
 #           naming SUPERSET_PASSWORD when the variable is absent (behavioural,
-#           node >= 18; skipped loudly, never silently, when node is absent).
+#           node >= 22 per e2e-testing/README.md — the refusal path itself needs
+#           no WebSocket; skipped loudly, never silently, when node is absent).
 #
 # No database, no docker, no network: everything runs on throwaway copies under
 # $TMPDIR. Exit 0 = every assertion holds, 1 = at least one does not, 2 = bad usage.
@@ -220,6 +223,27 @@ has "$OUT" "superset/verify_dashboard_charts.py:$ENVLINE: login-published-fallba
     && check "env read with a published fallback: named at $ENVLINE (login-published-fallback)" 0 \
     || check "env read with a published fallback: named at $ENVLINE: $OUT" 1
 
+# 3b-2. the same fallback written with `or` — the Python twin of the JS
+# `env.SUPERSET_PASSWORD || '<literal>'` defect this card fixes.
+cat > "$WORK/tree/superset/or_fallback.py" <<'EOS'
+import os
+
+import requests
+
+
+def login(base):
+    pw = os.environ.get("SUPERSET_ADMIN_PASSWORD") or "admin"
+    return requests.post(base + "/api/v1/security/login",
+                         json={"username": "admin", "password": pw})
+EOS
+ORLINE="$(grep -n ' or "admin"' "$WORK/tree/superset/or_fallback.py" | cut -d: -f1)"
+run_engine "$WORK/tree" --only 'superset/or_fallback.py'
+check "env read with an 'or' literal fallback: FAILS (rc=$RC)" \
+    "$([ "$RC" = 1 ] && echo 0 || echo 1)"
+has "$OUT" "superset/or_fallback.py:$ORLINE: login-published-fallback" \
+    && check "'or' fallback: named at $ORLINE (login-published-fallback)" 0 \
+    || check "'or' fallback: named at $ORLINE: $OUT" 1
+
 # 3c. a literal written straight into the login payload.
 cat > "$WORK/tree/superset/leak_inline.py" <<'EOS'
 import requests
@@ -262,6 +286,28 @@ has "$OUT" "superset/leak_source.py:$SOURCELINE: login-credential-source" \
 SOURCE_ONLY="$(grep -c '^superset/leak_source.py:' <<< "$OUT")"
 check "unresolvable credential source: exactly one finding for the file (got ${SOURCE_ONLY:-0})" \
     "$([ "${SOURCE_ONLY:-0}" = 1 ] && echo 0 || echo 1)"
+
+# 3e. a module-local helper that carries the owner's NAME but returns the published
+# literal: rule 4 must not accept `admin_password()` as a credential source.
+cat > "$WORK/tree/superset/local_helper.py" <<'EOS'
+import requests
+
+
+def admin_password():
+    return "admin"
+
+
+def login(base):
+    return requests.post(base + "/api/v1/security/login",
+                         json={"username": "admin", "password": admin_password()})
+EOS
+HELPERLINE="$(grep -n 'return "admin"' "$WORK/tree/superset/local_helper.py" | cut -d: -f1)"
+run_engine "$WORK/tree" --only 'superset/local_helper.py'
+check "module-local admin_password() returning a literal: FAILS (rc=$RC)" \
+    "$([ "$RC" = 1 ] && echo 0 || echo 1)"
+has "$OUT" "superset/local_helper.py:$HELPERLINE: login-credential-source" \
+    && check "local literal helper: named at $HELPERLINE (login-credential-source)" 0 \
+    || check "local literal helper: named at $HELPERLINE: $OUT" 1
 
 # --- part 4: the shapes that must stay clean, and the vacuous-pass guards ----
 echo
@@ -317,12 +363,26 @@ def login(base):
     return requests.post(base + "/api/v1/security/login",
                          json={"username": "admin", "password": pw})
 EOS
+# (iv) an EMPTY literal after `or` is not a credential either.
+cat > "$CLEANDIR/superset/empty_or_default.py" <<'EOS'
+import os
+
+import requests
+
+
+def login(base):
+    pw = os.environ.get("SUPERSET_ADMIN_PASSWORD") or ""
+    if not pw:
+        raise SystemExit("SUPERSET_ADMIN_PASSWORD is not set")
+    return requests.post(base + "/api/v1/security/login",
+                         json={"username": "admin", "password": pw})
+EOS
 run_engine "$CLEANDIR"
 check "env-with-no-default, stdin/explicit and empty-default shapes pass (rc=$RC)" \
     "$([ "$RC" = 0 ] && echo 0 || echo 1)"
-has "$OUT" "PASS 3 login consumer(s)" \
-    && check "…and all three were actually judged (3 consumers)" 0 \
-    || check "…and all three were actually judged (3 consumers): $OUT" 1
+has "$OUT" "PASS 4 login consumer(s)" \
+    && check "…and all four were actually judged (4 consumers)" 0 \
+    || check "…and all four were actually judged (4 consumers): $OUT" 1
 
 # --only that matches nothing must be an error, not a vacuous pass: a typo in this
 # file would otherwise turn one of the red controls above green forever.

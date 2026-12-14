@@ -266,10 +266,13 @@ bash test-superset-login-credential.sh # the same kind of rule for the SUPERSET
                                 # bound to a password-shaped name, a literal (or a
                                 # literal-bound module constant) as the login
                                 # password's DEFAULT, a SUPERSET_ADMIN_PASSWORD read
-                                # with a literal fallback, and a login whose password
-                                # resolves from nowhere (not the environment, not
-                                # --pw-stdin, not the owner helper setup.admin_password,
-                                # not a parameter). Coverage is a count AND a name
+                                # with a literal fallback (positional or `or`), a
+                                # module-local admin_password() that returns a
+                                # literal, and a login whose password resolves
+                                # from nowhere (not the environment, not
+                                # --pw-stdin, not the owner helper
+                                # setup.admin_password, not a parameter). Coverage
+                                # is a count AND a name
                                 # list — the seven consumers it expects are listed in
                                 # the suite, so a new consumer reds instead of
                                 # widening the green. Part 5 covers dom-scan.js: a
