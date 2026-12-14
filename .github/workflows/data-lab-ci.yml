@@ -140,7 +140,7 @@ jobs:
       # python engine imports only argparse/ast/sys/pathlib, every control runs on
       # a throwaway copy, and the dom-scan half is a static line rule plus a
       # refusal run that needs node but no network. Measured 1.7 s on this box
-      # (`bash e2e-testing/test-superset-login-credential.sh`, 44 assertions).
+      # (`bash e2e-testing/test-superset-login-credential.sh`, 47 assertions).
       - name: Credential guards — EDW + the Superset admin pair (blocking)
         run: |
           bash e2e-testing/test-edw-python-credential.sh

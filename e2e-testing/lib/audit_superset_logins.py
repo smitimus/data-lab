@@ -33,13 +33,17 @@ WHAT IT FLAGS (each finding is `<file>:<line>: <rule>: <why>`)
                             `--password` default (`default=PASSWORD`), or any
                             password-shaped keyword argument.
   login-published-fallback  `os.environ.get("<KEY>", "<literal>")` / `os.getenv` for a
-                            password-shaped key, OR an `or "<literal>"` fallback on
-                            such a read (or in a password-shaped binding / the login
-                            payload): the value the repo publishes is the fallback,
-                            which authenticates exactly where the rotation happened.
+                            password-shaped key — the fallback as the 2nd positional
+                            argument OR as the `default=` keyword — OR an
+                            `or "<literal>"` fallback on such a read (or in a
+                            password-shaped binding / the login payload): the value
+                            the repo publishes is the fallback, which authenticates
+                            exactly where the rotation happened.
   login-credential-source   the login call's password resolves from nowhere
                             identifiable: not the environment
-                            (`SUPERSET_ADMIN_PASSWORD`), not `--pw-stdin`, not the
+                            (`SUPERSET_ADMIN_PASSWORD`, read by `os.environ.get` /
+                            `os.getenv` OR by the `os.environ["KEY"]` subscript),
+                            not `--pw-stdin`, not the
                             owner helper (`setup.admin_password()`, or a module-local
                             `admin_password()` that reaches the environment and has
                             no literal return path), and not a parameter of the
@@ -158,6 +162,22 @@ def _literal_fallback_operand(node: ast.AST, literal_fn) -> ast.AST | None:
     for operand in node.values[1:]:
         if literal_fn(operand) is not None:
             return operand
+    return None
+
+
+def _env_getter_default_arg(node: ast.Call) -> ast.AST | None:
+    """The fallback of an env getter call: 2nd positional argument or `default=`.
+
+    `os.environ.get("SUPERSET_ADMIN_PASSWORD", default="<literal>")` and
+    `os.getenv("SUPERSET_ADMIN_PASSWORD", default="<literal>")` carry the same
+    published fallback as the positional form — a host that did not rotate the
+    variable authenticates with the published value either way.
+    """
+    if len(node.args) >= 2:
+        return node.args[1]
+    for kw in node.keywords:
+        if kw.arg == "default":
+            return kw.value
     return None
 
 
@@ -305,6 +325,37 @@ def scan_module(rel: str, src: str) -> tuple[list[int] | None, list[str], Findin
             return consts[value.id][1]
         return None
 
+    # `os.environ["KEY"]` is the require-it-or-raise spelling of an env read.
+    # Collect the names bound to `os.environ` so a subscript on any of them counts
+    # as a read — in rule 3's `or` fallback and in rule 4's source collection.
+    environ_names = {"os.environ", "environ"}
+    for import_node in ast.walk(tree):
+        if isinstance(import_node, ast.Import):
+            for alias in import_node.names:
+                if alias.name == "os" and alias.asname:
+                    environ_names.add(f"{alias.asname}.environ")
+        elif isinstance(import_node, ast.ImportFrom) and import_node.module == "os":
+            for alias in import_node.names:
+                if alias.name == "environ":
+                    environ_names.add(alias.asname or "environ")
+
+    def env_key_of(node: ast.AST) -> str | None:
+        """The password-shaped env key this expression reads, or None.
+
+        Two idioms: the getter call (`os.environ.get` / `os.getenv`, fallback as
+        2nd positional arg or `default=` keyword) and the required-variable
+        subscript `os.environ["KEY"]`, which raises when the variable is absent.
+        """
+        if isinstance(node, ast.Call) and dotted(node.func) in _ENV_GETTERS and node.args:
+            key = const_str(node.args[0])
+        elif isinstance(node, ast.Subscript) and dotted(node.value) in environ_names:
+            key = const_str(node.slice)
+        else:
+            return None
+        if key and is_password_name(key):
+            return key
+        return None
+
     # ...and the same literal written straight into the login's own payload.
     for call in login_calls:
         for expr in _login_password_exprs(call):
@@ -356,7 +407,8 @@ def scan_module(rel: str, src: str) -> tuple[list[int] | None, list[str], Findin
         key = const_str(node.args[0])
         if not key or not is_password_name(key):
             continue
-        if len(node.args) >= 2 and literal_default(node.args[1]) is not None:
+        default = _env_getter_default_arg(node)
+        if default is not None and literal_default(default) is not None:
             findings.add(rel, node.lineno, "login-published-fallback",
                          f"`{key}` falls back to a string literal — a host that did "
                          f"not rotate it authenticates with a published value")
@@ -405,14 +457,12 @@ def scan_module(rel: str, src: str) -> tuple[list[int] | None, list[str], Findin
                 "a host that did not rotate it authenticates with a published value")
         if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or) and node.values:
             first = node.values[0]
-            if isinstance(first, ast.Call) and dotted(first.func) in _ENV_GETTERS \
-                    and first.args:
-                key = const_str(first.args[0])
-                if key and is_password_name(key):
-                    flag_or_fallback(
-                        node,
-                        f"`{key}` falls back with `or` to a string literal — a host "
-                        f"that did not rotate it authenticates with a published value")
+            key = env_key_of(first)
+            if key:
+                flag_or_fallback(
+                    node,
+                    f"`{key}` falls back with `or` to a string literal — a host "
+                    f"that did not rotate it authenticates with a published value")
 
     for call in login_calls:
         for expr in _login_password_exprs(call):
@@ -447,9 +497,8 @@ def scan_module(rel: str, src: str) -> tuple[list[int] | None, list[str], Findin
 
     def env_read_in(node: ast.AST) -> bool:
         for n in ast.walk(node):
-            if isinstance(n, ast.Call) and dotted(n.func) in _ENV_GETTERS and n.args:
-                if const_str(n.args[0]) in ENV_KEYS:
-                    return True
+            if env_key_of(n) in ENV_KEYS:
+                return True
         return False
 
     def literal_return(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.AST, str] | None:
@@ -489,14 +538,15 @@ def scan_module(rel: str, src: str) -> tuple[list[int] | None, list[str], Findin
         for n in ast.walk(fn):
             if isinstance(n, ast.Call) and dotted(n.func) in _ENV_GETTERS and n.args:
                 key = const_str(n.args[0])
-                if key and is_password_name(key) and len(n.args) >= 2 \
-                        and literal_default(n.args[1]) is not None:
-                    return n.args[1]
+                default = _env_getter_default_arg(n)
+                if key and is_password_name(key) and default is not None \
+                        and literal_default(default) is not None:
+                    return default
         for n in ast.walk(fn):
             if isinstance(n, ast.BoolOp) and isinstance(n.op, ast.Or) and n.values:
                 first = n.values[0]
-                if isinstance(first, ast.Call) and dotted(first.func) in _ENV_GETTERS \
-                        and first.args and is_password_name(const_str(first.args[0]) or ""):
+                # `or` after a password env read — getter call or subscript.
+                if env_key_of(first):
                     lit = _literal_fallback_operand(n, literal_default)
                     if lit is not None:
                         return lit
@@ -546,11 +596,10 @@ def scan_module(rel: str, src: str) -> tuple[list[int] | None, list[str], Findin
     bare_helper_ok = local_helper_valid if local_helpers else imported_from_setup
 
     sources: list[str] = []
-    for node in calls:
-        if dotted(node.func) in _ENV_GETTERS and node.args:
-            key = const_str(node.args[0])
-            if key in ENV_KEYS:
-                sources.append(f"env {key}")
+    for node in ast.walk(tree):
+        key = env_key_of(node)
+        if key in ENV_KEYS:
+            sources.append(f"env {key}")
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id == OWNER_HELPER \
                 and isinstance(node.ctx, ast.Load):

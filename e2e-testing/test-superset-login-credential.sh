@@ -34,18 +34,21 @@
 #   part 2  the cardinal red control: a throwaway copy with the pre-fix
 #           module-level pair re-introduced into a seed script FAILS and is named
 #           at its line. A guard that always exits 0 fails here;
-#   part 3  one red control per rule (argparse default, an env fallback — both the
-#           positional `get(KEY, "<literal>")` default and the `or "<literal>"`
-#           form — a function-parameter default, a literal inside the login
-#           payload, a module-local `admin_password()` that returns the literal,
-#           and a login whose password comes from nowhere), so a rule that stops
-#           firing is caught even while the others still do;
+#   part 3  one red control per rule (argparse default, an env read with a literal
+#           fallback — the positional `get(KEY, "<literal>")` form, the `or
+#           "<literal>"` form, and the `default="<literal>"` keyword form — a
+#           function-parameter default, a literal inside the login payload, a
+#           module-local `admin_password()` that returns the literal, and a login
+#           whose password comes from nowhere), so a rule that stops firing is
+#           caught even while the others still do;
 #   part 4  the shapes that must stay CLEAN (env-with-no-default, stdin, an
-#           explicit parameter, an EMPTY default) and two vacuous-pass guards:
-#           `--only` matching nothing and a tree with no `superset/` are exit 2,
-#           not a pass; part 4b proves the coverage count follows the TREE (one
-#           consumer taken off the login path drops it, a new one raises it), so
-#           part 1's "exactly the seven expected" assertion has teeth;
+#           explicit parameter, an EMPTY default, and the required-variable
+#           `os.environ["SUPERSET_ADMIN_PASSWORD"]` subscript — directly and inside
+#           a module-local helper) and two vacuous-pass guards: `--only` matching
+#           nothing and a tree with no `superset/` are exit 2, not a pass; part 4b
+#           proves the coverage count follows the TREE (one consumer taken off the
+#           login path drops it, a new one raises it), so part 1's "exactly the
+#           seven expected" assertion has teeth;
 #   part 5  `e2e-testing/dom-scan.js`: no password fallback (static, with its own
 #           red control naming the line), and the harness REFUSES with exit 3
 #           naming SUPERSET_PASSWORD when the variable is absent (behavioural,
@@ -244,6 +247,39 @@ has "$OUT" "superset/or_fallback.py:$ORLINE: login-published-fallback" \
     && check "'or' fallback: named at $ORLINE (login-published-fallback)" 0 \
     || check "'or' fallback: named at $ORLINE: $OUT" 1
 
+# 3b-3. the same env fallback passed as the KEYWORD `default=` — `os.environ.get`
+# and `os.getenv` accept it, and it carries the identical published literal.
+cat > "$WORK/tree/superset/env_kw_default.py" <<'EOS'
+import os
+
+import requests
+
+
+def login(base):
+    pw = os.environ.get("SUPERSET_ADMIN_PASSWORD", default="admin")
+    return requests.post(base + "/api/v1/security/login",
+                         json={"username": "admin", "password": pw})
+
+
+def login_env(base):
+    pw = os.getenv("SUPERSET_ADMIN_PASSWORD", default="admin")
+    return requests.post(base + "/api/v1/security/login",
+                         json={"username": "admin", "password": pw})
+EOS
+KWLINE1="$(grep -n 'os.environ.get("SUPERSET_ADMIN_PASSWORD", default="admin")' \
+    "$WORK/tree/superset/env_kw_default.py" | cut -d: -f1)"
+KWLINE2="$(grep -n 'os.getenv("SUPERSET_ADMIN_PASSWORD", default="admin")' \
+    "$WORK/tree/superset/env_kw_default.py" | cut -d: -f1)"
+run_engine "$WORK/tree" --only 'superset/env_kw_default.py'
+check "env read with a keyword default= literal: FAILS (rc=$RC)" \
+    "$([ "$RC" = 1 ] && echo 0 || echo 1)"
+has "$OUT" "superset/env_kw_default.py:$KWLINE1: login-published-fallback" \
+    && check "keyword default= on environ.get: named at $KWLINE1 (login-published-fallback)" 0 \
+    || check "keyword default= on environ.get: named at $KWLINE1: $OUT" 1
+has "$OUT" "superset/env_kw_default.py:$KWLINE2: login-published-fallback" \
+    && check "keyword default= on os.getenv: named at $KWLINE2 (login-published-fallback)" 0 \
+    || check "keyword default= on os.getenv: named at $KWLINE2: $OUT" 1
+
 # 3c. a literal written straight into the login payload.
 cat > "$WORK/tree/superset/leak_inline.py" <<'EOS'
 import requests
@@ -377,12 +413,40 @@ def login(base):
     return requests.post(base + "/api/v1/security/login",
                          json={"username": "admin", "password": pw})
 EOS
+# (v) the required-variable subscript — `os.environ["SUPERSET_ADMIN_PASSWORD"]`
+# raises when the variable is absent; it is an env read, not a missing source.
+cat > "$CLEANDIR/superset/subscript_read.py" <<'EOS'
+import os
+
+import requests
+
+
+def login(base):
+    pw = os.environ["SUPERSET_ADMIN_PASSWORD"]
+    return requests.post(base + "/api/v1/security/login",
+                         json={"username": "admin", "password": pw})
+EOS
+# (vi) the same subscript inside a module-local `admin_password()` helper.
+cat > "$CLEANDIR/superset/subscript_helper.py" <<'EOS'
+import os
+
+import requests
+
+
+def admin_password():
+    return os.environ["SUPERSET_ADMIN_PASSWORD"]
+
+
+def login(base):
+    return requests.post(base + "/api/v1/security/login",
+                         json={"username": "admin", "password": admin_password()})
+EOS
 run_engine "$CLEANDIR"
-check "env-with-no-default, stdin/explicit and empty-default shapes pass (rc=$RC)" \
+check "env-with-no-default, stdin/explicit, empty-default and subscript shapes pass (rc=$RC)" \
     "$([ "$RC" = 0 ] && echo 0 || echo 1)"
-has "$OUT" "PASS 4 login consumer(s)" \
-    && check "…and all four were actually judged (4 consumers)" 0 \
-    || check "…and all four were actually judged (4 consumers): $OUT" 1
+has "$OUT" "PASS 6 login consumer(s)" \
+    && check "…and all six were actually judged (6 consumers)" 0 \
+    || check "…and all six were actually judged (6 consumers): $OUT" 1
 
 # --only that matches nothing must be an error, not a vacuous pass: a typo in this
 # file would otherwise turn one of the red controls above green forever.
