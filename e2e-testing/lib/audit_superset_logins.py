@@ -216,15 +216,19 @@ class Findings:
         return len(self.rows)
 
 
-def scan_module(rel: str, src: str) -> tuple[list[int], list[str], Findings] | None:
-    """(login lines, credential sources, findings) for one module, or None."""
+def scan_module(rel: str, src: str) -> tuple[list[int] | None, list[str], Findings] | None:
+    """(login lines, credential sources, findings) for one module, or None.
+
+    `login lines` is None when the module could not be parsed: it may or may not
+    be a login consumer, so it is reported (fail closed) but never counted as one.
+    """
     try:
         tree = ast.parse(src, filename=rel)
     except SyntaxError as e:
         f = Findings()
         f.add(rel, e.lineno or 0, "unparseable",
               f"the module does not parse ({e.msg}); the scan cannot judge it")
-        return [0], [], f
+        return None, [], f
 
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
     login_calls = [c for c in calls if _is_login_post(c)]
@@ -420,10 +424,11 @@ def main(argv: list[str]) -> int:
         if scanned is None:
             continue
         lines, sources, findings = scanned
-        consumers.append((rel, lines, sources))
+        if lines is not None:
+            consumers.append((rel, lines, sources))
         all_findings.rows.extend(findings.rows)
 
-    if not consumers:
+    if not consumers and not all_findings:
         print(f"audit_superset_logins: no file under {root}/{TREE} posts "
               f"{LOGIN_PATH} — the scan judged nothing", file=sys.stderr)
         return 2
@@ -442,8 +447,10 @@ def main(argv: list[str]) -> int:
 
     offenders = {rel for rel, _line, _rule, _why in all_findings.rows}
     if all_findings:
+        scope = (f"{len(offenders)} of {len(consumers)} login consumer(s)"
+                 if consumers else "a file the scan could not judge")
         print(f"audit_superset_logins: FAIL {len(all_findings)} finding(s) in "
-              f"{len(offenders)} of {len(consumers)} login consumer(s) under {TREE}/ "
+              f"{scope} under {TREE}/ "
               f"— the Superset admin credential is per host (SUPERSET_ADMIN_PASSWORD, "
               f"rotated by generate-secrets.sh) and its owner is {OWNER}")
         return 1
