@@ -41,18 +41,20 @@ this family whose params survive without a singular `metric` can never render.
 
 WHERE IT IS ENFORCED
 --------------------
-  * `superset/create_grocery_ops_dashboard.py` — every chart it seeds/PUTs.
+  * `superset/create_grocery_ops_dashboard.py` and
+    `superset/create_support_ops_dashboard.py` — every chart each of them
+    seeds/PUTs, by calling `normalise_metric_params()` from here.
 
 This used to be enforced in two more places, both of which went with the
 exported dashboard bundle (t_0f626849):
   * `superset/dashboards/normalise_chart_metrics.py`, the offline repair of that
     bundle, so a fresh import could not re-create the shape; and
   * `e2e-testing/test-install-dashboards.sh`, which asserted the shipped bundle.
-The bundle is gone and the seed is the only writer, so the rule now has exactly
-ONE enforcement point — the seed above — and that is what
-`e2e-testing/test-superset-provisioning.sh` asserts structurally. If a future
-second writer appears, this rule must be shared with it explicitly; that is the
-defect class the bundle used to cause.
+The bundle is gone, so the seed writers above are the only enforcement points,
+and `e2e-testing/test-superset-provisioning.sh` asserts structurally that a seed
+script does not re-implement the rule inline. A further writer must import it
+from here rather than copy it; that is the defect class the bundle used to
+cause.
 
 A chart in this family with no metric at all is a definition error, not a data
 condition: normalising raises ValueError rather than shipping a tile that can
@@ -77,10 +79,17 @@ what to seed when the dataset cannot carry a temporal column at all.
 
 WHERE RULE 2 IS ENFORCED
 ------------------------
-  * `create_missing_dashboards.py`, `create_grocery_ops_dashboard.py` and
-    `create_data_quality_dashboard.py` — each calls `resolve_viz_type()` with the
-    dataset's `main_dttm_col` before it builds the payload, and takes
+  * `create_missing_dashboards.py`, `create_grocery_ops_dashboard.py`,
+    `create_data_quality_dashboard.py` and `create_support_ops_dashboard.py` —
+    all four chart-payload writers in this seed call `resolve_viz_type()` with
+    the dataset's `main_dttm_col` before they build the payload, and take
     `NON_TIME_VIZ` from here instead of keeping a local copy.
+
+`e2e-testing/test-superset-provisioning.sh` asserts that enumeration: it loops
+over those four writer names, requires each to call `resolve_viz_type(`, and
+fails if any `create_*.py` keeps a `NON_TIME_VIZ = {` copy of its own. A new
+writer is therefore not covered until it is added to that loop — add it with the
+call.
 
 A chart definition that names a time-series viz on a dateless dataset is NOT
 fatal: substituting a renderable viz keeps a dashboard complete, and the
