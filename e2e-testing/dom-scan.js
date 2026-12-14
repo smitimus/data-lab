@@ -35,10 +35,14 @@
  *    scan that passed because its regex lacked `chart definition|deleted`).
  *    Keep it in sync with every new frontend error string.
  *
- * AUTH: the stack's documented seed credential (admin/admin, the pair the seed
- * scripts under superset/ use; override with SUPERSET_USER/SUPERSET_PASSWORD).
- * The session cookie is minted over HTTP and injected with Network.setCookie —
- * no credential is ever typed into a page.
+ * AUTH: the SLOT's admin credential, required from the environment —
+ * SUPERSET_PASSWORD (the value generate-secrets.sh rotates into global.env as
+ * SUPERSET_ADMIN_PASSWORD) — with SUPERSET_USER defaulting to the stack's
+ * configured `admin` (compose sets SUPERSET_ADMIN_USERNAME: admin, so that is a
+ * declaration, not a fallback). There is NO password default: an absent variable
+ * exits 3 naming it, because the published `admin` password 401s on every fresh
+ * install (t_f1603425). The session cookie is minted over HTTP and injected with
+ * Network.setCookie — no credential is ever typed into a page.
  *
  * ADDRESS DASHBOARDS BY SLUG. Dashboard ids drift between instances and reseeds
  * (`data-quality-ops` is dash 12 on test, dash 6 on dev), so a slug is the only
@@ -52,7 +56,8 @@
  *   node e2e-testing/dom-scan.js <test-slot> data-quality-ops,12   # by slug and id
  *   node e2e-testing/dom-scan.js <test-slot> --json /tmp/dom.json  # all + report
  *
- * Env:  SUPERSET_PORT (8088)  SUPERSET_USER/SUPERSET_PASSWORD (admin/admin)
+ * Env:  SUPERSET_PORT (8088)  SUPERSET_USER (admin)  SUPERSET_PASSWORD (required
+ *       — no default; the value global.env carries as SUPERSET_ADMIN_PASSWORD)
  *       CHROMIUM_BIN (/usr/sbin/chromium, /usr/bin/chromium, chromium)
  *       CDP_PORT (auto: a free port is chosen so parallel scans cannot collide)
  *       DOM_SCAN_OUT (report path; --json wins)

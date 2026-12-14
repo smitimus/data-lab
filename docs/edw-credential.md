@@ -297,9 +297,13 @@ file:line* — a guard that always exits 0 fails there. Part 3 does the same onc
 per rule (published fallback + direct env read, EDW URL literal, template
 reaching libpq, the dbt profile yaml-loaded in-file, the assignment shapes, the
 by-name `connect(...)`), and part 4 pins the two shapes that must stay CLEAN: the
-owner module alone, and a delegating consumer. Part 4d's Superset UI-login
-`PASSWORD = "admin"` is the negative control that keeps the rule from crying
-wolf. New rules need a red control on the *syntactic variant* they claim to
+owner module alone, and a delegating consumer. Part 4d's negative control is a
+credential-shaped literal in a module that reaches NEITHER libpq nor the Superset
+login — the shape that genuinely has no policy — and it names
+`test-superset-login-credential.sh` as the owner of the login shape, because that
+one stopped being readable as "a UI login, a different policy" the moment
+`generate-secrets.sh` started rotating the password per host (t_3431ab85).
+New rules need a red control on the *syntactic variant* they claim to
 cover — the two escapes found after the first version (`d["password"] = …` and
 `from psycopg2 import connect`) each scored PASS without one.
 

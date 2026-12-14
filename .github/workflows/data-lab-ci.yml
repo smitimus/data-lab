@@ -129,10 +129,23 @@ jobs:
       # start.sh's call site) and delegates its part 5 to the python suite. A
       # failure names `file:line` in this job's log — that output IS the guard's
       # product, so never wrap these in `|| true`.
-      - name: EDW credential guards (blocking)
+      #
+      # The third script is the SAME KIND of rule for a DIFFERENT credential
+      # (t_3431ab85): the Superset ADMIN password, which generate-secrets.sh
+      # rotates per host. Three families of consumer still fell back to the
+      # published `admin` pair and nothing in the tree failed on any of them —
+      # the four seed scripts (superset-setup exit 1, 0 dashboards seeded), the
+      # chart-data gate (401 -> verify_seed.sh red) and dom-scan.js (could not log
+      # in, reported as a platform failure). It is offline on the same basis: the
+      # python engine imports only argparse/ast/sys/pathlib, every control runs on
+      # a throwaway copy, and the dom-scan half is a static line rule plus a
+      # refusal run that needs node but no network. Measured 1.6 s on this box
+      # (`bash e2e-testing/test-superset-login-credential.sh`, 36 assertions).
+      - name: Credential guards — EDW + the Superset admin pair (blocking)
         run: |
           bash e2e-testing/test-edw-python-credential.sh
           bash e2e-testing/test-edw-credential.sh
+          bash e2e-testing/test-superset-login-credential.sh
 
       # BLOCKING. The image-pin guard's negative cases plus the doc-table↔lock
       # comparison (t_3b04b89a). `docs/image-pins.md` §Current state is the human
