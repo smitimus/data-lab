@@ -56,8 +56,6 @@ except ImportError:
 
 # ── Config ──────────────────────────────────────────────────────────────────
 SUPERSET_URL = "http://superset:8088"
-USERNAME = "admin"
-PASSWORD = "admin"
 
 DASHBOARD_TITLE = "Contact Center Operations"
 DASHBOARD_SLUG = "support-operations"
@@ -604,11 +602,16 @@ def create_dashboard(token, base_url, chart_ids):
 
 
 def main():
+    # The slot's admin credential, resolved at use by its one owner (setup.py);
+    # a published literal here authenticated only on a never-rotated slot —
+    # measured 401 on the first fresh sandbox, pr-1/140, 2026-12-13.
+    from setup import USERNAME, admin_password
+
     parser = argparse.ArgumentParser(
         description="Create the Contact Center Operations dashboard")
     parser.add_argument("--superset-url", default=SUPERSET_URL)
     parser.add_argument("--username", default=USERNAME)
-    parser.add_argument("--password", default=PASSWORD)
+    parser.add_argument("--password", default=admin_password())
     args = parser.parse_args()
 
     print("=" * 60)

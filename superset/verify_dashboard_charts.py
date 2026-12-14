@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 try:
@@ -50,6 +51,29 @@ except ImportError:  # pragma: no cover
     raise
 
 DEFAULT_URL = "http://localhost:8088"
+
+
+def admin_password() -> str:
+    """The Superset admin password, from the environment, or a refusal.
+
+    It is per slot (generate-secrets.sh writes SUPERSET_ADMIN_PASSWORD into
+    global.env and superset-init creates the admin user with it), so the
+    published `admin` literal this used to default to answers 401 on every fresh
+    install — measured on the first fresh sandbox (pr-1/140, 2026-12-13, card
+    t_f1603425), where it turned an otherwise-green `verify_seed.sh` red.
+
+    `verify_seed.sh` prefers `--pw-stdin`, so the value never appears in this
+    process's argv or environment; the environment read is the in-container path
+    (superset-setup) and the fallback when the flag is not used.
+    """
+    value = os.environ.get("SUPERSET_ADMIN_PASSWORD")
+    if not value:
+        raise SystemExit(
+            "no Superset admin password: pass --pw-stdin (verify_seed.sh pipes the "
+            "slot's SUPERSET_ADMIN_PASSWORD from global.env) or set "
+            "SUPERSET_ADMIN_PASSWORD. A published default here would authenticate "
+            "with a value the repo publishes (t_8bfb10c8).")
+    return value
 
 
 def get_token(base: str, user: str, pw: str) -> str:
@@ -163,15 +187,29 @@ def rows_for(base: str, h: dict, chart_id: int) -> tuple[int, str | None, str | 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--superset-url", default=DEFAULT_URL)
-    ap.add_argument("--username", default="admin")
-    ap.add_argument("--password", default="admin")
+    ap.add_argument("--username", default=os.environ.get("SUPERSET_ADMIN_USERNAME") or "admin")
+    ap.add_argument("--password", default=None,
+                    help="prefer --pw-stdin — a password in argv is visible in the "
+                         "process list")
+    ap.add_argument("--pw-stdin", action="store_true",
+                    help="read the admin password from stdin (one line, no newline "
+                         "required); verify_seed.sh pipes the slot's credential in")
     ap.add_argument("--slug", default=None,
                     help="only this dashboard slug (default: every dashboard)")
     ap.add_argument("--expect", default=None,
                     help="comma-separated chart names that MUST be present")
     args = ap.parse_args()
 
-    tok = get_token(args.superset_url, args.username, args.password)
+    if args.pw_stdin:
+        pw = sys.stdin.readline().rstrip("\n")
+        if not pw:
+            print("FAIL --pw-stdin was given but stdin carried no password",
+                  file=sys.stderr)
+            return 2
+    else:
+        pw = args.password or admin_password()
+
+    tok = get_token(args.superset_url, args.username, pw)
     h = headers(tok)
 
     try:

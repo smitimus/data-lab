@@ -56,8 +56,6 @@ except ImportError:
 
 # ── Config ──────────────────────────────────────────────────────────────────
 SUPERSET_URL = "http://superset:8088"
-USERNAME = "admin"
-PASSWORD = "admin"
 
 
 def find_grocery_db_id(token, base_url):
@@ -588,10 +586,19 @@ def create_dashboard(token, base_url, chart_ids):
 
 
 def _main():
+    # The admin credential is the SLOT's, resolved at use by its one owner.
+    # `setup.py` reads SUPERSET_ADMIN_PASSWORD (global.env -> global-env-sync.py ->
+    # superset/.env -> compose) and refuses rather than fall back to a published
+    # value. These literals were only right on a slot whose admin password was
+    # never rotated: measured on the first fresh sandbox (pr-1/140, 2026-12-13),
+    # setup.py logged in and this script answered 401 — so its dashboard was
+    # never seeded at all.
+    from setup import USERNAME, admin_password
+
     parser = argparse.ArgumentParser(description="Create Grocery Operations dashboard")
     parser.add_argument("--superset-url", default=SUPERSET_URL)
     parser.add_argument("--username", default=USERNAME)
-    parser.add_argument("--password", default=PASSWORD)
+    parser.add_argument("--password", default=admin_password())
     args = parser.parse_args()
 
     print("=" * 60)
