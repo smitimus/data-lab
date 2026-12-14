@@ -14,7 +14,7 @@ container is a compromise of the machine, identical to membership of the host's
 | Service | File | Why the socket is required | Residual risk |
 |---------|------|----------------------------|---------------|
 | `homepage` | `homepage/compose.yaml` | Label-based **service auto-discovery**. Live `GET /api/services` returns every tile with `"server":"my-docker"`, i.e. homepage asks the daemon for each service. Without it the dashboard renders nothing. | Root-equivalent, mitigated upstream: homepage runs no user-supplied code and has no inbound write path. LAN-bound, not internet-facing. |
-| `dockhand` | `dockhand/compose.yaml` | Dockhand *is* a Docker management UI. The socket is the product, not an accident. | **See the open gap below — this is the weak one.** |
+| `dockhand` | `dockhand/compose.yaml` | Dockhand *is* a Docker management UI. The socket is the product, not an accident. | **Loopback-only since 2026-12-14** — the unauthenticated API is no longer a LAN surface. See "dockhand: closed by a loopback bind" below. Still root-equivalent to anything already running on the guest. |
 
 ## Explicitly NOT accepted (and removed)
 
@@ -75,21 +75,58 @@ checkout against a slot. A new output directory goes into that one list, never i
 a private copy of the `find`: a verification that reads the wrong set is the failure
 this audit exists to catch.
 
-## Open gap: dockhand's API is unauthenticated
+## dockhand: closed by a loopback bind (2026-12-14, card `t_ce4519d2`)
 
-Found while verifying the above, on 2026-10-01. Not fixed here — it needs front
-auth or a proxy, which is not a compose edit.
+Found while verifying the above, on 2026-10-01. It was fixed on 2026-10-01
+(`t_0452633c`: `/api/stacks` and `/api/containers` → 401, one admin user,
+`auth_enabled=1`) — and the fix **did not survive**, twice, for the same reason.
+That is the part worth keeping:
 
-From the LAN listener on `0.0.0.0:3000`, with no credential:
+- Dockhand's auth is not an environment variable. It is a row in
+  `${CONF}/dockhand/db/dockhand.db` (`auth_settings.auth_enabled`) plus a `users`
+  row. `DOCKHAND_*` in the image build has no auth switch at all.
+- `${CONF}/dockhand` is derived state. Any deploy/reset re-creates it empty and the
+  app re-initialises the DB **auth-off** on first boot. Measured on `test`/107:
+  the tree redeployed at 2026-12-13 22:52–22:54, `auth_settings.created_at ==
+  updated_at == 22:53:35`, `users` = 0, and by 22:53:5x the API was answering 200
+  with no credential again (from the LAN listener `0.0.0.0:3000`: `/api/stacks`
+  200, 41,654 B; `/api/containers?env=1&all=true` 200, 55,871 B;
+  `/api/users` 200 `[]`; `/api/auth/tokens` 400 "Authentication is not enabled").
+  A DB-only fix is therefore a fix that lasts until the next deploy.
 
-    GET /api/stacks      -> 200
-    GET /api/containers  -> 200
+The durable half is the **publish binding**, because it lives in a file
+`deploy.sh` resets to `origin/main` and no `_conf` wipe can undo it:
 
-Combined with the socket mount, that is a Docker control plane reachable by anyone
-on the LAN. `/login` returns 200 too, so dockhand does support auth — it is simply
-not enabled on this instance, and there is no stored credential in
-`${CONF}/dockhand`. Tracked on `t_e059c85d`; treat "front dockhand with auth" as
-the outstanding follow-up.
+```yaml
+    ports:
+      - 127.0.0.1:3000:3000
+```
+
+Consequences, all measured on `test`/107 after the change (see the card):
+
+- Nothing off the guest can reach the API: `GET http://192.168.3.7:3000/api/stacks`
+  and `/api/containers` are **connection refused**, `ss -ltn` on the slot shows
+  `127.0.0.1:3000` only, and `docker port dockhand` prints `127.0.0.1:3000`.
+- The UI still works on the slot (loopback `GET /` → 200), through an ssh tunnel:
+  `ssh -L 3000:127.0.0.1:3000 root@<slot>`.
+- `setup.sh` / `dockhand/adopt.py` run **on the slot** and now use
+  `http://127.0.0.1:3000`; the old `${IP}:3000` URL would have sat in `wait_for`
+  and failed the first-time adopt.
+- The homepage tile lost its `homepage.href` (a dead LAN link) and its
+  `admin/admin` description (a credential this stack never had — auth ships off,
+  and this instance has 0 users, so nobody can log in even if it were enabled).
+
+Residual risk, stated plainly: the socket mount remains (the UI is its product),
+so a process **already running on the guest** still has root-equivalence through
+dockhand — that is the same capability the socket grants directly. Auth remains
+off. What is gone is the *unauthenticated network* path to it. Retiring the stack
+outright (the estate's working Dockhand is the central instance) stays a product
+decision; loopback binding is what makes waiting for that decision safe.
+
+Enforced by `e2e-testing/test-dockhand-loopback.sh` — tree mode resolves
+`dockhand/compose.yaml` through `docker compose config` (so a widened publish fails
+the PR), `--live` asserts the slot's listener, and a red control re-widens a
+throwaway copy to prove the guard can fail.
 
 ## Changing the accepted set
 

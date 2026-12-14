@@ -16,13 +16,13 @@ done
 # Resolve the repo root from this script's own location.
 STACKS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Read IP from dockhand .env (already substituted by install.sh's fill_env).
-# Fall back to detecting the LAN IP directly if the .env isn't present.
-IP=$(grep '^IP=' "$STACKS/dockhand/.env" 2>/dev/null | cut -d= -f2 | sed 's/[[:space:]]*#.*//' | tr -d '[:space:]')
-if [[ -z "$IP" || "$IP" == "YOUR_SERVER_IP" ]]; then
-    IP=$(ip route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}') || IP="127.0.0.1"
-fi
-DOCKHAND_URL="http://$IP:3000"
+# Dockhand is LOOPBACK-ONLY (card t_ce4519d2, 2026-12-14): its API answers
+# unauthenticated and its auth lives in the re-creatable `${CONF}/dockhand` DB, so
+# `dockhand/compose.yaml` publishes 127.0.0.1:3000 and nothing else. This script
+# and adopt.py run ON the slot, so loopback is the whole address space they need —
+# the old `${IP}:3000` URL stopped existing the moment the bind changed, and a
+# setup.sh that kept using it would sit in `wait_for` for 90 s and then fail adopt.
+DOCKHAND_URL="http://127.0.0.1:3000"
 
 # -----------------------------------------------------------------------------
 # wait_for NAME URL — polls the given URL every 3 seconds until it returns

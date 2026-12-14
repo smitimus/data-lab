@@ -10,8 +10,36 @@
 #          return 200 with no credential. With the socket mounted, that is a
 #          read-mostly-but-not-read-only Docker control plane on the LAN: closing
 #          it needs front auth or a socket proxy, which is beyond a compose edit.
+#          -> CLOSED 261214 by the loopback bind below (t_ce4519d2). The gap
+#             reopened twice after DB-level auth fixes because auth lives in the
+#             re-creatable ${CONF}/dockhand database, not in an env var.
 # 261001 - PINNED BY DIGEST (was `:latest`). Audit finding H6, card t_c7a88c03.
 #          This tag had ALREADY drifted under us — see the note on the `image:` line.
+# 261214 - LOOPBACK-ONLY PUBLISH (card t_ce4519d2). Closes the open gap below.
+#
+#          Auth is NOT an environment variable on this image: it is a row in
+#          `${CONF}/dockhand/db/dockhand.db` (`auth_settings.auth_enabled`) plus a
+#          `users` row. That directory is derived state, re-created empty by any
+#          deploy/reset, and the app re-initialises the DB auth-OFF on first boot.
+#          Measured twice: the 2026-10-01 fix (t_0452633c) recorded 401 on
+#          `/api/stacks`; the slot redeploy on 2026-12-13 22:53 re-created
+#          `_conf/dockhand` and the API was 200 with no credential again 2 s later
+#          (`auth_settings.created_at == updated_at == 22:53:35`, users 0). So a
+#          DB edit is not a fix — it is a fix that lasts until the next deploy.
+#
+#          The durable half is the PUBLISH BINDING, because it lives in this file
+#          and `deploy.sh` resets this file to origin/main. 127.0.0.1 keeps the
+#          unauthenticated API (and the rw docker.sock behind it) off the LAN:
+#          nothing outside the guest can reach it, a `_conf` wipe cannot undo it.
+#          Reach the UI through an ssh tunnel —
+#            ssh -L 3000:127.0.0.1:3000 root@<slot>   then http://127.0.0.1:3000/
+#          — which is also how `setup.sh` / `dockhand/adopt.py` reach it (they run
+#          ON the slot; do not point them at the LAN address).
+#          Guard: `e2e-testing/test-dockhand-loopback.sh` (tree mode resolves this
+#          file; `--live` checks the slot's listener).
+#          Still open, deliberately: the socket mount stays (the UI is its
+#          product), auth stays off, and this instance has no users — retiring it
+#          is a product decision, not a security fix.
 
 services:
   dockhand:
@@ -39,8 +67,13 @@ services:
     pull_policy: missing
     container_name: dockhand
     restart: unless-stopped
+    # LOOPBACK ONLY — see 261214 above. Do not widen this to `3000:3000`: the API
+    # answers unauthenticated (auth cannot be made durable across a _conf reset)
+    # and the container holds a rw docker.sock, so a LAN publish is a Docker
+    # control plane for the whole subnet. `e2e-testing/test-dockhand-loopback.sh`
+    # fails the tree if this line stops being loopback.
     ports:
-      - 3000:3000
+      - 127.0.0.1:3000:3000
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${CONF}/dockhand:/app/data
@@ -62,5 +95,10 @@ services:
       - homepage.group=${HOMEPAGE_GROUP}
       - homepage.name=Dockhand
       - homepage.icon=docker.png
-      - homepage.href=http://${IP}:3000/
-      - homepage.description=Docker stack manager — admin/admin
+      ## No `homepage.href`: since 261214 this instance publishes on loopback
+      ## only, so a `http://${IP}:3000/` tile would be a dead LAN link — and the
+      ## old description advertised `admin/admin`, a credential that never
+      ## existed on a stack whose auth ships off. The estate's working Dockhand is
+      ## the central one (https://dockhand.afastbox.com); this tile names the slot
+      ## copy and says how to reach it.
+      - homepage.description=Docker stack manager — loopback only on this slot (ssh -L 3000:127.0.0.1:3000)

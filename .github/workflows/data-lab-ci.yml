@@ -277,6 +277,13 @@ jobs:
       #    slot) — they belong to the slot release gate
       #    (`e2e-testing/full-cycle.sh` phase 8d / a dags/tests battery tier).
       #  - `test-dbt-deps-provisioning.sh` has its own step below.
+      # Wave 3 (t_ce4519d2): test-dockhand-loopback.sh — dockhand publishes on
+      #   127.0.0.1 only, because its auth lives in a re-creatable _conf DB and
+      #   cannot be made durable from the tree (it regressed twice that way).
+      #   Offline: it resolves the compose file and never talks to a daemon. Its
+      #   own red control widens a throwaway copy to `3000:3000` and requires the
+      #   assertion to fail, so a green run cannot be vacuous; the slot-side
+      #   measurement is the suite's `--live` mode, run after a deploy.
       - name: Offline e2e-tree guards (blocking)
         run: |
           bash e2e-testing/test-accepted-sockets.sh
@@ -285,6 +292,7 @@ jobs:
           bash e2e-testing/test-cve-scan.sh
           bash e2e-testing/test-dataset-metadata-gate.sh
           bash e2e-testing/test-dbt-permissions.sh
+          bash e2e-testing/test-dockhand-loopback.sh
           bash e2e-testing/test-docs-gate.sh
           bash e2e-testing/test-full-cycle-drain.sh
           bash e2e-testing/test-full-cycle-guard.sh

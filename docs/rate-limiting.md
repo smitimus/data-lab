@@ -12,7 +12,7 @@ per-service, and only two of the published ports have any inbound limit at all.
 | Published port | Service | Inbound limit today | Where it is set |
 |---|---|---|---|
 | 80 | homepage | none | — |
-| 3000 | dockhand | none | — |
+| ~~3000~~ | dockhand — **no longer a published port** (loopback only since 2026-12-14, t_ce4519d2) | n/a | `dockhand/compose.yaml` binds `127.0.0.1:3000` |
 | 5432 | postgres | **ceiling only**, 40 concurrent connections | `postgres/compose.yaml` `command:` |
 | 8080 | airflow | **none** | — |
 | 8082 | dbt-docs | none | — |
@@ -171,7 +171,7 @@ Stated plainly rather than left for the next audit to rediscover:
   ad-hoc SQL IDE on the LAN, so it is the same exposure SQL Lab has, with the
   `admin`/`admin` credential problem from card H3 on top. No rate-limit or
   throttle knob exists in its conf, and no `CB_*` env var exposes one.
-* **dbt-docs (8082), objectstore (9000/9001), verisim (8010/8501), dockhand (3000) and
+* **dbt-docs (8082), objectstore (9000/9001), verisim (8010/8501) and
   homepage (80) are unthrottled** and mostly cheap, so the practical risk is low.
   The object store is the exception worth noting: 9000/9001 publish its admin
   console (RustFS at `/rustfs/console/` since t_2c9dfdd8; MinIO before that), and its

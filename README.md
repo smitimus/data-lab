@@ -37,7 +37,7 @@ Verisim Grocery          →  API DAG (Airflow)      →  PostgreSQL EDW
 | CloudBeaver | http://SERVER_IP:8978 | admin / **universal console password** | Database IDE |
 | Marmot | http://SERVER_IP:8980 | admin / **universal console password** | Searchable data catalog, lineage, glossary |
 | dbt Docs | http://SERVER_IP:8082 | no auth | dbt lineage and docs |
-| Dockhand | http://SERVER_IP:3000 | no auth (disabled) | Docker management |
+| Dockhand | `127.0.0.1:3000` on the slot (ssh tunnel; loopback only, no LAN URL) | none — auth off, no users | Docker management |
 | Verisim UI | http://SERVER_IP:8501 | no auth | Generator control |
 | Verisim API | http://SERVER_IP:8010/docs | no auth | REST API |
 | PostgreSQL EDW | SERVER_IP:5432 | postgres / generated (see `global.env`) | Analytics database |

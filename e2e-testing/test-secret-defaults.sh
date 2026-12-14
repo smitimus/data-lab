@@ -1539,7 +1539,14 @@ DOC_CRED_RE='adminadmin|postgres/postgres|verisim/verisim|admin ?/ ?admin'
 # about which variables carry the credential. A line that hands the reader a
 # credential PAIR names no variables at all, so it can never match — and because
 # the test is per line, the same README still fails the moment it grows a pair.
-DOC_ALLOW='e2e-testing/README.md|S3_ACCESS_KEY.*S3_SECRET_KEY'
+#
+# t_ce4519d2 adds the second entry: `docs/accepted-docker-sockets.md` has to say
+# WHICH credential the dockhand tile used to advertise in order to record that it
+# was never real (auth ships off on that stack and it has 0 users). The marker is
+# that negation — "a credential this stack never had" — so the same file fails the
+# moment it states the pair as something a reader can log in with.
+DOC_ALLOW='e2e-testing/README.md|S3_ACCESS_KEY.*S3_SECRET_KEY
+docs/accepted-docker-sockets.md|a credential this stack never had'
 
 md_is_git() {   # <root> — 0 when <root> is itself the top of a work tree
   local top
