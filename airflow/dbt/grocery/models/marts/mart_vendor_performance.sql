@@ -158,6 +158,22 @@ short_rollup as (
         count(*) filter (where is_creditable)             as creditable_lines,
         count(*) filter (where detected_source = 'dsd_delivery') as dsd_short_lines,
         count(*) filter (where detected_source = 'receiving')    as receiving_short_lines,
+        -- A FULLY MISSED LINE, counted from the feed that can express it.
+        -- `inv.dsd_delivery_items` records what ARRIVED: the generator writes
+        -- no item row for a line the vendor delivered nothing on, so
+        -- `quantity_delivered` is never 0 and a `quantity_delivered = 0`
+        -- predicate can never fire (measured pr-1/140 2026-12-14: 0 of 3,442
+        -- item rows, against 6 `dsd_delivery` rows here with
+        -- `quantity_picked = 0`). Those two columns were derived from the
+        -- delivery-item side until t_09243da9 and published a hard 0 for a
+        -- vendor that had missed 6 lines / 197 units. `quantity_picked = 0` is
+        -- "the vendor delivered nothing on this line", which is what the column
+        -- name has always claimed.
+        count(*) filter (where detected_source = 'dsd_delivery'
+                           and quantity_picked = 0)              as dsd_missed_drop_lines,
+        coalesce(sum(quantity_requested) filter (
+            where detected_source = 'dsd_delivery'
+              and quantity_picked = 0), 0)                       as dsd_missed_drop_units,
         count(distinct product_id)                        as products_short,
         min(event_date)                                   as first_short_date,
         max(event_date)                                   as last_short_date,
@@ -192,6 +208,8 @@ short_facts as (
         creditable_lines,
         dsd_short_lines,
         receiving_short_lines,
+        dsd_missed_drop_lines,
+        dsd_missed_drop_units,
         products_short,
         first_short_date,
         last_short_date,
@@ -294,14 +312,11 @@ dsd_rollup as (
         sum(d.total_value)                                            as dsd_value_delivered,
         count(*) filter (where s.is_active)                           as dsd_deliveries_on_active_schedule,
         count(*) filter (where not s.is_active)                       as dsd_deliveries_on_inactive_schedule,
-        -- A missed DROP is a line that arrived with nothing on it. Distinct from
-        -- a short_ship_event: that is the vendor's failure recorded against the
-        -- fulfillment line, this is the shelf-level expression of it. Same
-        -- commercial event, two grains — which is why the header forbids adding
-        -- across them.
-        count(*) filter (where i.is_missed_drop)                      as dsd_missed_drop_lines,
-        coalesce(sum(i.quantity_delivered) filter (where i.quantity_delivered = 0), 0)
-                                                                       as dsd_missed_drop_units,
+        -- The missed-drop measures are NOT here: a fully missed line leaves no
+        -- item row, so they are counted in `short_rollup` from
+        -- short_ship_events.quantity_picked = 0 (t_09243da9). Keeping a
+        -- `quantity_delivered = 0` count here would be a column that can only
+        -- ever read 0.
         count(distinct d.location_id)                                 as dsd_store_count
     from dsd_deliveries d
     left join dsd_items i
@@ -437,8 +452,8 @@ select
     coalesce(dr.dsd_delivery_count, 0)                         as dsd_delivery_count,
     coalesce(dr.dsd_units_delivered, 0)                        as dsd_units_delivered,
     coalesce(dr.dsd_value_delivered, 0)                        as dsd_value_delivered,
-    coalesce(dr.dsd_missed_drop_lines, 0)                      as dsd_missed_drop_lines,
-    coalesce(dr.dsd_missed_drop_units, 0)                      as dsd_missed_drop_units,
+    coalesce(sf.dsd_missed_drop_lines, 0)                      as dsd_missed_drop_lines,
+    coalesce(sf.dsd_missed_drop_units, 0)                      as dsd_missed_drop_units,
     coalesce(dr.dsd_deliveries_on_inactive_schedule, 0)        as dsd_deliveries_on_inactive_schedule,
     case
         when coalesce(sc.dsd_scheduled_checks, 0) = 0 then null

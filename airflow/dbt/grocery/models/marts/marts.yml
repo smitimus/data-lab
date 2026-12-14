@@ -3179,8 +3179,20 @@ models:
   - name: dsd_delivery_count
     tests: [not_null]
   - name: dsd_missed_drop_lines
-    description: "DSD lines that arrived with quantity_delivered = 0 — a missed drop, not a missing row."
+    description: >
+      DSD lines the vendor delivered NOTHING on
+      (`short_ship_events.quantity_picked = 0`, `detected_source =
+      'dsd_delivery'`). Deliberately not derived from `dsd_delivery_items`: that
+      feed records what ARRIVED, so a fully missed line leaves no item row and a
+      `quantity_delivered = 0` count can only ever read 0 (t_09243da9 — it
+      published a hard 0 for a vendor that had missed 6 lines / 197 units). Read
+      `dsd_short_lines` for partially short lines.
     tests: [not_null]
+  - name: dsd_missed_drop_units
+    description: >
+      Units requested on the fully missed DSD lines counted by
+      `dsd_missed_drop_lines` — promised and never delivered. 0 is a real zero
+      (nothing was missed outright), not a missing measurement.
   - name: dsd_on_schedule_rate
     description: >
       Share of this vendor's DSD drops landing on a weekday its schedule visits.
@@ -3234,6 +3246,18 @@ models:
     snapshot holds no history before its first run (the sources are TRUNCATE +
     reloaded), so `current_only` covers all labour days that predate it — which
     is all of them on the day this is introduced, and shrinks as runs accumulate.
+
+    MEASURED ON A FRESHLY REPOPULATED SLOT (pr-1/140, 2026-12-14, t_09243da9):
+    118 snapshot versions beginning `2026-12-14 02:04:48-05` against a labour
+    grain of `2026-11-16..2026-12-12`, and **0 of 1,539 rows covered** — every
+    `asof_*` column NULL, `has_asof_rate` false on all of them, `rate_source`
+    'current_only' for the whole mart. That is this model working as designed,
+    not a join that never bound, so `data-tests/rules.json` records the all-NULL
+    block as ACCEPTED for this state. The tripwire is
+    `assert_mart_labor_cost_as_of_no_fanout`: any labour day a snapshot version
+    actually covers must be priced as-of, so a join that stops binding fails a
+    test rather than quietly publishing an empty block. Read `has_asof_rate`,
+    never the absence of a NULL, to decide whether the as-of basis is available.
   config:
     meta:
       grain: one row per (employee_id, scheduled_date)

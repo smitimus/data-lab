@@ -38,12 +38,34 @@
 -- `warn`.
 --
 -- `scheduled_date` is a DATE and `dbt_valid_from`/`dbt_valid_to` are TIMESTAMPTZ.
--- Comparing the two directly promotes the date to midnight UTC, which is what
--- makes the boundary behave: a version that starts at 00:39 on day D covers D
--- (midnight < 00:39), and the day D-1 version ends at exactly 00:39 on D, so D-1
--- does not. This is why the raw comparison is safe and needs no cast; a cast
--- that truncated `dbt_valid_from` to a date would instead make the boundary day
--- belong to BOTH versions.
+-- Comparing the two directly promotes the date to midnight in the session zone,
+-- and the DIRECTION of the two comparisons is what decides the boundary day —
+-- read this before "simplifying" the predicate:
+--
+--   * A version's own START DAY is NOT covered by that version. A version that
+--     begins at 02:04 on day D fails `dbt_valid_from <= scheduled_date` for D
+--     (02:04 <= 00:00 is false), so D is priced by whichever version was open at
+--     midnight — the pre-change one, whose `dbt_valid_to` is 02:04 on D and so
+--     still satisfies `scheduled_date < dbt_valid_to`. A raise effective 02:04 on
+--     D therefore restates from D+1, never from D, and no day is covered twice.
+--   * The FIRST version has no predecessor, so its start day is covered by
+--     nothing at all. That is the one day this join structurally cannot price,
+--     and on a fresh instance it is the deploy day plus every day before it.
+--
+-- `assert_mart_labor_cost_as_of_no_fanout` carries the mirrored assertion: any
+-- labour day a snapshot version actually covers must have matched, so a join
+-- that stops binding fails that test instead of publishing an empty block. That
+-- is what makes the accepted all-NULL reading in `data-tests/rules.json` safe.
+--
+-- MEASURED ON A FRESHLY REPOPULATED SLOT (pr-1/140, 2026-12-14): `snap_employees`
+-- held 118 versions whose earliest `dbt_valid_from` was 2026-12-14 02:04:48-05,
+-- the labour grain covered 2026-11-16..2026-12-12, and 0 of 1,539 rows matched —
+-- 1,539 rows of `rate_source = 'current_only'`, every `asof_*` column NULL and
+-- `has_asof_rate = false`. That is this model working as designed, not a join
+-- that never bound: no snapshot can hold history from before its first run, and
+-- on a slot repopulated today every labour day predates it. The block shrinks by
+-- one day per day of running — the first labour day on or after the first
+-- version's start is the first `rate_source = 'asof'` row.
 --
 -- Source: snap_employees (SCD2, t_0c0e5528) + mart_employee_cost.
 
@@ -150,9 +172,17 @@ final as (
         -- The two bases, side by side.
         a.current_hourly_rate,
         a.asof_hourly_rate,
-        a.asof_job_title                       as job_title,
-        a.asof_department                      as department,
-        a.asof_status                          as status,
+        -- The as-of ATTRIBUTES keep the `asof_` prefix. They were published
+        -- under the bare names `job_title` / `department` / `status` until
+        -- t_09243da9, which reads as "current" beside `current_hourly_rate` —
+        -- the exact confusion this mart exists to remove — and none of the three
+        -- names matched the column list in `marts.yml`, so the documented
+        -- columns were not the published ones. Nothing in the stack selected
+        -- them (the only consumer is prose in `exposures.yml`), so the rename is
+        -- a correction rather than a break.
+        a.asof_job_title,
+        a.asof_department,
+        a.asof_status,
 
         a.scheduled_hours,
         a.actual_hours_worked,

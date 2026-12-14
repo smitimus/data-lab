@@ -67,6 +67,66 @@
     {
       "column": "intermediate.int_price_elasticity_panel.dy_units",
       "why": "log-difference demand regressor: negative by construction, not a measure."
+    },
+    {
+      "column": "mart.mart_labor_cost_as_of.asof_*",
+      "why": "As-of basis unavailable, BY DESIGN, on a slot younger than the SCD2 snapshot: snap_employees holds no history from before its first run, so no version window covers a labour day that predates it and the mart publishes NULL (rate_source='current_only'), not zero. Measured pr-1/140 2026-12-14 (t_09243da9): 118 versions from 2026-12-14 02:04:48-05 against a labour grain of 2026-11-16..2026-12-12, 0 of 1,539 rows covered. The block SHRINKS one day per day of running. A permanently empty block is a defect, not this state, and is caught by tests/assert_mart_labor_cost_as_of_no_fanout.sql (any labour day a snapshot version covers must be priced as-of) — if that test is red, delete this entry rather than widening it."
+    },
+    {
+      "column": "mart.mart_labor_cost_as_of.department",
+      "why": "The AS-OF department (renamed asof_department in t_09243da9). Same cause as mart_labor_cost_as_of.asof_*: NULL until a snapshot version covers the scheduled day. This entry is for slots still running the pre-rename build; it and the job_title/status twins can go once every slot carries the renamed columns."
+    },
+    {
+      "column": "mart.mart_labor_cost_as_of.job_title",
+      "why": "The AS-OF job title (renamed asof_job_title in t_09243da9); NULL for the same reason as department. Pre-rename build only."
+    },
+    {
+      "column": "mart.mart_labor_cost_as_of.status",
+      "why": "The AS-OF employee status (renamed asof_status in t_09243da9); NULL for the same reason as department. Pre-rename build only."
+    },
+    {
+      "column": "mart.mart_labor_cost_as_of.restatement_delta",
+      "why": "current_actual - asof_actual; NULL exactly while the as-of basis is unavailable (see asof_*). A non-NULL delta is the point of the mart, a permanently NULL one is the defect the no_fanout test guards."
+    },
+    {
+      "column": "mart.mart_labor_cost_as_of.current_to_asof_cost_ratio",
+      "why": "current_actual / asof_actual; NULL while the as-of basis is unavailable, and also NULL where the as-of cost is 0 by design. Same guard as restatement_delta."
+    },
+    {
+      "column": "mart.mart_labor_cost_as_of.has_asof_rate",
+      "why": "= (asof_hourly_rate is not null): false on every row of a slot younger than the snapshot. Constant-false here is the same accepted state as asof_*, and the same test de-vacuums it."
+    },
+    {
+      "column": "mart.mart_labor_cost_as_of.rate_source",
+      "why": "='current_only' on every row of a slot younger than the snapshot (the companion of has_asof_rate=false). It populates with 'asof' one day after the first snapshot run; the no_fanout test catches a join that never binds."
+    },
+    {
+      "column": "mart.mart_labor_cost_as_of.scheduled_after_termination",
+      "why": "Derived from asof_termination_date, so it is false everywhere while the as-of basis is unavailable. Not a missing measurement — read rate_source before reading this column."
+    },
+    {
+      "column": "mart.mart_loyalty_rfm.recency_days",
+      "why": "The generator gives the SAME ~300 members a points event on EVERY simulated day: measured pr-1/140 2026-12-14, 6,632 members with 306 ever active, 288-306 active per day, and 306 distinct over all 31 activity dates. Every active member's last_activity_date is therefore the newest business day and recency_days is 0 for all of them (0..1 on a two-day dir). It is a property of the source's daily-active cohort, not a mart defect; it will only spread if the generator stops touching every member daily."
+    },
+    {
+      "column": "mart.mart_loyalty_rfm.last_activity_date",
+      "why": "Constant = snapshot_date for the reason above (every active member transacted on the newest business day). Companion of recency_days."
+    },
+    {
+      "column": "mart.mart_loyalty_rfm.snapshot_date",
+      "why": "The as-of reference of the build: max(transaction_date), one value per mart build BY DESIGN (see the model header, t_7b8b7610). A single value is the column working — it is what tells a consumer how stale the dir is."
+    },
+    {
+      "column": "mart.mart_vendor_performance.memos_expired",
+      "why": "Time-dependent, not structural: the generator expires an OPEN memo only once its claim_deadline has passed (suppliers.advance_credit_memos). Measured pr-1/140 2026-12-14: 8 open memos, all with deadlines 2026-12-20..2027-01-02, 0 past-due open memos — so 0 expired is correct today and stops being 0 when one lapses. Re-check this entry if it is still all-zero after 2027-01-03."
+    },
+    {
+      "column": "mart.mart_vendor_performance.memos_written_off",
+      "why": "SOURCE GAP, accepted only until it is closed: memo_status='written_off' is in the inv.supplier_credit_memos CHECK and in the API docs, but no code path in verisim ever sets it (searched the repo 2026-12-14). The mart counts a status the source cannot produce, so this reads 0 on every dataset. Filed against Verisim; remove this entry when the writer lands."
+    },
+    {
+      "column": "mart.mart_vendor_performance.dsd_deliveries_on_inactive_schedule",
+      "why": "SOURCE SHAPE: the generator seeds suppliers with is_active = TRUE and never deactivates one, and DSD deliveries are only created for active schedules. Measured pr-1/140 2026-12-14: 7 suppliers, 0 inactive; 24 schedule rows, 0 on an inactive supplier. A delivery on an inactive schedule is unrepresentable in generated data, so 0 is correct reporting — the column exists for real-world data where suppliers are retired."
     }
   ],
   "must_not_regress": [
