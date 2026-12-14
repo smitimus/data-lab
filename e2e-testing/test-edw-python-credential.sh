@@ -35,8 +35,12 @@
 #           assignment shapes, and the by-name `connect(...)` form), so a rule
 #           that stops firing is caught even while the others still do;
 #   part 4  the owner module is exempt (it is where the template and the profile
-#           read live), the delegating shape is clean, and a tree with no airflow/
-#           is exit 2, not a silent pass;
+#           read live), the delegating shape is clean, a credential-shaped literal
+#           in a module that reaches NEITHER libpq NOR the Superset login is clean
+#           (the negative control is "reaches no credential", not "carries this
+#           shape" — the login shape is a defect now, and
+#           `test-superset-login-credential.sh` is where it is policed), and a
+#           tree with no airflow/ is exit 2, not a silent pass;
 #   part 5  the tracked dbt profiles those consumers resolve through
 #           (`airflow/dbt/profiles.yml` AND `dbt-docs/profiles.yml` — the checker
 #           globs **/profiles.yml, t_bca11a62) must be env_var-driven too, with a
@@ -283,8 +287,10 @@ check "profile yaml-load reaching libpq: exactly one finding for the file (got $
 # assignment instead of a dict entry. The first version of the audit only looked
 # at dict literals and kwargs, so `kwargs["password"] = "postgres"` — the same
 # defect, one line down — was cleared (t_47ca92fb). The bare-name form is in here
-# too, in a file that opens a libpq connection; the Superset dashboard scripts'
-# `PASSWORD = "admin"` is a UI login in a file that never does, and stays clean.
+# too, in a file that opens a libpq connection; a bare `PASSWORD` literal in a file
+# that reaches no libpq connection AND no Superset login stays clean (part 4d). The
+# Superset login shape is a defect of its own now, policed by
+# `test-superset-login-credential.sh`.
 cat > "$WORK/tree/airflow/dags/leak_assigned.py" <<'EOS'
 import os
 
@@ -408,11 +414,19 @@ has "$OUT" 'good_loader.py' \
     && check "…and the delegating file is not named" 1 \
     || check "…and the delegating file is not named" 0
 
-# 4d. two shapes that must stay CLEAN, because a guard that cries wolf gets
+# 4d. the shapes that must stay CLEAN, because a guard that cries wolf gets
 # switched off: (i) `from psycopg2 import connect` delegating to the owner, and
-# (ii) a bare `PASSWORD = "admin"` in a file that never opens a libpq connection
-# (the four Superset dashboard scripts: that is the UI login, a different
-# credential with a different policy).
+# (ii) a bare `PASSWORD` literal in a file that reaches NEITHER credential — no
+# libpq connection (this engine's rule) and no Superset login
+# (`e2e-testing/test-superset-login-credential.sh`'s rule).
+#
+# This used to read "a file that never opens a libpq connection", and the fixture
+# was a Superset UI login — which was fine only while the seed could assume the
+# published `admin` pair. `generate-secrets.sh` rotates the password on every fresh
+# install, so that shape is now a DEFECT, just not this engine's: it is policed by
+# the sibling suite named below (t_3431ab85). Narrowing the exemption to "reaches
+# neither credential" keeps this file's rule honest without claiming the login
+# shape has no owner.
 cat > "$WORK/delegating/airflow/dags/good_by_name.py" <<'EOS'
 from psycopg2 import connect
 
@@ -422,7 +436,24 @@ from tools import edw
 def connect_now():
     return connect(**edw.profile_params())
 EOS
-cat > "$WORK/delegating/superset/ui_login.py" <<'EOS2'
+cat > "$WORK/delegating/superset/cli_constant.py" <<'EOS2'
+"""A credential-shaped constant in a module that reaches no credential at all."""
+import sys
+
+PASSWORD = "admin"
+
+
+def main(argv):
+    print(f"{'argument received' if argv else 'no argument'}: {len(PASSWORD)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+EOS2
+# …and the Superset login shape, which this engine must stay SILENT about while
+# the sibling suite reds on it: the two rules are disjoint on purpose.
+cat > "$WORK/delegating/superset/ui_login.py" <<'EOS3'
 import requests
 
 PASSWORD = "admin"
@@ -431,21 +462,32 @@ PASSWORD = "admin"
 def login(base_url):
     return requests.post(base_url + "/api/v1/security/login",
                          json={"password": PASSWORD})
-EOS2
+EOS3
 OUT="$(python3 "$ENGINE" --root "$WORK/delegating" 2>&1)"; RC=$?
-check "by-name connect via edw + a UI-login PASSWORD literal stay clean (rc=$RC)" \
+check "by-name connect via edw + a credential literal that reaches nothing stay clean (rc=$RC)" \
     "$([ "$RC" = 0 ] && echo 0 || echo 1)"
 # The negative control has to exist to mean anything: a heredoc into a directory
 # that was never created fails on stderr and would leave this green forever.
+[ -f "$WORK/delegating/superset/cli_constant.py" ] \
+    && check "…the no-credential fixture was actually written" 0 \
+    || check "…the no-credential fixture was actually written" 1
 [ -f "$WORK/delegating/superset/ui_login.py" ] \
-    && check "…the UI-login fixture was actually written" 0 \
-    || check "…the UI-login fixture was actually written" 1
+    && check "…the Superset-login fixture was actually written" 0 \
+    || check "…the Superset-login fixture was actually written" 1
 has "$OUT" 'good_by_name.py' \
     && check "…the by-name delegating file is not named" 1 \
     || check "…the by-name delegating file is not named" 0
+has "$OUT" 'cli_constant.py' \
+    && check "…the no-credential file is not named" 1 \
+    || check "…the no-credential file is not named" 0
 has "$OUT" 'ui_login.py' \
-    && check "…the Superset UI login is not named" 1 \
-    || check "…the Superset UI login is not named" 0
+    && check "…the Superset UI login is out of scope here (silent by design)" 1 \
+    || check "…the Superset UI login is out of scope here (silent by design)" 0
+# The cross-reference is a claim, so hold it to a file: if the sibling suite is
+# renamed or removed, this exemption loses its owner and must not stay quiet.
+[ -f "$ROOT/e2e-testing/test-superset-login-credential.sh" ] \
+    && check "…and the suite that polices that shape exists (test-superset-login-credential.sh)" 0 \
+    || check "…and the suite that polices that shape exists (test-superset-login-credential.sh)" 1
 
 # --- part 5: every tracked dbt profile the owner renders ----------------------
 # The engine above scans *.py. The credential the python consumers resolve comes

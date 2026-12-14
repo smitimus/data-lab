@@ -383,10 +383,12 @@ def scan_file(path: Path, rel: str) -> list[tuple[str, int, str, str]]:
                 if not slot:
                     continue
                 # A bare name / attribute is only a finding in a file that opens a
-                # libpq connection: `PASSWORD = "admin"` at the top of the Superset
-                # dashboard scripts is the Superset UI login — a different
-                # credential with a different policy, and flagging it would make
-                # this guard the thing people turn off.
+                # libpq connection. The SUPERSET ADMIN password is a DIFFERENT
+                # credential with its own rule — `lib/audit_superset_logins.py`,
+                # run by `test-superset-login-credential.sh` — so this engine is
+                # silent on it by SCOPE, not because the shape has no policy: the
+                # published pair in the seed scripts was a live defect on every
+                # fresh slot (t_3431ab85).
                 if slot.startswith("[") or reaches_libpq:
                     add(target, "password-literal",
                         f"{slot} is assigned a hard-coded password; resolve the "

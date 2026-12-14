@@ -250,6 +250,41 @@ bash test-edw-python-credential.sh # the static guard for a python consumer that
                                 # fallback while this checker hardcoded the airflow
                                 # path (t_bca11a62).
 
+bash test-superset-login-credential.sh # the same kind of rule for the SUPERSET
+                                # ADMIN credential (t_3431ab85). generate-secrets.sh
+                                # rotates SUPERSET_ADMIN_PASSWORD on every fresh
+                                # install, and three families of consumer were still
+                                # falling back to the published `admin` pair with
+                                # NOTHING in the tree failing: the four
+                                # create_*_dashboard.py seeds (superset-setup exit 1,
+                                # 0 of 10+ dashboards seeded), verify_dashboard_charts
+                                # (401 -> verify_seed.sh red) and dom-scan.js (could
+                                # not log in, reported as a platform failure).
+                                # lib/audit_superset_logins.py AST-scans every *.py
+                                # under superset/, judges ONLY the files that POST
+                                # /api/v1/security/login, and fails on a literal
+                                # bound to a password-shaped name, a literal (or a
+                                # literal-bound module constant) as the login
+                                # password's DEFAULT, a SUPERSET_ADMIN_PASSWORD read
+                                # with a literal fallback (positional or `or`), a
+                                # module-local admin_password() that returns a
+                                # literal, and a login whose password resolves
+                                # from nowhere (not the environment, not
+                                # --pw-stdin, not the owner helper
+                                # setup.admin_password, not a parameter). Coverage
+                                # is a count AND a name
+                                # list — the seven consumers it expects are listed in
+                                # the suite, so a new consumer reds instead of
+                                # widening the green. Part 5 covers dom-scan.js: a
+                                # static rule against `env.SUPERSET_PASSWORD || '<lit>'`
+                                # (with its own red control) and the behavioural
+                                # refusal (exit 3 naming SUPERSET_PASSWORD), skipped
+                                # LOUDLY if node is absent. Offline: throwaway
+                                # copies, no docker, no database, no network.
+                                # test-edw-python-credential.sh part 4d names this
+                                # suite as the owner of the Superset-login shape it
+                                # deliberately stays silent about.
+
 bash test-pg-tls.sh             # Postgres TLS invariants (audit H8, t_2cecee9b):
                                 # every EDW connection names an explicit sslmode,
                                 # every TCP auth rule in postgres/pg_hba.conf is
@@ -882,10 +917,13 @@ from the gate — a quiet skip is exactly the false pass this script exists to
 prevent.
 
 Requirements: node >= 22 (global `WebSocket`) and a Chromium binary on the box
-that runs it. Env knobs: `SUPERSET_PORT` (8088), `SUPERSET_USER`/`SUPERSET_PASSWORD`
-(the admin login; `admin` plus the password generated into `global.env` since
-t_8bfb10c8 — the session cookie is injected
-with `Network.setCookie`, no credential is ever typed into a page),
+that runs it. Env knobs: `SUPERSET_PORT` (8088), `SUPERSET_USER` (defaults to the
+stack's `admin`) and `SUPERSET_PASSWORD` — **required, with no default**: it is the
+value `global.env` carries as `SUPERSET_ADMIN_PASSWORD`, and an absent one exits 3
+naming the variable rather than trying the published pair (which 401s on every slot
+that ran `generate-secrets.sh`, t_f1603425; `test-superset-login-credential.sh`
+guards the shape). The session cookie is injected
+with `Network.setCookie`, no credential is ever typed into a page,
 `CHROMIUM_BIN`, `CDP_PORT` (auto: a free port is chosen, so parallel scans cannot
 collide), `DOM_SCAN_OUT`, `DOM_SCAN_HOST`, `LOG_DIR`.
 
