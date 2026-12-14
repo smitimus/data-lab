@@ -139,8 +139,8 @@ jobs:
       # in, reported as a platform failure). It is offline on the same basis: the
       # python engine imports only argparse/ast/sys/pathlib, every control runs on
       # a throwaway copy, and the dom-scan half is a static line rule plus a
-      # refusal run that needs node but no network. Measured 1.6 s on this box
-      # (`bash e2e-testing/test-superset-login-credential.sh`, 36 assertions).
+      # refusal run that needs node but no network. Measured 1.7 s on this box
+      # (`bash e2e-testing/test-superset-login-credential.sh`, 40 assertions).
       - name: Credential guards — EDW + the Superset admin pair (blocking)
         run: |
           bash e2e-testing/test-edw-python-credential.sh

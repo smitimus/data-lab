@@ -39,8 +39,11 @@
 #           login whose password comes from nowhere), so a rule that stops firing
 #           is caught even while the others still do;
 #   part 4  the shapes that must stay CLEAN (env-with-no-default, stdin, an
-#           explicit parameter), and two vacuous-pass guards: `--only` matching
-#           nothing and a tree with no `superset/` are exit 2, not a pass;
+#           explicit parameter, an EMPTY default) and two vacuous-pass guards:
+#           `--only` matching nothing and a tree with no `superset/` are exit 2,
+#           not a pass; part 4b proves the coverage count follows the TREE (one
+#           consumer taken off the login path drops it, a new one raises it), so
+#           part 1's "exactly the seven expected" assertion has teeth;
 #   part 5  `e2e-testing/dom-scan.js`: no password fallback (static, with its own
 #           red control naming the line), and the harness REFUSES with exit 3
 #           naming SUPERSET_PASSWORD when the variable is absent (behavioural,
@@ -338,6 +341,43 @@ printf 'NAME = "not a login"\n' > "$WORK/nologin/superset/thing.py"
 run_engine "$WORK/nologin"
 check "a superset/ with no login consumer is exit 2, not a pass (rc=$RC)" \
     "$([ "$RC" = 2 ] && echo 0 || echo 1)"
+
+# ...and the coverage is measured from the TREE, not from a list in this file: one
+# consumer taken off the login path must drop the count, and a new one must raise
+# it. This is what makes part 1's "exactly the seven expected" assertion teeth
+# rather than a restatement of the suite's own array.
+echo
+echo "--- part 4b: the coverage count follows the tree"
+mkdir -p "$WORK/coverage"
+cp -a "$ROOT/superset" "$WORK/coverage/"
+# (i) take one consumer off the login path (no POST to the endpoint any more).
+sed -i 's|/api/v1/security/login|/api/v1/security/session-info|' \
+    "$WORK/coverage/superset/create_support_ops_dashboard.py"
+# (ii) add one that resolves correctly, so the count must end at 7 (6 + 1).
+cat > "$WORK/coverage/superset/new_consumer.py" <<'EOS'
+import os
+
+import requests
+
+
+def login(base):
+    pw = os.environ.get("SUPERSET_ADMIN_PASSWORD")
+    if not pw:
+        raise SystemExit("SUPERSET_ADMIN_PASSWORD is not set")
+    return requests.post(base + "/api/v1/security/login",
+                         json={"username": "admin", "password": pw})
+EOS
+run_engine "$WORK/coverage" --list-files
+check "the doctored tree passes (rc=$RC)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
+has "$OUT" "PASS 7 login consumer(s)" \
+    && check "…one removed + one added still judges 7 (the count follows the tree)" 0 \
+    || check "…one removed + one added still judges 7 (the count follows the tree): $OUT" 1
+has "$OUT" 'superset/new_consumer.py' \
+    && check "…the new consumer is judged" 0 \
+    || check "…the new consumer is judged" 1
+has "$OUT" 'superset/create_support_ops_dashboard.py' \
+    && check "…the one taken off the login path is no longer judged" 1 \
+    || check "…the one taken off the login path is no longer judged" 0
 
 # --- part 5: e2e-testing/dom-scan.js ----------------------------------------
 echo
