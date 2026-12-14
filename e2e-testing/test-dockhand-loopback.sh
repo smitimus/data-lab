@@ -117,7 +117,7 @@ if [ "$MODE" = live ]; then
   else
     ok "docker port publishes no any-address mapping"
   fi
-  if grep -qE '^127\.0\.0\.1:3000' <<< "$PORTS"; then
+  if grep -qE -- '-> 127\.0\.0\.1:3000$' <<< "$PORTS"; then
     ok "docker port publishes 127.0.0.1:3000"
   else
     bad "docker port has no 127.0.0.1:3000 mapping"
