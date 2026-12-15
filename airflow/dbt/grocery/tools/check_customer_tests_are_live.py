@@ -40,14 +40,19 @@ test therefore gets TWO extra states besides the ordinary firing seeds:
     this case reds with MISSING on both tests, so "an unreadable clock must not
     silence a gate" is pinned rather than merely stated in the headers.
 
-THE STATE IT BUILDS. CT107 has no `pos.customers` (its source predates verisim
-t_2ffb43a0), so on the real slot every one of these tests is vacuous — which is
-correct behaviour but proves nothing about whether they can fail. To make them
-fire without a data-dir re-bootstrap, the control points the tests at synthetic
-relations in a scratch schema by swapping the `ref()` target: each test is
-re-written in-memory so `stg_pos_customers` becomes `ctl_customers` and
-`stg_pos_loyalty_members` becomes `ctl_members`, which the control populates
-with the defect. Nothing in the repo is modified.
+THE STATE IT BUILDS. On a slot whose source predates verisim t_2ffb43a0 there
+is no `pos.customers`, and `stg_pos_customers` degrades to an empty set, so
+every one of these tests is vacuous there — correct behaviour, but it proves
+nothing about whether they can fail. That is a property of the SOURCE, not a
+fixed state of a slot: measured 2026-10-04 on test CT107, its source had no
+`pos.customers` (68,576 cards, none attributed); measured 2026-12-14 on test
+CT107, `pos.customers` holds 5,383 rows and `stg_pos_customers` /
+`int_customer_household` hold 5,371 households, so the tests scan real rows
+there. To make them fire without a data-dir re-bootstrap, the control points
+the tests at synthetic relations in a scratch schema by swapping the `ref()`
+target: each test is re-written in-memory so `stg_pos_customers` becomes
+`ctl_customers` and `stg_pos_loyalty_members` becomes `ctl_members`, which the
+control populates with the defect. Nothing in the repo is modified.
 
 `{{ config(...) }}` IS STRIPPED. dbt renders the tier declaration itself and it
 never reaches the warehouse, but this control sends the file text straight to

@@ -14,10 +14,12 @@
 --     from loyalty cards (verisim models/customers.py::backfill_customers), so a
 --     populated card table implies a populated dimension. Verisim's live run
 --     against a real postgres: 400 cards → 289 households.
---   * "this slot's source has never been regenerated since t_2ffb43a0" is the
---     normal state of both slots today. Measured 2026-10-04: dev 106 and test 107
---     hold 68,576 / 1,139,473-transaction data dirs with no pos.customers and no
---     loyalty_members.customer_id at all.
+--   * "this slot's source has never been regenerated since t_2ffb43a0" was the
+--     normal state of both slots on 2026-10-04: dev 106 and test 107 then held
+--     68,576 / 1,139,473-transaction data dirs with no pos.customers and no
+--     loyalty_members.customer_id at all. Measured 2026-12-14 on test CT107, its
+--     source now carries pos.customers (5,383 rows) and stg_pos_customers holds
+--     5,371 households.
 --
 -- So this test asserts the PAIR, in both directions, and each direction has a
 -- precondition that makes it vacuous on a pre-card slot. It is the only test in
@@ -53,7 +55,9 @@ households as (
 -- Only cards the SOURCE gave a household to. On a slot whose API does not serve
 -- the column, `customer_id_available` is false for every card and both sides
 -- below collapse to zero — which is what makes this file vacuous rather than red
--- on CT106/CT107 today.
+-- on any such slot. Measured 2026-10-04: CT106 and CT107 had no pos.customers.
+-- Measured 2026-12-14 on test CT107: stg_pos_customers holds 5,371 households,
+-- so both sides are populated there and the file is NOT vacuous.
 attributed_cards as (
 
     select
