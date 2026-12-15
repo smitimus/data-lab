@@ -57,6 +57,12 @@ Cases:
      into the staging step by eager indirect selection (pr-2/141, 2026-12-15)
   3a every singular test that refs a mart carries tag post_marts
   3b every singular test tagged post_marts is selected by some test step
+  3c every singular test under tests/ is selected by some test step (the support
+     twin's case 3): a singular test whose only refs are models no step's
+     selector reaches — e.g. an intermediate model, which is neither `staging`
+     nor a `marts` model — is dead unless it carries a tag, and 3b cannot see it
+     (t_4f09260b: assert_customer_household_grain_is_honest refs only
+     int_customer_household and carried no tag, so no dbt test step ever ran it)
 """
 from __future__ import annotations
 
@@ -442,6 +448,22 @@ def main():
                   if "post_marts" in spec["tags"] and name not in selected_singular)
     check("3b every singular test tagged post_marts is selected by some test step",
           not dead, f"never selected: {dead}")
+
+    # 3c is the SUPPORT TWIN's case 3 (test_dbt_layer_test_order.py): 3b only
+    # catches a tagged test no step runs. A singular test with NO tag whose only
+    # refs are models outside every selector's reach (e.g. an intermediate model,
+    # which is neither `staging` nor a `marts` model) is dead too — and 3b cannot
+    # see it. This is the t_4f09260b class, where
+    # assert_customer_household_grain_is_honest sat in no step at all because its
+    # only ref is int_customer_household and it carried no tag. Assert the
+    # property, not the tag: every singular test on disk is selected by some step.
+    seen_singular = {name for _task, (_built, nodes) in built_before.items()
+                     for kind, name, _refs, _decl in nodes if kind == "singular"}
+    dead_untagged = sorted(set(singular) - seen_singular)
+    check("3c every singular test under tests/ is selected by some test step",
+          not dead_untagged,
+          f"never selected: {dead_untagged} — give it the tag of the deepest "
+          f"layer it reads (`post_marts`) so dbt_test_marts selects it")
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:

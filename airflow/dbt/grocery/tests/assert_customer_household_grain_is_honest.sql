@@ -27,10 +27,22 @@
 --      that is not there — so the flag has to be observable, which is what the
 --      last branch pins.
 --
--- VACUOUS ON A PRE-CARD SLOT: on CT106/CT107 today stg_pos_customers is empty, so
--- this model is empty and every branch returns zero rows. That is the designed
+-- VACUOUS ON A PRE-CARD SLOT: on a slot whose stg_pos_customers is empty this
+-- model is empty and every branch returns zero rows. That is the designed
 -- degradation, and assert_customer_dimension_is_not_silently_empty.sql is what
 -- distinguishes it from a failed load.
+--
+-- Tagged post_marts (AGENTS.md, same shape as
+-- assert_transport_route_cost_matches_distance). Its only ref,
+-- `int_customer_household`, is an INTERMEDIATE model: it is outside the `staging`
+-- path selector dbt_test_staging runs, and it is not a mart, so neither the
+-- staging step (eager indirect selection only pulls a test in when one of its
+-- ref'd models is in the picked set, and an intermediate model never is) nor the
+-- `marts` step reaches it. Without the tag this file sits in NO dbt test step
+-- and every arm is dead in the pipeline. `post_marts` is what dbt_test_marts
+-- selects, and it runs after run_intermediate, so the table this reads is never
+-- stale.
+{{ config(severity='error', tags=['post_marts']) }}
 
 with households as (
 
