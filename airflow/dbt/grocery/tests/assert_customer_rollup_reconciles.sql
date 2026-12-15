@@ -1,11 +1,13 @@
 -- SEVERITY: `error`, declared here rather than left to `dbt_project.yml`'s
 -- `tests: +severity: error` default, so the tier travels with the file and cannot
--- quietly follow a project-wide change. Four of the six customer tests declare
+-- quietly follow a project-wide change. Five of the six customer tests declare
 -- their tier in-file — this one, `assert_customer_households_resolve.sql`
--- (t_4e95e354), and the SEMA-14 pair split in t_7dfdbc73 — while
--- `assert_customer_dimension_is_not_silently_empty.sql` and
--- `assert_customer_household_grain_is_honest.sql` still inherit the project
--- default: the same `error` today, but the tier would follow a change to it.
+-- (t_4e95e354), the SEMA-14 pair split in t_7dfdbc73, and
+-- `assert_customer_household_grain_is_honest.sql` (t_4f09260b, which also
+-- carries `tags=['post_marts']`) — while only
+-- `assert_customer_dimension_is_not_silently_empty.sql` still inherits the
+-- project default: the same `error` today, but the tier would follow a change
+-- to it.
 --
 -- ONE ARM IS CLOCK-BOUNDED (t_8307c108). `households_without_cards_in_dimension`
 -- asserts the same set equality as `assert_customer_households_resolve.sql` arm 2,

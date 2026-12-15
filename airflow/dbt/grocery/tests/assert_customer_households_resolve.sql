@@ -62,8 +62,10 @@
 -- precondition (`customer_id_available`) and is vacuous for the right reason.
 --
 -- The gate is therefore the whole point of this file: without it the same test
--- would fail both current slots red for a condition exactly as true as "the
--- customer dimension has not been generated yet".
+-- would fail a pre-card slot red for a condition exactly as true as "the
+-- customer dimension has not been generated yet". Measured 2026-12-14 on test
+-- CT107: its source carries pos.customers (5,383 rows) and stg_pos_customers /
+-- int_customer_household hold 5,371 households, so the gate is live there.
 
 with cards as (
     select
