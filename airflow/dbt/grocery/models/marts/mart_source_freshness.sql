@@ -43,26 +43,27 @@
 -- precedence (error > warn > fresh) is stated in the properties YAML rather
 -- than baked into a CASE that a reader has to reverse.
 --
--- WHY A ROW IS WRITTEN ONLY WHEN THE MEASUREMENT MOVED. `observed_at` alone
--- would append 32 rows every run — 128/day, 47k/year — and 31 of every 32
--- would be byte-identical repeats of the previous observation of the same
--- table, because the underlying data has not changed. The filter keeps a row
--- when `max_loaded_at` differs from the last value recorded for that table,
--- which is what makes the table a history of CHANGES in freshness rather than
--- a log of runs. A source that goes stale and stays stale contributes one row
--- (the observation that caught it); a source that recovers contributes one
--- more. This is also why the run clock is not simply `now()` per row: it is
--- the instant of the run that made the observation, so two observations of
--- the same unchanged table never both land.
+-- WHY EVERY RUN WRITES ONE ROW PER SOURCE: A COMPLETE SNAPSHOT. An earlier
+-- draft of this model recorded a source only when its `max_loaded_at` moved
+-- (a change-log rather than a snapshot). Measured in the CI fixture on
+-- 2026-12-15: after one source's relation was dropped, the next incremental
+-- run wrote ONE new row — the changed source — so the newest `observed_at`
+-- held 1 of 35 sources. That breaks both consumers of "the latest
+-- observation": `assert_source_freshness_covers_declared_sources` fails for
+-- the other 34 as un-reported, and the dashboard's "now" panels (filtered on
+-- `observed_at = max(observed_at)`) silently show only the subset that
+-- happened to change. Partial change is the NORMAL case, not an edge: on
+-- main's ingest config many raw tables are loaded incrementally, so their
+-- stamp does not move in every cycle. So the model appends a full snapshot of
+-- every measured source on every run: `observed_at = max(observed_at)` is a
+-- complete picture of the pipeline, and "was it ever stale?" is still read
+-- off the history. Cost is 35 narrow rows per run, against ~1.0M buffers of
+-- scanning the run already pays for (below).
 --
--- THE DEDUPE IS NOT dbt's `unique_key`. `incremental_strategy='append'` does
--- not deduplicate on `unique_key` — verified on CT107 by running an
--- incremental append model twice and finding the second run's row present
--- only because the model's own `where not exists` filtered it. So the
--- "have I already recorded this value?" question is answered by the model's
--- own `where`, keyed on `max_loaded_at`, and `unique_key` is declared only to
--- document the grain. Losing that distinction is how a table silently doubles
--- its own history, so the gate on it is a test, not a comment.
+-- `incremental_strategy='append'` does not dedupe on `unique_key`; every run
+-- appends its 35 rows and `observation_key` (source, table, observed_at) is
+-- unique per run by construction — asserted by the singular test, not by a
+-- comment.
 --
 -- SCAN COST, MEASURED NOT GUESSED. One `max()` per source table is a full
 -- sequential scan of that table: all 32 branches together read ~1.0M buffers
@@ -129,9 +130,8 @@ select
     {#
       The grain, stated as a value so it is visible in the data rather than
       only in prose: one source table's identity plus the instant its loading
-      state was observed. Two runs that observe the same unchanged table
-      produce the SAME key, which is exactly the property the incremental
-      filter relies on.
+      state was observed. Every run records every measured source once, so
+      this key is unique per run; the singular coverage test asserts that.
     #}
     source_name || '.' || table_name || '@' || observed_at::timestamp(0)::text as observation_key,
     observed_at,
@@ -168,42 +168,3 @@ select
     end as is_error,
     {{ dbt.current_timestamp() }}::timestamp as loaded_into_mart_at
 from with_thresholds
-{% if is_incremental() %}{#-
-    `relation_available` IS PART OF THE KEY, and it is not decoration. It closes
-    a hole that only the absent state can open, because `max_loaded_at` alone
-    cannot distinguish two different situations when both are NULL:
-
-      prior row : max_loaded_at = NULL, relation_available = false  (absent)
-      new  row  : max_loaded_at = NULL, relation_available = true   (PRESENT,
-                  but no rows yet)
-
-    `max_loaded_at is not distinct from` is TRUE for NULL against NULL, so a
-    filter keyed on the stamp alone MATCHES those two and drops the new row. The
-    mart then keeps reporting `relation_available = false` for a relation that
-    is sitting right there — and it does so permanently, because every
-    subsequent run produces the same NULL-vs-NULL match. That is the wrong
-    direction for a health surface: the table asserts a source does not exist
-    when it does.
-
-    Measured on CT106 with a matched control, same scenario twice:
-      filter keyed on max_loaded_at alone -> recovery SWALLOWED, still avail=false
-      filter also keyed on the flag      -> recovery RECORDED, avail=true appears
-
-    The scope matters and is narrower than "any recovery": absent ->
-    present-WITH-DATA already survives the stamp-only key, because the new row's
-    stamp is non-NULL and so does not match the prior NULL. Only the both-NULL
-    transition is lost. Flagged here rather than left implicit because the fix
-    looks redundant against that narrower reading.
--#}
-where not exists (
-
-    select 1
-    from {{ this }} prior
-    where prior.source_name = with_thresholds.source_name
-      and prior.table_name = with_thresholds.table_name
-      and prior.max_loaded_at is not distinct from with_thresholds.max_loaded_at
-      and prior.relation_available is not distinct from
-          with_thresholds.relation_available
-
-)
-{% endif %}

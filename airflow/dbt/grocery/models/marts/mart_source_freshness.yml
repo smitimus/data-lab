@@ -8,11 +8,22 @@
 # restated in SQL instead of read from sources.yml drifts from the definition
 # `dbt source freshness` actually enforces). Neither shows up in a row count.
 #
-# THE GRAIN: one row per (source table, observation of a NEW max_loaded_at).
-# NOT "one row per source table per run" — an unchanged table is deliberately
-# not re-recorded, so a source that loads on schedule and never goes stale
-# contributes ONE row, not 4/day. The full key is
+# THE GRAIN: one row per (source table, observation), one complete snapshot per
+# dbt run. Every run records every source that declares freshness thresholds
+# (35 on main 2026-12-15 of 41 declared; the six raw_inv vendor relations set
+# `freshness: null` — 1b4a41d — and are not measured by `dbt source freshness`
+# or by this mart). The full key is
 # `source_name || '.' || table_name || '@' || observed_at`.
+#
+# WHY EVERY RUN AND NOT ONLY CHANGED SOURCES. An earlier draft recorded a
+# source only when its `max_loaded_at` moved. Measured in the CI fixture on
+# 2026-12-15: after one source's relation was dropped, the next run wrote one
+# row — the changed source — leaving the newest `observed_at` holding 1 of 35
+# sources; the coverage test then failed for the other 34 and the dashboard's
+# "now" panels (filtered on `observed_at = max(observed_at)`) showed only the
+# changed subset. Partial change is the normal case (many raw tables load
+# incrementally, so their stamp does not move every cycle), so the mart
+# appends a full snapshot per run and `max(observed_at)` is complete.
 #
 # `source_name` is the raw SCHEMA name (raw_pos, raw_inv, ...) and is distinct
 # per table across the project: `orders` exists under both raw_online and
@@ -31,8 +42,9 @@ models:
   - name: mart_source_freshness
     description: >
       How fresh each raw source table was, observed over time. One row per
-      source table per CHANGED observation, so the table is a history of
-      freshness changes rather than a log of runs.
+      source table per dbt run — a complete snapshot every run, so the newest
+      `observed_at` is the whole pipeline's current state and the table is a
+      history of observations.
 
       This is the durable record behind `dbt source freshness`. That command
       measures exactly this and then prints it to a DAG log and exits:
@@ -69,7 +81,7 @@ models:
       the most dangerous possible wrong answer.
     config:
       meta:
-        grain: one row per (source_name, table_name, observation of a new max_loaded_at)
+        grain: one row per (source_name, table_name, observed_at) — a complete snapshot per run
         upstream_model: null
         note: >
           Reads no upstream model. It aggregates the raw_* sources directly,
@@ -77,7 +89,7 @@ models:
           every staging view is a function of them — going through staging
           would measure the transforms, not the feed.
         observation_clock: run_started_at, rendered as a literal by freshness_observation_now
-        incremental_strategy: append, deduplicated by the model's own `where` on max_loaded_at — dbt's append does NOT dedupe on unique_key (verified on CT107)
+        incremental_strategy: append, one complete snapshot per run — dbt's append does NOT dedupe on unique_key
         thresholds_from: models/sources.yml, read from graph.sources at compile time
         measured_scan_cost: >
           ~1.0M buffers / ~57s for all 32 branches on CT107 (2.2M-row
@@ -89,9 +101,9 @@ models:
       - name: observation_key
         description: >
           The grain, carried as a value so it is visible in the data:
-          `source_name || '.' || table_name || '@' || observed_at`. Two runs
-          that observe the same unchanged table produce the same key, which is
-          the property the incremental filter relies on.
+          `source_name || '.' || table_name || '@' || observed_at`. Every run
+          observes every measured source once at one `observed_at`, so the key
+          is unique per run — asserted by the `unique` test.
         tests:
           - not_null
           - unique
