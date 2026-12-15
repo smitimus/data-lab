@@ -48,7 +48,8 @@ make_tree() {
              _superset_chart_params.py _superset_dataset_metadata.py \
              _superset_registry.py verify_registry_coverage.py \
              create_missing_dashboards.py create_grocery_ops_dashboard.py \
-             create_data_quality_dashboard.py; do
+             create_data_quality_dashboard.py _superset_freshness_clock.py \
+             create_pipeline_health_dashboard.py; do
         [ -f "$root/superset/$f" ] || echo "# stub" > "$root/superset/$f"
     done
     # The reporting registry is the contract the coverage gate reads, and

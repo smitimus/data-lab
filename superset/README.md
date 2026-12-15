@@ -148,11 +148,12 @@ with, and their column list is refreshed by the same seed path when a spec's sha
 
 ## One seed at a time, and the two invariants that proves
 
-Four scripts seed this instance — `setup.py`, `create_grocery_ops_dashboard.py`,
-`create_missing_dashboards.py`, `create_data_quality_dashboard.py` — and every one of them
-decides *"does this chart exist?"* and then creates it. That is a check-then-act over an HTTP
-API with no transaction behind it: **two seed runs that overlap both see "absent" and both
-create**. Nothing removes the loser's row afterwards either, because the Grocery Operations
+Every seed script — `setup.py`, `create_grocery_ops_dashboard.py`,
+`create_missing_dashboards.py`, `create_data_quality_dashboard.py`,
+`create_support_ops_dashboard.py`, `create_pipeline_health_dashboard.py` —
+decides *"does this chart exist?"* and then creates it. That is a check-then-act
+over an HTTP API with no transaction behind it: **two seed runs that overlap both
+see "absent" and both create**. Nothing removes the loser's row afterwards either, because the Grocery Operations
 seed's link step only ever *adds* a link.
 
 Measured on test/107 (2026-11-22, t_59b72ef4): dashboard 1 `grocery-operations` carried 20
@@ -195,7 +196,8 @@ processes (plus a red control that reproduces the duplicate without it).
 - **There is ONE provisioning path: the scripted seed.** Dashboards are built by
   the Python scripts chained in `superset/compose.yaml`'s `superset-setup` service:
   `setup.py` → `create_grocery_ops_dashboard.py` → `create_missing_dashboards.py`
-  → `create_data_quality_dashboard.py` → `create_support_ops_dashboard.py`. There is
+  → `create_data_quality_dashboard.py` → `create_support_ops_dashboard.py`
+  → `create_pipeline_health_dashboard.py`. There is
   no exported bundle to import and no second writer to drift from (t_0f626849, which
   retired `superset/dashboards/verisim_grocery_dashboards.zip`). Every one of those
   scripts is listed in `init.sh`'s `seed_pairs` manifest — a script that is chained

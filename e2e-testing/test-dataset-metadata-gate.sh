@@ -134,7 +134,7 @@ grep -qF 'verify_dataset_metadata.sh' "$ROOT/install.sh" \
   && ok "install.sh verify_superset runs the gate" || bad "install.sh does not run the gate"
 grep -qF '_superset_dataset_metadata.py' "$ROOT/init.sh" \
   && ok "init.sh copies the shared helper into _conf" || bad "init.sh does not copy the helper"
-for f in setup.py create_missing_dashboards.py create_grocery_ops_dashboard.py create_data_quality_dashboard.py; do
+for f in setup.py create_missing_dashboards.py create_grocery_ops_dashboard.py create_data_quality_dashboard.py create_pipeline_health_dashboard.py; do
   grep -qF '_superset_dataset_metadata' "$ROOT/superset/$f" \
     && ok "$f refreshes its datasets" || bad "$f never refreshes its datasets"
 done

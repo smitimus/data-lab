@@ -140,7 +140,7 @@ jobs:
       # python engine imports only argparse/ast/sys/pathlib, every control runs on
       # a throwaway copy, and the dom-scan half is a static line rule plus a
       # refusal run that needs node but no network. Measured 1.7 s on this box
-      # (`bash e2e-testing/test-superset-login-credential.sh`, 47 assertions).
+      # (`bash e2e-testing/test-superset-login-credential.sh`, 48 assertions).
       - name: Credential guards — EDW + the Superset admin pair (blocking)
         run: |
           bash e2e-testing/test-edw-python-credential.sh
@@ -300,6 +300,19 @@ jobs:
           bash e2e-testing/test-superset-provisioning.sh
           bash e2e-testing/test-superset-secret-rotation.sh
           bash e2e-testing/test-verisim-reset-cycle.sh
+
+      # BLOCKING. The Pipeline Health seed's own offline contract (t_ff8b1f28,
+      # ported to the scripted seed). The seed talks to Superset over HTTP, so
+      # the defects it actually had were invisible to every live gate — three
+      # charts carried a SQL-expression filter that the shared query_context
+      # builder stored as `{col: observed_at}` with no `op`, answered 201 on
+      # create, passed every datasource/query_context check, and returned 400 in
+      # the browser. This suite asserts the filter shape, the singular-metric pie
+      # rule, the `relation_available` panels, the unfiltered history/trend
+      # panels, and the compose/init.sh wiring — all against the seed's own
+      # functions, with no instance, no database and no network.
+      - name: Pipeline Health seed contract (blocking)
+        run: python3 e2e-testing/test_pipeline_health_seed.py
 
       # BLOCKING. `dbt deps` had one caller (dbt-docs' entrypoint) and dbt-docs
       # mounts grocery ONLY, so a slot that had never run the support domain

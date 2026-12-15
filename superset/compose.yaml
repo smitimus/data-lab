@@ -142,7 +142,7 @@ services:
       # not exist'. Read-only: a client never writes a trust anchor.
       - ${CONF}/postgres/tls/ca.crt:/etc/pg/tls/ca.crt:ro
       - ${CONF}/superset:/app/superset_home
-    command: ["bash", "-c", "pip install --quiet requests && python /app/superset_home/setup.py && python /app/superset_home/create_grocery_ops_dashboard.py --superset-url http://superset:8088 && python /app/superset_home/create_missing_dashboards.py --superset-url http://superset:8088 && python /app/superset_home/create_data_quality_dashboard.py --superset-url http://superset:8088 && python /app/superset_home/create_support_ops_dashboard.py --superset-url http://superset:8088"]
+    command: ["bash", "-c", "pip install --quiet requests && python /app/superset_home/setup.py && python /app/superset_home/create_grocery_ops_dashboard.py --superset-url http://superset:8088 && python /app/superset_home/create_missing_dashboards.py --superset-url http://superset:8088 && python /app/superset_home/create_data_quality_dashboard.py --superset-url http://superset:8088 && python /app/superset_home/create_support_ops_dashboard.py --superset-url http://superset:8088 && python /app/superset_home/create_pipeline_health_dashboard.py --superset-url http://superset:8088"]
     # The support dashboard (t_f42c1bd4) is LAST and `&&`-chained deliberately.
     #
     # It reads the SAME `Grocery` EDW connection as everything before it, because
@@ -163,6 +163,13 @@ services:
     # placed early that fails would take grocery's dashboards down with it on
     # every (deliberate) re-run. Placed last, a support-side problem cannot
     # prevent grocery's dashboards from being provisioned.
+    #
+    # The Pipeline Health seed (t_ff8b1f28) is chained after it and follows the
+    # same deferral rule: `mart.mart_source_freshness` is built by the dbt layer,
+    # so before that first build its dataset cannot register and the seed prints
+    # `DEFERRED: no dataset for mart.mart_source_freshness`, creates nothing and
+    # exits 0. A slot with a freshness mart gets the 5-tile dashboard; one
+    # without degrades to nothing rather than failing the chain.
     depends_on:
       superset:
         condition: service_healthy

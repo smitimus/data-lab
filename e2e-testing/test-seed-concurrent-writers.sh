@@ -603,7 +603,8 @@ for pair in \
     "setup.py|setup.py" \
     "create_grocery_ops_dashboard.py|create_grocery_ops_dashboard.py" \
     "create_missing_dashboards.py|create_missing_dashboards.py" \
-    "create_data_quality_dashboard.py|create_data_quality_dashboard.py"; do
+    "create_data_quality_dashboard.py|create_data_quality_dashboard.py" \
+    "create_pipeline_health_dashboard.py|create_pipeline_health_dashboard.py"; do
     f="${pair%%|*}"; label="${pair##*|}"
     if grep -qF "run_locked(_main, \"$label\")" "$SUPERSET_DIR/$f"; then
         ok "$f runs its main under the seed lock"
@@ -612,7 +613,7 @@ for pair in \
     fi
 done
 for f in setup.py create_grocery_ops_dashboard.py create_missing_dashboards.py \
-         create_data_quality_dashboard.py; do
+         create_data_quality_dashboard.py create_pipeline_health_dashboard.py; do
     if grep -qF "from _superset_reconcile import reconcile" "$SUPERSET_DIR/$f"; then
         ok "$f reconciles links and duplicate charts"
     else

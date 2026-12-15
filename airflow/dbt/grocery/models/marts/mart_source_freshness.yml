@@ -1,0 +1,229 @@
+# Source freshness, observed over time (t_ff8b1f28).
+#
+# WHY THIS FILE IS DOCUMENTED AT LENGTH. Every other mart in this project
+# documents a business process. This one documents a MEASUREMENT OF THE
+# PIPELINE ITSELF, and the two mistakes available here are both silent: a
+# freshness table that reports nothing (an empty or unpopulated run reads as
+# "no source is stale") and one that reports the wrong thing (a threshold
+# restated in SQL instead of read from sources.yml drifts from the definition
+# `dbt source freshness` actually enforces). Neither shows up in a row count.
+#
+# THE GRAIN: one row per (source table, observation of a NEW max_loaded_at).
+# NOT "one row per source table per run" — an unchanged table is deliberately
+# not re-recorded, so a source that loads on schedule and never goes stale
+# contributes ONE row, not 4/day. The full key is
+# `source_name || '.' || table_name || '@' || observed_at`.
+#
+# `source_name` is the raw SCHEMA name (raw_pos, raw_inv, ...) and is distinct
+# per table across the project: `orders` exists under both raw_online and
+# raw_fulfillment and `products` under both raw_pos and raw_inv, so a key built
+# on `table_name` alone would collide. Verified on CT107: 32 rows, 32 distinct
+# keys, zero duplicate (source_name, table_name) pairs.
+#
+# `observed_at` is the START of the dbt invocation that made the measurement,
+# rendered into the SQL as a literal by `freshness_observation_now` — not
+# `now()` per row. See that macro for why, and for the stale-manifest trap it
+# avoids.
+
+version: 2
+
+models:
+  - name: mart_source_freshness
+    description: >
+      How fresh each raw source table was, observed over time. One row per
+      source table per CHANGED observation, so the table is a history of
+      freshness changes rather than a log of runs.
+
+      This is the durable record behind `dbt source freshness`. That command
+      measures exactly this and then prints it to a DAG log and exits:
+      `grocery_freshness` runs it every 6h and `grocery_dbt` runs it again
+      before the transforms (with `|| true`, so a stale source never blocks a
+      build), and neither leaves a row anywhere a human can look. This model
+      is what the "Pipeline Health" dashboard reads.
+
+      `age_hours` is `observed_at - max_loaded_at`, both from the same run, so
+      it is frozen at the moment of observation and does NOT re-age when you
+      query it later. A row read tomorrow still says how stale the data was
+      when it was observed — which is what makes "was it ever stale?" readable
+      off this table. Recomputing age at read time would answer that question
+      with a number that never stops growing.
+
+      The `warn_after_hours` / `error_after_hours` columns are the thresholds
+      RENDERED FROM `models/sources.yml` at compile time, not restated here.
+      They are carried per row so a reader never has to go and look up what
+      "stale" meant, and so the table keeps meaning the same thing after a
+      threshold changes: old rows retain the thresholds that were in force when
+      they were observed. That is why they are columns and not just a constant.
+
+      Two derived booleans are all the status there is, deliberately — no single
+      `status` string, because every consumer (dashboard filter, test, alert)
+      then has to parse prose. Precedence is `is_error` (past error_after) >
+      `is_within_error_threshold` (past warn_after) > `is_fresh`. The three can
+      be read independently, which is what lets a dashboard colour them
+      separately.
+
+      An EMPTY source table reports `has_loaded_data = false` with a NULL
+      `max_loaded_at`, and is counted as `is_error` — never as fresh. `now() -
+      NULL` is NULL, so a naive age comparison would report a table that has
+      never loaded as perfectly healthy forever, which on a health dashboard is
+      the most dangerous possible wrong answer.
+    config:
+      meta:
+        grain: one row per (source_name, table_name, observation of a new max_loaded_at)
+        upstream_model: null
+        note: >
+          Reads no upstream model. It aggregates the raw_* sources directly,
+          because the thing being measured is the raw tables themselves and
+          every staging view is a function of them — going through staging
+          would measure the transforms, not the feed.
+        observation_clock: run_started_at, rendered as a literal by freshness_observation_now
+        incremental_strategy: append, deduplicated by the model's own `where` on max_loaded_at — dbt's append does NOT dedupe on unique_key (verified on CT107)
+        thresholds_from: models/sources.yml, read from graph.sources at compile time
+        measured_scan_cost: >
+          ~1.0M buffers / ~57s for all 32 branches on CT107 (2.2M-row
+          raw_pos.transaction_items alone: 14.2s / 300k buffers). No index on
+          _sdc_extracted_at on any raw table and no ingest-log table in the EDW,
+          so max() is a full sequential scan and there is no cheaper source to
+          read. This is why it is a scheduled model and not a view.
+    columns:
+      - name: observation_key
+        description: >
+          The grain, carried as a value so it is visible in the data:
+          `source_name || '.' || table_name || '@' || observed_at`. Two runs
+          that observe the same unchanged table produce the same key, which is
+          the property the incremental filter relies on.
+        tests:
+          - not_null
+          - unique
+
+      - name: observed_at
+        description: >
+          Start of the dbt invocation that made this measurement. ONE value per
+          run (see the model comment), so "which rows came from the same run?"
+          stays answerable. This is the reference point for `age_hours`.
+        tests:
+          - not_null
+
+      - name: source_name
+        description: "Raw schema the table belongs to (raw_pos, raw_inv, ...). Distinct per table across the project."
+        tests:
+          - not_null
+          - accepted_values:
+              values: [raw_hr, raw_pos, raw_online, raw_timeclock, raw_ordering, raw_fulfillment, raw_transport, raw_inv, raw_pricing]
+
+      - name: table_name
+        description: >
+          Table name within the raw schema. NOT unique on its own — `orders` is
+          under both raw_online and raw_fulfillment, `products` under both
+          raw_pos and raw_inv.
+        tests:
+          - not_null
+
+      - name: source_schema
+        description: "Physical schema the aggregate was read from. Equal to `source_name` today; kept separate so a future source that maps elsewhere is still identifiable."
+
+      - name: max_loaded_at
+        description: >
+          `max(<loaded_at_field>)` over the table — the same "loaded at"
+          `dbt source freshness` uses. These sources load with strategy "full"
+          (TRUNCATE + reload), so all rows of a loaded table share the load's
+          stamp and this max IS the load instant. NULL means the table is empty
+          or every stamp is NULL, OR the relation is absent from this slot — see
+          `relation_available`, which separates those two.
+        tests:
+          - not_null:
+              config:
+                severity: warn
+
+      - name: relation_available
+        description: >
+          FALSE when the declared source relation does not exist on THIS slot —
+          a verisim image that predates `sources.yml`. The freshness mart
+          degrades to a NULL stamp for those instead of erroring (t_3104b5bb),
+          so the source still occupies a row and the declared set stays fully
+          covered. This flag is what makes that degradation readable rather than
+          a silent gap: `false` means "nothing is loading this table here", which
+          is a different operational fact from "loaded but empty"
+          (`relation_available = true`, `has_loaded_data = false`) and from
+          "loaded a long time ago" (both true).
+
+          NULL is not a legal value here; it is asserted not_null because a
+          source with no availability verdict cannot be judged by a consumer,
+          and the mart sets it on every branch.
+
+          It is also part of the incremental filter's key: without it, a source
+          recorded as absent (NULL stamp) is matched by a NULL-safe equality
+          against its own later recovery, and the recovery is silently dropped —
+          leaving the mart permanently reporting a source as absent after the
+          slot catches up.
+        tests:
+          - not_null
+
+      - name: age_hours
+        description: >
+          `observed_at - max_loaded_at` in hours, computed in SQL so it is
+          frozen at observation time. An empty table is recorded as
+          `error_after_hours + 1` rather than NULL, so it sorts and filters as
+          the worst state instead of disappearing.
+        tests:
+          - not_null
+
+      - name: has_loaded_data
+        description: >
+          FALSE when the source table is empty (max_loaded_at IS NULL). Lets a
+          reader tell "never loaded" apart from "loaded a long time ago".
+        tests:
+          - not_null
+
+      - name: warn_after_hours
+        description: "warn_after threshold from sources.yml at observation time. NULL if the source declared none."
+        tests:
+          - not_null
+
+      - name: error_after_hours
+        description: "error_after threshold from sources.yml at observation time. NULL if the source declared none."
+        tests:
+          - not_null
+
+      - name: is_fresh
+        description: "age_hours <= warn_after_hours. NULL when no warn_after was declared — an unconfigured source reads as unconfigured, not healthy."
+
+      - name: is_within_error_threshold
+        description: "age_hours <= error_after_hours. NULL when no error_after was declared."
+
+      - name: is_error
+        description: "age_hours > error_after_hours. The condition `dbt source freshness` exits non-zero on."
+
+      - name: loaded_into_mart_at
+        description: "Warehouse clock when the row was written. Distinct from observed_at on purpose: observed_at is the dbt run's clock and is reproducible from the compiled SQL; this one is not."
+        tests:
+          - not_null
+
+    data_tests:
+      # A NEGATIVE age would mean the source was loaded after this run started,
+      # which cannot happen and would indicate a clock skew between the EDW and
+      # whatever stamped _sdc_extracted_at. Warn, not error: the freshness
+      # verdicts below stay correct under a small skew, so this is a signal,
+      # not a build-breaker.
+      - dbt_expectations.expect_column_values_to_be_between:
+          column_name: age_hours
+          min_value: 0
+          config:
+            severity: warn
+
+      # (source_name, table_name) must be unique WITHIN one observation, not
+      # across the whole history: a table that goes stale and recovers is
+      # recorded twice on purpose, and so is every table after a re-load. The
+      # table's history is the point, so this is asserted per observed_at —
+      # which is why it is a singular test (tests/assert_…) rather than a
+      # generic one: dbt_expectations' expect_compound_columns_to_be_unique
+      # groups by the columns alone and would flag the second observation of a
+      # table as an error.
+      #
+      # It also cannot be written against a hardcoded source count: CT107's
+      # checkout carries 32 declared source tables and the repo declares 34 (the
+            # two raw_inv tables from t_165a6530 that CT107 had not taken), so a
+            # fixed number would fail a healthy slot for being behind. The coverage
+            # half of this — both directions, plus the per-observation grain — is
+            # `tests/assert_source_freshness_covers_declared_sources`, which compares
+            # against the live graph at run time.

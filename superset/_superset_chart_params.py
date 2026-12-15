@@ -80,16 +80,16 @@ what to seed when the dataset cannot carry a temporal column at all.
 WHERE RULE 2 IS ENFORCED
 ------------------------
   * `create_missing_dashboards.py`, `create_grocery_ops_dashboard.py`,
-    `create_data_quality_dashboard.py` and `create_support_ops_dashboard.py` —
-    all four `create_*.py` seed writers call `resolve_viz_type()` with the
-    dataset's `main_dttm_col` before they build a payload, and take
-    `NON_TIME_VIZ` from here instead of a local copy. (`superset/setup.py`, the
+    `create_data_quality_dashboard.py`, `create_support_ops_dashboard.py` and
+    `create_pipeline_health_dashboard.py` — all five `create_*.py` seed writers
+    call `resolve_viz_type()` with the dataset's `main_dttm_col` before they
+    build a payload, and take `NON_TIME_VIZ` from here instead of a local copy. (`superset/setup.py`, the
     remaining chart writer, passes an explicit `time_col` — `transaction_date` —
     into `params_line()` / `params_timeseries_bar()`, so its time-series specs
     are never dateless.)
 
 `e2e-testing/test-superset-provisioning.sh` asserts that enumeration: it loops
-over those four writer names, requires each to call `resolve_viz_type(`, and
+over those five writer names, requires each to call `resolve_viz_type(`, and
 fails if any `create_*.py` keeps a `NON_TIME_VIZ = {` copy of its own. A new
 writer is therefore not covered until it is added to that loop — add it with the
 call.

@@ -319,7 +319,8 @@ echo "== a time-series viz is never seeded onto a dataset with no temporal colum
 # the module directly, so a future edit that "simplifies" the substitution is red
 # here rather than on a dashboard nobody opened.
 for writer in create_missing_dashboards create_grocery_ops_dashboard \
-              create_data_quality_dashboard create_support_ops_dashboard; do
+              create_data_quality_dashboard create_support_ops_dashboard \
+              create_pipeline_health_dashboard; do
   grep -qF 'resolve_viz_type(' "$ROOT/superset/$writer.py" \
     && ok "$writer applies the dateless-viz rule" \
     || bad "$writer does not apply the dateless-viz rule"

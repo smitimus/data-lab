@@ -10,7 +10,7 @@
 # tree failed on any of them (t_f1603425 measured all three on the first fresh
 # sandbox, pr-1/140):
 #
-#   * `superset/create_{grocery_ops,missing,data_quality,support_ops}_dashboard.py`
+#   * `superset/create_{grocery_ops,missing,data_quality,support_ops,pipeline_health}_dashboard.py`
 #     — module-level USERNAME/PASSWORD literals: `superset-setup` exited 1 and 0 of
 #     10+ dashboards were seeded;
 #   * `superset/verify_dashboard_charts.py` — `--password` defaulted to the literal:
@@ -48,7 +48,7 @@
 #           nothing and a tree with no `superset/` are exit 2, not a pass; part 4b
 #           proves the coverage count follows the TREE (one consumer taken off the
 #           login path drops it, a new one raises it), so part 1's "exactly the
-#           seven expected" assertion has teeth;
+#           eight expected" assertion has teeth;
 #   part 5  `e2e-testing/dom-scan.js`: no password fallback (static, with its own
 #           red control naming the line), and the harness REFUSES with exit 3
 #           naming SUPERSET_PASSWORD when the variable is absent (behavioural,
@@ -116,6 +116,7 @@ EXPECTED=(
     superset/create_grocery_ops_dashboard.py
     superset/create_missing_dashboards.py
     superset/create_support_ops_dashboard.py
+    superset/create_pipeline_health_dashboard.py
     superset/setup.py
     superset/verify_dashboard_charts.py
 )
@@ -150,8 +151,8 @@ for name in "${EXPECTED[@]}"; do
         && check "covered by name: $name" 0 \
         || check "covered by name: $name" 1
 done
-# The seed scripts are the four that shipped 0 dashboards; the chart gate is the
-# one verify_seed.sh calls bare. Same seven, named individually above, but the
+# The seed scripts are the create_*.py writers plus setup.py; the chart gate is the
+# one verify_seed.sh calls bare. Same eight, named individually above, but the
 # point is stated in the file that a reader will open when this goes red.
 
 # --- part 2: the pre-fix shape must FAIL, named at its line ------------------
@@ -188,8 +189,8 @@ has "$OUT" "superset/create_grocery_ops_dashboard.py:$DEFLINE: login-password-de
 has "$OUT" "its owner is superset/setup.py" \
     && check "pre-fix shape: the failure names the credential's owner" 0 \
     || check "pre-fix shape: the failure names the credential's owner" 1
-has "$OUT" "in 1 of 7 login consumer(s)" \
-    && check "pre-fix shape: the finding is scoped to the one mutated file (1 of 7)" 0 \
+has "$OUT" "in 1 of 8 login consumer(s)" \
+    && check "pre-fix shape: the finding is scoped to the one mutated file (1 of 8)" 0 \
     || check "pre-fix shape: the finding is scoped to the one mutated file" 1
 
 # --- part 3: one red control per rule ---------------------------------------
@@ -468,7 +469,7 @@ check "a superset/ with no login consumer is exit 2, not a pass (rc=$RC)" \
 
 # ...and the coverage is measured from the TREE, not from a list in this file: one
 # consumer taken off the login path must drop the count, and a new one must raise
-# it. This is what makes part 1's "exactly the seven expected" assertion teeth
+# it. This is what makes part 1's "exactly the eight expected" assertion teeth
 # rather than a restatement of the suite's own array.
 echo
 echo "--- part 4b: the coverage count follows the tree"
@@ -477,7 +478,7 @@ cp -a "$ROOT/superset" "$WORK/coverage/"
 # (i) take one consumer off the login path (no POST to the endpoint any more).
 sed -i 's|/api/v1/security/login|/api/v1/security/session-info|' \
     "$WORK/coverage/superset/create_support_ops_dashboard.py"
-# (ii) add one that resolves correctly, so the count must end at 7 (6 + 1).
+# (ii) add one that resolves correctly, so the count must end at 8 (7 + 1).
 cat > "$WORK/coverage/superset/new_consumer.py" <<'EOS'
 import os
 
@@ -493,9 +494,9 @@ def login(base):
 EOS
 run_engine "$WORK/coverage" --list-files
 check "the doctored tree passes (rc=$RC)" "$([ "$RC" = 0 ] && echo 0 || echo 1)"
-has "$OUT" "PASS 7 login consumer(s)" \
-    && check "…one removed + one added still judges 7 (the count follows the tree)" 0 \
-    || check "…one removed + one added still judges 7 (the count follows the tree): $OUT" 1
+has "$OUT" "PASS 8 login consumer(s)" \
+    && check "…one removed + one added still judges 8 (the count follows the tree)" 0 \
+    || check "…one removed + one added still judges 8 (the count follows the tree): $OUT" 1
 has "$OUT" 'superset/new_consumer.py' \
     && check "…the new consumer is judged" 0 \
     || check "…the new consumer is judged" 1
