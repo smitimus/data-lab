@@ -150,7 +150,9 @@ or, from the dbt project with dbt on PATH:
 tree rather than a stale target/ directory.
 
 Exit code 0 = pass, 1 = at least one claim is wrong (each named, with the
-real number).
+real number), 2 = the check could not run at all (no `git` binary on PATH),
+deliberately distinct from 0 and 1 so an uncheckable git contract never reads
+as a pass.
 """
 from __future__ import annotations
 
@@ -856,13 +858,46 @@ def dbt_projects(dbt_root: str) -> list[str]:
     return found
 
 
+class GitUnavailable(RuntimeError):
+    """git could not be executed at all, so the check cannot run."""
+
+
 def _git(root: str, *argv: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", root, *argv],
-                          capture_output=True, text=True, check=False)
+    try:
+        return subprocess.run(["git", "-C", root, *argv],
+                              capture_output=True, text=True, check=False)
+    except FileNotFoundError as exc:
+        raise GitUnavailable(
+            "git is not installed (no `git` binary on PATH) — the dbt package "
+            "contract cannot be checked without it; install git and re-run"
+        ) from exc
 
 
-def _repo_root_for(dbt_root: str) -> str:
-    """The git work tree that OWNS `dbt_root`, or "" if there is not one.
+def _git_failure_reason(proc: subprocess.CompletedProcess) -> str:
+    """Name WHY git could not answer, instead of calling every failure
+    "not a git work tree" (t_5fda34e2).
+
+    `detected dubious ownership` is not a tree without a repository: the
+    repository is there and git declined to read it because it is owned by a
+    different uid. Reporting "no repository" there sent a full-cycle verdict
+    off to blame the docs for a doc count that was right. The remedy is one
+    config entry, so name it; any other failure carries git's own stderr.
+    """
+    lines = [ln.strip() for ln in (proc.stderr or "").splitlines() if ln.strip()]
+    msg = lines[0] if lines else f"git exited {proc.returncode} with no message"
+    if "dubious ownership" in msg:
+        hit = re.search(r"repository at '([^']+)'", msg)
+        where = hit.group(1) if hit else "the repository root"
+        return (f"git refused this tree as dubious ownership ({msg}) — it is "
+                f"owned by a uid other than this one; mark it safe for this "
+                f"user: `git config --global --add safe.directory {where}` "
+                f"(or `git config --system --add safe.directory {where}`)")
+    return f"git rev-parse --show-toplevel failed: {msg}"
+
+
+def _repo_root_for(dbt_root: str) -> tuple[str, str]:
+    """(work tree, "") that OWNS `dbt_root`, or ("", reason it could not be
+    established).
 
     `git rev-parse --show-toplevel` answers for an ENCLOSING repository, which
     is the wrong answer for a tree that is merely nested inside one — an
@@ -874,15 +909,20 @@ def _repo_root_for(dbt_root: str) -> str:
     a green line on the shape this guard exists to reject. So the top level
     must be the repository whose `airflow/dbt` this is; anything else is
     unverifiable and fails closed.
+
+    The reason is carried back to the caller so the verdict names the real
+    cause (dubious ownership, git absent, wrong top level) rather than
+    flattening every failure to "not a git work tree" (t_5fda34e2).
     """
     top = _git(dbt_root, "rev-parse", "--show-toplevel")
     if top.returncode != 0:
-        return ""
+        return "", _git_failure_reason(top)
     root = top.stdout.strip()
     owned = os.path.join(root, "airflow", "dbt")
     if os.path.realpath(owned) == os.path.realpath(dbt_root):
-        return root
-    return ""
+        return root, ""
+    return "", (f"git top level is {root}, which does not own {dbt_root} "
+                f"(expected {owned})")
 
 
 def check_package_contract(dbt_root: str) -> None:
@@ -898,14 +938,12 @@ def check_package_contract(dbt_root: str) -> None:
               f"no dbt_project.yml under {dbt_root}")
         return
 
-    repo_root = _repo_root_for(dbt_root)
+    repo_root, reason = _repo_root_for(dbt_root)
     if not repo_root:
-        top = _git(dbt_root, "rev-parse", "--show-toplevel")
-        found = top.stdout.strip() if top.returncode == 0 else "no repository"
-        print(f"  note: {dbt_root} is not the airflow/dbt of a git work tree "
-              f"(git top level: {found}); tracked-ness and ignore rules are "
-              "FAILED below rather than read from a repository that does not "
-              "own this tree")
+        print(f"  note: cannot establish the git work tree that owns {dbt_root}"
+              f" — {reason}")
+        print("  note: tracked-ness and ignore rules are FAILED below rather "
+              "than read from a repository that does not own this tree")
 
     for project in projects:
         if repo_root:
@@ -924,7 +962,7 @@ def check_package_contract(dbt_root: str) -> None:
             elif not repo_root:
                 check(f"dbt package contract: {lock_rel} is tracked and "
                       "committed", False,
-                      "not a git work tree: cannot prove the lock is in the "
+                      f"{reason} — cannot prove the lock is in the "
                       "repository (an untracked lock is absent from every "
                       "clone and from CI)")
             else:
@@ -957,7 +995,7 @@ def check_package_contract(dbt_root: str) -> None:
         name = f"dbt package contract: {label}/{DBT_PACKAGES}/ is ignored"
         if not repo_root:
             check(name, False,
-                  "not a git work tree: cannot resolve an ignore rule")
+                  f"{reason} — cannot resolve an ignore rule")
             continue
         r = _git(repo_root, "check-ignore", "-v", "--", probe_rel)
         if r.returncode == 0:
@@ -978,6 +1016,23 @@ def check_package_contract(dbt_root: str) -> None:
                   "tracked .gitignore, or every `dbt deps` dirties the tree")
         else:
             check(name, False, r.stderr.strip() or f"git rc={r.returncode}")
+
+
+def _run_package_contract(dbt_root: str) -> bool:
+    """Run check_package_contract; False if git cannot be executed at all.
+
+    A missing `git` binary is "could not run", not "the contract is violated":
+    main() exits 2 (the check_slot_tree_freshness shape) with a clean message
+    instead of a traceback, and never reports a PASS either (t_5fda34e2).
+    """
+    try:
+        check_package_contract(dbt_root)
+    except GitUnavailable as exc:
+        # stdout, like every other line this script prints: the truth lines
+        # already written stay above the refusal in a captured log.
+        print(f"dbt package contract UNRUNNABLE: {exc}")
+        return False
+    return True
 
 
 def main() -> int:
@@ -1011,7 +1066,8 @@ def main() -> int:
             dbt_root = os.path.join(REPO, "airflow", "dbt")
         else:
             dbt_root = os.path.dirname(os.path.abspath(DBT_PROJECT))
-        check_package_contract(dbt_root)
+        if not _run_package_contract(dbt_root):
+            return 2
         print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
         if FAIL:
             print("failed:", FAIL)
@@ -1083,7 +1139,8 @@ def main() -> int:
     # package contract is a dbt-tree property like the doc counts, it needs no
     # dbt, and it must be checked on every project the tree holds — not just
     # the two this file knows by name.
-    check_package_contract(os.path.join(REPO, "airflow", "dbt"))
+    if not _run_package_contract(os.path.join(REPO, "airflow", "dbt")):
+        return 2
 
     # t_983b1608: the shared profile's comments are prose like any other doc,
     # but they belong to neither project's docs tree, so this is where they

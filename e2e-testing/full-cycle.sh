@@ -1193,9 +1193,9 @@ phase_verify() {
       --project "$DATALAB/airflow/dbt/grocery" 2>&1)"; mc_rc=$?
   printf '%s\n' "$mc_out" >> "$LOG_DIR/verify_seed.out"
   printf '%s\n' "  --- dbt docs counts vs the tree ---"
-  printf '%s\n' "$mc_out" | grep -E "^(truth from|PASS |FAIL |[0-9]+ passed|failed:)" | sed 's/^/  /'
+  printf '%s\n' "$mc_out" | grep -E "^(truth from|PASS |FAIL |[0-9]+ passed|failed:|dbt package contract UNRUNNABLE)" | sed 's/^/  /'
   [ "$mc_rc" -eq 0 ] && pass "dbt docs counts match the tree" \
-    || fail "a doc's dbt count disagrees with the tree (gate exit $mc_rc)"
+    || fail "dbt docs/package-contract gate failed (exit $mc_rc) — read its output: a doc count, the package contract, or git itself"
 
   # 8a-vii: the dags/tests battery (t_9f0a2072). Until this phase, three suites ran
   # here by hand — test_source_window_contract.py, test_retention_registry.py,

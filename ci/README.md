@@ -830,6 +830,14 @@ two checks came back green against rules this tree does not own — the shape th
 guard exists to reject, reported as a pass. A tree whose owner cannot be
 established is a failure, not a skip.
 
+When git itself cannot answer, the guard now names what failed instead of
+collapsing every case to "not a git work tree" (t_5fda34e2): a `dubious
+ownership` refusal reports that cause and the `safe.directory` config entry that
+remedies it, a tree nested inside an ancestor repo names the top level it found
+and the one it expected, and any other git failure carries git's own stderr. A
+missing `git` binary is UNRUNNABLE — exit **2** with a clean message (the
+`check_slot_tree_freshness.py` shape), never a traceback and never a pass.
+
 ### Two local-only shapes the guard used to pass (t_03040086)
 
 Both need deliberate local git state, so a runner without it cannot reproduce
