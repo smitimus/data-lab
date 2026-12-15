@@ -70,17 +70,17 @@ with declared as (
     -- `freshness_source_union` applies (see the header). The six raw_inv vendor
     -- relations declare `freshness: null` on main (1b4a41d) and are not rows of
     -- the freshness mart, so they are not "missing" from it either.
-    {%- set declared_pairs = [] -%}
-    {%- for key in (graph.sources | sort) -%}
-        {%- set src = graph.sources[key] -%}
-        {%- if src.config.get('freshness') -%}
-            {%- do declared_pairs.append(src.source_name ~ '.' ~ src.name) -%}
-        {%- endif -%}
-    {%- endfor -%}
+    {% set declared_pairs = [] %}
+    {% for key in (graph.sources | sort) %}
+        {% set src = graph.sources[key] %}
+        {% if src.config.get('freshness') %}
+            {% do declared_pairs.append(src.source_name ~ '.' ~ src.name) %}
+        {% endif %}
+    {% endfor %}
     select * from (values
-        {% for pair in declared_pairs -%}
+        {% for pair in declared_pairs %}
         ('{{ pair }}'){{ "," if not loop.last }}
-        {%- endfor %}
+        {% endfor %}
     ) as declared_pairs (source_table)
 
 ),
