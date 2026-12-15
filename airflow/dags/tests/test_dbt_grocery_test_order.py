@@ -44,12 +44,17 @@ Cases:
   2a every layer is built by exactly one dbt run/snapshot task
   2b no test step can select a test whose ref's layer is not built before it
      — the property the incident violated (both dbt selection ways modelled:
-     the declaring yml's path, and eager indirect selection by any ref'd model)
+     the declaring yml's path, and eager indirect selection by ANY ref'd model,
+     including a generic test's `to: ref(...)` parent)
   2c the incident is pinned: assert_mart_labor_cost_as_of_no_fanout is selected
      by dbt_test_marts and NOT by dbt_test_snapshots
   2d the snapshot step is not vacuous: it still selects the two singular
      snapshot structural tests (the exclude removed the post_marts test, not
      the snapshots' own assertions)
+  2e dbt_test_staging selects no test DECLARED outside models/staging — the
+     generic-test half (path excludes), pinned because a relationship test
+     declared in marts.yml but pointing `to: ref('stg_locations')` is dragged
+     into the staging step by eager indirect selection (pr-2/141, 2026-12-15)
   3a every singular test that refs a mart carries tag post_marts
   3b every singular test tagged post_marts is selected by some test step
 """
@@ -163,6 +168,15 @@ def entry_tags(entry):
     return set((entry.get("config") or {}).get("tags") or [])
 
 
+def entry_refs(entry):
+    """Every relation a generic (yml) test entry depends on: the model under
+    test AND any `to: ref(...)` / ref() inside its test config. dbt's eager
+    indirect selection pulls a test in when ANY of those parents is selected."""
+    refs = {entry["name"]}
+    refs |= set(REF_RE.findall(yaml.safe_dump(entry)))
+    return refs
+
+
 def singular_tests():
     """Singular test name → {'refs': {model…}, 'tags': {tag…}}."""
     out = {}
@@ -240,14 +254,23 @@ def test_named_by(selector):
 def selected(select, exclude, models, singular, yaml_tests):
     """Resolve one dbt test command to (picked models, [test node…]).
 
-    A test node is (kind, name, refs); `refs` are the relations that must
-    exist when the node runs.
+    A test node is (kind, name, refs, declared_layer); `refs` are the relations
+    that must exist when the node runs, and `declared_layer` is the model layer
+    whose yml declares a generic test (None for a singular test under tests/).
     """
     excluded_tags = set()
+    excluded_layers = set()
     for sel in exclude:
-        if not sel.startswith("tag:"):
+        if sel.startswith("tag:"):
+            excluded_tags.add(sel[len("tag:"):])
+        elif sel.startswith("path:"):
+            want = sel[len("path:"):].strip("/")
+            if not want.startswith("models/") or "/" in want[len("models/"):] \
+                    or "*" in want or sel != sel.strip("+"):
+                raise Unresolvable(f"exclude path shape this suite cannot resolve: {sel!r}")
+            excluded_layers.add(want[len("models/"):])
+        else:
             raise Unresolvable(f"exclude shape this suite cannot resolve: {sel!r}")
-        excluded_tags.add(sel[len("tag:"):])
 
     wanted_tags = set()
     take_all_singular = False
@@ -271,18 +294,19 @@ def selected(select, exclude, models, singular, yaml_tests):
 
     nodes = []
     for layer, _yml, entry in yaml_tests:
+        refs = entry_refs(entry)
         declared_here = any(model_selected(sel, entry["name"], layer) for sel in model_sels)
-        if not (declared_here or entry["name"] in picked):
+        if not (declared_here or refs & picked):
             continue
-        if entry_tags(entry) & excluded_tags:
+        if entry_tags(entry) & excluded_tags or layer in excluded_layers:
             continue
-        nodes.append(("yaml", entry["name"], {entry["name"]}))
+        nodes.append(("yaml", entry["name"], refs, layer))
     for name, spec in sorted(singular.items()):
         if not (spec["refs"] & picked or take_all_singular or spec["tags"] & wanted_tags):
             continue
         if spec["tags"] & excluded_tags:
             continue
-        nodes.append(("singular", name, spec["refs"]))
+        nodes.append(("singular", name, spec["refs"], None))
     return picked, nodes
 
 
@@ -351,7 +375,7 @@ def main():
         built = {layer for layer, runners in layer_run_tasks.items()
                  if any(reachable(downstream, runner, task_id) for runner in runners)}
         built_before[task_id] = (built, nodes)
-        selected_names[task_id] = {name for _kind, name, _refs in nodes}
+        selected_names[task_id] = {name for _kind, name, _refs, _decl in nodes}
 
     check("1a every test step's selectors are resolvable by this suite",
           not unresolvable, str(sorted(set(unresolvable))) +
@@ -359,7 +383,7 @@ def main():
 
     unknown = []
     for task_id, (_built, nodes) in sorted(built_before.items()):
-        for kind, name, refs in nodes:
+        for kind, name, refs, _decl in nodes:
             for r in sorted(refs):
                 if r not in models:
                     unknown.append(f"{task_id} → {kind} {name} refs {r} (not a model/snapshot on disk)")
@@ -374,7 +398,7 @@ def main():
 
     unbuilt = []
     for task_id, (built, nodes) in sorted(built_before.items()):
-        for kind, name, refs in nodes:
+        for kind, name, refs, _decl in nodes:
             late = sorted(f"{r} [{models.get(r, 'unknown')}]" for r in refs
                           if models.get(r) not in built)
             if late:
@@ -396,6 +420,16 @@ def main():
     check("2d dbt_test_snapshots still selects the snapshot structural tests",
           not missing_structural,
           f"missing {missing_structural} — the exclude must not empty the step")
+
+    staging_nodes = built_before.get("dbt_test_staging", (set(), []))[1]
+    foreign = sorted(f"{name} [declared in models/{decl}]"
+                     for kind, name, _refs, decl in staging_nodes
+                     if kind == "yaml" and decl != "staging")
+    check("2e dbt_test_staging selects no test declared outside models/staging",
+          not foreign,
+          f"{foreign} — exclude path:models/marts path:models/intermediate; a yml "
+          f"test declared in marts.yml but pointing to: ref('stg_...') is "
+          f"dragged into the staging step by eager indirect selection")
 
     untagged = sorted(name for name, spec in singular.items()
                       if any(models.get(r) == "marts" for r in spec["refs"])

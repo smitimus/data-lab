@@ -1883,15 +1883,29 @@ entries; removing the `post_intermediate` exclusion makes it fail naming
 
 **Grocery has the same guard:** `dags/tests/test_dbt_grocery_test_order.py`
 (t_3e6f304e). It covers the grocery DAG's own selector shapes
-(`staging`/`marts`, `source:*`, `path:snapshots`, `tag:post_marts`), including
-the snapshot step. The same eager indirect selection that pulls a multi-layer
-singular test into the staging step also pulls one into `dbt_test_snapshots`:
-`assert_mart_labor_cost_as_of_no_fanout` refs `snap_employees` AND the two
-labor marts, so `dbt test --select path:snapshots` selected it and the first
-pipeline run on a fresh pr sandbox died on `relation "mart.mart_employee_cost"
-does not exist` 23 s before `run_marts` built it. `dbt_test_snapshots` now runs
-`test --select path:snapshots --exclude tag:post_marts`, like `dbt_test_sources`
-and `dbt_test_staging`; the post_marts tests still ride `dbt_test_marts`.
+(`staging`/`marts`, `source:*`, `path:snapshots`, `tag:post_marts`,
+`path:models/marts`), including the snapshot step. The same eager indirect
+selection has two halves in grocery, both fixed on 2026-12-15 from a fresh
+pr sandbox's first pipeline run (pr-2/141):
+
+* a singular `post_marts` test that refs a snapshot —
+  `assert_mart_labor_cost_as_of_no_fanout` refs `snap_employees` AND the two
+  labor marts — was selected by `dbt test --select path:snapshots` and died on
+  `relation "mart.mart_employee_cost" does not exist` 23 s before `run_marts`
+  built it. `dbt_test_snapshots` now runs
+  `test --select path:snapshots --exclude tag:post_marts`, like
+  `dbt_test_sources` and `dbt_test_staging`; the post_marts tests still ride
+  `dbt_test_marts`.
+* a **generic** (yml) test is dragged in the same way when ANY parent it refs
+  is selected — including a `relationships` test's `to: ref(...)`.
+  `relationships_mart_online_channel_daily_location_id__...ref_stg_locations_`
+  and its `mart_online_fulfillment` twin are declared in
+  `models/marts/marts.yml` but point at `stg_locations`, so
+  `dbt test --select staging` ran both before `run_marts` existed (attempt 1:
+  `ERROR=2` on fresh marts; attempt 2 passed only because `run_marts` had
+  finished in the retry window). Every pre-mart step now also excludes
+  `path:models/marts path:models/intermediate`, so no test declared in a
+  higher layer's yml can be selected there.
 
 ## A contended layer build fails fast instead of hanging (t_916f349c)
 

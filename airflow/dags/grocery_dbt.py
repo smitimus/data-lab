@@ -165,10 +165,17 @@ with build_dag(
     # 30 minutes building marts on it.
     # `source:*` also selects standalone tests whose SQL reads a source — the two
     # post_marts e2e asserts do — and those must wait for run_marts, hence the
-    # exclude (same reason as dbt_test_staging's).
+    # exclude (same reason as dbt_test_staging's). `path:models/marts
+    # path:models/intermediate` is the generic-test half of the same rule: dbt's
+    # eager indirect selection drags a yml test in when ANY model it refs is
+    # selected (a mart `relationships` test with `to: ref('stg_locations')` has
+    # a staging parent), so the pre-mart steps exclude every test DECLARED in a
+    # higher layer's yml as well. See test_dbt_grocery_test_order.py.
     t_test_sources = BashOperator(
         task_id="dbt_test_sources",
-        bash_command=DBT.format(cmd="test --select source:* --exclude tag:post_marts"),
+        bash_command=DBT.format(
+            cmd="test --select source:* --exclude tag:post_marts"
+                " path:models/marts path:models/intermediate"),
         execution_timeout=timedelta(minutes=10),
     )
 
@@ -176,7 +183,18 @@ with build_dag(
         task_id="dbt_test_staging",
         # post_marts tests reference mart tables (cross-layer e2e asserts) —
         # excluded here so they can't race run_marts; they ride dbt_test_marts.
-        bash_command=DBT.format(cmd="test --select staging --exclude tag:post_marts"),
+        # The two path excludes are the generic (yml) test half, and they are
+        # load-bearing on a fresh slot (t_3e6f304e): `relationships_mart_online_
+        # channel_daily_location_id__...ref_stg_locations_` and its fulfillment
+        # twin are declared in models/marts/marts.yml but ref stg_locations as
+        # their `to:` parent, so `--select staging` dragged BOTH into this step
+        # by eager indirect selection and they errored on
+        # `relation "mart.mart_online_channel_daily" does not exist` 2 min
+        # before run_marts built it (pr-2/141, 2026-12-15 — the retry masked it
+        # green on attempt 2, the fresh-slot race the retry hid).
+        bash_command=DBT.format(
+            cmd="test --select staging --exclude tag:post_marts"
+                " path:models/marts path:models/intermediate"),
         execution_timeout=timedelta(minutes=10),
     )
 
@@ -282,9 +300,13 @@ with build_dag(
     # A test that reads a mart is a `post_marts` test and rides dbt_test_marts
     # (which selects `tag:post_marts` after run_marts); the snapshot step must
     # exclude the tag exactly like dbt_test_sources and dbt_test_staging do.
+    # The path excludes keep a generic (yml) test declared in the marts layer —
+    # which would be dragged in if it also refs a snapshot — out of this step.
     t_test_snapshots = BashOperator(
         task_id="dbt_test_snapshots",
-        bash_command=DBT.format(cmd="test --select path:snapshots --exclude tag:post_marts"),
+        bash_command=DBT.format(
+            cmd="test --select path:snapshots --exclude tag:post_marts"
+                " path:models/marts path:models/intermediate"),
         execution_timeout=timedelta(minutes=10),
     )
 
