@@ -11,7 +11,8 @@
 --      groups by the columns alone and would flag the second observation of a
 --      table as an error.
 --
---   2. The latest observation must cover EVERY source dbt actually declared.
+--   2. The latest observation must cover EVERY declared source that CARRIES
+--      FRESHNESS THRESHOLDS — the set `dbt source freshness` itself judges.
 --      Compared against the live `graph.sources`, deliberately not a hardcoded
 --      count: CT107's checkout declares 32 source tables while the repo
 --      declares 34 (raw_inv.sku_demand_daily and raw_inv.stockout_events from
@@ -19,6 +20,15 @@
 --      healthy slot for being merely behind. Reading the graph also means a
 --      table added to sources.yml starts being checked without anyone editing
 --      this file.
+--
+--      The filter is `config.freshness` is truthy, the same predicate
+--      `freshness_source_union` applies, because a source with `freshness: null`
+--      is deliberately outside the freshness gate on main: 1b4a41d set it on the
+--      six raw_inv vendor relations so `dbt source freshness` agrees with the
+--      readiness gate about relations an older verisim image does not have.
+--      Measured 2026-12-15: 41 declared / 35 with thresholds / 6 null. Without
+--      the filter this test would demand rows the mart deliberately does not
+--      emit; with it, the declared set and the recorded set are the same 35.
 --
 -- Why 2 matters more than it looks: a freshness table that silently covers
 -- fewer sources than exist is UNDER-reporting, and under-reporting on a health
@@ -55,10 +65,21 @@ with declared as (
     -- (Note for whoever edits this next: writing that filter's name literally
     -- inside THIS comment reintroduces the very error it describes. Jinja
     -- renders inside SQL comments — see the note above the conditional.)
-    select * from (values
-        {% for key in (graph.sources | sort) -%}
+    --
+    -- Only sources WITH freshness thresholds: the same predicate
+    -- `freshness_source_union` applies (see the header). The six raw_inv vendor
+    -- relations declare `freshness: null` on main (1b4a41d) and are not rows of
+    -- the freshness mart, so they are not "missing" from it either.
+    {%- set declared_pairs = [] -%}
+    {%- for key in (graph.sources | sort) -%}
         {%- set src = graph.sources[key] -%}
-        ('{{ src.source_name }}.{{ src.name }}'){{ "," if not loop.last }}
+        {%- if src.config.get('freshness') -%}
+            {%- do declared_pairs.append(src.source_name ~ '.' ~ src.name) -%}
+        {%- endif -%}
+    {%- endfor -%}
+    select * from (values
+        {% for pair in declared_pairs -%}
+        ('{{ pair }}'){{ "," if not loop.last }}
         {%- endfor %}
     ) as declared_pairs (source_table)
 

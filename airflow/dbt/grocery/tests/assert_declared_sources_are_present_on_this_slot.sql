@@ -12,7 +12,10 @@
 --     and never declared. Both mean the health surface is lying about coverage.
 --
 --   THIS FILE                                      severity warn
---     Every declared source EXISTS as a relation on this slot. That is a
+--     Every source the freshness mart MEASURES (declared with freshness
+--     thresholds — the six raw_inv vendor relations with `freshness: null` are
+--     not rows of the mart, see freshness_source_union) EXISTS as a relation on
+--     this slot. That is a
 --     property of the SLOT, not of this repo: a slot whose verisim image lags
 --     `sources.yml` legitimately holds fewer relations, and the freshness mart
 --     is explicitly built to report that rather than fail on it.

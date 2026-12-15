@@ -1,6 +1,7 @@
 {% macro freshness_source_union() %}
 {#-
-  Emit one `max(<loaded_at_field>)` branch per declared source table (t_ff8b1f28).
+  Emit one `max(<loaded_at_field>)` branch per declared source table that
+  carries freshness thresholds (t_ff8b1f28).
 
   WHY THIS IS A MACRO AND NOT 32 HAND-WRITTEN BRANCHES. The thresholds that
   decide "fresh / warn / error" are declared exactly once, in
@@ -11,6 +12,18 @@
   numbers are read out of the dbt graph at compile time and rendered into the
   SQL, and the SQL carries the values it actually used as literals (visible in
   `target/compiled/`, so a reader can check them without running Jinja).
+
+  THE SET OF TABLES IS THE SET `dbt source freshness` JUDGES, NOT EVERY DECLARED
+  TABLE. A source with `freshness: null` is deliberately outside the freshness
+  gate: main's 1b4a41d set it on the six raw_inv vendor relations (suppliers,
+  supplier_delivery_schedules, short_ship_events, supplier_credit_memos,
+  dsd_deliveries, dsd_delivery_items) so that `dbt source freshness` agrees
+  with the readiness gate about relations an older verisim image does not
+  have. Measured on main 2026-12-15: 41 declared sources, 35 with thresholds,
+  6 with `freshness: null`. Emitting the six here would publish rows whose
+  thresholds, `is_fresh` and `is_error` are all NULL — "unconfigured" rows in
+  the health table that dbt itself never judges — so they are skipped, and
+  `assert_source_freshness_covers_declared_sources` applies the same filter.
 
   WHY THE SOURCE LIST COMES FROM `graph.sources` AND NOT FROM A LOCAL LIST.
   `graph.sources` is the set dbt itself parsed, so a table added to
@@ -38,6 +51,7 @@
 {%- for key in (graph.sources | sort) -%}
   {%- set src = graph.sources[key] -%}
   {%- set freshness = src.config.get('freshness') or {} -%}
+  {%- if freshness -%}
   {%- set warn = freshness.get('warn_after') or {} -%}
   {%- set error = freshness.get('error_after') or {} -%}
   {%- set relation = src.identifier or src.name -%}
@@ -118,14 +132,16 @@
     not valid inside an expression, and writing one there fails the whole
     project with "expected token ')', got '{'".)
   -#}
+  {%- set warn_count = warn.get('count') -%}
+  {%- set error_count = error.get('count') -%}
   {%- set row = (
-        ("" if loop.first else "\n    union all\n")
+        ("" if ns.rows | length == 0 else "\n    union all\n")
         ~ "    select\n"
         ~ "        '" ~ src.source_name ~ "'::text as source_name,\n"
         ~ "        '" ~ src.name ~ "'::text as table_name,\n"
         ~ "        '" ~ src.schema ~ "'::text as source_schema,\n"
-        ~ "        " ~ (warn.get('count') | default('null')) ~ "::int as warn_after_hours,\n"
-        ~ "        " ~ (error.get('count') | default('null')) ~ "::int as error_after_hours,\n"
+        ~ "        " ~ (warn_count if warn_count is not none else "null") ~ "::int as warn_after_hours,\n"
+        ~ "        " ~ (error_count if error_count is not none else "null") ~ "::int as error_after_hours,\n"
         ~ "        " ~ ("true" if available else "false") ~ " as relation_available,\n"
         ~ "        " ~ (("max(" ~ loaded_at_field ~ ")") if available
            else ("null::timestamp"))
@@ -133,6 +149,7 @@
         ~ (("    from " ~ src.schema ~ "." ~ relation) if available else "")
       ) -%}
   {%- do ns.rows.append(row) -%}
+  {%- endif -%}
 {%- endfor -%}
 {%- if ns.rows | length == 0 -%}
   {#-

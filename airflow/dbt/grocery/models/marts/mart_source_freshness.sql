@@ -148,8 +148,11 @@ select
       Three independent booleans, each `not null`-able-safe: a NULL threshold
       (a source declared with no warn_after/error_after) yields NULL rather
       than a false "fresh", so an unconfigured source is visibly unconfigured
-      instead of quietly healthy. Every source in this project declares both,
-      and the properties YAML asserts that.
+      instead of quietly healthy. Every source that reaches this model declares
+      both (the six raw_inv vendor relations with `freshness: null` are skipped
+      by freshness_source_union — see its header), and the properties YAML
+      asserts not_null on both thresholds. The NULL-safe arms stay as defence
+      for a future source that declares only one of the two.
     #}
     case
         when warn_after_hours is null then null

@@ -176,20 +176,20 @@ models:
           - not_null
 
       - name: warn_after_hours
-        description: "warn_after threshold from sources.yml at observation time. NULL if the source declared none."
+        description: "warn_after threshold from sources.yml at observation time. Only sources that declare freshness thresholds become rows of this mart (six raw_inv vendor relations declare `freshness: null` on main, 1b4a41d, and are skipped), so this is non-null for every row today."
         tests:
           - not_null
 
       - name: error_after_hours
-        description: "error_after threshold from sources.yml at observation time. NULL if the source declared none."
+        description: "error_after threshold from sources.yml at observation time. Non-null for every row for the same reason as warn_after_hours."
         tests:
           - not_null
 
       - name: is_fresh
-        description: "age_hours <= warn_after_hours. NULL when no warn_after was declared — an unconfigured source reads as unconfigured, not healthy."
+        description: "age_hours <= warn_after_hours. Would be NULL for a source with no warn_after declared, which cannot be a row here (sources without thresholds are skipped)."
 
       - name: is_within_error_threshold
-        description: "age_hours <= error_after_hours. NULL when no error_after was declared."
+        description: "age_hours <= error_after_hours. NULL only for a source with no error_after declared, which is not emitted (see freshness_source_union)."
 
       - name: is_error
         description: "age_hours > error_after_hours. The condition `dbt source freshness` exits non-zero on."
