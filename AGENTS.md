@@ -156,7 +156,7 @@ dbt test --select marts
 dbt test --select snapshots
 ```
 
-dbt project: `airflow/dbt/grocery/` (41 staging models, 47 mart models, 56 custom tests)
+dbt project: `airflow/dbt/grocery/` (41 staging models, 48 mart models, 58 custom tests)
 
 ## PostgreSQL Access
 
@@ -466,7 +466,7 @@ staging (stg_*) — cleaned, typed, renamed columns
 snapshot (snap_*) — one row per version, dbt_valid_from/dbt_valid_to
   │
   │ dbt run --select marts
-  │ (47 materialized tables, business-domain aggregated)
+  │ (48 materialized tables, business-domain aggregated)
   ▼
 mart (mart_*) — revenue, labor, inventory, loyalty, products, etc.
   │
@@ -480,10 +480,10 @@ mart (mart_*) — revenue, labor, inventory, loyalty, products, etc.
 - Materialized as views (no storage cost)
 - One view per source table (1:1 mapping)
 
-### Mart Layer (47 tables)
+### Mart Layer (48 tables)
 - Materialized as tables (refreshed on each run)
 - Domain-based: daily_revenue, department_performance, loyalty_cohort, etc.
-- 56 custom `assert_*` tests across the whole project (freshness, uniqueness, referential integrity); 22 of them read a mart or intermediate model, the other 34 assert staging-level, snapshot or cross-source invariants
+- 58 custom `assert_*` tests across the whole project (freshness, uniqueness, referential integrity); 24 of them read a mart or intermediate model, the other 34 assert staging-level, snapshot or cross-source invariants
 
 ### Snapshot Layer (3 SCD2 tables)
 - Materialized as tables in the `snapshot` schema, updated IN PLACE — never truncated
