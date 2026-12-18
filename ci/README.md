@@ -491,8 +491,8 @@ commit).
 
 | suite | line | writer | payload | pipe form lost/300 | here-string miss/300 | verdict |
 |---|---|---|---|---|---|---|
-| `e2e-test.sh` | 312 | `echo "$dbs"` | psql table list (multi-line) | - | - | FIXED |
-| `e2e-test.sh` | 318 | `echo "$datasets"` | psql table list (multi-line) | - | - | FIXED |
+| `e2e-test.sh` | 295 | `echo "$dbs"` | psql table list (multi-line) | - | - | FIXED |
+| `e2e-test.sh` | 301 | `echo "$datasets"` | psql table list (multi-line) | - | - | FIXED |
 | `full-cycle.sh` | 1620 | `printf '%s\n' "$seen"` | run-id list (multi-line) | - | - | FIXED |
 | `test-accepted-sockets.sh` | 431 | `printf '%s\n' "$RC_ACTUAL"` | resolver output (multi-line) | - | - | FIXED |
 | `test-cve-scan.sh` | 203 | `grep -F "dockhand@${C:0:12}…" "$REC"` | 100 B / 2 line(s) | 0 | 0 | FIXED |
