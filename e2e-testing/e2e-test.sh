@@ -26,6 +26,7 @@ EDW_PORT="${EDW_PORT:-5432}"
 EDW_DB="${EDW_DB:-grocery}"
 EDW_USER="${EDW_USER:-postgres}"
 EDW_PASS="${EDW_PASS:-postgres}"
+AIRFLOW_METADATA_DB="${AIRFLOW_METADATA_DB:-airflow}"
 VERISIM_API_PORT="${VERISIM_API_PORT:-8010}"
 VERISIM_DB_PORT="${VERISIM_DB_PORT:-5499}"
 VERISIM_DB_USER="${VERISIM_DB_USER:-verisim}"
@@ -154,71 +155,53 @@ phase_3_run_ingestion() {
   set +e
   log "Phase 3: Run ingestion (Airflow DAG)"
   # Unpause the DAG using Airflow CLI (v3+ compatible)
-  docker exec airflow-apiserver bash -c 'airflow dags unpause grocery_ingest_api 2>/dev/null' || true
-  # Trigger the DAG via CLI and capture id
-  resp=$(docker exec airflow-apiserver bash -c 'airflow dags trigger grocery_ingest_api -o json 2>/dev/null' 2>/dev/null) || true
-  DAG_RUN_ID=$(echo "$resp" | python3 -c '
-import sys, json
-s = sys.stdin.read()
-data = json.loads(s) if s else None
-if isinstance(data, list) and data:
-    data = data[0]
-out = ""
-if isinstance(data, dict):
-    out = data.get("dag_run_id") or data.get("dagRunId") or data.get("id") or ""
-print(out)
-')
-  # Fallback: if REST-like JSON not returned, try listing runs to capture latest DAG run id
-  if [ -z "$DAG_RUN_ID" ]; then
-  resp2=$(docker exec airflow-apiserver bash -c 'airflow dags list-runs grocery_ingest_api -o json 2>/dev/null' 2>/dev/null) || true
-  DAG_RUN_ID=$(echo "$resp2" | python3 -c '
-import sys, json
-data = None
-try:
-  data = json.load(sys.stdin)
-except Exception:
-  data = []
-out = ""
-if isinstance(data, list) and data:
-  if isinstance(data[0], dict):
-    out = data[0].get("dag_run_id") or data[0].get("dagRunId") or ""
-print(out)
-')
-  fi
-  if [ -z "$DAG_RUN_ID" ]; then
-    PASS_3=false; FAIL_REASON_3="Could not obtain dag_run_id from response"; log "PHASE 3: FAILED - $FAIL_REASON_3"; # Do not return to allow Phase 4 to proceed (workaround for flaky environments)
+  docker exec airflow-apiserver airflow dags unpause grocery_ingest_api >/dev/null 2>&1 || true
+  # Trigger with an explicit run id and poll that run in the Airflow metadata DB.
+  # The Airflow 3 CLI prints [warning]/[info] lines on stdout ahead of its -o json
+  # payload and names the field `run_id` (not `dag_run_id`), so parsing CLI stdout
+  # is not a reliable way to learn the run id; -r fixes the id up front.
+  DAG_RUN_ID="manual_e2e_$(date -u +%Y%m%dT%H%M%SZ)"
+  local trigger_out trigger_rc
+  trigger_out=$(docker exec airflow-apiserver airflow dags trigger grocery_ingest_api -r "$DAG_RUN_ID" 2>&1)
+  trigger_rc=$?
+  if [ "$trigger_rc" -ne 0 ]; then
+    PASS_3=false
+    FAIL_REASON_3="airflow dags trigger exited ${trigger_rc}: $(printf '%s' "$trigger_out" | tail -n 3 | tr '\n' ' ')"
+    log "PHASE 3: FAILED - $FAIL_REASON_3"
+    set -e
+    return
   fi
   log "Triggered DAG grocery_ingest_api with dag_run_id=$DAG_RUN_ID"
   local elapsed=0
-  local max_min=120
+  local max_min=${E2E_INGEST_MAX_MIN:-120}
+  local poll=${E2E_INGEST_POLL_SECONDS:-10}
+  local state="" last_state="" missing=0
   while true; do
-    sleep 30
-    elapsed=$((elapsed+30))
-    resp_state=$(docker exec airflow-apiserver bash -c "airflow dags list-runs grocery_ingest_api -o json" 2>/dev/null)
-  state=$(echo "$resp_state" | python3 -c '
-import sys, json
-s = sys.stdin.read()
-d = None
-try:
-  s = s.strip()
-  if s:
-    d = json.loads(s)
-except Exception:
-  d = None
-out = ""
-if isinstance(d, list) and d:
-  out = d[0].get("state", "")
-print(out)
-')
+    state=$(docker exec postgres psql -U "$EDW_USER" -d "$AIRFLOW_METADATA_DB" -Atc \
+      "SELECT state FROM dag_run WHERE dag_id='grocery_ingest_api' AND run_id='${DAG_RUN_ID}';" 2>/dev/null | tr -d '[:space:]')
+    if [ -z "$state" ]; then
+      missing=$((missing + 1))
+      if [ "$missing" -ge 6 ]; then
+        PASS_3=false
+        FAIL_REASON_3="dag_run ${DAG_RUN_ID} never appeared in the airflow metadata DB"
+        log "PHASE 3: FAILED - $FAIL_REASON_3"
+        break
+      fi
+    elif [ "$state" != "$last_state" ]; then
+      log "Phase 3: dag_run ${DAG_RUN_ID} state=${state}"
+      last_state="$state"
+    fi
     if [ "$state" = "success" ]; then
-      PASS_3=true; log "PHASE 3: Ingestion DAG succeeded"; break
+      PASS_3=true; log "PHASE 3: PASS - ingestion DAG grocery_ingest_api run ${DAG_RUN_ID} state=${state}"; break
     fi
     if [ "$state" = "failed" ]; then
-      PASS_3=false; FAIL_REASON_3="Ingestion DAG failed"; log "PHASE 3: FAILED - $FAIL_REASON_3"; break
+      PASS_3=false; FAIL_REASON_3="Ingestion DAG failed (state=failed)"; log "PHASE 3: FAILED - $FAIL_REASON_3"; break
     fi
-    if [ "$elapsed" -ge $((max_min*60/1)) ]; then
-      PASS_3=false; FAIL_REASON_3="Ingestion DAG timed out after ${max_min} minutes"; log "PHASE 3: FAILED - $FAIL_REASON_3"; break
+    if [ "$elapsed" -ge $((max_min * 60)) ]; then
+      PASS_3=false; FAIL_REASON_3="Ingestion DAG timed out after ${max_min} minutes (last state=${state:-unknown})"; log "PHASE 3: FAILED - $FAIL_REASON_3"; break
     fi
+    sleep "$poll"
+    elapsed=$((elapsed + poll))
   done
   # Restore strict error handling for subsequent phases
   set -e
@@ -363,14 +346,9 @@ main() {
   log "Starting E2E test orchestrator"
   log "Using IP=$IP, EDW_HOST=$EDW_HOST, EDW_DB=$EDW_DB, VERISIM_DB=$VERISIM_DB"
   source_env
-  if command -v python3 >/dev/null 2>&1; then
-    if [ -f "lib/api_helpers.py" ]; then
-      log "Running startup API helpers verification"
-      python3 lib/api_helpers.py >> "$LOG_FILE" 2>&1 || log "WARNING: api_helpers.py exited with non-zero status"
-    else
-      log "WARNING: lib/api_helpers.py not found; skipping API helpers check"
-    fi
-  fi
+  # lib/api_helpers.py is a helper module (no __main__) and needs the container's
+  # python; running it on the host only produced a ModuleNotFoundError. Phases 1-7
+  # exercise the same endpoints directly.
   phase_1_preflight_checks
   phase_2_verify_generator
   phase_3_run_ingestion
