@@ -166,6 +166,19 @@ x-airflow-common:
     # restart fail for a reason that is not an error.
     VERISIM_DB_USER: ${VERISIM_POSTGRES_USER:-verisim}
     VERISIM_DB_PASSWORD: ${VERISIM_POSTGRES_PASSWORD:-verisim}
+    # The SUPPORT source DB credential, for support_ingest_api's
+    # verify_raw_vs_source (t_f7698f0e). verisim-support/compose.yaml seeds its
+    # POSTGRES_PASSWORD from the SAME global.env key as grocery's source
+    # (VERISIM_POSTGRES_PASSWORD), and support_ingest_api.py reads
+    # SUPPORT_DB_* (the documented override for pointing at a different stack),
+    # so the worker maps it the same way the grocery line above does.
+    #
+    # Without this line the DAG fell back to its published `verisim` default and
+    # every verify_raw_vs_source died with "password authentication failed for
+    # user verisim" on a slot whose source password is generated — the 14 route
+    # loads succeed (they go through the API, no auth) and only the leaf task
+    # reads the source DB (measured on prod/109, 2026-12-19).
+    SUPPORT_DB_PASSWORD: ${VERISIM_POSTGRES_PASSWORD:-verisim}
     # The console credentials the DAG-facing code reads (t_8bfb10c8, review round 1).
     #
     # A key that exists only in airflow/.env reaches compose's INTERPOLATION, never
