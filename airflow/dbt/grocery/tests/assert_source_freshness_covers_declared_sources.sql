@@ -1,4 +1,11 @@
+{{ config(severity='error', tags=['post_marts']) }}
 -- depends_on: {{ ref('mart_source_freshness') }}
+--
+-- post_marts: reads `mart_source_freshness`, a mart built by run_marts, so it
+-- must run AFTER run_marts. Every pre-mart test step excludes the tag and
+-- dbt_test_marts selects `marts tag:post_marts` (AGENTS.md, Testing);
+-- untagged, the only thing that reached it was eager indirect selection
+-- through the `marts` selector, so no step contract said when it may run.
 --
 -- Per-observation grain + live source coverage (t_ff8b1f28).
 --
