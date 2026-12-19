@@ -236,7 +236,7 @@ under `unshare -rn` **and** `bash -e`:
 | `test-harness-quoting.sh` | 1.81 s | `HARNESS QUOTING GUARD: PASS (8 self-check cases)` |
 | `test-health-probe-gate.sh` | 0.10 s | `PROBE-GATE TESTS: PASS (14 assertions)` |
 | `test-repair-timeclock-break-pairs.sh` | 0.22 s | `PASS (26 checks)` |
-| `test-secret-defaults.sh` | 4.55 s | `SECRET-DEFAULT TESTS: PASS (225 assertions)` |
+| `test-secret-defaults.sh` | 4.55 s | `SECRET-DEFAULT TESTS: PASS (262 assertions)` |
 | `test-secret-defaults-slot-aware.sh` | 40.34 s | `test-secret-defaults-slot-aware.sh: 41 passed, 0 failed` |
 | `test-seed-chart-identity.sh` | 0.29 s | `test-seed-chart-identity.sh: 26 passed, 0 failed` |
 | `test-seed-concurrent-writers.sh` | 4.97 s | `test-seed-concurrent-writers.sh: 35 passed, 0 failed` |
@@ -314,7 +314,7 @@ under `bash -e`:
 | `test-harness-quoting.sh` | `audit_quoted_bodies.py` never returns a finding | **rc 1** — `BAD  a possessive inside the phase-6 body is named at its opener …` |
 | `test-health-probe-gate.sh` | `scripts/check-health-probe.sh` exits 0 unconditionally | **rc 1** — `BAD    ...and says the probe is the image's own` |
 | `test-repair-timeclock-break-pairs.sh` | the repair script exits 0 before doing anything | **rc 1** — `BAD  names the offenders (missing: E1 …)` |
-| `test-secret-defaults.sh` | a concrete 64-byte `AIRFLOW_SECRET_KEY` committed into `global.env` (the `b18088e` shape) | **rc 1** — `BAD  global.env AIRFLOW_SECRET_KEY is the GENERATE_ME_SECRET sentinel …`; `FAIL (5 of 225 assertions)` |
+| `test-secret-defaults.sh` | a concrete 64-byte `AIRFLOW_SECRET_KEY` committed into `global.env` (the `b18088e` shape) | **rc 1** — `BAD  global.env AIRFLOW_SECRET_KEY is the GENERATE_ME_SECRET sentinel …`; `FAIL (5 of 262 assertions)` |
 | `test-secret-defaults-slot-aware.sh` | `test-secret-defaults.sh`'s `die()` exits 0 (usage errors stop exiting 2) | **rc 1** — `test-secret-defaults-slot-aware.sh: 37 passed, 4 failed` |
 | `test-seed-chart-identity.sh` | `create_missing_dashboards.py` adopts a chart by name alone (`if False:`) | **rc 1** — `FAIL  the foreign row (id=18, ds=10) is not returned` |
 | `test-seed-concurrent-writers.sh` | `_superset_reconcile.py` keeps the lowest id instead of the placed row | **rc 1** — `FAIL  the PLACED (higher-id) row is the one that survives: [9, 163]` |
@@ -434,7 +434,7 @@ Proof, all measured on `c999e95` plus this change:
   of `test-full-cycle-drain.sh`, `test-full-cycle-guard.sh` and
   `test-repair-timeclock-break-pairs.sh`, and 12/12 for `test-secret-defaults.sh`
   (0 red in all four) — same harness and same load as the pre-fix table above.
-  `test-secret-defaults.sh` is the 225-assertion suite; its count is unchanged.
+  `test-secret-defaults.sh` is the 262-assertion suite; its count is unchanged by this fix.
 * **the whole 30-suite step body**: rc 0 in 200 s in the now-reused clone, every
   verdict line present. It is **not** green under load yet, and that is the point
   of the next paragraph: each of the three step-body runs taken under `loadavg`
@@ -605,7 +605,7 @@ assertion count are identical pre/post for every suite that prints a tally
 `test-seed-lookup.sh` 31, `test-superset-provisioning.sh` 76,
 `test-superset-secret-rotation.sh` 65, `test-verisim-reset-cycle.sh` 5 cases/18,
 `test-edw-credential.sh` 39, `test-dbt-permissions.sh` PASS,
-`test-image-pins.sh` 26, `test-secret-defaults.sh` 225 …), and a plain-mode
+`test-image-pins.sh` 26, `test-secret-defaults.sh` 262 …), and a plain-mode
 **output differential over all 42 suites is 0 lines** after normalising the tree
 path, run ids, temp paths, ports, random probe-schema/archive names and
 durations — 42 files compared, 0 differing. (`test-accepted-sockets.sh` prints the

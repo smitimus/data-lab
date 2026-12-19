@@ -225,7 +225,7 @@ jobs:
       #   test-harness-quoting.sh       1.81 s  HARNESS QUOTING GUARD: PASS (8 self-check cases)
       #   test-health-probe-gate.sh     0.10 s  PROBE-GATE TESTS: PASS (14 assertions)
       #   test-repair-timeclock-…       0.22 s  PASS (26 checks)
-      #   test-secret-defaults.sh       4.55 s  SECRET-DEFAULT TESTS: PASS (225 assertions)
+      #   test-secret-defaults.sh       4.55 s  SECRET-DEFAULT TESTS: PASS (262 assertions)
       #   test-secret-defaults-slot…   40.34 s  test-secret-defaults-slot-aware.sh: 41 passed, 0 failed
       #   test-seed-chart-identity.sh   0.29 s  test-seed-chart-identity.sh: 26 passed, 0 failed
       #   test-seed-concurrent-writers  4.97 s  test-seed-concurrent-writers.sh: 35 passed, 0 failed

@@ -7,6 +7,9 @@ This script syncs variables from stacks/global.env to each service's .env file
 - Adds missing global variables
 - Preserves service-specific variables
 - Creates .env file if it doesn't exist
+- Syncs the non-stack harness targets on the EXPLICIT_ENV_TARGETS include list
+  (e2e-testing/.env's auth block) — they have no compose.yaml, so the service
+  heuristic above never selects them (t_fe015eea)
 """
 
 import hashlib
@@ -19,7 +22,10 @@ from pathlib import Path
 from typing import Dict, List, Tuple, Optional
 
 
-SECRETISH = re.compile(r"(SECRET|PASSWORD|PASSWD|TOKEN|KEY|CREDENTIAL)", re.IGNORECASE)
+# `PASS` covers the bare *_PASS names (EDW_PASS, AIRFLOW_PASS, SUPERSET_PASS,
+# VERISIM_DB_PASS) that the e2e-testing harness reads: t_002d0cd4 listed
+# PASSWORD|PASSWD but not PASS, so those four printed verbatim (t_fe015eea).
+SECRETISH = re.compile(r"(SECRET|PASSWORD|PASSWD|PASS|TOKEN|KEY|CREDENTIAL)", re.IGNORECASE)
 
 
 def shown(name: str, value: str) -> str:
@@ -292,96 +298,231 @@ def sync_service_env(service_dir: Path, global_vars: Dict[str, str], global_var_
         new_content.append("")
         new_content.extend(filtered_service_vars)
     
-    # Write the new .env file
-    # Use atomic write pattern: write to temp file, then replace original
-    # This is more reliable on network shares and avoids file locking issues
-    temp_file = None
+    # Write the new .env through the shared 0600 atomic path (t_bec3549f). The
+    # helper is shared with the explicit-include harness targets so the mode
+    # invariant has ONE implementation, not a second copy that can drift.
     try:
-        # Check if directory is writable
-        if not os.access(service_dir, os.W_OK):
-            print(f"  [ERROR] Permission denied: Cannot write to {service_dir}", flush=True)
-            print(f"  Skipping {service_name}", flush=True)
-            return 0, 0
-        
-        # Create temp file in the same directory (more reliable on network shares)
-        temp_file = service_env_path.with_suffix('.env.tmp')
-        
-        # Write to temp file first.
-        # The mode is set HERE, before a single byte is written, because this temp
-        # file becomes the final .env through shutil.move() below.  open(...'w')
-        # would create it 0666 & ~umask (0644 under the default root umask 0022),
-        # and the chmod further down acts on the OLD inode, which is unlinked
-        # immediately before the move - so a 0600 .env decayed to 0644 on every
-        # sync, on every caller (install.sh, generate-secrets.sh, a manual run).
-        # These files carry the live credentials, so the mode is pinned 0600:
-        # os.open's mode argument is still masked by the umask, hence the explicit
-        # chmod, which also repairs a stale .env.tmp left by a crashed run.
-        try:
-            tmp_fd = os.open(str(temp_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            os.chmod(temp_file, 0o600)
-            with os.fdopen(tmp_fd, 'w', encoding='utf-8', newline='\n') as f:
-                content = '\n'.join(new_content)
-                if new_content:  # Add trailing newline if file has content
-                    content += '\n'
-                f.write(content)
-                f.flush()
-                os.fsync(f.fileno())  # Force write to disk
-        except (PermissionError, OSError) as e:
-            print(f"  [ERROR] Cannot write temp file: {e}", flush=True)
-            print(f"  Skipping {service_name}", flush=True)
-            if temp_file and temp_file.exists():
-                try:
-                    temp_file.unlink()
-                except:
-                    pass
-            return 0, 0
-        
-        # Replace original file with temp file (atomic operation)
-        try:
-            # Remove read-only attribute if it exists (Windows)
-            if service_env_path.exists():
-                try:
-                    # On Windows, remove read-only attribute
-                    import stat
-                    current_mode = service_env_path.stat().st_mode
-                    os.chmod(service_env_path, current_mode | stat.S_IWRITE)
-                except (OSError, AttributeError, ImportError):
-                    pass  # Ignore if chmod doesn't work
-            
-            # Replace the file using shutil.move (more reliable than replace on network shares)
-            if service_env_path.exists():
-                service_env_path.unlink()  # Remove old file
-            shutil.move(str(temp_file), str(service_env_path))  # Move temp to final location
-            # shutil.move is a rename on one filesystem (mode carried) but a copy
-            # on a network share, so re-assert the invariant on the final path.
-            try:
-                os.chmod(service_env_path, 0o600)
-            except OSError:
-                pass
-        except (PermissionError, OSError) as e:
-            # Clean up temp file if replace failed
-            if temp_file and temp_file.exists():
-                try:
-                    temp_file.unlink()
-                except:
-                    pass
-            print(f"  [ERROR] Permission denied: Cannot replace {service_env_path}", flush=True)
-            print(f"  Error details: {e}", flush=True)
-            print(f"  Skipping {service_name}", flush=True)
-            return 0, 0
-        
-        print(f"  [OK] Synced: {updated_count} updated, {added_count} added", flush=True)
-        return updated_count, added_count
+        err = write_env_0600(service_env_path, new_content)
     except Exception as e:
-        # Clean up temp file if it exists
-        if temp_file and temp_file.exists():
-            try:
-                temp_file.unlink()
-            except:
-                pass
         print(f"  [ERROR] Unexpected error: {e}", flush=True)
         print(f"  Skipping {service_name}", flush=True)
         return 0, 0
+    if err:
+        print(f"  [ERROR] {err}", flush=True)
+        print(f"  Skipping {service_name}", flush=True)
+        return 0, 0
+
+    print(f"  [OK] Synced: {updated_count} updated, {added_count} added", flush=True)
+    return updated_count, added_count
+
+
+def write_env_0600(env_path: Path, lines: List[str]) -> str:
+    """Write `lines` to `env_path` through a 0600 temp file, atomically.
+
+    Returns "" on success, or a one-line reason on failure.
+
+    The mode is set HERE, before a single byte is written, because this temp file
+    becomes the final .env through shutil.move() below.  open(...'w') would create
+    it 0666 & ~umask (0644 under the default root umask 0022), and a chmod after
+    the move acts on the OLD inode, which is unlinked immediately before the move
+    - so a 0600 .env decayed to 0644 on every sync, on every caller (install.sh,
+    generate-secrets.sh, a manual run).  These files carry the live credentials,
+    so the mode is pinned 0600: os.open's mode argument is still masked by the
+    umask, hence the explicit chmod, which also repairs a stale .env.tmp left by
+    a crashed run.
+    """
+    parent = env_path.parent
+    # Check if the directory is writable
+    if not os.access(parent, os.W_OK):
+        return f"Permission denied: Cannot write to {parent}"
+
+    # Create the temp file in the same directory (more reliable on network shares)
+    temp_file = env_path.with_suffix('.env.tmp')
+    try:
+        tmp_fd = os.open(str(temp_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.chmod(temp_file, 0o600)
+        with os.fdopen(tmp_fd, 'w', encoding='utf-8', newline='\n') as f:
+            content = '\n'.join(lines)
+            if lines:  # Add trailing newline if file has content
+                content += '\n'
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())  # Force write to disk
+    except (PermissionError, OSError) as e:
+        if temp_file.exists():
+            try:
+                temp_file.unlink()
+            except OSError:
+                pass
+        return f"Cannot write temp file: {e}"
+
+    # Replace the original file with the temp file (atomic operation)
+    try:
+        # Remove read-only attribute if it exists (Windows)
+        if env_path.exists():
+            try:
+                import stat
+                current_mode = env_path.stat().st_mode
+                os.chmod(env_path, current_mode | stat.S_IWRITE)
+            except (OSError, AttributeError, ImportError):
+                pass  # Ignore if chmod doesn't work
+
+        # Replace the file using shutil.move (more reliable than replace on network shares)
+        if env_path.exists():
+            env_path.unlink()  # Remove old file
+        shutil.move(str(temp_file), str(env_path))  # Move temp to final location
+        # shutil.move is a rename on one filesystem (mode carried) but a copy on
+        # a network share, so re-assert the invariant on the final path.
+        try:
+            os.chmod(env_path, 0o600)
+        except OSError:
+            pass
+    except (PermissionError, OSError) as e:
+        if temp_file.exists():
+            try:
+                temp_file.unlink()
+            except OSError:
+                pass
+        return f"Cannot replace {env_path}: {e}"
+
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# Explicit include list: non-stack directories whose .env must still track
+# global.env (t_fe015eea).
+#
+# WHY this list exists. The service discovery in main() is a compose.yaml
+# heuristic, because Docker Compose reads `.env` from the directory that holds
+# its compose.yaml and nowhere else. e2e-testing/ is not a stack - it is a test
+# harness with a .env.example and NO compose.yaml - so the heuristic never
+# selected it: install.sh seeded its .env once from the template, nothing ever
+# updated it, and its auth block sat still across every credential rotation.
+# Measured 2026-12-12 (t_4c96a817): the block still held 2026-09-21 values
+# after the EDW credential rotated on 2026-12-09, and the only repair was a
+# hand edit - the thing the env contract forbids. Measured again after the
+# 2026-12-13 rebuild (t_868311bf): install.sh re-seeded AIRFLOW_USER /
+# SUPERSET_USER to REPLACE_ME and EDW_PASS rotted again.
+#
+# Adding a directory here is deliberate and per key: the map names each key the
+# harness reads and its source. `('global', KEY)` takes global.env's value;
+# `('literal', VALUE)` is a stack DECLARATION that no rotation touches (a
+# published login NAME, never a credential). Keys NOT listed are the harness's
+# own (hosts, ports, the loopback IP, database names) and are left byte-for-byte
+# alone; a harness .env never receives a global key it does not read.
+#
+# The two logins are named `admin` because the stacks declare them:
+#   airflow/.env.example        AIRFLOW_WWW_USER_USERNAME=admin
+#   airflow/compose.yaml        ${AIRFLOW_WWW_USER_USERNAME:-admin}
+#   superset/compose.yaml       SUPERSET_ADMIN_USERNAME: admin
+# They are names, not secrets - the PASSWORD keys next to them rotate in
+# global.env and are sourced from it.
+# ---------------------------------------------------------------------------
+EXPLICIT_ENV_TARGETS: Dict[str, Dict[str, Tuple[str, str]]] = {
+    'e2e-testing': {
+        'EDW_USER':        ('global', 'POSTGRES_USER'),
+        'EDW_PASS':        ('global', 'POSTGRES_PASSWORD'),
+        'AIRFLOW_USER':    ('literal', 'admin'),
+        'AIRFLOW_PASS':    ('global', 'AIRFLOW_WWW_USER_PASSWORD'),
+        'SUPERSET_USER':   ('literal', 'admin'),
+        'SUPERSET_PASS':   ('global', 'SUPERSET_ADMIN_PASSWORD'),
+        'VERISIM_DB_USER': ('global', 'VERISIM_POSTGRES_USER'),
+        'VERISIM_DB_PASS': ('global', 'VERISIM_POSTGRES_PASSWORD'),
+    },
+}
+
+
+def sync_explicit_env(target_dir: Path, aliases: Dict[str, Tuple[str, str]],
+                      global_vars: Dict[str, str]) -> Tuple[int, int]:
+    """Sync the NAMED global.env keys into a non-stack harness .env.
+
+    Unlike sync_service_env this does not rebuild the file: a harness .env is a
+    flat template filled once by install.sh from .env.example, and its other
+    lines are the harness's own configuration. Only the keys named in `aliases`
+    are rewritten in place (or appended when absent), keeping the file's order
+    and every other line byte-for-byte. A line whose existing value carries an
+    override comment (is_intentional_override) is left alone. The write goes
+    through the same 0600 atomic path as a stack .env (write_env_0600).
+
+    Returns (updated_count, added_count).
+    """
+    target_name = target_dir.name
+    env_path = target_dir / '.env'
+
+    print(f"\nProcessing: {target_name} (explicit include list)", flush=True)
+
+    if not env_path.exists():
+        print("  .env file does not exist — nothing to sync (install.sh seeds it from .env.example)", flush=True)
+        return 0, 0
+
+    values: Dict[str, str] = {}
+    for local_key in sorted(aliases):
+        kind, source = aliases[local_key]
+        if kind == 'global':
+            if source not in global_vars:
+                print(f"  [WARN] {local_key}: {source} is not in global.env — left unchanged", flush=True)
+                continue
+            values[local_key] = global_vars[source]
+        elif kind == 'literal':
+            values[local_key] = source
+        else:
+            raise ValueError(f"EXPLICIT_ENV_TARGETS[{target_name!r}][{local_key!r}]: unknown source kind {kind!r}")
+
+    lines = env_path.read_text(encoding='utf-8').splitlines()
+    out: List[str] = []
+    seen = set()
+    updated_count = 0
+
+    for original in lines:
+        trimmed = original.strip()
+        match = None
+        if trimmed and not trimmed.startswith('#'):
+            match = re.match(r'^([^#=]+?)=(.*?)(?:\s*#.*)?$', trimmed)
+        key = match.group(1).strip() if match else None
+        if key in values and key not in seen:
+            seen.add(key)
+            new_value = values[key]
+            old_value = match.group(2).strip()
+            if old_value.startswith('"') and old_value.endswith('"'):
+                old_value = old_value[1:-1]
+            elif old_value.startswith("'") and old_value.endswith("'"):
+                old_value = old_value[1:-1]
+            comment_match = re.search(r'#\s*(.+)$', trimmed)
+            comment = comment_match.group(1).strip() if comment_match else ""
+            if old_value == new_value:
+                print(f"  Unchanged: {key}", flush=True)
+                out.append(original)
+            elif comment and is_intentional_override(comment):
+                print(f"  Preserved override: {key} = {shown(key, old_value)} (comment indicates intentional)", flush=True)
+                out.append(original)
+            else:
+                print(f"  Updated: {key} = {shown(key, old_value)} -> {shown(key, new_value)}", flush=True)
+                if comment:
+                    # A credential line carries no trailing comment (a `grep | cut`
+                    # consumer would take it as part of the value), so the comment
+                    # is not carried across an update.
+                    print(f"  (dropped the trailing comment on {key})", flush=True)
+                out.append(f"{key}={new_value}")
+                updated_count += 1
+        else:
+            out.append(original)
+
+    added_count = 0
+    for key in sorted(values):
+        if key in seen:
+            continue
+        print(f"  Added: {key} = {shown(key, values[key])}", flush=True)
+        out.append(f"{key}={values[key]}")
+        added_count += 1
+
+    err = write_env_0600(env_path, out)
+    if err:
+        print(f"  [ERROR] {err}", flush=True)
+        print(f"  Skipping {target_name}", flush=True)
+        return 0, 0
+
+    print(f"  [OK] Synced: {updated_count} updated, {added_count} added", flush=True)
+    return updated_count, added_count
 
 
 def main():
@@ -426,7 +567,25 @@ def main():
             print(f"\n[ERROR] Unexpected error processing {service_name}: {e}", flush=True)
             failed_services.append(service_name)
             continue
-    
+
+    # Harness targets from the explicit include list (see EXPLICIT_ENV_TARGETS).
+    # They are NOT discovered by the compose.yaml heuristic above: each is here
+    # because it has no compose.yaml yet still reads an .env that must follow
+    # global.env. t_fe015eea.
+    for target_name in sorted(EXPLICIT_ENV_TARGETS):
+        target_dir = script_dir / target_name
+        if not target_dir.is_dir():
+            print(f"\nNote: explicit env target {target_name}/ is not in this tree — skipped", flush=True)
+            continue
+        try:
+            updated, added = sync_explicit_env(target_dir, EXPLICIT_ENV_TARGETS[target_name], global_vars)
+            total_updated += updated
+            total_added += added
+        except Exception as e:
+            print(f"\n[ERROR] Unexpected error processing {target_name}: {e}", flush=True)
+            failed_services.append(target_name)
+            continue
+
     print("\n" + "=" * 40, flush=True)
     if failed_services:
         print(f"Sync completed with {len(failed_services)} error(s)!", flush=True)

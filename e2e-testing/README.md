@@ -11,8 +11,15 @@ End-to-end validation for the grocery analytics stack. Verifies data correctness
 
 ## Setup
 
+```bash
 cp .env.example .env
-# Edit .env with your environment values
+# install.sh does this (mode 0600). The credential block — EDW_USER/EDW_PASS,
+# AIRFLOW_USER/PASS, SUPERSET_USER/PASS, VERISIM_DB_USER/PASS — is then kept in
+# step with /opt/data-lab/global.env by global-env-sync.py (explicit include
+# list, no compose.yaml): change a credential in global.env and run the sync,
+# never hand-edit it here. Hosts, ports, IP (deliberately 127.0.0.1), db names
+# and the two dirs are this harness's own and the sync leaves them untouched.
+```
 
 ## Usage
 

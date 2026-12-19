@@ -100,6 +100,11 @@
 #           with. A red control carries the pre-fix shape of all five lines and
 #           a same-file pair-shaped decoy, so a per-file skip cannot pass it.
 #
+#   part 12: the sync covers e2e-testing/.env — a harness with no compose.yaml that the
+#            service heuristic never selected. An explicit include list
+#            (EXPLICIT_ENV_TARGETS) with a per-key source map repairs its auth block,
+#            pins the file 0600, leaves its own keys and order byte-for-byte, and prints
+#            no credential value (t_fe015eea).
 # Nothing here WRITES to the tree it asserts: the whole test runs on copies in a
 # temp dir, so it is safe to run in place on a live slot.
 #
@@ -907,8 +912,9 @@ echo
 # with a compose.yaml; three files never reach it —
 #   * global.env itself: TRACKED 100755, so a fresh clone arrives world-readable and
 #     git cannot express 0600 (the chmod in install.sh is the only mechanism);
-#   * e2e-testing/.env: has a .env.example and is filled by install.sh, but no
-#     compose.yaml, so the sync skips it;
+#   * e2e-testing/.env: has a .env.example and is filled by install.sh; no
+#     compose.yaml, so the service heuristic never selected it (its auth block is
+#     now synced through the explicit include list — part 12, t_fe015eea);
 #   * any .env that ALREADY exists on a re-run, where install.sh skips the fill.
 #
 # Both blocks are EXTRACTED from install.sh and RUN against a fixture, never
@@ -1614,6 +1620,177 @@ check_eq "the red control names every pre-fix line, and only those" \
 check_eq "only the documented-default line is excused, not the file it sits in" \
   "$(doc_cred_allowed "$WORK/red11" | awk -F: '{print $1":"$2}' | sort | tr '\n' ' ')" \
   "e2e-testing/README.md:3 "
+echo
+
+# --- part 12: e2e-testing/.env is synced from global.env (t_fe015eea) ---------
+# global-env-sync.py discovered its targets with a compose.yaml heuristic
+# (main(): `(d / 'compose.yaml').exists()`). e2e-testing/ has NO compose.yaml —
+# it is a harness, not a stack — so the sync never wrote its .env: install.sh
+# seeded it once from .env.example and the auth block held those values across
+# every credential rotation (measured 2026-12-12, t_4c96a817: values from
+# 2026-09-21 three months after the EDW credential rotated; and again after the
+# 2026-12-13 rebuild re-seeded AIRFLOW_USER / SUPERSET_USER to REPLACE_ME,
+# t_868311bf). Both repairs were hand edits, which is what the env contract
+# forbids.
+#
+# The fix is an explicit include list (EXPLICIT_ENV_TARGETS in
+# global-env-sync.py) with a per-key source map: the eight auth keys are
+# rewritten from global.env (or from the stack-declared login NAME), every other
+# line — hosts, ports, the loopback IP, db names — is the harness's own and stays
+# byte-for-byte, and the write goes through the same 0600 atomic path as a stack
+# .env (t_bec3549f).
+#
+# Proved hermetically on a fixture: stale value repaired to global.env's,
+# REPLACE_ME identities repaired, mode pinned 0600 from a 644 file, untouched
+# keys and their order unchanged, no unread global key leaked in, no credential
+# value in the sync log, a second run changes nothing, a non-compose directory
+# NOT on the list is left alone, the composed stack target still syncs, a missing
+# source key warns instead of blanking, and a RED-FIRST control (the include list
+# emptied) leaves the stale block stale.
+echo "part 12 — the sync covers e2e-testing/.env (explicit include list, no compose.yaml)"
+P12="$WORK/p12"
+mkdir -p "$P12/e2e-testing" "$P12/logs" "$P12/airflow"
+cp "$GLOBAL" "$ROOT/global-env-sync.py" "$P12/"
+# Short fixture values built at runtime: no credential-shaped literal lives in
+# this file (the mirror scanner refuses a `*PASSWORD=<12+ chars>` shape).
+p12_pg="$(printf 'fx12%s' pg)"
+p12_af="$(printf 'fx12%s' af)"
+p12_ss="$(printf 'fx12%s' ss)"
+p12_vp="$(printf 'fx12%s' vp)"
+p12_stale="$(printf 'fx12%s' stale)"
+sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$p12_pg|"         "$P12/global.env"
+sed -i "s|^AIRFLOW_WWW_USER_PASSWORD=.*|AIRFLOW_WWW_USER_PASSWORD=$p12_af|" "$P12/global.env"
+sed -i "s|^SUPERSET_ADMIN_PASSWORD=.*|SUPERSET_ADMIN_PASSWORD=$p12_ss|"     "$P12/global.env"
+sed -i "s|^VERISIM_POSTGRES_PASSWORD=.*|VERISIM_POSTGRES_PASSWORD=$p12_vp|" "$P12/global.env"
+sed -i "s|^POSTGRES_USER=.*|POSTGRES_USER=postgres|"               "$P12/global.env"
+sed -i "s|^VERISIM_POSTGRES_USER=.*|VERISIM_POSTGRES_USER=verisim|" "$P12/global.env"
+# The harness file as install.sh seeds it (from the template), plus the two rot
+# shapes: a stale EDW_PASS and the REPLACE_ME identities the rebuild re-seeded.
+cp "$ROOT/e2e-testing/.env.example" "$P12/e2e-testing/.env"
+cp "$P12/e2e-testing/.env" "$P12/e2e-template.env"
+sed -i "s|^EDW_PASS=.*|EDW_PASS=$p12_stale|" "$P12/e2e-testing/.env"
+chmod 644 "$P12/e2e-testing/.env"
+# A composed stack target (what the compose heuristic selects) and a non-compose
+# directory that is NOT on the include list.
+cp "$ROOT/airflow/.env.example" "$ROOT/airflow/compose.yaml" "$P12/airflow/"
+cp "$P12/airflow/.env.example" "$P12/airflow/.env"
+printf 'EDW_PASS=%s\n' "$p12_stale" > "$P12/logs/.env"
+chmod 644 "$P12/logs/.env"
+P12_LOGS_SHA="$(sha_of "$P12/logs/.env")"
+
+check_eq_secret "fixture: the seeded e2e .env carries the stale EDW_PASS" \
+  "$(env_value "$P12/e2e-testing/.env" EDW_PASS)" "$p12_stale"
+check_eq "fixture: AIRFLOW_USER is the template's REPLACE_ME before the sync" \
+  "$(env_value "$P12/e2e-testing/.env" AIRFLOW_USER)" REPLACE_ME
+check_eq "fixture: the file starts world-readable (644), like test/107's rebuild" \
+  "$(mode_of "$P12/e2e-testing/.env")" 644
+
+( umask 022; cd "$P12" && python3 global-env-sync.py ) > "$P12/sync.log" 2>&1
+check "global-env-sync.py exits 0 on the fixture" $?
+
+check_eq_secret "EDW_PASS was repaired to global.env POSTGRES_PASSWORD" \
+  "$(env_value "$P12/e2e-testing/.env" EDW_PASS)" "$p12_pg"
+check_eq_secret "EDW_USER tracks POSTGRES_USER" \
+  "$(env_value "$P12/e2e-testing/.env" EDW_USER)" postgres
+check_eq_secret "AIRFLOW_PASS tracks AIRFLOW_WWW_USER_PASSWORD" \
+  "$(env_value "$P12/e2e-testing/.env" AIRFLOW_PASS)" "$p12_af"
+check_eq_secret "SUPERSET_PASS tracks SUPERSET_ADMIN_PASSWORD" \
+  "$(env_value "$P12/e2e-testing/.env" SUPERSET_PASS)" "$p12_ss"
+check_eq_secret "VERISIM_DB_PASS tracks VERISIM_POSTGRES_PASSWORD" \
+  "$(env_value "$P12/e2e-testing/.env" VERISIM_DB_PASS)" "$p12_vp"
+check_eq_secret "VERISIM_DB_USER tracks VERISIM_POSTGRES_USER" \
+  "$(env_value "$P12/e2e-testing/.env" VERISIM_DB_USER)" verisim
+check_eq "AIRFLOW_USER was repaired from REPLACE_ME to the declared login name" \
+  "$(env_value "$P12/e2e-testing/.env" AIRFLOW_USER)" admin
+check_eq "SUPERSET_USER was repaired from REPLACE_ME to the declared login name" \
+  "$(env_value "$P12/e2e-testing/.env" SUPERSET_USER)" admin
+check_eq "no REPLACE_ME placeholder survives in e2e-testing/.env" \
+  "$(grep -c 'REPLACE_ME' "$P12/e2e-testing/.env")" 0
+check_eq "the sync pinned e2e-testing/.env to 0600 (from 644)" \
+  "$(mode_of "$P12/e2e-testing/.env")" 600
+
+# Every key the harness owns is byte-identical to the template it was seeded
+# from, the order is unchanged, and nothing was added or dropped.
+p12_drift=""
+for k in IP AIRFLOW_HOST AIRFLOW_PORT SUPERSET_HOST SUPERSET_PORT EDW_HOST EDW_PORT \
+         EDW_DB VERISIM_HOST VERISIM_API_PORT VERISIM_DB_PORT VERISIM_DB DBT_DIR LOG_DIR; do
+  [ "$(env_value "$P12/e2e-testing/.env" "$k")" = "$(env_value "$P12/e2e-template.env" "$k")" ] \
+    || p12_drift="$p12_drift $k"
+done
+check_eq "the harness's own keys are untouched (hosts/ports/IP/db/dirs)" "$p12_drift" ""
+check_eq "the file's key order is unchanged" \
+  "$(sed -n 's/^\([A-Z_][A-Z_0-9]*\)=.*/\1/p' "$P12/e2e-testing/.env" | tr '\n' ' ')" \
+  "$(sed -n 's/^\([A-Z_][A-Z_0-9]*\)=.*/\1/p' "$P12/e2e-template.env" | tr '\n' ' ')"
+check_eq "no line was added or removed" \
+  "$(wc -l < "$P12/e2e-testing/.env" | tr -d ' ')" "$(wc -l < "$P12/e2e-template.env" | tr -d ' ')"
+p12_leak=""
+for k in SUPERSET_SECRET_KEY AIRFLOW_SECRET_KEY ENCRYPTION_KEY S3_SECRET_KEY POSTGRES_PASSWORD CONF STACKS; do
+  grep -q "^$k=" "$P12/e2e-testing/.env" && p12_leak="$p12_leak $k"
+done
+check_eq "no global.env key the harness never reads leaked into it" "$p12_leak" ""
+
+# The log must carry no credential value — and the shape assertion is what pins
+# the SECRETISH PASS fix: EDW_PASS / *_PASS printed verbatim before (t_002d0cd4
+# named PASSWORD|PASSWD but not PASS).
+p12_log_leaks=0
+for v in "$p12_pg" "$p12_af" "$p12_ss" "$p12_vp" "$p12_stale"; do
+  grep -qF -- "$v" "$P12/sync.log" && p12_log_leaks=$((p12_log_leaks+1))
+done
+check_eq "the sync log prints no credential value (digest only)" "$p12_log_leaks" 0
+check "the log reports EDW_PASS as length+digest, not a value" \
+  "$(grep -qE 'Updated: EDW_PASS = len=[0-9]+ sha256=[0-9a-f]{12} -> len=[0-9]+ sha256=[0-9a-f]{12}$' "$P12/sync.log" && echo 0 || echo 1)"
+
+P12_SHA="$(sha_of "$P12/e2e-testing/.env")"
+( umask 002; cd "$P12" && python3 global-env-sync.py ) > "$P12/sync2.log" 2>&1
+check "a SECOND sync (hostile umask 002) exits 0" $?
+check_eq "a second sync changes nothing in e2e-testing/.env" \
+  "$(sha_of "$P12/e2e-testing/.env")" "$P12_SHA"
+check_eq "a second sync still leaves e2e-testing/.env 0600" \
+  "$(mode_of "$P12/e2e-testing/.env")" 600
+check "no .env.tmp is left behind after the harness sync" \
+  "$([ -z "$(find "$P12" -name '.env.tmp' -print -quit)" ] && echo 0 || echo 1)"
+check_eq_secret "the composed stack target still received the global EDW password" \
+  "$(env_value "$P12/airflow/.env" POSTGRES_PASSWORD)" "$p12_pg"
+check_eq "the composed stack target .env is 0600 after the run" \
+  "$(mode_of "$P12/airflow/.env")" 600
+check_eq "a non-compose dir NOT on the include list (logs/.env) is untouched" \
+  "$(sha_of "$P12/logs/.env")" "$P12_LOGS_SHA"
+check_eq "…and keeps its own mode (nothing pins it)" "$(mode_of "$P12/logs/.env")" 644
+
+# A global.env that lacks a mapped source key must warn and leave that line
+# alone — not blank it, and not abort the other keys.
+mkdir -p "$P12/miss/e2e-testing"
+cp "$P12/global.env" "$ROOT/global-env-sync.py" "$P12/miss/"
+sed -i '/^AIRFLOW_WWW_USER_PASSWORD=/d' "$P12/miss/global.env"
+cp "$P12/e2e-template.env" "$P12/miss/e2e-testing/.env"
+( cd "$P12/miss" && python3 global-env-sync.py ) > "$P12/miss.log" 2>&1
+check "a global.env missing a mapped source key does not abort the sync" $?
+check_eq "…the unmapped key is left as it was (not invented, not blanked)" \
+  "$(env_value "$P12/miss/e2e-testing/.env" AIRFLOW_PASS)" REPLACE_ME
+check_eq_secret "…and the other mapped keys are still repaired" \
+  "$(env_value "$P12/miss/e2e-testing/.env" EDW_PASS)" "$p12_pg"
+check "…and the log names the missing source key" \
+  "$(grep -q 'AIRFLOW_PASS: AIRFLOW_WWW_USER_PASSWORD is not in global.env' "$P12/miss.log" && echo 0 || echo 1)"
+
+# RED-FIRST control: the same stale fixture, the shipped sync with the
+# e2e-testing entry deleted from EXPLICIT_ENV_TARGETS. Everything must survive —
+# proof that the include list is what repaired it above.
+mkdir -p "$P12/red/e2e-testing"
+cp "$P12/global.env" "$P12/red/global.env"
+cp "$P12/e2e-template.env" "$P12/red/e2e-testing/.env"
+sed -i "s|^EDW_PASS=.*|EDW_PASS=$p12_stale|" "$P12/red/e2e-testing/.env"
+chmod 644 "$P12/red/e2e-testing/.env"
+sed "/^    'e2e-testing': {/,/^    },/d" "$ROOT/global-env-sync.py" > "$P12/red/global-env-sync.py"
+check_eq "the red-first control script no longer names e2e-testing" \
+  "$(grep -c "'e2e-testing':" "$P12/red/global-env-sync.py")" 0
+( cd "$P12/red" && python3 global-env-sync.py ) > "$P12/red.log" 2>&1
+check "the red-first control run exits 0" $?
+check_eq_secret "RED CONTROL: without the include-list entry the stale EDW_PASS survives" \
+  "$(env_value "$P12/red/e2e-testing/.env" EDW_PASS)" "$p12_stale"
+check_eq "RED CONTROL: …and the REPLACE_ME identities survive too" \
+  "$(env_value "$P12/red/e2e-testing/.env" AIRFLOW_USER)" REPLACE_ME
+check_eq "RED CONTROL: …and the file is not even mode-repaired" \
+  "$(mode_of "$P12/red/e2e-testing/.env")" 644
 echo
 
 if [ "$FAILS" = 0 ]; then
