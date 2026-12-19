@@ -15,10 +15,18 @@ contract is four facts that no green run states on its own:
   2. **One writer.** `max_active_runs=1` and `catchup=False`: the ingest truncates
      every `full` table before reloading it (t_657cebc3).
   3. **The chain.** readiness sensor → `ingest` (`support_ingest_api`,
-     wait_for_completion) → `transform` (`support_dbt`, wait_for_completion), with
-     the readiness sensor calling `verisim_support_readiness.is_ready` itself.
+     wait_for_completion) → `transform` (`support_dbt`, wait_for_completion) →
+     `seed_support_dashboard` (BashOperator running
+     `create_support_ops_dashboard.py --superset-url http://superset:8088
+     --require-dashboard`), with the readiness sensor calling
+     `verisim_support_readiness.is_ready` itself.
   4. **The children stay unscheduled.** Both children are `schedule=None` in
      their own sources — if either gains a schedule they double-run.
+  5. **The second seed runs after the transform (t_e6470d88).** `superset-setup`
+     is a one-shot that runs at stack start, before this chain's first run, so a
+     fresh slot's support dashboard DEFERred and nothing re-seeded it. The seed
+     task is the chain's last task and passes `--require-dashboard`, so a DEFER
+     there fails the task instead of exiting 0.
 
 It also re-cases the forwarded backfill window (`BACKFILL_CONF_TEMPLATE`): the
 same template shape as `grocery_complete_pipeline`'s, with the same trap
@@ -113,8 +121,9 @@ def run_cases() -> None:
 
     # --- 2. the chain --------------------------------------------------------
     ids = sorted(dag.task_ids)
-    check("2a exactly three tasks: readiness sensor, ingest, transform",
-          ids == ["ingest", "transform", "wait_for_verisim_support_readiness"], str(ids))
+    check("2a exactly four tasks: readiness sensor, ingest, transform, seed",
+          ids == ["ingest", "seed_support_dashboard", "transform",
+                  "wait_for_verisim_support_readiness"], str(ids))
 
     sensor = dag.get_task("wait_for_verisim_support_readiness")
     import verisim_support_readiness as vsr
@@ -148,11 +157,30 @@ def run_cases() -> None:
           getattr(transform, "conf", None) is None,
           repr(getattr(transform, "conf", None)))
 
-    check("2h arrows: readiness >> ingest >> transform",
+    check("2h arrows: readiness >> ingest >> transform >> seed",
           sensor.downstream_task_ids == {"ingest"}
           and ingest.downstream_task_ids == {"transform"}
-          and transform.downstream_task_ids == set(),
-          f"{sensor.downstream_task_ids} / {ingest.downstream_task_ids} / {transform.downstream_task_ids}")
+          and transform.downstream_task_ids == {"seed_support_dashboard"}
+          and dag.get_task("seed_support_dashboard").downstream_task_ids == set(),
+          f"{sensor.downstream_task_ids} / {ingest.downstream_task_ids} / "
+          f"{transform.downstream_task_ids}")
+
+    # --- 2i/2j: the second seed (t_e6470d88) --------------------------------
+    from airflow.operators.bash import BashOperator
+    seed = dag.get_task("seed_support_dashboard")
+    check("2i seed is a BashOperator over the mounted support seed script",
+          isinstance(seed, BashOperator)
+          and "python3 /opt/airflow/superset/create_support_ops_dashboard.py"
+          in seed.bash_command
+          and "--superset-url http://superset:8088" in seed.bash_command,
+          getattr(seed, "bash_command", None))
+    check("2j seed requires a provisioned dashboard (a DEFER there fails the task)",
+          "--require-dashboard" in seed.bash_command
+          and seed.retries >= 1,
+          f"retries={seed.retries}")
+    check("2k seed only runs after a successful transform (all_success default)",
+          "all_success" in str(seed.trigger_rule).lower(),
+          str(seed.trigger_rule))
 
     # --- 3. children stay schedule=None (one trigger path only) --------------
     for child in ("support_ingest_api", "support_dbt"):

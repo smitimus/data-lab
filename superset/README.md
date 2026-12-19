@@ -202,6 +202,17 @@ processes (plus a red control that reproduces the duplicate without it).
   retired `superset/dashboards/verisim_grocery_dashboards.zip`). Every one of those
   scripts is listed in `init.sh`'s `seed_pairs` manifest — a script that is chained
   but not seeded cannot run on a fresh slot.
+- **The support seed has a second caller because `superset-setup` is one-shot
+  and runs too early for it.** `superset-setup` starts at stack bring-up, BEFORE
+  the support chain's first run, so on a fresh slot the five `mart_support_*`
+  relations do not exist and `create_support_ops_dashboard.py` DEFERs there.
+  `support_complete_pipeline`'s last task `seed_support_dashboard` therefore runs
+  the same script (read-only `${CONF}/superset` mount at `/opt/airflow/superset`
+  in the airflow containers) AFTER `support_dbt`, with `--require-dashboard` — a
+  DEFER or a failed dashboard create FAILS the task (t_e6470d88). That is the
+  seed that creates the Contact Center Operations dashboard on a freshly
+  provisioned slot; `e2e-testing/full-cycle.sh` phase 9b asserts its 12 charts
+  return rows after phase 9's umbrella catch-up run goes green.
 - **Seeding waits for the marts.** Each dataset needs its `mart` table to exist, so
   on a fresh install this DEFERS (the first pipeline run has not happened yet);
   re-run it once the DAG has populated the marts:
@@ -223,7 +234,10 @@ processes (plus a red control that reproduces the duplicate without it).
   resolves`, names the five missing `mart_support_*` relations, creates no
   dashboard, and still exits 0; a PARTIAL dashboard fails the seed. Same rule in
   `create_missing_dashboards.py`: a section whose dataset was never registered
-  aborts the seed rather than dropping a tile in silence.
+  aborts the seed rather than dropping a tile in silence. The umbrella's
+  `seed_support_dashboard` task passes `--require-dashboard`, which turns that
+  DEFER (or a failed dashboard create) into exit 1 — it runs after the
+  transform, where a defer is a defect (t_e6470d88).
 - **Why the bundle was retired** (it was real, measured damage, not tidiness):
   - the bundle shipped `query_context: null` on every chart, and because
     Superset's importer leaves an existing chart untouched, re-importing could

@@ -10,7 +10,8 @@ Task flow:
     → run_marts → dbt_test_marts
 
 Schedule: None — its ONLY trigger is `support_complete_pipeline` (the support
-umbrella, daily 04:00 UTC: source readiness → `support_ingest_api` → this DAG),
+umbrella, daily 04:00 UTC: source readiness → `support_ingest_api` → this DAG →
+`seed_support_dashboard`),
 which the provisioning path arms on every slot as part of `ARMED_DAGS`. A manual
 trigger still works; the umbrella is what keeps `mart_support_*` fresh (t_f0d87e47).
 

@@ -39,6 +39,14 @@ filters it out.
 
 Usage:
   python3 create_support_ops_dashboard.py [--superset-url URL] [--username USER] [--password PASS]
+                                          [--require-dashboard]
+
+Two callers, one script. `superset-setup` (compose, stack start) runs it WITHOUT
+`--require-dashboard`: the marts do not exist yet on a fresh slot, so a DEFER is
+honest there. `support_complete_pipeline`'s `seed_support_dashboard` task runs it
+AFTER `support_dbt` with `--require-dashboard` (t_e6470d88), where a DEFER or a
+failed dashboard create is a defect and exits 1 — that is the seed that creates
+the dashboard on a freshly provisioned slot.
 """
 
 import argparse
@@ -612,6 +620,14 @@ def main():
     parser.add_argument("--superset-url", default=SUPERSET_URL)
     parser.add_argument("--username", default=USERNAME)
     parser.add_argument("--password", default=admin_password())
+    parser.add_argument(
+        "--require-dashboard", action="store_true",
+        help=("exit 1 unless this run left the dashboard provisioned — a "
+              "DEFERRED seed or a failed dashboard create is then a failure "
+              "instead of a no-op. The support umbrella's `seed_support_dashboard` "
+              "task passes this: it runs AFTER support_dbt, so a defer there "
+              "means the marts or the EDW connection are broken (t_e6470d88). "
+              "superset-setup does not pass it: at stack start a defer is honest."))
     args = parser.parse_args()
 
     print("=" * 60)
@@ -687,6 +703,15 @@ def main():
         unresolved = sorted({ch["ds_key"] for ch in CHARTS
                              if not ds_ids.get(ch["ds_key"])})
         if not chart_results:
+            if args.require_dashboard:
+                # After support_dbt the marts exist, so "no support dataset
+                # resolves" is a broken EDW connection or a missing mart — a
+                # failure, never a silent green (t_e6470d88).
+                print("  ✗ DEFERRED: no support dataset resolves — the dashboard is NOT created")
+                print(f"    missing relations: {', '.join(unresolved)}")
+                print("    --require-dashboard: the caller ran after the transform, "
+                      "so a defer is a defect")
+                raise SystemExit(1)
             print("  DEFERRED: no support dataset resolves — the dashboard is NOT created")
             print(f"            missing relations: {', '.join(unresolved)}")
             print("            (the support pipeline has not built its marts on this slot;")
@@ -708,6 +733,9 @@ def main():
         for cid, cname in chart_results:
             print(f"   Chart: {args.superset_url}/explore/?"
                   f"datasource_type=table&datasource_id={cid}")
+        if args.require_dashboard:
+            print("✗ --require-dashboard: the dashboard was NOT created/updated")
+            raise SystemExit(1)
 
     print("\nDone.")
 

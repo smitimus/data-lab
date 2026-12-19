@@ -11,7 +11,8 @@ on the support API (dev 8012, standalone 8013).
 Tables: 14 across 5 raw schemas.
 
 Schedule: None — the ONLY trigger is `support_complete_pipeline` (the umbrella:
-readiness gate → this DAG → `support_dbt`, daily 04:00 UTC), which the
+readiness gate → this DAG → `support_dbt` → `seed_support_dashboard`, daily
+04:00 UTC), which the
 provisioning path arms on every slot as part of `ARMED_DAGS`. A manual
 `airflow dags trigger support_ingest_api` still works and is the way to apply a
 `start_dt`/`end_dt` window without the umbrella (and the umbrella forwards both

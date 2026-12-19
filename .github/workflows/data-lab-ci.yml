@@ -314,6 +314,16 @@ jobs:
       - name: Pipeline Health seed contract (blocking)
         run: python3 e2e-testing/test_pipeline_health_seed.py
 
+      # BLOCKING. The support dashboard seed's second caller (t_e6470d88): the
+      # script DEFERs honestly at stack start (superset-setup) but FAILS under
+      # `--require-dashboard`, which is how support_complete_pipeline's last task
+      # runs it AFTER support_dbt — otherwise a fresh slot's Contact Center
+      # Operations dashboard would be silently absent. Drives the seed's own
+      # main() with stubbed HTTP (exit codes 0/1 for the DEFER, failed create and
+      # created-dashboard cases) and asserts the two-caller wiring + compose mount.
+      - name: Support dashboard seed contract (blocking)
+        run: python3 e2e-testing/test_support_ops_seed.py
+
       # BLOCKING. `dbt deps` had one caller (dbt-docs' entrypoint) and dbt-docs
       # mounts grocery ONLY, so a slot that had never run the support domain
       # failed its first support_dbt run with "dbt found 3 package(s) specified

@@ -1657,6 +1657,41 @@ phase_arm() {
   fi
 }
 
+# --- 9b: the support dashboard (t_e6470d88) ---------------------------------
+# `support_complete_pipeline` now ends in a Superset seed task: the catch-up run
+# phase 9 just waited for builds `mart_support_*` and THEN creates the Contact
+# Center Operations dashboard. Before that task, the only caller of
+# `create_support_ops_dashboard.py` was the one-shot `superset-setup` at stack
+# start, which runs BEFORE the support chain's first run and therefore DEFERs
+# on a fresh slot — the dashboard was absent until someone re-ran the seed by
+# hand. Assert the outcome the way the tile sees it: the seeded dashboard's own
+# 12 charts replay through /api/v1/chart/data and return rows.
+phase_support_dashboard() {
+  echo "=== Phase 9b: SUPPORT DASHBOARD (the umbrella's seed task) ==="
+  local out rc pw
+  if ! docker exec superset python3 -c "import requests" >/dev/null 2>&1; then
+    echo "  NOT RUN: the superset container has no requests module — no chart-data verdict"
+    fail "support dashboard chart data"
+    return
+  fi
+  pw="$(awk -F= '$1=="SUPERSET_ADMIN_PASSWORD"{print substr($0,index($0,"=")+1); exit}' \
+          "$DATALAB/global.env" 2>/dev/null)"
+  if [ -z "$pw" ]; then
+    echo "  NOT RUN: SUPERSET_ADMIN_PASSWORD is missing from $DATALAB/global.env"
+    fail "support dashboard chart data"
+    return
+  fi
+  docker cp "$DATALAB/superset/verify_dashboard_charts.py" superset:/tmp/verify_dashboard_charts.py >/dev/null 2>&1
+  out=$(printf '%s\n' "$pw" | docker exec -i superset python3 /tmp/verify_dashboard_charts.py \
+          --slug support-operations --pw-stdin 2>&1); rc=$?
+  printf '%s\n' "$out" | grep -E "^(===|  (PASS|FAIL)|OK |FAIL |no )" | head -20 | sed 's/^/  /'
+  if [ "$rc" = 0 ] && grep -q "OK every chart on 1 dashboard(s) returns data (12 chart(s))" <<<"$out"; then
+    pass "support dashboard chart data (support-operations 12/12)"
+  else
+    fail "support dashboard chart data (support-operations — see above)"
+  fi
+}
+
 # --- main -----------------------------------------------------------------
 
 echo "full-cycle.sh | tag=$RUN_TAG wipe=$WIPE log=$LOG_FILE"
@@ -1679,6 +1714,10 @@ else
   # what `deploy.sh --inspect` should say (infra/slots.md § Armed DAGs).
   if [ "$PIPELINE_OK" = 1 ]; then
     phase_arm
+    # 9b runs after the arm's catch-up wait: the support umbrella's minted run
+    # is what seeds the Contact Center Operations dashboard now, and this gate
+    # proves the freshly seeded dashboard's charts return rows (t_e6470d88).
+    phase_support_dashboard
   else
     echo "=== Phase 9: ARM (skipped: the pipeline did not complete) ==="
     echo "  NOTE: the armed DAG set was NOT applied. The slot is not provisioned"

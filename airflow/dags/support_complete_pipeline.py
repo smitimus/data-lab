@@ -17,6 +17,30 @@ Shape — the same contract `grocery_complete_pipeline` implements for grocery
      the 14 routes `support_ingest_api.TABLE_CONFIGS` loads)
   1. ingest    — trigger `support_ingest_api`, wait for completion
   2. transform — trigger `support_dbt`, wait for completion
+  3. seed_support_dashboard — run `create_support_ops_dashboard.py` (from the
+     read-only `${CONF}/superset` mount) AFTER the marts exist
+
+Why the dashboard seed is the chain's last task (t_e6470d88)
+-----------------------------------------------------------
+`superset-setup` is a one-shot container that runs at stack start, BEFORE this
+chain's first run. On a fresh slot the five `mart_support_*` relations do not
+exist yet, so `create_support_ops_dashboard.py` legitimately DEFERs there, and
+nothing re-ran the seed once this umbrella materialised the marts — a freshly
+provisioned slot had the support marts and no `Contact Center Operations`
+dashboard (measured on prod/109, 2026-12-19). Rather than a one-shot restart
+policy (`restart: "on-failure"` loops forever — t_f1012e61 — and `"no"` never
+re-runs) or a second manual step, the chain seeds its own dashboard once its
+transform has succeeded. It is idempotent (chart rows are repaired in place,
+the dashboard PUT by slug), so every daily run also keeps the dashboard in
+step with the seed code on the slot. `--require-dashboard` makes a DEFER or a
+failed dashboard create FAIL this task: after `transform` both are defects, not
+the honest no-op they are at stack start.
+
+The seed runs from the airflow worker, which holds `SUPERSET_ADMIN_PASSWORD`
+and reaches `http://superset:8088` the same way `exec_report_s3_export` does;
+its script and helper modules are mounted read-only at
+`/opt/airflow/superset` from `${CONF}/superset` (`airflow/compose.yaml`) — the
+same bytes the `superset-setup` container executes.
 
 Both children stay `schedule=None`: this DAG is their ONLY trigger path, so a
 second schedule on either would double-run the same load. They must stay
@@ -82,6 +106,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+from airflow.operators.bash import BashOperator
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.providers.standard.sensors.python import PythonSensor
 
@@ -91,6 +116,12 @@ from verisim_support_readiness import (
     READINESS_TIMEOUT_MIN,
     is_ready,
 )
+
+# The seed script the worker runs from its read-only `${CONF}/superset` mount
+# (`airflow/compose.yaml`). `--require-dashboard` turns a DEFER or a failed
+# dashboard create into a failed task — after `transform` both are defects.
+SEED_SCRIPT = "/opt/airflow/superset/create_support_ops_dashboard.py"
+SEED_SUPERSET_URL = "http://superset:8088"
 
 # `retries: 0` stays: the umbrella's children are the DAGs that retry themselves
 # (`support_ingest_api` has `retries: 1`), and a second attempt here would
@@ -117,9 +148,9 @@ BACKFILL_CONF_TEMPLATE = (
 with build_dag(
     dag_id="support_complete_pipeline",
     description=(
-        "Full support pipeline: source readiness → API ingest → dbt transform "
-        "(daily 04:00 UTC; the only trigger path for the schedule=None support "
-        "pair)"
+        "Full support pipeline: source readiness → API ingest → dbt transform → "
+        "Superset dashboard seed (daily 04:00 UTC; the only trigger path for "
+        "the schedule=None support pair)"
     ),
     default_args=default_args,
     start_date=datetime(2026, 1, 1),
@@ -191,4 +222,29 @@ with build_dag(
         ),
     )
 
-    wait_for_verisim >> ingest >> transform
+    # The second seed (t_e6470d88). Runs only after `transform` has succeeded
+    # (default all_success trigger rule), so the marts the dashboard binds to
+    # exist. Two retries on this ONE task: the rest of the chain re-triggers
+    # whole ingests (so `retries: 0` above), but a transient Superset/API blip
+    # here would otherwise leave a fresh slot without its dashboard until the
+    # next day's run — re-running the seed is idempotent.
+    seed_dashboard = BashOperator(
+        task_id="seed_support_dashboard",
+        bash_command=(
+            f"python3 {SEED_SCRIPT} --superset-url {SEED_SUPERSET_URL} "
+            "--require-dashboard"
+        ),
+        retries=2,
+        retry_delay=timedelta(minutes=1),
+        doc_md=(
+            "Ensures the Contact Center Operations dashboard exists over the "
+            "five `mart_support_*` marts (`create_support_ops_dashboard.py`, "
+            "read-only mounted at `/opt/airflow/superset`). This is the seed "
+            "that runs AFTER the support pipeline — `superset-setup` runs at "
+            "stack start, before the first transform, and DEFERs here. "
+            "`--require-dashboard` makes a DEFER or a failed dashboard create "
+            "fail the task."
+        ),
+    )
+
+    wait_for_verisim >> ingest >> transform >> seed_dashboard

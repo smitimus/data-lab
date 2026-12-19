@@ -1083,6 +1083,15 @@ say), rather than arming consumers over an empty EDW. Knobs: `ARM_POLL_S` (10),
 it runs a whole ingest + dbt chain, measured on prod/109 2026-12-19 as 7.0 min +
 0.8 min, and a fresh slot's first run also has to wait out the source gate).
 
+Phase 9b (`phase_support_dashboard`, t_e6470d88) runs right after the arm: the
+support umbrella's catch-up run ends in its `seed_support_dashboard` task, which
+creates the Contact Center Operations dashboard after `support_dbt` has built the
+marts — the seed that `superset-setup` cannot do at stack start on a fresh slot.
+9b copies `superset/verify_dashboard_charts.py` into the `superset` container and
+runs it with `--slug support-operations --pw-stdin` (the slot's credential, piped
+from `global.env`), requiring `OK every chart on 1 dashboard(s) returns data (12
+chart(s))`. It runs only on the cycle path (the arm path), never in `--verify`.
+
 The list itself is a cross-repo contract: `e2e-testing/test-armed-dags.sh`
 asserts `ARMED_DAGS` against the recorded contract and against
 `infra/scripts/app-layer.sh` when infra is on the host, asserts that the

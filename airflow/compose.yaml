@@ -234,6 +234,16 @@ x-airflow-common:
     - ./plugins/csp_middleware.py:/opt/airflow/plugins/csp_middleware.py:ro
     - ${CONF}/airflow/data:/opt/airflow/data
     - ./dbt:/opt/airflow/dbt
+    # The Superset seed scripts, READ-ONLY — the same host directory the
+    # superset containers mount as /app/superset_home (`${CONF}/superset`,
+    # seeded from `superset/` by init.sh). The support umbrella's last task,
+    # `seed_support_dashboard`, runs `create_support_ops_dashboard.py` from
+    # here after `support_dbt` has built its marts (t_e6470d88):
+    # `superset-setup` is a one-shot that runs at stack start, BEFORE the
+    # support chain's first run, so a fresh slot legitimately DEFERs that
+    # dashboard and nothing re-ran the seed. Read-only on purpose: an airflow
+    # task must not rewrite the scripts (or the seed lock) it runs.
+    - ${CONF}/superset:/opt/airflow/superset:ro
     # Trust anchor for the EDW's TLS (t_2cecee9b). Required by the
     # `sslrootcert=/etc/pg/tls/ca.crt` in SQL_ALCHEMY_CONN above — libpq
     # reads the CA from this exact path inside the container, so without the

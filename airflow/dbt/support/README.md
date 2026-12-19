@@ -11,7 +11,10 @@ Layout:
 
 - Umbrella DAG: `airflow/dags/support_complete_pipeline.py` — the support chain's
   only schedule: source readiness gate (`verisim_support_readiness.py`) →
-  `support_ingest_api` → `support_dbt`, daily at 04:00 UTC (`0 4 * * *`). Armed
+  `support_ingest_api` → `support_dbt` → `seed_support_dashboard`, daily at 04:00
+  UTC (`0 4 * * *`). The last task runs `create_support_ops_dashboard.py` after the
+  transform has built the marts (t_e6470d88), so a freshly provisioned slot gets
+  the Contact Center Operations dashboard without a manual re-seed. Armed
   on every provisioned slot (`ARMED_DAGS`, + infra's `app-layer.sh`).
 - Ingest DAG: `airflow/dags/support_ingest_api.py` (14 tables, 5 raw schemas)
 - dbt DAG: `airflow/dags/support_dbt.py` (separate dbt project + profile)
@@ -41,10 +44,24 @@ whole chain measured on that population: ingest 7.0 min, dbt 0.8 min.
 ## The Superset dashboard
 
 `superset/create_support_ops_dashboard.py` builds a "Contact Center Operations"
-dashboard (slug `support-operations`, 12 charts) over the five marts, and is
-appended to the `superset-setup` service's `&&` chain — LAST, deliberately, so a
-support-side failure cannot stop grocery's dashboards being provisioned on every
-stack start.
+dashboard (slug `support-operations`, 12 charts) over the five marts. It has two
+callers, and they are not interchangeable:
+
+* the `superset-setup` service's `&&` chain — LAST, deliberately, so a
+  support-side failure cannot stop grocery's dashboards being provisioned on
+  every stack start. That container is a one-shot that runs at stack start,
+  BEFORE the support chain's first run, so on a fresh slot the five
+  `mart_support_*` relations do not exist yet and the script DEFERs (exits 0,
+  creates nothing);
+* `support_complete_pipeline`'s last task `seed_support_dashboard` — a
+  BashOperator that runs the same script from the read-only
+  `${CONF}/superset` mount AFTER `support_dbt`, with `--require-dashboard`, so a
+  DEFER or a failed dashboard create FAILS the task (t_e6470d88). This is the
+  seed that actually creates the dashboard on a fresh slot, and every daily
+  support run keeps it in step with the seed code.
+
+Before t_e6470d88 the one-shot was the only caller, so a fresh slot had the
+support marts and no dashboard until someone re-ran `superset-setup` by hand.
 
 It resolves the SAME `Grocery` EDW connection the other dashboards use. A
 support-specific connection is deliberately not created: the two industries share
