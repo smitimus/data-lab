@@ -428,16 +428,17 @@ EDW's must be the LARGER one (the ingest can re-read down to the source's floor)
 source's must never go below the generator's published minimum. Both directions are
 refusals in the tool, not conventions.
 
-**The schedule** (t_6159aa95, extended by t_dcc91646): the DAG runs seven tasks, EDW
-first —
+**The schedule** (t_6159aa95, extended by t_dcc91646 and t_228c84fa): the DAG runs nine
+tasks — the load interlock `wait_for_loads_at_rest` gates a chain that is EDW first —
 
-    plan → apply_raw → prune_orphans → verify → report_source_window → apply_source_retention → verify_source
+    wait_for_loads_at_rest → plan → apply_raw → prune_orphans → verify → report_source_window → apply_source_retention → verify_source → refresh_rederived
 
 — because once the EDW has dropped a day, the origin holds the only copy of it, so the EDW
-must have deleted *and verified clean* before the source loses anything. The two source
-tasks stay behind `--allow-source-delete` on the command line: a scheduled delete of
-somebody else's database should not be enableable by a typo in a window Variable, and the
-command is where a reader can see that it is one.
+must have deleted *and verified clean* before the source loses anything, and the mirror of
+what the source's prune RE-DERIVED must not run until the source has verified clean (§3g).
+The two source tasks stay behind `--allow-source-delete` on the command line: a scheduled
+delete of somebody else's database should not be enableable by a typo in a window Variable,
+and the command is where a reader can see that it is one.
 
 The audit rows are distinguishable: `target='source'` versus `target='edw'` in
 `ops.retention_runs`. `target='source'` rows land in the **source** DB's own `ops`
@@ -1437,6 +1438,133 @@ mirrored nowhere: `raw_pos.price_history` held 12,466 rows with `min(changed_at)
 2026-11-07, so none of the 4,455 had an EDW copy — they were 34 to 90 days old, outside
 both windows, and existed only because of the seeded treadmill.
 
+### 3g. The re-derive is MIRRORED into the EDW (t_228c84fa)
+
+§3f makes the source's delete and its repair ONE transaction. It does not make the EDW's
+copy of that relation agree with the repaired source, and no ingest route can: the relation
+is landed by an **incremental** route watermarked on `created_at`, while the repair
+REWRITES `balance_after` — and can cut `points_redeemed` by the clamp — **in place**. A
+rewrite keeps `created_at`, so the ingest copied each row once and from then on the EDW
+holds the generation that was current at that instant. The EDW copy drifts into a
+**mixture of generations**, and it does so quietly: a per-member constant shift is
+invisible to a pairwise test by construction (§3f), so the green test was never evidence
+about the absolute form.
+
+**Measured, dev/106 2026-12-09.** The source's `pos.loyalty_point_transactions` held
+**45,748** rows and was pairwise-consistent — the nightly prune had re-chained it (the
+source's `ops.retention_runs` records 1,092 rows deleted on 12-08 and 1,446 on 12-09, each
+with the re-derive in `detail`). Raw `raw_pos.loyalty_point_transactions` held **47,720**
+rows (the EDW keeps a day more): across the 28 affected members **215** rows no longer
+existed at the source, and **1,939 of the 1,969** rows both sides shared carried a
+different `balance_after`. `assert_loyalty_points_balance` reported **29** rows, and every
+one is a member's NEWEST row carrying the generation the source had when it was read,
+against a predecessor read before an earlier prune. The source, the staging model and the
+test were all correct; the EDW copy was the mixture. ONE `full` reload of the relation
+(45,748 distinct rows landed vs 45,748 advertised) took the assertion to **0** — same
+staging model, same test.
+
+So `grocery_retention` ends with a **mirror**, `refresh_rederived`, running
+`tools/refresh_rederived_relations.py`: it reloads every relation in
+`apply_retention.SOURCE_REDERIVE` (today `raw_pos.loyalty_point_transactions` alone)
+through that relation's own ingest route with `strategy="full"` — the operator heal path
+(`grocery_ingest_api.ingest_table`), so the read, the paging and the reconciliation are the
+ingest's, not a second implementation of them. **A reload, not a wider window:** the shift
+is ABSOLUTE — the chain is re-chained from zero, so it moves rows the ingest read weeks
+ago, and no watermark, lookback or reach can reach them. Only re-reading the relation can,
+and only the source can compute the values its repair wrote. "Full" here means TRUNCATE
+then re-read from the retention floor to far-future, not "the whole source table": the
+start is floored at `grocery_retention_raw_days`, because an unfloored reload would refill
+history the policy already deleted — including children whose parents it deleted
+(t_dcc91646).
+
+**What it refuses** — all of it before anything is truncated, because a reload truncates
+first:
+
+* a `--table` that is not in `SOURCE_REDERIVE`: **rc 2, before any connection is opened**
+  (`raw_pos.transactions` is not a relation the prune re-derives, and reloading it would be
+  an unasked-for truncate);
+* a source it **cannot count**: a blind reload truncates before finding out what the source
+  will serve;
+* a source that reports **0 rows**: an empty or half-provisioned source must not empty the
+  EDW copy and heal nothing.
+
+**It carries the row's PARENTS with it.** A mirror moves the child's read instant forward,
+so the routes it references must move forward too — `REFERENCING_ROUTES` is the ingest's
+declaration of exactly that, and it reads child-first for this reason. Measured on dev/106
+2026-12-09 08:11Z: mirroring the ledger alone left one row (`5adb77a4-…`, parent
+transaction `49e61a70-…`, both written 01:57 ET) whose parent had not been read since
+06:01Z, and `assert_loyalty_activity_uses_business_clock` reported 2 rows over it. So after
+the reload the tool re-reads each referenced route the way ITS OWN registry entry says
+(incremental stays incremental — only the re-derived relation needs a reload), **parents
+last, in a TOPOLOGICAL order**. Today that is six routes:
+`pos_loyalty_point_transactions → pos_loyalty_members → pos_customers → pos_transactions →
+hr_employees → hr_locations`.
+
+The order is topological and **not a DFS pre-order** (t_7182a9d9): a pre-order is a
+topological order only while the ancestor graph is a tree, and today's is not one. The
+subgraph reachable from the re-derived route is **6 routes and 6 edges** — a tree of six
+nodes would have five — and it already contains a diamond: `hr_locations` is reachable by
+two paths, `pos_transactions → hr_locations` and
+`pos_transactions → hr_employees → hr_locations`, so `pos_transactions` has two parents.
+The first version was a pre-order over each node's parents in sorted order; on the fixture
+above (`A→B, A→C, B→D, C→D`) it emitted `A, B, D, C` and read the parent `D` before the
+child `C`, which re-opens the same orphan class. The two orders agree on today's graph only
+by the TIE-BREAK: the pre-order visits `hr_employees` before `hr_locations`, which happens
+to be a valid topological order. Walk the same parents in reverse-sorted order and it emits
+`pos_loyalty_point_transactions → pos_transactions → hr_locations → hr_employees`, violating
+the edge (`hr_employees`, `hr_locations`) — so today's agreement is alphabetical, and a
+rename or an edge move would end it. That is why the scope is read from the registry
+instead of hardcoded. The implementation is Kahn's algorithm over the subgraph reachable
+from the re-derived route, with the old pre-order kept only as the TIE-BREAK: only a shape
+where the pre-order emits a parent before its child is reordered. Today's diamond is not
+that shape — the tie-break happens to save it, which is why today's six-route order is
+unchanged. A cycle in `REFERENCING_ROUTES` is a `RuntimeError`, not an order. (The
+module docstring and `read_order()`'s still call today's graph a tree; that is a code-side
+prose defect filed as t_09ed0fc0 — the measurement above is the doc's source.)
+
+**The gate, the report, the timeout.** `verify_source >> refresh_rederived` — the mirror is
+the one task behind the source half's verify, and it must never run against a source whose
+prune did not commit its repair (the delete commits only with HARD-40/42/43 at 0, §3f). The
+task writes `/opt/airflow/data/retention-refresh.json`, named by `--run-id '{{ run_id }}'`
+from the DAG, with one entry per relation: `status` (`refreshed` / `refused` / `failed`),
+`source_rows`, the rows written, and the parent routes it covered. Its `execution_timeout`
+is **60 minutes**, above the DAG's 30-minute default and the same override
+`apply_raw_retention` and `apply_source_retention` carry, because it re-reads the ledger (a
+full reload) plus its five referenced routes. `--dry-run` and `--table`
+make it safe to rehearse by hand:
+
+```bash
+# what would be reloaded, nothing written
+docker exec airflow-worker python /opt/airflow/dags/tools/refresh_rederived_relations.py --dry-run
+```
+
+**The failure that made it red 2/2 while every other task was green (t_ede10b7c).** Under
+Airflow 3 a task subprocess sees
+`AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=airflow-db-not-allowed:///`
+(`supervisor.py:block_orm_access` rewrites it), and the SQLAlchemy this image ships rejects
+the hyphen in that scheme — so **merely importing** `airflow` raised `ArgumentError: Could
+not parse SQLAlchemy URL from given URL string`, and `route_of()` imports
+`grocery_ingest_api`, which imports `airflow.operators.python`. Measured on dev/106
+2026-12-13: `refresh_rederived` failed 2/2 at `grocery_ingest_api.py:104`, before this tool
+did any work, with every other task in the run green (they never import airflow). So the
+tool rewrites the sentinel **at import**, not in `main()` — every path into
+`grocery_ingest_api` is lazy, and a late rewrite would leave a future caller that never
+reaches `main()` exposed — to a parseable, never-connecting DSN
+(`postgresql+psycopg2://blocked@127.0.0.1:1/blocked`). The metastore stays blocked exactly
+as Airflow intended: this tool never opens it, and an accidental connect fails as fast as
+the sentinel would. `airflow_db_not_allowed:///` is NOT an option — SQLAlchemy then fails
+on the unknown dialect at engine construction.
+
+**Proving it.** `test_retention_registry.py` check 27 pins the mirror: the tool exists,
+reads `SOURCE_REDERIVE`, asks for `strategy="full"` **at the call site** (from the AST,
+with the kwarg-drop mutation as its control, because the literal also sits in the module
+docstring), the DAG runs it, and `source_verify >> refresh` gates it. Check 28 pins the DSN
+rewrite as a mechanism, so it runs anywhere — no airflow, no database, no slot. Check 29
+exercises `read_order()` on the diamond fixture (`A → B → C → D`, against the old
+pre-order's `A → B → D → C`) and on the deployed graph's 73 edges: the six-route order
+above, 0 edges violated, and a deliberately reversed copy reported as broken. Measured on
+db8a223: **71/71**.
+
 ### 4. A relation that is not loaded yet is skipped, not a crash
 
 Provisioning and the e2e both `drop schema raw_* cascade` and load again, and a slot on a
@@ -1484,7 +1612,11 @@ everywhere".
 
 `grocery_retention` opens with `wait_for_loads_at_rest` (`loads_at_rest`): a
 reschedule sensor that returns true only when no `grocery_ingest_api` /
-`grocery_complete_pipeline` run is running or queued in the metadata DB.
+`grocery_complete_pipeline` / `grocery_dbt` run is running or queued in the metadata DB.
+`grocery_dbt` is in `LOAD_DAGS` because of the mirror (§3g): `refresh_rederived` TRUNCATEs
+the re-derived relation before re-reading it, and a dbt run holding that relation is the one
+reader a truncate must not overlap. The umbrella triggers `grocery_dbt`, so on a normal tick
+this costs nothing — it is the manual run it protects.
 
 This is the other half of §4, and it is the half that makes a fresh slot's run
 *correct* rather than merely non-crashing. The ingest lands a table's whole source

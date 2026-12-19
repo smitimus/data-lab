@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import os
 import re
 import sys
 from pathlib import Path
@@ -354,6 +355,125 @@ def ingest_routes() -> dict:
             r"\s*[^,]+?\s*,\s*\"(full|incremental)\"", block):
         rows[f"{m.group(3)}.{m.group(4)}"] = m.group(5)
     return rows
+
+
+def registry_edges() -> list[tuple[str, str]]:
+    """`REFERENCING_ROUTES` from the ingest DAG, parsed (the module cannot be imported).
+
+    Same reason as `ingest_routes()`: the DAG module imports psycopg2 and airflow. The
+    list is a literal list of 2-tuples, so the AST reads it without executing anything —
+    and the comments interleaved through it cannot confuse the parse the way a line
+    regex would.
+    """
+    tree = ast.parse(INGEST_PATH.read_text())
+    for node in tree.body:
+        if (isinstance(node, ast.Assign)
+                and any(getattr(t, "id", None) == "REFERENCING_ROUTES"
+                        for t in node.targets)):
+            return [tuple(pair) for pair in ast.literal_eval(node.value)]
+    return []
+
+
+def edge_order_problems(order, edges) -> list[str]:
+    """Every (child, parent) edge the order does not read child-first.
+
+    The read order exists to keep a parent's coverage end AFTER its child's read
+    instant, so the property is `idx[child] < idx[parent]` for every declared edge —
+    not "the routes are present", and not the sequence itself.
+    """
+    idx = {name: i for i, name in enumerate(order)}
+    return [f"{child} (read at {idx[child]}) is not before its parent {parent} "
+            f"(read at {idx[parent]})"
+            for child, parent in edges
+            if child in idx and parent in idx and idx[child] >= idx[parent]]
+
+
+def mirror_strategy_problems(source: str) -> list[str]:
+    """Why the mirror may not actually ask for `strategy='full'` — from the AST.
+
+    The first version of this check matched the literal `strategy="full"` anywhere in
+    the file. The module docstring contains that literal (it explains why the reload
+    has to be full), so deleting the kwarg from the call site still passed (review
+    round 1, t_7182a9d9). Prose is not code: this requires the CALL to `load_route` to
+    ask for it, and `load_route` to forward its strategy into `ingest_table`.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:                    # pragma: no cover - defensive
+        return [f"the mirror tool does not parse: {exc}"]
+
+    def keyword(call, name):
+        return next((k for k in call.keywords if k.arg == name), None)
+
+    problems = []
+    asked = False
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and _call_name(node.func) == "load_route"):
+            continue
+        if not node.args or _arg_name(node.args[0]) != "route":
+            continue
+        kw = keyword(node, "strategy")
+        if kw is not None and isinstance(kw.value, ast.Constant) and kw.value.value == "full":
+            asked = True
+    if not asked:
+        problems.append('no load_route(route, strategy="full") call site — the '
+                        "re-derived relation is not asked for a full read (a docstring "
+                        "mention of it does not count)")
+
+    tool_fn = next((n for n in ast.walk(tree)
+                    if isinstance(n, ast.FunctionDef) and n.name == "load_route"), None)
+    if tool_fn is None:
+        problems.append("the mirror tool has no load_route() to pass a strategy through")
+        return problems
+    forwarded = False
+    for node in ast.walk(tool_fn):
+        if not (isinstance(node, ast.Call) and _call_name(node.func) == "ingest_table"):
+            continue
+        kw = keyword(node, "strategy")
+        if kw is not None and any(isinstance(s, ast.Name) and s.id == "strategy"
+                                  for s in ast.walk(kw.value)):
+            forwarded = True
+    if not forwarded:
+        problems.append("load_route does not forward its strategy into ingest_table, so "
+                        "the full read is not what the route actually runs")
+    return problems
+
+
+def mirror_strategy_controls(source: str) -> list[str]:
+    """Feed `mirror_strategy_problems` the mutations this pin exists for.
+
+    Each edit is made to a COPY of the shipped source; the file on disk is never
+    touched. The first is the exact defect: the kwarg dropped from the call site while
+    the docstring keeps saying `strategy="full"` — the substring version stayed green
+    through it.
+    """
+    def mutate(old: str, new: str) -> str:
+        if source.count(old) != 1:
+            raise LookupError(f"the control's anchor appears {source.count(old)}× in "
+                              f"refresh_rederived_relations.py: {old!r}")
+        return source.replace(old, new)
+
+    try:
+        call_site = mutate('load_route(route, strategy="full")', "load_route(route)")
+        mutations = [
+            ("the call site loses strategy='full'", call_site),
+            ("the strategy is not forwarded to ingest_table",
+             mutate("strategy=strategy or registered_strategy,",
+                    "strategy=registered_strategy,")),
+        ]
+    except LookupError as exc:
+        # A doctored tool (or a refactor of these two lines) leaves the control with
+        # nothing to mutate: report it rather than dying with a traceback mid-suite.
+        return [f"the control's anchor is gone: {exc}"]
+    missed = []
+    if 'strategy="full"' not in call_site:
+        missed.append("the first control also removed the docstring's mention of "
+                      'strategy="full", so it does not prove the old check was blind')
+    for name, mutated in mutations:
+        found = mirror_strategy_problems(mutated)
+        if not found:
+            missed.append(f"{name} → nothing reported")
+    return missed
 
 
 def dag_variable_default(source: str, name: str) -> int | None:
@@ -1342,6 +1462,225 @@ def main() -> int:
     else:
         r.ok("the re-derive is specific to the derived-state relation",
              "raw_pos.transactions carries no rederive descriptor")
+
+    # ── 27. the re-derive has a MIRROR on the EDW side (t_228c84fa) ───────────
+    #      §26 holds the source half together; a re-derive that only half of the
+    #      system sees is worse than none — the EDW copy keeps `created_at`, so the
+    #      ingest's watermark never re-reads a rewritten row and raw drifts into a
+    #      mixture of generations. Measured on dev/106 2026-12-09: source
+    #      pairwise-consistent, raw holding 1,939 of 1,969 shared rows with a
+    #      different `balance_after`, `assert_loyalty_points_balance` FAIL 29, and 0
+    #      after ONE `strategy='full'` reload. So the mirror must be: the retention
+    #      DAG's last task (after the source verified clean), derived from the SAME
+    #      registry, and a FULL reload — an incremental pass cannot see an in-place
+    #      rewrite by construction.
+    MIRROR_PATH = HERE.parent / "tools" / "refresh_rederived_relations.py"
+    mirror_src = MIRROR_PATH.read_text() if MIRROR_PATH.exists() else ""
+    dag_src = DAG_PATH.read_text() if DAG_PATH.exists() else ""
+    problems = []
+    if not mirror_src:
+        problems.append(f"{MIRROR_PATH} does not exist")
+    else:
+        if "from apply_retention import SOURCE_REDERIVE" not in mirror_src:
+            problems.append("the tool does not import apply_retention.SOURCE_REDERIVE, so "
+                            "its scope can drift from the repair's")
+        # The full read has to be asked for at the CALL SITE: the literal appears in
+        # the module docstring too, so a substring match cannot see the kwarg leave.
+        problems.extend(mirror_strategy_problems(mirror_src))
+    if "refresh_rederived_relations.py" not in dag_src:
+        problems.append("grocery_retention does not run the mirror tool")
+    if "source_verify >> refresh" not in dag_src:
+        problems.append("the mirror is not gated behind verify_source")
+    if problems:
+        r.fail("the re-derive is mirrored into the EDW", "; ".join(problems))
+    else:
+        r.ok("the re-derive is mirrored into the EDW",
+             "grocery_retention: verify_source >> refresh_rederived, which runs "
+             "tools/refresh_rederived_relations.py (SOURCE_REDERIVE, "
+             "load_route(route, strategy='full') → ingest_table(strategy=…))")
+    # …and that pin can FAIL. The mutation is the defect itself: the kwarg dropped from
+    # the call site while the docstring keeps saying `strategy="full"` — the substring
+    # version this replaced stayed green through it.
+    if not mirror_src:
+        r.fail("the strategy='full' pin has teeth", "no tool source to mutate")
+    else:
+        missed = mirror_strategy_controls(mirror_src)
+        if missed:
+            r.fail("the strategy='full' pin has teeth", "; ".join(missed))
+        else:
+            r.ok("the strategy='full' pin has teeth",
+                 "2 AST mutations reported: load_route(route) with no strategy (its "
+                 "docstring still says strategy=\"full\"), and load_route not forwarding "
+                 "its strategy into ingest_table")
+    # …and the tool REFUSES a relation the source prune does not re-derive, so it can
+    # never be pointed at an unrelated table and truncate it. Behavioural, and it
+    # touches no database: the refusal happens before any connection is opened.
+    importlib_util_ok = True
+    mirror_mod = None
+    try:
+        spec = importlib.util.spec_from_file_location("refresh_rederived_probe", MIRROR_PATH)
+        if spec is None or spec.loader is None:
+            importlib_util_ok = False
+        else:
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["refresh_rederived_probe"] = mod
+            spec.loader.exec_module(mod)
+            mirror_mod = mod
+            rc = mod.main(["--table", "raw_pos.transactions", "--dry-run"])
+            if rc != 2:
+                r.fail("the mirror refuses a relation nobody re-derived",
+                       f"rc={rc} for raw_pos.transactions (expected 2)")
+            else:
+                r.ok("the mirror refuses a relation nobody re-derived",
+                     "rc=2 for raw_pos.transactions before any connection; only "
+                     "SOURCE_REDERIVE relations can be truncated by this tool")
+    except SystemExit as exc:                      # pragma: no cover - defensive
+        r.fail("the mirror refuses a relation nobody re-derived", f"exited {exc}")
+    except Exception as exc:                       # pragma: no cover - defensive
+        if importlib_util_ok:
+            r.fail("the mirror refuses a relation nobody re-derived",
+                   f"{type(exc).__name__}: {exc}")
+
+    # ── 28. the mirror survives Airflow 3's blocked-DSN sentinel ────────────────
+    #      Airflow 3 rewrites AIRFLOW__DATABASE__SQL_ALCHEMY_CONN to
+    #      `airflow-db-not-allowed:///` in every task subprocess, and the SQLAlchemy in
+    #      this image refuses that scheme — so importing `airflow` (which the tool does
+    #      through grocery_ingest_api) raised ArgumentError before any work.
+    #      Measured on dev/106 2026-12-13: refresh_rederived failed 2/2 at
+    #      grocery_ingest_api.py:104 with every other task green.
+    #      The pin is on the MECHANISM (the env rewrite), so it runs anywhere without
+    #      airflow or a database; the import-level consequence is proven on the slot.
+    saved = {k: os.environ.get(k) for k in
+             ("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", "AIRFLOW__CORE__SQL_ALCHEMY_CONN")}
+    if not mirror_src:
+        r.fail("the mirror survives the blocked metadata DSN", "no tool source")
+    else:
+        os.environ["AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"] = "airflow-db-not-allowed:///"
+        os.environ.pop("AIRFLOW__CORE__SQL_ALCHEMY_CONN", None)
+        try:
+            spec2 = importlib.util.spec_from_file_location("refresh_rederived_sentinel", MIRROR_PATH)
+            mod2 = importlib.util.module_from_spec(spec2)
+            sys.modules["refresh_rederived_sentinel"] = mod2
+            spec2.loader.exec_module(mod2)
+            got = os.environ.get("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", "")
+            if got.startswith("airflow-db-not-allowed:"):
+                r.fail("the mirror survives the blocked metadata DSN",
+                       f"import left {got!r} in place — importing airflow would raise "
+                       "ArgumentError before the tool does any work")
+            elif "127.0.0.1:1" not in got:
+                r.fail("the mirror survives the blocked metadata DSN",
+                       f"import rewrote the DSN to {got!r}, which is not a reachable "
+                       "by-design-dead target")
+            else:
+                r.ok("the mirror survives the blocked metadata DSN",
+                     "import rewrites the supervisor's sentinel to a parseable, "
+                     "never-connecting DSN and leaves the metastore blocked")
+        except Exception as exc:                   # noqa: BLE001
+            r.fail("the mirror survives the blocked metadata DSN",
+                   f"{type(exc).__name__}: {exc}")
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    # ── 29. the read order is TOPOLOGICAL, not a DFS pre-order (t_7182a9d9) ──────
+    #      The mirror reads the re-derived relation and then the routes it references,
+    #      parents LAST, so a parent's coverage end covers the child's read instant. The
+    #      first version emitted on VISIT (a pre-order), and a pre-order is a topological
+    #      order only where it happens to emit every child before the parent it
+    #      references: with two paths into one route it read the parent BEFORE its child,
+    #      re-opening the orphan class measured on dev/106 2026-12-09 08:11Z (one ledger
+    #      row whose parent transaction had not been read since 06:01Z). Latent today,
+    #      but not by shape — the subgraph reachable from pos_loyalty_point_transactions
+    #      is 6 routes and 6 edges (a tree of six would have five) and already contains a
+    #      diamond, pos_transactions -> hr_locations and pos_transactions -> hr_employees
+    #      -> hr_locations, so pos_transactions has two parents. The two orders agree
+    #      today only because the pre-order walks parents in sorted order and so emits
+    #      hr_employees before hr_locations; the same walk in reverse-sorted order emits
+    #      hr_locations first and violates that edge. The teeth check below reports the
+    #      old pre-order's diamond (D before C) for the same reason.
+    diamond = [("A", "B"), ("A", "C"), ("B", "D"), ("C", "D")]
+    edges = registry_edges()
+    real: list[str] = []
+    if mirror_mod is None:
+        r.fail("the read order is topological on a diamond",
+               f"cannot import {MIRROR_PATH.name} to exercise read_order()")
+        r.fail("the deployed graph reads parents last", "no read_order() to exercise")
+        r.fail("the read-order pin has teeth", "no read_order() to exercise")
+        r.fail("a cyclic registry is refused", "no read_order() to exercise")
+    else:
+        try:
+            order = mirror_mod.read_order("A", diamond)
+        except Exception as exc:                  # pragma: no cover - defensive
+            order = []
+            r.fail("the read order is topological on a diamond",
+                   f"read_order('A') raised {type(exc).__name__}: {exc}")
+        if order:
+            problems = edge_order_problems(order, diamond)
+            if sorted(order) != ["A", "B", "C", "D"]:
+                problems.append(f"the fixture's four routes came back as {order}")
+            elif order.index("C") > order.index("D"):
+                problems.append(f"the parent D is read at {order.index('D')} and the "
+                                f"child C at {order.index('C')} ({order})")
+            if problems:
+                r.fail("the read order is topological on a diamond", "; ".join(problems))
+            else:
+                r.ok("the read order is topological on a diamond",
+                     "A -> B -> C -> D: C before the D it references (the old pre-order "
+                     "emitted A -> B -> D -> C), every edge child-first")
+        # …and the CURRENT graph: the six-route order the mirror actually runs is
+        # unchanged, and not one of the 73 registry edges is violated.
+        wanted = ["pos_loyalty_point_transactions", "pos_loyalty_members",
+                  "pos_customers", "pos_transactions", "hr_employees", "hr_locations"]
+        if len(edges) < 50:
+            r.fail("the deployed graph reads parents last",
+                   f"parsed only {len(edges)} edge(s) from REFERENCING_ROUTES, so this "
+                   f"check would be vacuous — the registry could not be read")
+        else:
+            real = mirror_mod.read_order("pos_loyalty_point_transactions", edges)
+            problems = edge_order_problems(real, edges)
+            missing = [name for name in wanted if name not in real]
+            if missing:
+                problems.append(f"the order dropped {missing}")
+            elif [real.index(name) for name in wanted] != sorted(
+                    real.index(name) for name in wanted):
+                problems.append(f"the six-route order changed: {real}")
+            if problems:
+                r.fail("the deployed graph reads parents last", "; ".join(problems))
+            else:
+                r.ok("the deployed graph reads parents last",
+                     f"{' -> '.join(real)}: {len(edges)} registry edges, 0 violated, "
+                     f"order unchanged")
+        # …and the pin has TEETH: a checker that cannot fail is not a checker. The
+        # pre-order the old walk emitted must be reported, and so must a deliberately
+        # reversed copy of the order the tool just produced.
+        teeth = []
+        if not edge_order_problems(["A", "B", "D", "C"], diamond):
+            teeth.append("the old pre-order on the diamond (A, B, D, C — D before C) is "
+                         "not reported")
+        if real and not edge_order_problems(list(reversed(real)), edges):
+            teeth.append("a deliberately reversed copy of the current order is not "
+                         "reported")
+        if teeth:
+            r.fail("the read-order pin has teeth", "; ".join(teeth))
+        else:
+            r.ok("the read-order pin has teeth",
+                 "reported: the old pre-order's diamond (D before C) and a reversed copy "
+                 "of the current order")
+        # …and a CYCLE is refused rather than silently read as a subset: `remaining`
+        # would never empty, and dropping routes quietly is the defect this tool exists
+        # to avoid. REFERENCING_ROUTES wires DAG dependencies, so Airflow refuses a
+        # cycle too — but the refusal has to be the tool's, not a shorter order.
+        try:
+            mirror_mod.read_order("A", [("A", "B"), ("B", "A")])
+            r.fail("a cyclic registry is refused",
+                   "read_order() returned an order for A -> B -> A")
+        except RuntimeError as exc:
+            r.ok("a cyclic registry is refused", f"RuntimeError: {exc}")
+        except Exception as exc:                  # pragma: no cover - defensive
+            r.fail("a cyclic registry is refused", f"{type(exc).__name__}: {exc}")
 
     print()
     if r.failures:
