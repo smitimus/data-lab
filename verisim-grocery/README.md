@@ -71,9 +71,11 @@ is per-slot, in `.env`.
 - **2026-11-16** — the fallback caught up to release **1.3.6** (`sha256:45bdc612…`), the first publish
   since 2026-10-04 and the first fallback that answers every route the ingest declares, the six vendor
   routes included.
-- **2026-12-07** — the fallback moved to **1.3.8** (`ed2ada0f…`), **1.3.9** (`f05528c1…`) and
-  **1.3.10** (`341c874b…`), the release carrying the one-time-bootstrap price-history seed.
-  `docs/image-pins.lock` holds the measurements and CVE record for each.
+- **2026-12-04** — the fallback moved to **1.3.8** (`ed2ada0f…`, published 2026-12-01); then
+  **2026-12-07** — it moved on to **1.3.9** (`f05528c1…`) and **1.3.10** (`341c874b…`), the
+  release carrying the one-time-bootstrap price-history seed. `docs/image-pins.lock` holds the
+  measurements for all three and a CVE record for 1.3.9 and 1.3.10 only; 1.3.8's scan is
+  `docs/cve-scan-2026-12-06.md` (`6 CRITICAL / 150 HIGH / 242 MEDIUM`).
 
 Moving the pin is still deliberate and reviewable — it now edits `.env` through `pin-image.sh` instead
 of a tracked line. `app-layer.sh` step 6b fetches and verifies the pin compose resolves before
