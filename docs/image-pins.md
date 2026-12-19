@@ -69,11 +69,14 @@ matches a running slot is reported as **divergence**, not silently accepted.
 ### Interpolated refs are compared by their DEFAULT
 
 An `image:` line may name its registry host or its digest through compose
-interpolation — `${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:…`,
-`…/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:…}`. A slot supplies the real value
-in its `.env` (for `VERISIM_IMAGE_PREFIX`, the deploy path does it:
-`infra/scripts/app-layer.sh` sets the prefix beside `IP`); the default is what a clone
-with no `.env` gets.
+interpolation — `…/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:…}`. A slot
+supplies the real digest in its `.env`; the default is what a clone with no `.env`
+gets. Since 261219 every live pin names its registry host LITERALLY (grocery:
+`docker.io/smiti`) — the registry-prefix indirection
+`${VERISIM_IMAGE_PREFIX:-docker.io/smiti}` was RETIRED 2026-12-19 (t_18b938c5)
+because the estate registry lane stopped receiving images (t_563c72f1) and no
+slot may select it any more. `infra/scripts/app-layer.sh` no longer needs to set
+a prefix beside `IP`.
 
 MinIO's two pins used to be the other example, written as
 `${MINIO_REGISTRY:-registry.invalid}/admin/minio@sha256:…`. They are gone with the stack
@@ -148,13 +151,13 @@ probe, and it is exercised by a fixture rather than by the tree (cases 11–14 o
 `e2e-testing/test-image-pins.sh`, which plant a sentinel ref and a stub probe, so they hold
 with no network).
 
-For an interpolated ref whose host a slot supplies, name the variable the ref uses — the
-live example is the verisim prefix:
+For an interpolated ref whose host a slot supplies, name the variable the ref uses.
+Since 261219 no live pin interpolates its registry HOST — the grocery pin names
+`docker.io/smiti` literally and the sentinel path is fixture-only (above) — so this
+is the form for a pin that reintroduces a host interpolation:
 
 ```bash
-VERISIM_IMAGE_PREFIX=<host>/<namespace> bash e2e-testing/verify-image-pins.sh --online
-# on a slot, from the tree whose global.env carries the value:
-set -a; . ./global.env; set +a; bash e2e-testing/verify-image-pins.sh --online
+<HOST_VAR>=<host>/<namespace> bash e2e-testing/verify-image-pins.sh --online
 ```
 
 That is worth doing rather than accepting a skip: with the host supplied, a digest
@@ -289,17 +292,18 @@ daily, so a scan result is a dated record, not a standing claim, and the committ
 | `amazon/aws-cli` | `3919b7efc68a…` (2.43.5) | reachable (Docker Hub) | 0 / 0 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
 | `fnsys/dockhand` | `63ffc7dd086f…` (v1.0.48) | reachable | 4 / 39 — [scan 2026-12-09](cve-scan-2026-12-09.md) (0 / 7 on 2026-10-01 against this same digest: the Trivy DB moved, the bytes did not) |
 | `ghcr.io/gethomepage/homepage` | `62d91aa40aaa…` (v2.9.1) | reachable | 0 / 29 — [scan 2026-12-09](cve-scan-2026-12-09.md) (v2.4.0 read 2 / 18 on 2026-10-01; the new bytes are a newer Node base, and CRITICAL is now 0) |
-| `$VERISIM_IMAGE_PREFIX/verisim-grocery` | `341c874bd6de…` (1.3.10) | **Docker Hub yes, estate registry NO** — `infra/verisim-grocery@sha256:341c874b…` and tag `1.3.10` answer 404 on 261207, as 1.3.9's `f05528c1…` still does, while the `ed2ada0f…` (1.3.8) and `45bdc612…` (1.3.6) controls answer 200; the estate mirror of both releases is carded as `t_1082970b` | 6 / 150 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
+| `docker.io/smiti/verisim-grocery` | `341c874bd6de…` (1.3.10) | **reachable** (Docker Hub; pinned literally since 261219 — estate registry lane retired, its 1.3.8/1.3.9/1.3.10 answered 404 on 261207 while 1.3.6/1.3.8 were mirrored) | 6 / 150 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
 | `smiti/verisim-support` | `480ffb6b8591…` (1.3.9) | **reachable** (Docker Hub, published 2026-12-07) | 6 / 150 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
 | `python:3.12-slim` | `5e2bdb1b0d54…` (3.12.16) | reachable (Docker Hub, re-measured 261207) | 0 / 55 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
 
-The registry host is written as the env indirection each compose file uses
-(`$VERISIM_IMAGE_PREFIX`) rather than as a literal, because the published copy of
-this repository must not name the internal host. The digest is the cross-registry
-identity, and `$VERISIM_IMAGE_PREFIX` defaults to Docker Hub — where this repo is
-fully functional and needs no internal host at all. The objectstore rows carry no
-indirection at all: both of its images are public (261209, `t_2c9dfdd8`), which is why
-`$MINIO_REGISTRY` appears in no row any more.
+Every live row names its registry host literally and publicly: the objectstore images
+and the Docker Hub pins are public, and since 261219 the grocery pin names
+`docker.io/smiti` directly — the registry-prefix indirection was retired 2026-12-19
+(t_18b938c5) after the estate registry lane stopped receiving images, so no slot can
+point a pull at it. The digest is the cross-registry identity, and the grocery lock key
+still interpolates only its DIGEST (`…@${VERISIM_IMAGE_DIGEST:-sha256:…}`).
+`$MINIO_REGISTRY` appears in no row any more: the objectstore pins are public (261209,
+`t_2c9dfdd8`).
 
 Every count above is the count in the dated scan its row cites. The newest record is
 [`cve-scan-2026-12-09.md`](cve-scan-2026-12-09.md) (Trivy 0.75.0 on test 107, all seven
@@ -348,11 +352,12 @@ stack was replaced by RustFS on 261209 (t_2c9dfdd8) and both MinIO keys left
 That relocation covered the 2026-09-21 grocery bytes only. The pin has since moved
 four releases — `45bdc612…` / 1.3.6 (2026-11-16), `ed2ada0f…` / 1.3.8 (2026-12-01),
 `f05528c1…` / 1.3.9 and `341c874b…` / 1.3.10 (both 2026-12-07) — and only the current
-release matters for a pull: re-measured 261207, the estate serves 1.3.6 and 1.3.8 by
-digest and tag (1.3.8 was mirrored under `t_ef33f85a`) and answers 404 for both
-`f05528c1…` and `341c874b…`, so Docker Hub is what `compose.yaml` resolves and a slot
-that points `$VERISIM_IMAGE_PREFIX` at the estate registry has no current release to
-pull until the mirror lands (`t_1082970b`).
+release matters for a pull: re-measured 261207, the estate served 1.3.6 and 1.3.8 by
+digest and tag (1.3.8 was mirrored under `t_ef33f85a`) and answered 404 for both
+`f05528c1…` and `341c874b…`. Since 261219 `compose.yaml` pins `docker.io/smiti`
+literally — the registry-prefix indirection was retired (t_18b938c5) after the estate
+lane stopped receiving images, so no slot can point a pull at it and the mirror card
+`t_1082970b` is moot (t_fc61ed48).
 
 Two things that scan is evidence of, not a suggestion:
 

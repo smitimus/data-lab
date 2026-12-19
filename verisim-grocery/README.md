@@ -18,13 +18,13 @@ Standalone grocery store mock data generator. Runs the verisim-grocery image as 
 `compose.yaml` interpolates that variable and carries only a fallback, so a clone with no `.env`
 pin still comes up on real, pullable bytes:
 
-    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:45bdc612…}
+    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:341c874b…}
 
-The fallback is `sha256:45bdc612…` — release **1.3.6**, published by verisim's CI to Docker Hub
-(2026-11-16, still the newest tag there) and verified here. It answers all 41 routes
-`grocery_ingest_api.TABLE_CONFIGS` declares, the six vendor routes included, but it predates the
-image-side health probe, so `scripts/check-health-probe.sh` says so at boot. A deployed slot
-normally pins a later release than the fallback; what a slot actually runs is what its `.env` says.
+The fallback is `sha256:341c874b…` — release **1.3.10** (2026-12-07), published by verisim's CI
+to Docker Hub and recorded with its measurements in `docs/image-pins.lock`. The registry is
+pinned to Docker Hub (`docker.io/smiti`): the estate registry lane was retired 2026-12-19
+(`t_18b938c5`), so no slot can point the pull at another registry. A deployed slot normally pins
+its own digest rather than the fallback; what a slot actually runs is what its `.env` says.
 
 Move the pin with `bash verisim-grocery/pin-image.sh sha256:<digest>` (`--show` reads it, `--clear`
 drops it). The script writes `.env`, backs the previous one up, and refuses a digest that is
@@ -71,6 +71,9 @@ is per-slot, in `.env`.
 - **2026-11-16** — the fallback caught up to release **1.3.6** (`sha256:45bdc612…`), the first publish
   since 2026-10-04 and the first fallback that answers every route the ingest declares, the six vendor
   routes included.
+- **2026-12-07** — the fallback moved to **1.3.8** (`ed2ada0f…`), **1.3.9** (`f05528c1…`) and
+  **1.3.10** (`341c874b…`), the release carrying the one-time-bootstrap price-history seed.
+  `docs/image-pins.lock` holds the measurements and CVE record for each.
 
 Moving the pin is still deliberate and reviewable — it now edits `.env` through `pin-image.sh` instead
 of a tracked line. `app-layer.sh` step 6b fetches and verifies the pin compose resolves before
@@ -83,9 +86,10 @@ On first start, the generator auto-backfills 30 days of transaction history, the
 
 ## Key Config Files
 - `verisim-grocery/compose.yaml` — its `image:` line interpolates
-  `${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:45bdc612…}`
+  `docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:341c874b…}`
   and exposes ports 5499, 8010, 8501. The live pin is `verisim-grocery/.env`, moved with
-  `pin-image.sh` (see above) — the default here is only the fallback.
+  `pin-image.sh` (see above) — the default here is only the fallback. The registry is
+  pinned to `docker.io/smiti` (estate registry lane retired 2026-12-19, t_18b938c5).
 - **Networks:** the container sits on `verisim-grocery_default` plus `datalab_shared`.
   The Airflow worker joins `datalab_shared` to reach the source **by service name**
   (`verisim-grocery:8000` for the API, `:5432` for the DB) instead of the host IP.
@@ -94,8 +98,8 @@ On first start, the generator auto-backfills 30 days of transaction history, the
 
 ## Usage Notes
 - **This is the release-mode stack** — pulls the pinned release image from Docker Hub
-  (`smiti/verisim-grocery`, the default `VERISIM_IMAGE_PREFIX`; point that variable at another
-  registry and the path and bytes follow it), no source code needed
+  (`docker.io/smiti/verisim-grocery`; the registry is pinned to Docker Hub since the estate
+  registry lane was retired 2026-12-19, `t_18b938c5`), no source code needed
 - **For development** on the generator itself: use `verisim/switch.sh dev` from the verisim repo
 - **Querying the source data:**
   ```bash

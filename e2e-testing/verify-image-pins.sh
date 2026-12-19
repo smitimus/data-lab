@@ -95,9 +95,12 @@
 # EXACT string. That was correct while both sides were literals, and it went blind
 # the moment a pin moved behind an env indirection: since 261025 verisim-grocery
 # reads
-#   ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:b19b…}
+#   docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:341c…}
 # while the lock records
-#   ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@sha256:b19b…
+#   docker.io/smiti/verisim-grocery@sha256:341c…
+# (the registry prefix was itself an env indirection until it was retired 261219,
+# t_18b938c5 — the reduction rule stays because the DIGEST is still interpolated on
+# the compose side).
 # Two different strings for one pin. The damage was worse than a failed comparison:
 # the ref no longer contained a literal `@sha256:`, so it did not even classify as a
 # digest pin — it was reported as "pinned to a VERSION tag" and skipped checks B, C,

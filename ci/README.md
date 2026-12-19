@@ -132,10 +132,12 @@ the negative-case suite for `e2e-testing/verify-image-pins.sh` **plus** cases
   `if`, and the suite is green under `bash -e`, `bash -euo pipefail` and plain
   `bash` alike.
 * **What a failure looks like.** The suite prints every case, so a red run names
-  the image and both sides — `TABLE-VS-LOCK: FAIL — MISMATCH for
-  '$VERISIM_IMAGE_PREFIX/verisim-grocery': table 39f53c449f3b… vs lock
-  341c874bd6de…` — and a green run reports its own verdict line
-  `PIN NEGATIVE TESTS: PASS (26 cases)`. That line IS the product; never wrap
+  the image and both sides — at `81d4da2` the grocery row still carried the
+  registry-prefix indirection (since retired, t_18b938c5; today the row is
+  `docker.io/smiti/verisim-grocery`), so the message read
+  `TABLE-VS-LOCK: FAIL — MISMATCH for '<then-prefix>/verisim-grocery': table
+  39f53c449f3b… vs lock 341c874bd6de…` — and a green run reports its own verdict
+  line `PIN NEGATIVE TESTS: PASS (26 cases)`. That line IS the product; never wrap
   the step in `|| true`.
 * **Measured both directions** (2026-12-07, `bash -e`, the shell GitHub uses for
   `run:`). Each row names the tree **and** the suite it ran, because the pre-fix
@@ -146,7 +148,7 @@ the negative-case suite for `e2e-testing/verify-image-pins.sh` **plus** cases
 |---|---|---|
 | `main` @ `81d4da2`, unmodified | as shipped at `81d4da2` (carries the `-e` fix) | **rc=0** — `PIN NEGATIVE TESTS: PASS (26 cases)` |
 | `b5b3c5e`, unmodified | as shipped at `81d4da2` (the fix applied to the older tree) | **rc=0** — `PIN NEGATIVE TESTS: PASS (26 cases)` |
-| `main` @ `81d4da2`, grocery row of `docs/image-pins.md` mutated to `39f53c449f3b…` | as shipped at `81d4da2` | **rc=1** — `TABLE-VS-LOCK: FAIL — MISMATCH for '$VERISIM_IMAGE_PREFIX/verisim-grocery': table 39f53c449f3b… vs lock 341c874bd6de…`; verdict `PIN NEGATIVE TESTS: FAIL (2 of 27 cases failed)` (the mutated positive case, plus `plant changed nothing` because the fixture is already the mutant) |
+| `main` @ `81d4da2`, grocery row of `docs/image-pins.md` mutated to `39f53c449f3b…` | as shipped at `81d4da2` | **rc=1** — `TABLE-VS-LOCK: FAIL — MISMATCH for '<then-prefix>/verisim-grocery': table 39f53c449f3b… vs lock 341c874bd6de…`; verdict `PIN NEGATIVE TESTS: FAIL (2 of 27 cases failed)` (the mutated positive case, plus `plant changed nothing` because the fixture is already the mutant) |
 | `main` @ `81d4da2`, the same mutation, under `unshare -rn` | as shipped at `81d4da2` | **rc=1** — the same mismatch line: the comparison needs no network |
 | `b5b3c5e`, unmodified | as shipped at `b5b3c5e` (pre-fix) | **rc=1** — 24 of 26 cases printed, **no verdict line**: the blocking step could never have passed, which is why the `if` capture is part of this commit |
 | `b5b3c5e`, the same mutation | as shipped at `b5b3c5e` (pre-fix) | **rc=1** — 23 cases printed, **no verdict line** |

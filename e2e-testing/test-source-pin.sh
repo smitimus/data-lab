@@ -98,7 +98,7 @@ case "$REF" in
   # with no slot `.env` gets, i.e. what the record alone decides — and hold that to the same
   # two assertions a literal digest gets.
   #   `##*@` takes the group AFTER the last `@`, not the first `:-` in the ref: the ref opens
-  #   with `${VERISIM_IMAGE_PREFIX:-docker.io/smiti}`, whose default is a registry, not a digest.
+  #   with the registry prefix (a literal `docker.io/smiti` since 261219), not a digest.
   *'@${'*':-'*'}'*)
     DIGEST="${REF##*@}"      # ${VERISIM_IMAGE_DIGEST:-sha256:…}
     DIGEST="${DIGEST#*:-}"   # sha256:…}

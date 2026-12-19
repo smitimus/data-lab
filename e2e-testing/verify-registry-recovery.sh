@@ -93,12 +93,13 @@ run_host() {
   ssh -n "${opts[@]}" "$HOST" "docker $*" 2>/dev/null
 }
 
-# Resolve compose interpolation in an image ref, so a ref written as
-# ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery becomes a probeable hostname.
+# Resolve compose interpolation in an image ref, so a ref written with a `${…}`
+# group becomes a probeable hostname (the sentinel fixtures use this shape; the
+# verisim-grocery registry prefix did until it was retired 261219, t_18b938c5).
 #
-# Needed because verisim-grocery's pin carries its registry HOST as an env
-# indirection (261004, t_868ff102 — the public mirror must not name the estate's
-# internal registry). Before this, the raw `${…}` text was handed to
+# Needed because a pin may carry its registry HOST as an env indirection (261004,
+# t_868ff102 — the public mirror must not name the estate's internal registry).
+# Before this, the raw `${…}` text was handed to
 # registry-digest.sh as if it were a host, and every check came back UNPROVEN with
 # "probe failed" — which is the script's way of saying "I could not check", so the
 # tool silently stopped being able to check the stack it exists to protect.

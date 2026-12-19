@@ -144,21 +144,24 @@ rm -rf "$d"
 # --- 9b. a STALE lock key whose ref carries `${…}` still fails ----------------
 # The regression for the check-D reverse direction. It compared lock keys with an
 # awk REGEXP built from the repo path, so any ref containing a metacharacter never
-# matched: pins written as `${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/…` carry `${`,
-# `}` and `-`, all pattern syntax. The result was the check calling a fully
-# consistent tree divergent (3 spurious "no compose file pins it" failures on a
-# green tree).
+# matched: a pin written with a `${VAR:-default}` group carries `${`, `}` and `-`,
+# all pattern syntax. The result was the check calling a fully consistent tree
+# divergent (3 spurious "no compose file pins it" failures on a green tree).
 #
 # This case pins the direction that actually matters: now that the comparison is a
-# fixed-string `index()`, an interpolated key that IS stale must still be caught. A
-# naive "make the regexp tolerate `${}`" fix would have passed the green tree and
-# silently stopped detecting stale records for exactly these refs.
+# fixed-string `index()`, an interpolation-bearing key that IS stale must still be
+# caught. A naive "make the regexp tolerate `${}`" fix would have passed the green
+# tree and silently stopped detecting stale records for exactly these refs.
 #
-# REBASED 261209 (t_2c9dfdd8): the case used to drop `minio/compose.yaml`, whose two
-# `${MINIO_REGISTRY:-registry.invalid}/…` keys were the interpolated ones. That stack
-# is gone and the objectstore pins are literal, so the case now drops
-# `verisim-grocery/compose.yaml` — the one remaining stack whose ref is interpolated.
+# REBASED 261219 (t_18b938c5): the live lock key is now the literal
+# `docker.io/smiti/verisim-grocery@sha256:…` — the registry-prefix indirection was
+# retired, so no live lock entry carries `${…}`. The case therefore plants a
+# synthetic registry-prefix interpolation (the old `${…:-…}/…` shape, kept as a
+# fixture only) onto the grocery key before dropping the compose file: the stale
+# key is interpolated again and must still fail.
 d="$(fresh)"
+plant "$d/docs/image-pins.lock" \
+  "s|^docker.io/smiti/verisim-grocery@$VDIGEST|\${TEST_REGISTRY:-docker.io/smiti}/verisim-grocery@$VDIGEST|"
 rm -f "$d/verisim-grocery/compose.yaml"
 expect "stale INTERPOLATED lock key (verisim-grocery removed) FAILS" fail "$(run "$d")"
 grep -q "no compose file pins it" /tmp/pinout.$$ \
@@ -166,9 +169,9 @@ grep -q "no compose file pins it" /tmp/pinout.$$ \
   || echo "         MISSING the stale-record diagnosis"
 rm -rf "$d"
 
-# --- 9c. and the same tree with those keys removed passes ---------------------
-# The other half of the pair: the interpolated keys must not trip the check while
-# the tree is consistent, or the fix above would be "detecting" nothing at all.
+# --- 9c. and the same tree with that key removed passes ----------------------
+# The other half of the pair: the grocery key must not trip the check while the
+# tree is consistent, or the fix above would be "detecting" nothing at all.
 d="$(fresh)"
 # Only real lock entries, not the prose above them: comment lines mention
 # `verisim-grocery@sha256:…` too, and a key derived from one of those would strip
@@ -179,10 +182,10 @@ if [ -s /tmp/interp-keys.$$ ]; then
   grep -v -F -f /tmp/interp-keys.$$ "$d/docs/image-pins.lock" > "$d/docs/image-pins.lock.new" \
     && mv "$d/docs/image-pins.lock.new" "$d/docs/image-pins.lock"
   rm -f "$d/verisim-grocery/compose.yaml"
-  expect "consistent tree with interpolated keys removed PASSES" pass "$(run "$d")"
+  expect "consistent tree with the grocery key removed PASSES" pass "$(run "$d")"
   rm -f /tmp/interp-keys.$$
 else
-  FAIL=$((FAIL+1)); printf '  %sBAD%s  could not derive the interpolated verisim-grocery lock key\n' "$RED" "$OFF"
+  FAIL=$((FAIL+1)); printf '  %sBAD%s  could not derive the verisim-grocery lock key\n' "$RED" "$OFF"
 fi
 rm -rf "$d"
 
@@ -225,22 +228,23 @@ rm -rf "$d"
 # of the 261025 defect, one `:-` away.
 d="$(fresh)"
 plant "$d/verisim-grocery/compose.yaml" \
-  "s|^    image: [$][{]VERISIM_IMAGE_PREFIX.*|    image: \${VERISIM_IMAGE_PREFIX}/verisim-grocery@$VDIGEST|"
-expect "interpolation with no default FAILS as not-checkable" fail "$(run "$d")"
+  "s|^    image: .*|    image: docker.io/smiti/verisim-grocery@\${VERISIM_IMAGE_DIGEST}|"
+expect "interpolation with no default FAILS as not-checkable (digest group)" fail "$(run "$d")"
 grep -q "not checkable" /tmp/pinout.$$ \
   && echo "         (said the pin cannot be compared, not that it is a version tag)" \
   || echo "         MISSING the not-checkable diagnosis"
 rm -rf "$d"
 
-# --- 9g. the resolved literal is an equally valid key -------------------------
-# The other side of the relaxation: reducing means a lock key may EITHER carry the
-# `${VAR:-default}` group (preferred — it shows the value is slot-supplied) OR the
-# resolved text. Both must match the same interpolated compose ref, or the fix above
-# would be "compare exact strings again, but only sometimes".
+# --- 9g. an interpolated lock key reducing to the literal is equally valid ----
+# The lock ships the resolved literal registry prefix; the compose ref is literal
+# there too (the prefix indirection retired 261219, t_18b938c5). A lock key that
+# spells the SAME default through a `${VAR:-default}` prefix group must reduce to
+# the same string and pass — otherwise the checker would be "compare exact strings
+# again, but only sometimes". The synthetic variable is a fixture only.
 d="$(fresh)"
-sed -i 's|^${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@|docker.io/smiti/verisim-grocery@|' \
-  "$d/docs/image-pins.lock"
-expect "lock key written as the resolved literal still PASSES" pass "$(run "$d")"
+plant "$d/docs/image-pins.lock" \
+  "s|^docker.io/smiti/verisim-grocery@$VDIGEST|\${TEST_REGISTRY:-docker.io/smiti}/verisim-grocery@$VDIGEST|"
+expect "lock key written with an interpolated prefix still PASSES" pass "$(run "$d")"
 rm -rf "$d"
 
 # --- 10. a stack with no image: line at all must not pass silently ----------
@@ -418,9 +422,11 @@ rm -rf "$d"
 # fail the pin gate — so the assertion lives with the offline suite.
 #
 # Both sides are reduced the way verify-image-pins.sh reduces a ref: every
-# ${VAR:-default} group becomes its default, and the table's short `$VAR/` form is
-# normalised to the same token as the lock's `${VAR:-default}/` form, because both
-# name the slot-supplied registry. Only the first TWO cells of a row are read, so a
+# ${VAR:-default} group becomes its default, and a table row's leading `$VAR/` form
+# is normalised to the same token as a lock key's `${VAR:-default}/` form, because
+# both name a slot-supplied registry. Since 261219 every live row names its registry
+# literally (the registry-prefix indirection was retired, t_18b938c5), so that
+# normalisation is fixture-only. Only the first TWO cells of a row are read, so a
 # version clause like `(1.3.9)` or an explanatory sentence in a later cell cannot
 # break the parse. Every failure names the offending row and both digest prefixes.
 _tvl_reduce() { # ${VAR:-default} / ${VAR-default} groups -> their default
@@ -434,14 +440,16 @@ _tvl_reduce() { # ${VAR:-default} / ${VAR-default} groups -> their default
 }
 
 _tvl_key() { # <repo text from a table cell or a lock key> -> comparable repo key
-  # The doc writes the slot-supplied registry as the short indirection ($VAR/…);
-  # the lock writes ${VAR:-default}/… . Both name the same pin, so the leading
+  # The doc may write a slot-supplied registry as the short indirection ($VAR/…)
+  # while the lock writes ${VAR:-default}/… . Both name the same pin, so the leading
   # variable segment is replaced by ONE token that keeps the variable's NAME: the
   # doc and the record must still agree on WHICH indirection is used (naming a
   # different variable is a divergence, not a synonym). A literal registry is not
-  # equated with that token either — the doc's own rule is to write the indirection.
-  # Whether the group carries a default is verify-image-pins.sh's check D, not this
-  # one: here the question is only whether the two documents say the same thing.
+  # equated with that token either. Since 261219 every live row is literal (the
+  # registry-prefix indirection was retired, t_18b938c5); this stays for fixtures
+  # and for any future leading interpolation. Whether the group carries a default
+  # is verify-image-pins.sh's check D, not this one: here the question is only
+  # whether the two documents say the same thing.
   local s="$1" var
   # shellcheck disable=SC2016  # the `$` in these case patterns is literal text
   case "$s" in

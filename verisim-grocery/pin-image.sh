@@ -70,16 +70,11 @@ done
 say()  { printf '  %-11s %s\n' "$1" "$2"; }
 die()  { echo "pin-image: $*" >&2; exit 1; }
 
-# The prefix the stack composes with: the .env value (or the compose default), so
-# this script resolves exactly what `docker compose` will.
-env_prefix() {
-  local p=""
-  if [ -f "$ENV_FILE" ]; then
-    p="$(sed -n 's/^VERISIM_IMAGE_PREFIX=//p' "$ENV_FILE" | tail -1)"
-  fi
-  [ -n "$p" ] || p="${VERISIM_IMAGE_PREFIX:-docker.io/smiti}"
-  printf '%s' "$p"
-}
+# The registry prefix the stack composes with. It is PINNED to Docker Hub in
+# compose.yaml: the registry-prefix indirection was retired 2026-12-19 (t_18b938c5)
+# after the estate registry lane stopped receiving images, so no path in this
+# script can select another registry. A stale key left in a slot's `.env` is inert.
+REGISTRY_PREFIX="docker.io/smiti"
 
 env_digest() {
   [ -f "$ENV_FILE" ] || { printf ''; return; }
@@ -106,7 +101,7 @@ resolve_ref() {
 
 present_locally() {                    # DIGEST -> 0 if some local image carries it
   local d="$1" ref found
-  ref="$(env_prefix)/$IMAGE_PATH@$d"
+  ref="$REGISTRY_PREFIX/$IMAGE_PATH@$d"
   if docker image inspect "$ref" >/dev/null 2>&1; then return 0; fi
   # Loaded images keep their RepoDigests from `docker save`; match on any of them.
   found="$(docker image ls --no-trunc --digests --format '{{.ID}} {{.Repository}} {{.Digest}}' 2>/dev/null |
@@ -185,7 +180,7 @@ case "$D" in
   *) die "internal: normalised to '$D', which is not a sha256" ;;
 esac
 
-PREFIX="$(env_prefix)"
+PREFIX="$REGISTRY_PREFIX"
 TARGET="$PREFIX/$IMAGE_PATH@$D"
 
 # ---- is the digest real? ----------------------------------------------------
@@ -285,8 +280,10 @@ REF="$(composed_ref)"
 if [ "$REF" != "$TARGET" ]; then
   die "compose resolves '$REF', not '$TARGET' — the pin did not take.
 
-       Check $ENV_FILE: VERISIM_IMAGE_DIGEST must be a plain \`sha256:…\` value,
-       and VERISIM_IMAGE_PREFIX must be the prefix this host pulls from."
+       Check $ENV_FILE: VERISIM_IMAGE_DIGEST must be a plain \`sha256:…\` value.
+       The registry prefix is pinned to docker.io/smiti in compose.yaml (retired
+       prefix indirection, t_18b938c5), so compose can only render
+       docker.io/smiti/$IMAGE_PATH@<digest>."
 fi
 say "verified" "docker compose config --images -> $REF"
 cat <<EOF

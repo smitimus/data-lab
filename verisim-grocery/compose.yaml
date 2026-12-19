@@ -1,6 +1,7 @@
 # Verisim Grocery — Standalone release stack
-# Pulls the pre-built image from Docker Hub (`smiti/verisim-grocery`), reached
-# through the VERISIM_IMAGE_PREFIX indirection on the `image:` line below.
+# Pulls the pre-built image from Docker Hub (`docker.io/smiti/verisim-grocery`).
+# The registry is PINNED to Docker Hub: the estate registry lane is retired
+# (t_18b938c5, 261219) and no slot can select another registry.
 # All-in-one: PostgreSQL + FastAPI + Streamlit UI + generator in one container.
 #
 # Quick start:
@@ -67,10 +68,11 @@
 #          resolves by digest, anonymously, HTTP 200 (re-measured 261123; the old
 #          `<estate>/admin/` path is a 404). Hub-only is STILL the pin default, but
 #          for a narrower reason than the one written there: the estate registry is
-#          LAN-only, so CI cannot publish to it (t_f6ce3eed). A slot that points
-#          VERISIM_IMAGE_PREFIX at the estate registry and loses its `.env` pin now
-#          has these exact bytes to fall back to — they are simply unrefreshed by CI,
-#          which is why the default stays Hub.
+#          LAN-only, so CI cannot publish to it (t_f6ce3eed). A slot that pointed
+#          its registry prefix at the estate registry and lost its `.env` pin then
+#          had these exact bytes to fall back to — unrefreshed by CI, which is why
+#          the default stayed Hub. The prefix indirection was retired 261219
+#          (t_18b938c5); Docker Hub is now the only address this pin can render.
 # 261204 - THE PIN MOVES TO THE RELEASE THAT CARRIES THE FIX THE SLOTS NEEDED, AND
 #          THE 1.3.6 FALLBACK STOPS BEING A TRAP. 1.3.6 (45bdc612…) predates five
 #          merged verisim fixes that data-lab already depends on: 160c473 (demand
@@ -145,9 +147,9 @@
 #          rc 0 on that index.
 #          CHANNEL: Hub-only in default and in fact — `<estate>/infra/verisim-grocery@sha256:341c874b…`
 #          answers 404 to an anonymous pull-token GET, because the estate mirror of
-#          even 1.3.9 is still outstanding (t_1082970b). A slot whose
-#          `$VERISIM_IMAGE_PREFIX` points at the LAN registry has no 1.3.10 to pull;
-#          the Hub default and t_f6ce3eed's reasoning are unchanged. 1.3.9
+#          even 1.3.9 is still outstanding (t_1082970b). The estate registry lane
+#          was retired 261219 (t_18b938c5) and the indirection that could select it
+#          is gone, so Docker Hub is the only address this pin can render. 1.3.9
 #          (f05528c1…) stays on Hub, so a rollback is still a re-pin.
 
 services:
@@ -202,29 +204,27 @@ services:
     # pulled index reproduced b1589f84… byte-for-byte, which is the same
     # no-rebuild evidence the 261001 relocation used.
     #
-    # The registry+namespace is an env indirection (VERISIM_IMAGE_PREFIX), and the
-    # DEFAULT is Docker Hub — which is measured, not assumed. The digest below is
-    # byte-for-byte the same OCI index under both addresses (a re-mirror copies it
-    # without re-encoding), so:
+    # The registry+namespace is PINNED TO DOCKER HUB (`docker.io/smiti`) on the
+    # `image:` line below. It was an env indirection until 261219, so a slot could
+    # point a pull at the estate registry; that registry no longer receives verisim
+    # images (t_563c72f1 — Docker Hub only) and 1.3.8/1.3.9/1.3.10 were already 404
+    # there by digest and tag when measured 261207, so the indirection was retired
+    # (t_18b938c5). No runtime path can select a non-Hub registry now.
     #
-    #   smiti/verisim-grocery@sha256:b1589f84…                    OK (HTTP 200, Hub)
-    #   <estate>/infra/verisim-grocery@sha256:b1589f84…            OK (HTTP 200)
+    # The digest is the cross-registry identity: the bytes used to resolve at the
+    # same digest on both registries (a re-mirror copies the OCI index byte-for-byte
+    # without re-encoding), and a reader who pulls from Docker Hub gets these exact
+    # bytes. So the public mirror of this file is FUNCTIONAL as written — it pulls
+    # real, digest-pinned bytes from Docker Hub with no internal host named.
     #
-    # Both resolve; the digest is the cross-registry identity, and a reader who
-    # only ever pulls from Hub gets these exact bytes. So the public mirror of this
-    # file is FUNCTIONAL as written — it pulls real, digest-pinned bytes with no
-    # internal host named — while a slot that prefers the internal registry sets
-    # VERISIM_IMAGE_PREFIX and the bytes are unchanged.
-    #
-    # WHY THE VARIABLE IS A PREFIX AND NOT JUST A HOST: the two registries name
-    # this project differently — `smiti/` on Docker Hub, `infra/` on the estate's
-    # own (it was `admin/` until the 261123 move to an org namespace, t_62b06c60;
-    # digests are unchanged because the bytes were copied, not rebuilt). Set a
-    # host-only variable and the path silently renders
-    # `<estate>/smiti/verisim-grocery`, which is a 404 (measured 261004: gitea
-    # does not auto-create an owner namespace, and `smiti` is not an owner here).
-    # A prefix carries both halves, so the wrong one cannot be combined by
-    # accident. Both halves are still not secret to the estate — only the HOST is.
+    # HISTORY (261004, t_fd9e66a9): the two registries named this project
+    # differently — `smiti/` on Docker Hub, `infra/` on the estate's own (it was
+    # `admin/` until the 261123 move to an org namespace, t_62b06c60; digests are
+    # unchanged because the bytes were copied, not rebuilt). A host-only prefix
+    # would render `<estate>/smiti/verisim-grocery`, which is a 404 (measured 261004:
+    # gitea does not auto-create an owner namespace, and `smiti` is not an owner
+    # here). The estate registry is LAN-only and verisim's CI publishes to Docker
+    # Hub only (t_f6ce3eed).
     #
     # The digest MOVED twice on 261004 (03a0692e… -> b1589f84…): the pin fell
     # behind the fleet because verisim's CI publishes to Docker Hub ONLY, so each
@@ -295,7 +295,7 @@ services:
     # 41 TABLE_CONFIGS routes, and it carries 160c473 / 5849c64 / 76aae63 — the three
     # fixes that made the site-local override on dev/106 necessary in the first
     # place (t_b3be20ca), so that override has no reason to exist any more.
-    image: ${VERISIM_IMAGE_PREFIX:-docker.io/smiti}/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:341c874bd6dea4f5f6bc157288001762a4262bcbdb5e45bdcd852fcedc7789aa}
+    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:341c874bd6dea4f5f6bc157288001762a4262bcbdb5e45bdcd852fcedc7789aa}
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
     # on a host that already holds the pinned image. A host that does NOT hold them

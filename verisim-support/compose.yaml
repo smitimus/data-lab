@@ -36,13 +36,13 @@
 # the generator-aware HEALTHCHECK (verisim >= 100c2bd, t_14321053) and boots to
 # `mode: realtime` with support's 14 data tables populated.
 #
-# The ref carries NO `${VERISIM_IMAGE_PREFIX:-…}` indirection, deliberately and
-# unlike grocery: these bytes are recorded from Docker Hub only (docs/image-pins.lock
-# names the Hub ref and nothing else), and no support mirror is published from the
-# data-lab side — copying another project's artefact into the estate registry is
-# verisim's call, not ours (t_f6ce3eed). Honouring a slot's grocery prefix here
-# would therefore render an un-pullable ref on a slot that points grocery at the
-# LAN registry.
+# The ref carries NO registry-prefix indirection, deliberately: these bytes are
+# recorded from Docker Hub only (docs/image-pins.lock names the Hub ref and
+# nothing else), and no support mirror is published from the data-lab side —
+# copying another project's artefact into the estate registry is verisim's call,
+# not ours (t_f6ce3eed). The same is true of grocery since 261219 (t_18b938c5:
+# the estate registry lane was retired and grocery's prefix indirection removed),
+# so both stacks pull Docker Hub only and no slot's environment can move either.
 #
 # A RE-PIN IS TWO FILES IN ONE COMMIT: this `image:` line AND its line in
 # docs/image-pins.lock, or `e2e-testing/verify-image-pins.sh` fails check D —
