@@ -733,13 +733,22 @@ class _Pager:
     It is the only baseline immune to a source that keeps writing during the load
     — see verify_raw_vs_source for the measured failure that motivated it.
 
-    `pages()` stops on: an empty page, a short page, offset >= the advertised
-    total, or MAX_PAGES (an infinite-loop guard on a volatile endpoint).
+    `pages()` stops on: an empty page, a short page, or MAX_PAGES (an infinite-loop
+    guard on a volatile endpoint). It deliberately does NOT stop when the offset
+    reaches the FIRST page's `total` (t_f7698f0e, measured on prod/109
+    2026-12-19): these routes page a MOVING list — `ORDER BY created_dt DESC,
+    comment_id DESC` — so a live generator prepends rows while the walk is in
+    progress. On `support.ticket_comments` (~1.3M rows, 277 pages, ~6.5 min) the
+    source grew by ~1,000 rows during the walk, and stopping at the first
+    `total=1,315,669` left the TAIL of the now-longer list (its OLDEST rows)
+    beyond the cutoff: raw landed 1,314,999 and `verify_raw_vs_source` failed
+    direction 1. Walking to the list's own end (a short page) reads them; the
+    250-row page overlap absorbs the per-page drift (~4 rows/page), so the union
+    stays gap-free. `advertised_total` is still exposed as the completeness
+    baseline (raw >= total = no lost page); it is just not a stop bound.
     Consecutive pages deliberately OVERLAP by 1/PAGE_OVERLAP_FRACTION so a row
     sitting on a page boundary is requested twice; the PK upsert makes the
-    repetition harmless, so the overlap is a guard against a boundary trip and
-    never the completeness mechanism. Completeness is the `total` check at the
-    end of `pages()` plus the reconciliation in verify_raw_vs_source.
+    repetition harmless.
     """
 
     def __init__(self, path: str, params: dict, max_page_fetch: int | None = None):
@@ -774,8 +783,6 @@ class _Pager:
             self.pages_served += 1
             offset += self.page_size - max(1, self.page_size // PAGE_OVERLAP_FRACTION)
             if len(rows) < self.page_size:
-                break
-            if self.advertised_total is not None and offset >= self.advertised_total:
                 break
             if self.pages_served >= MAX_PAGES:
                 raise RuntimeError(

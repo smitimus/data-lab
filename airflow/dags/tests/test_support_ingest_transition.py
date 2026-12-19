@@ -404,6 +404,60 @@ def test_first_load_of_an_absent_table_does_not_query_a_watermark():
         "UndefinedTable fails every table of a brand-new schema")
 
 
+def test_pager_walks_to_the_list_end_when_the_source_grows():
+    """t_f7698f0e: a full-load walk must not stop at the FIRST page's total.
+
+    The support routes page a MOVING list (`ORDER BY created_dt DESC,
+    comment_id DESC`), so a live generator prepends rows while the walk is in
+    progress. Stopping at the first response's `total` left the TAIL (its oldest
+    rows) beyond the cutoff — measured on prod/109 2026-12-19:
+    raw_support.ticket_comments landed 1,314,999 rows against the 1,315,669 the
+    first response advertised, and `verify_raw_vs_source` failed direction 1.
+    This scripted source grows by one row per fetch (inside the 1/20 page
+    overlap, on a 4-row page): the old stop rule dropped the oldest pre-existing
+    row, the walk-to-end rule drops none.
+    """
+    mod = load()
+
+    class _Resp:
+        def __init__(self, body):
+            self._body = body
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._body
+
+    lst = [f"r{i:03d}" for i in range(12)]      # r000 is the newest (index 0)
+    newborn = {"n": 0}
+    calls = {"n": 0}
+
+    def fake_request_page(url, params, timeout, path):
+        calls["n"] += 1
+        lst.insert(0, f"n{newborn['n']:03d}")   # the generator prepends one row
+        newborn["n"] += 1
+        offset, limit = int(params["offset"]), int(params["limit"])
+        return _Resp({"data": [{"id": r} for r in lst[offset:offset + limit]],
+                      "total": len(lst), "limit": limit, "offset": offset})
+
+    mod._request_page = fake_request_page
+    pager = mod._Pager("/support/ticket-comments", {}, max_page_fetch=4)
+    landed = []
+    for page in pager.pages():
+        landed.extend(row["id"] for row in page)
+
+    pre_existing = {f"r{i:03d}" for i in range(12)}
+    missing = sorted(pre_existing - set(landed))
+    assert not missing, (
+        f"the walk stopped at the first page's total and lost {len(missing)} "
+        f"row(s) that were in the source before the first request: "
+        f"{missing[:5]} (landed {len(set(landed))} distinct of "
+        f"{pager.advertised_total} advertised, {calls['n']} fetches)")
+    assert pager.advertised_total == 13, pager.advertised_total
+    assert calls["n"] > 5, calls["n"]
+
+
 # ── runner ─────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
