@@ -3,7 +3,7 @@
 run_all.py — the one entrypoint for `airflow/dags/tests` (t_bddc7add)
 =====================================================================
 
-35 suites live in this directory. Before this file, TWO of them had a caller
+37 suites live in this directory. Before this file, TWO of them had a caller
 (`.github/workflows/data-lab-ci.yml` runs `test_manifest_vs_docs.py
 --packages-only` and `test_semantic_serve_spec.py`) and the other 32 were
 documented one command at a time in `airflow/README.md`. Nothing listed them,
@@ -292,6 +292,10 @@ SUITES = {
     "test_support_ingest_transition.py": (
         "static",
         "execs support_ingest_api with airflow/psycopg2 stubbed"),
+    "test_verisim_support_readiness.py": (
+        "static",
+        "the support readiness gate's verdict logic; requests inserted as a "
+        "stand-in, no Airflow, no DB"),
     # ------------------------------------------------------------------ worker
     "test_absent_routes.py": (
         "worker", "imports grocery_ingest_api under real Airflow; no EDW reach"),
@@ -328,6 +332,9 @@ SUITES = {
         "what they say (its own find_spec precondition)"),
     "test_schema_drift.py": (
         "worker", "imports grocery_ingest_api under real Airflow + psycopg2"),
+    "test_support_complete_pipeline.py": (
+        "worker", "imports support_complete_pipeline under real Airflow; reads the "
+        "two child DAG sources + renders the backfill template"),
     "test_support_load_order.py": (
         "worker", "imports support_ingest_api under real Airflow + the staging yml"),
     "test_verisim_readiness.py": (

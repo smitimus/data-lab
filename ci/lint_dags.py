@@ -84,7 +84,12 @@ LIBRARY_MODULES = {"pipeline_dag", "pipeline_alerts", "verisim_readiness",
                     # credential owner `tools/edw.py`: it builds no DAG by design,
                     # and import-checking it is the point (it proves `import edw`
                     # resolves with only dags/ on sys.path, the DagBag's case).
-                    "edw"}
+                    "edw",
+                    # verisim_support_readiness.py (t_f0d87e47) is the support
+                    # readiness gate `support_complete_pipeline` waits behind —
+                    # the support counterpart of `verisim_readiness`, a library
+                    # imported by the umbrella DAG and the CLI, never a DAG.
+                    "verisim_support_readiness"}
 
 # Modules whose import cannot be stubbed, with the reason stated rather than
 # papered over. Each is still compile-checked and static-wired-checked.

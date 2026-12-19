@@ -8,12 +8,15 @@
 # `provisioned=no` (the symptom of t_e8bf6977, measured on test/107: six
 # `cli_dag_unpause` rows at 23:29, grocery_freshness /
 # airflow_metadata_maintenance / exec_report_s3_export still `is_paused=t`).
-# infra's list is eleven names since t_49217083 (it added the two support DAGs so
-# the `provisioned` claim covers the release support stack), and "armed" for
-# those two means only "unpaused": they are `schedule=None`, so unpausing one
-# mints no run. Hence the second half of the contract this guard checks — phase
-# 9's catch-up wait must exclude them (ARM_NO_SCHEDULE_DAGS), or a name the cycle
-# waits on is one that can never produce a run.
+# infra's list is twelve names since t_ba19a646 (eleven through t_49217083 —
+# which added the two support DAGs so the `provisioned` claim covers the release
+# support stack — plus support_complete_pipeline, the support umbrella that
+# t_f0d87e47 lands). "Armed" for the `schedule=None` support pair means only
+# "unpaused": they have no schedule, so unpausing one mints no run. The umbrella
+# DOES have one (`0 4 * * *`), so it is waited on like the other scheduled DAGs.
+# Hence the second half of the contract this guard checks — phase 9's catch-up
+# wait must exclude only the schedule=None pair (ARM_NO_SCHEDULE_DAGS), or a name
+# the cycle waits on is one that can never produce a run.
 #
 # Two halves, both offline (no docker, no Airflow, no slot):
 #
@@ -52,7 +55,7 @@ die() {
   exit 1
 }
 
-# The contract as recorded here, i.e. the eleven infra's app-layer.sh arms. Recorded
+# The contract as recorded here, i.e. the twelve infra's app-layer.sh arms. Recorded
 # rather than derived because this half must be able to run on a host that has no
 # infra checkout; when infra IS present the test compares against infra's file
 # too, so this literal cannot quietly rot. Adding a DAG to a provisioned slot
@@ -60,7 +63,7 @@ die() {
 # is the point of the card: the two lists are one contract.
 EXPECTED_ARMED="grocery_complete_pipeline grocery_dbt grocery_freshness grocery_ingest_api
 grocery_semantic_serve grocery_ops_volume grocery_retention airflow_metadata_maintenance
-exec_report_s3_export support_ingest_api support_dbt"
+exec_report_s3_export support_complete_pipeline support_ingest_api support_dbt"
 
 echo "=== the cycle's ARMED DAG set"
 echo "script: $SCRIPT"
@@ -432,29 +435,30 @@ SC="$(scenario catchup-green)"
 armed_rows $ARMED > "$SC/dag.txt"; : > "$SC/before.txt"
 printf '\n' > "$SC/resp.1"
 printf 'exec_report_s3_export scheduled__x success\n' > "$SC/resp.2"
+ARM_GRACE_S=2 ARM_POLL_S=1 ARM_MAX_MIN=1
 run_arm catchup-green
 case "$OUT" in
   *"PASS  arm catch-up run(s) green"*) check "a green catch-up run is reported PASS" 0 ;;
   *) check "a green catch-up run is reported PASS" 1 ;;
 esac
 case "$OUT" in
-  *"NOTE: no catch-up run was minted for grocery_freshness airflow_metadata_maintenance"*)
-    check "a scheduled-only DAG with no run is a NOTE, named" 0 ;;
-  *) check "a scheduled-only DAG with no run is a NOTE, named (got: $(printf '%s' "$OUT" | grep -m1 NOTE))" 1 ;;
+  *"NOTE: no catch-up run was minted for grocery_freshness airflow_metadata_maintenance support_complete_pipeline"*)
+    check "a scheduled-only DAG with no run is a NOTE, named (the umbrella included)" 0 ;;
+  *) check "a scheduled-only DAG with no run is a NOTE, named (the umbrella included) (got: $(printf '%s' "$OUT" | grep -m1 NOTE))" 1 ;;
 esac
 
-SC="$(scenario catchup-all-three)"
+SC="$(scenario catchup-all-four)"
 armed_rows $ARMED > "$SC/dag.txt"; : > "$SC/before.txt"
 printf '\n' > "$SC/resp.1"
-printf 'grocery_freshness scheduled__f success\nairflow_metadata_maintenance scheduled__m success\nexec_report_s3_export scheduled__e success\n' > "$SC/resp.2"
+printf 'grocery_freshness scheduled__f success\nairflow_metadata_maintenance scheduled__m success\nexec_report_s3_export scheduled__e success\nsupport_complete_pipeline scheduled__s success\n' > "$SC/resp.2"
 # A grace window far longer than the run needs: with the schedule=None pair in
 # the wait set the loop could not break until it expired, so the poll count is
 # what proves phase 9 waits only for names that can mint a run.
 ARM_GRACE_S=30 ARM_POLL_S=1 ARM_MAX_MIN=1
-run_arm catchup-all-three
+run_arm catchup-all-four
 case "$OUT" in
-  *"PASS  arm catch-up run(s) green"*) check "all three catch-up runs green is PASS" 0 ;;
-  *) check "all three catch-up runs green is PASS" 1 ;;
+  *"PASS  arm catch-up run(s) green"*) check "all four catch-up runs green is PASS" 0 ;;
+  *) check "all four catch-up runs green is PASS" 1 ;;
 esac
 case "$OUT" in
   *"no catch-up run was minted for"*) check "a complete arm mints no absence NOTE" 1 ;;

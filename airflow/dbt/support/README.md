@@ -9,6 +9,10 @@ belongs there; promoting it is a one-step follow-up.
 
 Layout:
 
+- Umbrella DAG: `airflow/dags/support_complete_pipeline.py` — the support chain's
+  only schedule: source readiness gate (`verisim_support_readiness.py`) →
+  `support_ingest_api` → `support_dbt`, daily at 04:00 UTC (`0 4 * * *`). Armed
+  on every provisioned slot (`ARMED_DAGS`, + infra's `app-layer.sh`).
 - Ingest DAG: `airflow/dags/support_ingest_api.py` (14 tables, 5 raw schemas)
 - dbt DAG: `airflow/dags/support_dbt.py` (separate dbt project + profile)
 - dbt project: `airflow/dbt/support/` (14 staging views → 1 intermediate → 5 marts)
@@ -18,6 +22,21 @@ Layout:
 
 It is a **separate dbt project** with its own profile, sharing the `grocery` EDW
 database. The isolation boundary is the raw SCHEMA, not the database.
+
+## Cadence: everything the support chain does is driven by one DAG
+
+Both `support_ingest_api` and `support_dbt` are `schedule=None`; the only thing
+that runs them is `support_complete_pipeline`. That became true in t_f0d87e47 —
+until it landed, the pair was armed by provisioning but had no schedule, so
+`mart_support_*` existed only from manual triggers and went stale while the
+source kept writing (measured on prod/109, 2026-12-19: 0 support runs in six
+days of a live `verisim-support`).
+
+Why DAILY and not grocery's 6-hourly tick: eight of the 14 tables are `full`
+reloads — `support.ticket_comments` and `support.ticket_actions` (1,325,221 and
+1,303,700 rows on prod/109, 2026-12-19) are re-read whole on every run because
+neither route projects an insert clock — and every mart is daily-grained. One
+whole chain measured on that population: ingest 7.0 min, dbt 0.8 min.
 
 ## The Superset dashboard
 

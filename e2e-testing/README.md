@@ -1026,14 +1026,16 @@ So phase 6 waits for the slot to come to rest **before** triggering its own run:
 
 Phase 6 arms the six DAGs the pipeline needs. Phase 9 arms the rest of
 `ARMED_DAGS` — `grocery_freshness`, `airflow_metadata_maintenance`,
-`exec_report_s3_export` (the three with their own schedules) plus
-`support_ingest_api` and `support_dbt` (the support stack, `schedule=None`, so
-arm-only) — and reads the whole set back from Airflow's `dag` table:
+`exec_report_s3_export` and `support_complete_pipeline` (the four with their own
+schedules) plus `support_ingest_api` and `support_dbt` (the support stack,
+`schedule=None`, so arm-only) — and reads the whole set back from Airflow's `dag`
+table:
 
 ```
 === Phase 9: ARM (a cycle must leave the slot provisioned) ===
-PASS  armed DAG set (11/11 unpaused — the reading deploy.sh --inspect makes)
+PASS  armed DAG set (12/12 unpaused — the reading deploy.sh --inspect makes)
   arm run: exec_report_s3_export scheduled__… success
+  arm run: support_complete_pipeline scheduled__… success
 PASS  arm catch-up run(s) green
 ```
 
@@ -1045,15 +1047,22 @@ test/107: six `cli_dag_unpause` rows at 23:29, the other three still
 armed because the `provisioned` claim is about the deploy's health, not about
 running the support pipeline — so a harness that arms nine hands back
 `provisioned=no` on a slot that just passed a cycle, the same class one size
-later.
+later. It grew to twelve in t_ba19a646: `support_complete_pipeline`, the support
+umbrella (t_f0d87e47), is the pair's only schedule (daily 04:00 UTC) and is armed
+like the other scheduled DAGs — which is what makes a provisioned slot refresh
+`mart_support_*` by itself.
 
-Why it is phase 9 and not part of the phase-6 unpause block: the three scheduled
+Why it is phase 9 and not part of the phase-6 unpause block: the four scheduled
 ones have their catch-up run due immediately, so at the top of a wiped cycle that
 run lands before the marts exist and before Superset is seeded
 (`exec_report_s3_export` resolves the exec dashboard through Superset), i.e. the
 red-run-at-birth class t_010b12d5 fixed for `grocery_retention`. Phase 9 waits
 for those runs and asserts their outcome; absence is a `NOTE` (whether the
-scheduler mints one is Airflow's business), and the arm is unaffected.
+scheduler mints one is Airflow's business), and the arm is unaffected. The
+support umbrella is self-sufficient at birth — its first task is the support
+source readiness gate (`verisim_support_readiness.py`), and `support_dbt` reads
+only the raw relations the ingest before it just created — so its catch-up run is
+the cycle's proof that the support chain runs by itself.
 
 The support pair is armed but NOT waited on: both are `schedule=None`, so
 unpausing one mints no run at all — measured on dev/106, 2026-12-07: `support_dbt`
@@ -1062,13 +1071,17 @@ had 1 and `support_ingest_api` 5 `dag_run` rows, every one `manual`, while
 and `test-armed-dags.sh` derives it from the DAG sources (`schedule=None`) in both
 directions rather than trusting the list: with the pair left in the wait set the
 phase 9 loop cannot break until the grace window expires and then reports two
-names as absent — measured, 31 polls against a 30 s window.
+names as absent — measured, 31 polls against a 30 s window. The umbrella is the
+converse case: it IS scheduled and sits in the wait set (a name parked there
+while carrying `schedule=None` turns the same guard red).
 
 The arm is gated on a successful pipeline run: a cycle that never built its data
 layer leaves the slot unprovisioned on purpose (that is what `--inspect` should
 say), rather than arming consumers over an empty EDW. Knobs: `ARM_POLL_S` (10),
 `ARM_GRACE_S` (60 — must exceed unpause → catch-up-created latency) and
-`ARM_MAX_MIN` (10).
+`ARM_MAX_MIN` (30 — raised from 10 when the support umbrella joined the wait set:
+it runs a whole ingest + dbt chain, measured on prod/109 2026-12-19 as 7.0 min +
+0.8 min, and a fresh slot's first run also has to wait out the source gate).
 
 The list itself is a cross-repo contract: `e2e-testing/test-armed-dags.sh`
 asserts `ARMED_DAGS` against the recorded contract and against

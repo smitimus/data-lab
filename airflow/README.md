@@ -113,7 +113,7 @@ and a deep link to the run in the UI. Never the webhook URL — only its host.
 
 ## Running the tests in `airflow/dags/tests` (t_bddc7add)
 
-35 suites live in `dags/tests/`. They are plain-asserts scripts — no pytest
+37 suites live in `dags/tests/`. They are plain-asserts scripts — no pytest
 anywhere in this stack (`docker exec airflow-worker python -m pip list | grep -i
 pytest` is empty, and the host checkout has none either) — and they now have ONE
 entrypoint, which classifies each suite by what it needs:
@@ -305,6 +305,9 @@ The only thing that ever runs them is `grocery_complete_pipeline`, which *is* sc
 | `grocery_ops_volume` | `35 * * * *` | the scheduler, independently of the chain (t_5a0dbd70) |
 | `airflow_metadata_maintenance` | `45 3 * * *` | the scheduler — bounded retention for Airflow's own version tables: `dag_version` rows older than 14 days, keeping the newest version per `dag_id` and skipping any version a `task_instance` still references (that version is run history). `serialized_dag`/`dag_code` cascade from it and are never deleted directly. Dry run by default; the DAG passes `--apply`. **Airflow 3 blocks the metastore from task code** (`supervisor.py:block_orm_access` rewrites `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN` to `airflow-db-not-allowed:///`), so this task re-exports the DSN from `AIRFLOW_METADATA_DSN` — carried by `airflow/compose.yaml` from `global.env` under a name the scrub leaves alone — inside its own shell. Without that the run fails in ~1 s with `UNAVAILABLE: cannot reach the Airflow metadata DB` while a `docker exec … ` run of the same tool succeeds (t_77e29cbc). Root cause of the 1,122-row `serialized_dag`, the 3.3.0 de-dup behaviour, and the verification queries: `docs/metadata-db-retention.md` (t_7d7292c1) |
 | `exec_report_s3_export` | `0 6 * * *` | the scheduler — daily CSV export of the exec dashboard's 8 KPI charts to MinIO `s3://reports/exec-report/<date>/`. Reads the mart tables **directly from the EDW** (`record_source_freshness.connect`, read-only session) and uses Superset only for the chart→dataset→table map, so it makes zero `/api/v1/sqllab` calls — the SQL Lab path could not work at all (8 charts vs a 5/minute cap, t_79c54bc0). **Armed by provisioning** from infra `9cc8f55` on — `app-layer.sh` step 8 and `restore.md` step 5 name it, so no slot leaves it paused and nothing arms it by hand (t_3f6e5dd3); measured `is_paused=f` on dev/106, test/107 arms at its next `deploy.sh`. Evidence, the export rewrite and the first successful runs: "Provisioning arms `exec_report_s3_export`" below (t_ab994210, t_79c54bc0) |
+| `support_complete_pipeline` | `0 4 * * *` | the scheduler — the support industry's umbrella (`airflow/dags/support_complete_pipeline.py`, t_f0d87e47) and the support chain's ONLY schedule: daily at 04:00 UTC (23:00 America/New_York), clear of the grocery ticks (00/06/12/18), `airflow_metadata_maintenance` (03:45), `grocery_retention` (05:00) and the 06:00 pair. Readiness gate (`verisim_support_readiness.py`, derived from `support_ingest_api.TABLE_CONFIGS`) → `support_ingest_api` → `support_dbt`. Armed by provisioning on every slot (infra `ARMED_DAGS` 11 → 12, t_ba19a646) and by `e2e-testing/full-cycle.sh` phase 9, which waits for its catch-up run. Daily and not 6-hourly because eight of the 14 support tables are `full` reloads (`ticket_comments`/`ticket_actions`, 1.3M rows each, re-read whole every run) and every mart is daily-grained — measured ingest 7.0 min + dbt 0.8 min on prod/109, 2026-12-19 |
+| `support_ingest_api` | `None` | the umbrella's `ingest` task. **Must be UNPAUSED** — a paused child stalls the parent's `wait_for_completion` until its timeout |
+| `support_dbt` | `None` | the umbrella's `transform` task. **Must be UNPAUSED**, same reason — a separate dbt project, see `airflow/dbt/support/README.md` |
 
 `grocery_ops_volume` is the volume recorder: hourly it appends the EDW's own size
 (`ops.edw_database_size_history`), one exact row count + byte size per relation
@@ -322,6 +325,14 @@ So on a running slot the ingest refills every raw table by itself, **four times 
 forever**, with no human in the loop and no external scheduler anywhere — which is why
 searching the guest for a cron entry, a `dags trigger` loop, or a cron/scheduler
 container finds nothing at all (t_da3a9c44, 2026-09-30).
+
+The **support** chain runs once a day by the same mechanism: `support_complete_pipeline`
+is the schedule both support children (`schedule=None`) lacked until t_f0d87e47 — before
+it, the pair was armed but never ran on any slot and `mart_support_*` went stale
+(measured on prod/109, 2026-12-19: 0 support runs across six days of a live
+`verisim-support`). Its tasks are `TriggerDagRunOperator`s with
+`wait_for_completion=True` too, and it forwards a `start_dt`/`end_dt` window the same way
+`grocery_complete_pipeline` does (see "Backfill through the umbrella DAG").
 
 - `ingest` and `transform` are `TriggerDagRunOperator`s with `wait_for_completion=True`,
   so the child DagRuns are created **in-process by the worker**, never over the REST API.

@@ -9,8 +9,10 @@ Task flow:
     → run_intermediate → dbt_test_intermediate
     → run_marts → dbt_test_marts
 
-Schedule: None — trigger manually, or via support_complete_pipeline once the
-support source is deployed as a stack.
+Schedule: None — its ONLY trigger is `support_complete_pipeline` (the support
+umbrella, daily 04:00 UTC: source readiness → `support_ingest_api` → this DAG),
+which the provisioning path arms on every slot as part of `ARMED_DAGS`. A manual
+trigger still works; the umbrella is what keeps `mart_support_*` fresh (t_f0d87e47).
 
 Project: airflow/dbt/support/ (a separate dbt project from grocery, with its own
 profile — see airflow/dbt/profiles.yml → `support:`). It shares the `grocery` EDW

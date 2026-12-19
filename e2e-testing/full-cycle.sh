@@ -105,7 +105,7 @@ LOAD_DAGS="${LOAD_DAGS:-grocery_ingest_api grocery_complete_pipeline}"
 # exec_report_s3_export still paused (t_dee9a636, the symptom of t_e8bf6977).
 #
 # The six the PIPELINE needs are armed at the top of phase 6, before the umbrella
-# run is triggered. The other five are armed by phase 9, after the data exists,
+# run is triggered. The other six are armed by phase 9, after the data exists,
 # on purpose:
 #   * grocery_freshness            — `dbt source freshness` every 6 hours plus the
 #     ops.source_freshness_history writer (reads the SOURCE, records into the EDW)
@@ -114,19 +114,30 @@ LOAD_DAGS="${LOAD_DAGS:-grocery_ingest_api grocery_complete_pipeline}"
 #   * exec_report_s3_export        — the daily exec-dashboard CSV export to
 #     s3://reports/exec-report/<date>/; it resolves the exec dashboard through
 #     SUPERSET and reads the mart tables directly from the EDW
+#   * support_complete_pipeline    — the support industry's umbrella
+#     (`airflow/dags/support_complete_pipeline.py`, t_f0d87e47): readiness gate
+#     → support_ingest_api → support_dbt, daily 04:00 UTC. It is the support
+#     chain's only schedule and it is armed on every provisioned slot (infra's
+#     ARMED_DAGS went 11 -> 12 for it); before it, the support pair below was
+#     armed but had no umbrella, so the support marts went stale.
 #   * support_ingest_api, support_dbt — the support industry's ingest + dbt pair.
-#     Both are `schedule=None`, so for them "armed" means exactly "unpaused": a
-#     provisioned slot ships them present and unpaused, and unpausing one mints
-#     no run at all (measured on dev/106, 2026-12-07: support_dbt had 1 and
-#     support_ingest_api 5 `dag_run` rows, every one `manual`, while
-#     grocery_freshness had 82 `scheduled`). infra added them to its ARMED_DAGS in
-#     t_49217083 because the `provisioned` claim is about the deploy's health, not
-#     about running the support pipeline — so this list must carry them too or a
-#     cycle hands back `provisioned=no`.
-# Unpausing any of the three SCHEDULED ones at the TOP of phase 6 would mint its
+#     Both are `schedule=None` (the umbrella above is their only trigger), so
+#     for them "armed" means exactly "unpaused": a provisioned slot ships them
+#     present and unpaused, and unpausing one mints no run at all (measured on
+#     dev/106, 2026-12-07: support_dbt had 1 and support_ingest_api 5 `dag_run`
+#     rows, every one `manual`, while grocery_freshness had 82 `scheduled`).
+#     infra added them to its ARMED_DAGS in t_49217083 because the
+#     `provisioned` claim is about the deploy's health, not about running the
+#     support pipeline — so this list must carry them too or a cycle hands back
+#     `provisioned=no`; they must stay armed now because the umbrella triggers
+#     them with wait_for_completion=True (a paused child stalls the parent).
+# Unpausing any of the four SCHEDULED ones at the TOP of phase 6 would mint its
 # scheduler catch-up run against a wiped slot — no marts yet, and (before phase 7)
 # no Superset dashboards — which is the red-run-at-birth class t_010b12d5 fixed
 # for grocery_retention. Armed after phase 8 they run against a populated slot.
+# (support_complete_pipeline's own first task is the source readiness gate, so
+# the catch-up run minted on unpause waits for verisim-support's realtime state
+# instead of racing its bootstrap.)
 #
 # Keep this list equal to infra's ARMED_DAGS: `e2e-testing/test-armed-dags.sh`
 # asserts it against the recorded contract AND against infra's file when infra is
@@ -135,15 +146,20 @@ LOAD_DAGS="${LOAD_DAGS:-grocery_ingest_api grocery_complete_pipeline}"
 ARMED_DAGS="${ARMED_DAGS:-grocery_complete_pipeline grocery_dbt grocery_freshness \
 grocery_ingest_api grocery_semantic_serve grocery_ops_volume grocery_retention \
 airflow_metadata_maintenance exec_report_s3_export \
-support_ingest_api support_dbt}"
-# The subset phase 9 arms — the five phase 6 does NOT arm (see above). The three
-# SCHEDULED ones mint a scheduler catch-up run on unpause; phase 9 waits for that
-# run and asserts its outcome, the way phase 6 does for grocery_retention. The two
-# support DAGs are `schedule=None` and mint nothing, so phase 9 arms them WITHOUT
-# waiting (ARM_NO_SCHEDULE_DAGS below): a wait on a name that never mints a run can
-# only expire in the grace window and then report a false absence.
+support_complete_pipeline support_ingest_api support_dbt}"
+# The subset phase 9 arms — the six phase 6 does NOT arm (see above). The four
+# SCHEDULED ones (grocery_freshness, airflow_metadata_maintenance,
+# exec_report_s3_export, support_complete_pipeline) mint a scheduler catch-up run
+# on unpause; phase 9 waits for that run and asserts its outcome, the way phase 6
+# does for grocery_retention. support_complete_pipeline is the long one in that
+# set (it runs a whole ingest + dbt chain; measured on prod/109 2026-12-19:
+# ingest 7.0 min, dbt 0.8 min), which is why ARM_MAX_MIN below is 30 and not 10.
+# The two support children are `schedule=None` and mint nothing, so phase 9 arms
+# them WITHOUT waiting (ARM_NO_SCHEDULE_DAGS below): a wait on a name that never
+# mints a run can only expire in the grace window and then report a false
+# absence.
 ARM_ONLY_DAGS="${ARM_ONLY_DAGS:-grocery_freshness airflow_metadata_maintenance \
-exec_report_s3_export support_ingest_api support_dbt}"
+exec_report_s3_export support_complete_pipeline support_ingest_api support_dbt}"
 # Printed when the guard refuses because a layer is empty and not being rebuilt:
 # point at the repair, not just at the symptom. One fresh full run rebuilds
 # raw → staging → marts from the source (airflow/README.md, "Source Addressing").
@@ -1477,13 +1493,15 @@ phase_verify() {
 
 # --- phase 9: arm the slot's full DAG set ----------------------------------
 # Phase 6 arms the six DAGs the PIPELINE needs. The rest of ARMED_DAGS is armed
-# HERE, after phases 6-8 have built the data and seeded Superset: the three on
-# their own schedules (grocery_freshness, airflow_metadata_maintenance,
-# exec_report_s3_export) so their scheduler catch-up runs land on a populated slot
-# instead of dying at birth against empty marts or an unseeded Superset (the class
-# t_010b12d5 fixed for grocery_retention; see the ARMED_DAGS comment above), and
-# the two `schedule=None` support DAGs, which are ARM-ONLY: arm them, mint nothing,
-# wait for nothing.
+# HERE, after phases 6-8 have built the data and seeded Superset: the four
+# SCHEDULED ones (grocery_freshness, airflow_metadata_maintenance,
+# exec_report_s3_export, support_complete_pipeline) so their scheduler catch-up
+# runs land on a populated slot instead of dying at birth against empty marts or
+# an unseeded Superset (the class t_010b12d5 fixed for grocery_retention; see the
+# ARMED_DAGS comment above), and the two `schedule=None` support children, which
+# are ARM-ONLY: arm them, mint nothing, wait for nothing. The support umbrella's
+# catch-up run IS waited on and its outcome asserted — it is the cycle's proof
+# that a freshly provisioned slot runs the support chain by itself (t_f0d87e47).
 #
 # Why this phase exists at all (t_dee9a636): `install.sh` leaves every DAG paused
 # and a wiped metadata db recreates them paused, so a cycle that armed six of
@@ -1493,7 +1511,7 @@ phase_verify() {
 # so it is measured against the metadata db directly (the same read infra's
 # step 8 does): the unpause command exits 0 even for a dag_id the instance does
 # not have, so its exit code is not evidence — the read-back is.
-ARM_MAX_MIN="${ARM_MAX_MIN:-10}"      # give up waiting for the catch-up runs
+ARM_MAX_MIN="${ARM_MAX_MIN:-30}"      # give up waiting for the catch-up runs
 ARM_POLL_S="${ARM_POLL_S:-10}"        # poll interval, seconds
 ARM_GRACE_S="${ARM_GRACE_S:-60}"      # how long to wait for a run to be minted
 # The ARM_ONLY names with NO schedule: unpausing one mints no run, so phase 9 arms
@@ -1502,7 +1520,8 @@ ARM_GRACE_S="${ARM_GRACE_S:-60}"      # how long to wait for a run to be minted
 # in the DAG source — and `e2e-testing/test-armed-dags.sh` checks this list against
 # exactly that (`airflow/dags/support_ingest_api.py`, `…/support_dbt.py`), both
 # directions, so a DAG that gains or loses a schedule cannot leave a stale
-# exception here.
+# exception here. The support umbrella (`support_complete_pipeline.py`) IS
+# scheduled and is therefore in the wait set, not here.
 ARM_NO_SCHEDULE_DAGS="${ARM_NO_SCHEDULE_DAGS:-support_ingest_api support_dbt}"
 # (the scheduler creates a catch-up run seconds after the unpause, so a single
 # empty reading immediately after it proves nothing — same reasoning as the
