@@ -156,9 +156,10 @@ way that looks like something else:
   CloudBeaver's own state and is not touched by the seed.
 
 Finally, anything *outside* this stack that reads `global.env` literally must be
-re-derived from the new file — on the monitoring pane that is the per-slot
-`/opt/pg-exporter/.env` (`DSN_GROCERY`, `DSN_AIRFLOW`). Derive it with the comment
-stripped:
+re-derived from the new file. The per-slot postgres exporters are that consumer,
+and they live **on the slot** at `/opt/pg-exporter/.env` (`DSN_GROCERY`,
+`DSN_AIRFLOW`); the monitoring pane only scrapes `:9187` and `:9188`. Derive it
+with the comment stripped:
 
 ```bash
 PW=$(sed -n 's/^POSTGRES_PASSWORD=//p' /opt/data-lab/global.env | head -1 | sed 's/[[:space:]]*#.*$//')   # on the slot (CT107)
@@ -167,6 +168,21 @@ printf 'DSN_AIRFLOW=postgresql://postgres:%s@postgres:5432/airflow?sslmode=requi
 chmod 600 /opt/pg-exporter/.env
 cd /opt/pg-exporter && docker compose up -d
 ```
+
+On a deploy this is automatic: infra's `scripts/app-layer.sh` step 8c re-renders
+`/opt/pg-exporter/.env` from the slot's own `global.env` with the shipped
+`render-env.sh` and recreates the two exporter containers when the DSN changed, and
+`scripts/deploy.sh` step 4c re-ships those files through
+`monitoring/pg-exporter/install.sh` for any slot `slots.yaml monitoring.postgres`
+declares. After a bare `generate-secrets.sh` run on a live slot (no deploy),
+re-render and recreate by hand from the infra repo:
+
+```bash
+bash monitoring/pg-exporter/install.sh --recreate root@<slot-ip>
+```
+
+Until then `pg_up` reads 0 on `:9187`/`:9188`, and the estate exporter pages once it
+has read `pg_up` 0 for 15 minutes.
 
 ## The tracked copies of the credential (closed by t_eee5f92c)
 
