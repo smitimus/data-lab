@@ -1518,9 +1518,9 @@ instead of hardcoded. The implementation is Kahn's algorithm over the subgraph r
 from the re-derived route, with the old pre-order kept only as the TIE-BREAK: only a shape
 where the pre-order emits a parent before its child is reordered. Today's diamond is not
 that shape — the tie-break happens to save it, which is why today's six-route order is
-unchanged. A cycle in `REFERENCING_ROUTES` is a `RuntimeError`, not an order. (The
-module docstring and `read_order()`'s still call today's graph a tree; that is a code-side
-prose defect filed as t_09ed0fc0 — the measurement above is the doc's source.)
+unchanged. A cycle in `REFERENCING_ROUTES` is a `RuntimeError`, not an order. The module
+docstring and `read_order()`'s docstring say the same thing — the graph is not a tree and
+the diamond is already here, not a future risk (corrected by 24cce78 under t_09ed0fc0).
 
 **The gate, the report, the timeout.** `verify_source >> refresh_rederived` — the mirror is
 the one task behind the source half's verify, and it must never run against a source whose
