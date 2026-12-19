@@ -116,10 +116,12 @@ LOAD_DAGS="${LOAD_DAGS:-grocery_ingest_api grocery_complete_pipeline}"
 #     SUPERSET and reads the mart tables directly from the EDW
 #   * support_complete_pipeline    — the support industry's umbrella
 #     (`airflow/dags/support_complete_pipeline.py`, t_f0d87e47): readiness gate
-#     → support_ingest_api → support_dbt, daily 04:00 UTC. It is the support
-#     chain's only schedule and it is armed on every provisioned slot (infra's
-#     ARMED_DAGS went 11 -> 12 for it); before it, the support pair below was
-#     armed but had no umbrella, so the support marts went stale.
+#     → support_ingest_api → support_dbt → seed_support_dashboard, daily 04:00
+#     UTC. It is the support chain's only schedule and it is armed on every
+#     provisioned slot (infra's ARMED_DAGS went 11 -> 12 for it); before it,
+#     the support pair below was armed but had no umbrella, so the support
+#     marts went stale. The last task seeds Contact Center Operations after the
+#     marts exist (t_e6470d88).
 #   * support_ingest_api, support_dbt — the support industry's ingest + dbt pair.
 #     Both are `schedule=None` (the umbrella above is their only trigger), so
 #     for them "armed" means exactly "unpaused": a provisioned slot ships them

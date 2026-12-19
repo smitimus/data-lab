@@ -25,6 +25,7 @@ What this asserts, with no Superset, no database and no network:
 Run:
   python e2e-testing/test_support_ops_seed.py
 """
+import ast
 import contextlib
 import importlib.util
 import io
@@ -103,6 +104,64 @@ def drive(mod, argv, ds_ids, dashboard_result):
 ALL_DS = {ch["ds_key"]: 1 for ch in load_seed().CHARTS}
 
 
+def _umbrella_seed_command():
+    """Return the `seed_support_dashboard` task's bash_command, statically.
+
+    AST-extracts the BashOperator call's `bash_command` expression from the DAG
+    file and evaluates it over module-level string constants. A whole-file
+    substring scan is NOT this assertion: `doc_md` and the module docstring
+    carry `--require-dashboard` in prose, so dropping the flag from the actual
+    command would still match. Returns None when the task is absent/ambiguous
+    or its command is not a statically resolvable string.
+    """
+    tree = ast.parse(open(UMBRELLA, encoding="utf-8").read(), filename=UMBRELLA)
+    consts = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                and isinstance(node.targets[0], ast.Name) \
+                and isinstance(node.value, ast.Constant) \
+                and isinstance(node.value.value, str):
+            consts[node.targets[0].id] = node.value.value
+
+    def _str(expr):
+        if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+            return expr.value
+        if isinstance(expr, ast.Name) and expr.id in consts:
+            return consts[expr.id]
+        if isinstance(expr, ast.JoinedStr):
+            out = []
+            for part in expr.values:
+                if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                    out.append(part.value)
+                elif isinstance(part, ast.FormattedValue) \
+                        and part.format_spec is None and part.conversion == -1:
+                    val = _str(part.value)
+                    if val is None:
+                        return None
+                    out.append(val)
+                else:
+                    return None
+            return "".join(out)
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+            left, right = _str(expr.left), _str(expr.right)
+            return None if left is None or right is None else left + right
+        return None
+
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        kw = {k.arg: k.value for k in node.keywords if k.arg}
+        tid = kw.get("task_id")
+        if not (isinstance(tid, ast.Constant) and tid.value == "seed_support_dashboard"):
+            continue
+        cmd = kw.get("bash_command")
+        found.append(_str(cmd) if cmd is not None else None)
+    if len(found) != 1:
+        return None
+    return found[0]
+
+
 def main():
     for p in (SEED, SUPERSET_COMPOSE, AIRFLOW_COMPOSE, UMBRELLA):
         if not os.path.exists(p):
@@ -152,12 +211,16 @@ def main():
     else:
         bad("5a superset-setup must not pass --require-dashboard (stack start defers honestly)")
 
-    umbrella = open(UMBRELLA, encoding="utf-8").read()
-    if "--require-dashboard" in umbrella \
-            and "/opt/airflow/superset/create_support_ops_dashboard.py" in umbrella:
+    seed_cmd = _umbrella_seed_command()
+    seed_tokens = (seed_cmd or "").split()
+    if seed_cmd is not None \
+            and "/opt/airflow/superset/create_support_ops_dashboard.py" in seed_tokens \
+            and "--require-dashboard" in seed_tokens:
         ok("5b the umbrella's seed task runs the mounted script WITH --require-dashboard")
     else:
-        bad("5b the umbrella must run create_support_ops_dashboard.py with --require-dashboard")
+        bad("5b the umbrella's seed task bash_command must run "
+            f"/opt/airflow/superset/create_support_ops_dashboard.py with "
+            f"--require-dashboard (got {seed_cmd!r})")
 
     airflow_compose = open(AIRFLOW_COMPOSE, encoding="utf-8").read()
     if "${CONF}/superset:/opt/airflow/superset:ro" in airflow_compose:
