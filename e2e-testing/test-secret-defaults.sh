@@ -1441,19 +1441,21 @@ check "schedule_exec_report.py names its published-default fallback" \
 P10_PY='
 import json, sys
 want = sys.argv[1]
+keys = sys.argv[2].split(",")
 svc = (json.load(sys.stdin) or {}).get("services") or {}
 off = []
 for name, body in svc.items():
     env = body.get("environment") or {}
     if "VERISIM_DB_PASSWORD" not in env:
         continue
-    for key in ("SUPERSET_ADMIN_PASSWORD", "AIRFLOW_WWW_USER_PASSWORD"):
+    for key in keys:
         if env.get(key) != want:
             off.append("%s:%s" % (name, key))
 print(" ".join(sorted(off)))
 '
 if docker compose version >/dev/null 2>&1; then
   P10_PROBE="p10-interpolation-probe-not-a-credential"
+  P10_SRC_PROBE="p10-source-probe-not-a-credential"
   P10_JSON="$(
     cd "$ROOT/airflow" &&
     AIRFLOW_WWW_USER_PASSWORD="$P10_PROBE" \
@@ -1461,11 +1463,20 @@ if docker compose version >/dev/null 2>&1; then
     POSTGRES_PASSWORD="$P10_PROBE" \
     S3_ACCESS_KEY="$P10_PROBE" \
     S3_SECRET_KEY="$P10_PROBE" \
+    VERISIM_POSTGRES_PASSWORD="$P10_SRC_PROBE" \
     docker compose -f "$ROOT/airflow/compose.yaml" config --format json 2>"$WORK/p10.err"
   )"
   check "airflow/compose.yaml resolves with the probe credentials" "$?"
   check_eq "every service on the shared anchor receives both console credentials" \
-    "$(printf '%s' "$P10_JSON" | python3 -c "$P10_PY" "$P10_PROBE" 2>&1)" ""
+    "$(printf '%s' "$P10_JSON" | python3 -c "$P10_PY" "$P10_PROBE" "SUPERSET_ADMIN_PASSWORD,AIRFLOW_WWW_USER_PASSWORD" 2>&1)" ""
+  # The SUPPORT source credential must reach the worker too (t_f7698f0e):
+  # support_ingest_api's verify_raw_vs_source connects to the support SOURCE DB
+  # (SUPPORT_DB_*, code default `verisim`), verisim-support/compose.yaml seeds
+  # its POSTGRES_PASSWORD from VERISIM_POSTGRES_PASSWORD, and without this
+  # mapping every verify task died "password authentication failed for user
+  # verisim" after the 14 API route loads had already succeeded.
+  check_eq "every service on the shared anchor receives the support SOURCE credential from VERISIM_POSTGRES_PASSWORD" \
+    "$(printf '%s' "$P10_JSON" | python3 -c "$P10_PY" "$P10_SRC_PROBE" "SUPPORT_DB_PASSWORD" 2>&1)" ""
 else
   check "docker compose is available to resolve the airflow stack" 1
   echo "       (the declaration checks above still ran; only the merge is unproven)"
