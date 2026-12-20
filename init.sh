@@ -114,6 +114,10 @@ for d in airflow postgres superset cloudbeaver homepage dockhand marmot; do
     [ -d "$CONF/$d" ] && EXISTING_DIRS+=("$CONF/$d")
 done
 
+# WIPED=1 when this run actually discarded the old _conf/ (explicit --wipe, or an
+# interactive "yes"). Read by the fresh-secret step below.
+WIPED=0
+
 # --seed-only and --seed-manifest are NOT init: a re-seed is the opposite of a
 # wipe, and it must be safe to run on a live slot whose _conf/ holds the EDW. So
 # neither mode even looks at this question — and `--seed-only --wipe` cannot
@@ -131,6 +135,7 @@ if [ ${#EXISTING_DIRS[@]} -gt 0 ] && [ "$SEED_ONLY" -eq 0 ] && [ "$SEED_MANIFEST
             rm -rf "$d"
             echo "  Removed: $d"
         done
+        WIPED=1
     elif confirm "Delete all existing _conf/ directories and do a clean init?"; then
         # Wipe selected: remove all listed dirs so the stack starts completely fresh.
         echo "  Removing _conf/ directories..."
@@ -138,6 +143,7 @@ if [ ${#EXISTING_DIRS[@]} -gt 0 ] && [ "$SEED_ONLY" -eq 0 ] && [ "$SEED_MANIFEST
             rm -rf "$d"
             echo "  Removed: $d"
         done
+        WIPED=1
     else
         # Keep selected: seed files will still be overwritten below, but
         # database files, logs, and other runtime data are preserved.
@@ -581,6 +587,47 @@ if [ "$SEED_ONLY" -eq 1 ]; then
     echo "    memory as the old copy. Restart the service that reads it, e.g."
     echo "      docker compose -f superset/compose.yaml restart superset"
     exit 0
+fi
+
+# -----------------------------------------------------------------------------
+# Mint a fresh per-host secret set on a fresh or wiped environment
+# -----------------------------------------------------------------------------
+# The environment lifecycle itself owns the secret bootstrap (t_96c6176d): a
+# brand-new environment, and one whose _conf/ was just wiped by a reset, starts
+# with per-env generated secrets for EVERY class — the at-rest keys, the shared
+# session secret, the universal console password and its aliases, the EDW and
+# object-store credentials and the Marmot keys — instead of the tracked
+# template's shipped defaults or whatever the pre-reset environment held.
+#
+# The predicate is the one this script already computed: EXISTING_DIRS empty
+# means a fresh environment; WIPED=1 means the reset discarded the old state.
+# A run that KEEPS existing _conf/ never rotates anything — the databases and
+# the ciphertext they hold are still there, so their keys must stay.
+#
+# generate-secrets.sh --rotate-all re-checks that precondition itself (stored
+# state under _conf/ -> exit 3, nothing written) and refuses rather than
+# orphan state. Running it HERE, before the runtime directories and seed_conf
+# below, is what lets the CloudBeaver datasource seed render the NEW EDW and
+# source passwords instead of the ones just rotated away.
+#
+# reset-slot.sh, app-layer.sh, full-cycle.sh and install.sh all reach this step
+# through `init.sh` / `init.sh --wipe`; refresh-slot-tree.sh keeps _conf/ and so
+# rightly does not rotate.
+if [ "$SEED_ONLY" -eq 0 ] && [ "$SEED_MANIFEST" -eq 0 ]; then
+    if [ "$WIPED" -eq 1 ] || [ ${#EXISTING_DIRS[@]} -eq 0 ]; then
+        if [ "$WIPED" -eq 1 ]; then
+            echo "=== Minting a fresh per-host secret set (reset) ==="
+        else
+            echo "=== Minting a fresh per-host secret set (fresh environment) ==="
+        fi
+        if [ -f "$STACKS/generate-secrets.sh" ] && [ -f "$STACKS/global.env" ]; then
+            bash "$STACKS/generate-secrets.sh" --rotate-all
+        else
+            echo "  note: generate-secrets.sh or global.env is missing in $STACKS —"
+            echo "        no per-host secret set was minted (a bare init.sh copy, not a clone)."
+        fi
+        echo ""
+    fi
 fi
 
 # -----------------------------------------------------------------------------

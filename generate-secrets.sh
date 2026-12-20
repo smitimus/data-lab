@@ -27,6 +27,27 @@
 #                                         # does not rotate the service, it
 #                                         # desynchronises the file from it
 #                                         # (t_4a1a8fe2)
+#   bash generate-secrets.sh --rotate-all # RESET / RECREATE mode: mint a FRESH
+#                                         # value for EVERY secret class — the
+#                                         # shared session secret, AIRFLOW_FERNET_KEY,
+#                                         # ENCRYPTION_KEY, the universal console
+#                                         # password + its aliases, POSTGRES_PASSWORD,
+#                                         # the S3 root pair and the Marmot keys —
+#                                         # whatever global.env holds now. This is
+#                                         # the environment-bootstrap mode: init.sh
+#                                         # runs it on a fresh or wiped _conf/ so a
+#                                         # new user's env and a reset never carry a
+#                                         # shipped default or a pre-reset credential
+#                                         # (t_96c6176d). REFUSES (exit 3, nothing
+#                                         # written) when stored state exists that the
+#                                         # rotation would orphan — a Postgres
+#                                         # cluster, Dockhand's DB, CloudBeaver's
+#                                         # workspace, Marmot's cluster — or when the
+#                                         # source-DB data dir survived and its role
+#                                         # still holds a published default. A
+#                                         # credential whose state SURVIVED the wipe
+#                                         # (the verisim-* dirs, absent from init.sh's
+#                                         # wipe list) is KEPT, not rotated.
 #   bash generate-secrets.sh --help       # the above, on demand
 #
 # `--no-rotate` exists because the two populations are genuinely different. A
@@ -344,6 +365,19 @@ is_shipped_credential() {
     esac
 }
 
+# is_published_console_default KEY VALUE
+# The same rule for the console/source credentials (t_8bfb10c8): the concrete
+# literals the service templates used to publish, per key. Defined here beside
+# the other classifiers rather than inside the generation flow, because the
+# --rotate-all pre-flight needs it BEFORE a single write.
+is_published_console_default() {  # is_published_console_default KEY VALUE
+    case "$1" in
+        AIRFLOW_WWW_USER_PASSWORD|SUPERSET_ADMIN_PASSWORD) [ "$2" = "admin" ] ;;
+        VERISIM_POSTGRES_PASSWORD)                         [ "$2" = "verisim" ] ;;
+        *) return 1 ;;
+    esac
+}
+
 # is_missing_credential VALUE
 # is_missing() OR is_shipped_credential() — the predicate for the three keys that
 # were concrete in the published tree. The first catches a sentinel/empty value
@@ -425,21 +459,41 @@ get_env() {
         | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//' || true
 }
 
+# conf_dir — the host's runtime data directory. CONF from global.env when it is
+# concrete, else $SCRIPT_DIR/_conf — the same resolution scripts/superset-secret-key.sh
+# uses for its key ring. --rotate-all's stored-state guard reads it.
+conf_dir() {
+    local c
+    c=$(get_env "$GLOBAL_ENV" CONF)
+    if [ -z "$c" ] || [[ "$c" == YOUR_* ]]; then c="${SCRIPT_DIR}/_conf"; fi
+    printf '%s' "$c"
+}
+
+# is_nonempty_dir PATH — true when PATH is a directory holding at least one entry.
+# An empty directory is what init.sh creates before any service starts; it is NOT
+# stored state.
+is_nonempty_dir() { [ -d "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null)" ]; }
+
 # ---------------------------------------------------------------------------
 # Options
 # ---------------------------------------------------------------------------
 # Parsed before anything is written: an unrecognised argument must stop the run
 # rather than be ignored, because the caller that typed it was asking for a
 # behaviour this script did not provide.
-NO_ROTATE=false
+MODE=default
 for arg in "$@"; do
     case "$arg" in
-        --no-rotate) NO_ROTATE=true ;;
+        --no-rotate)
+            [ "$MODE" = rotate-all ] && { echo "generate-secrets.sh: --no-rotate and --rotate-all are mutually exclusive" >&2; exit 2; }
+            MODE=no-rotate ;;
+        --rotate-all)
+            [ "$MODE" = no-rotate ] && { echo "generate-secrets.sh: --no-rotate and --rotate-all are mutually exclusive" >&2; exit 2; }
+            MODE=rotate-all ;;
         -h|--help)
             cat <<'USAGE'
 generate-secrets.sh — idempotent secret generator for data-lab clones
 
-usage: bash generate-secrets.sh [--no-rotate]
+usage: bash generate-secrets.sh [--no-rotate | --rotate-all]
 
   (no flag)     fill absent secrets, and rotate the three published-default
                 credentials (POSTGRES_PASSWORD, S3_ACCESS_KEY, S3_SECRET_KEY)
@@ -453,6 +507,16 @@ usage: bash generate-secrets.sh [--no-rotate]
                 whole, and a HALF-present pair is refused (exit 4, nothing
                 written) — read the live pair out of the running container
                 instead of inventing the missing half
+  --rotate-all  RESET / RECREATE mode: mint a FRESH value for EVERY secret class
+                (shared session secret, AIRFLOW_FERNET_KEY, ENCRYPTION_KEY, the
+                universal console password and its aliases, POSTGRES_PASSWORD,
+                the S3 root pair, the Marmot keys) whatever global.env holds now.
+                What init.sh runs on a fresh or wiped _conf/. REFUSES (exit 3,
+                nothing written) when stored state exists that the rotation would
+                orphan (Postgres/EDW data dir, Dockhand DB, Marmot cluster,
+                CloudBeaver workspace), or when the source-DB data dir survived
+                and its role still holds a published default. A credential whose
+                state SURVIVED the wipe (verisim-* dirs) is KEPT, not rotated.
   -h, --help    this text
 USAGE
             exit 0 ;;
@@ -460,6 +524,10 @@ USAGE
             exit 2 ;;
     esac
 done
+NO_ROTATE=false
+ROTATE_ALL=false
+[ "$MODE" = no-rotate ] && NO_ROTATE=true
+[ "$MODE" = rotate-all ] && ROTATE_ALL=true
 
 # ---------------------------------------------------------------------------
 # Main
@@ -507,6 +575,73 @@ if [[ "$NO_ROTATE" == true ]]; then
         err "  published default you meant to keep is not an option on this path),"
         err "  run global-env-sync.py, then recreate objectstore + objectstore-init."
         exit 4
+    fi
+fi
+
+# --- --rotate-all pre-flight: stored state the rotation would orphan ---------
+# --rotate-all replaces keys and passwords that, on an environment that already
+# holds data, OTHER processes are pinned to: AIRFLOW_FERNET_KEY decrypts the
+# Airflow connection rows in the metadata DB, ENCRYPTION_KEY decrypts Dockhand's
+# stored credentials, SUPERSET_SECRET_KEY decrypts `dbs` ciphertext, POSTGRES_
+# PASSWORD is the EDW role's password and MARMOT_* are a cluster's. Rewriting
+# global.env there does not rotate those services — it orphans the state.
+#
+# So the mode carries the same rule as t_c575890b: ROTATE ONLY ON A GENUINELY
+# FRESH ENVIRONMENT. The predicate is stored state, judged HERE before the first
+# write, exactly like the MinIO pair above. Any of the markers is a refusal
+# (exit 3, nothing written); no marker is what a fresh clone and an
+# `init.sh --wipe` leave behind.
+#
+# The verisim-* dirs are treated separately because `init.sh --wipe` does NOT
+# remove them (they are not in its EXISTING_DIRS list): a slot reset can leave
+# the source-database clusters behind, and the role password in them is the one
+# initdb bootstrapped from VERISIM_POSTGRES_PASSWORD. So that ONE credential is
+# KEPT when its data dir survived, and the run refuses if the file holds a
+# published default the surviving role would then disagree with.
+VERISIM_STATE=false
+if [[ "$ROTATE_ALL" == true ]]; then
+    ROTATE_CONF="$(conf_dir)"
+    RT_STATE=()
+    if is_nonempty_dir "$ROTATE_CONF/postgres/data"; then
+        RT_STATE+=("Postgres/EDW data dir ($ROTATE_CONF/postgres/data) holds the EDW + marmot_reader roles, the Airflow metadata DB (AIRFLOW_FERNET_KEY, the www user) and the Superset metadata DB (SUPERSET_SECRET_KEY, the admin user)")
+    fi
+    if is_nonempty_dir "$ROTATE_CONF/dockhand"; then
+        RT_STATE+=("Dockhand data dir ($ROTATE_CONF/dockhand) holds ENCRYPTION_KEY-encrypted credentials")
+    fi
+    if is_nonempty_dir "$ROTATE_CONF/marmot/pgdata"; then
+        RT_STATE+=("Marmot cluster ($ROTATE_CONF/marmot/pgdata) is keyed on MARMOT_ENCRYPTION_KEY and its own MARMOT_DB_PASSWORD role")
+    fi
+    if [ -e "$ROTATE_CONF/cloudbeaver/workspace/.data" ]; then
+        RT_STATE+=("CloudBeaver workspace ($ROTATE_CONF/cloudbeaver/workspace/.data) holds the local auth DB CB_ADMIN_PASSWORD seeded at first init")
+    fi
+    if [ "${#RT_STATE[@]}" -gt 0 ]; then
+        err "REFUSING --rotate-all: stored state exists that the rotation would orphan:"
+        for rt_item in "${RT_STATE[@]}"; do
+            err "  - $rt_item"
+        done
+        err "  A fresh value in global.env would leave that state unreadable: the role"
+        err "  keeps the old password, the ciphertext keeps the old key. Nothing was written."
+        err "  Only a genuinely fresh environment may rotate every class at once:"
+        err "    - wipe _conf/ through the reset flow (bash init.sh --wipe) and re-run, or"
+        err "    - rotate the affected service deliberately (global.env, 'Secrets')."
+        exit 3
+    fi
+    if is_nonempty_dir "$ROTATE_CONF/verisim-grocery" || is_nonempty_dir "$ROTATE_CONF/verisim-support"; then
+        VERISIM_STATE=true
+        RT_VS_PW=$(get_env "$GLOBAL_ENV" VERISIM_POSTGRES_PASSWORD)
+        if is_missing "$RT_VS_PW" || is_published_console_default VERISIM_POSTGRES_PASSWORD "$RT_VS_PW"; then
+            err "REFUSING --rotate-all: the source-database data dirs survived, and"
+            err "  VERISIM_POSTGRES_PASSWORD is absent or still a published default — the"
+            err "  verisim role in that cluster cannot follow a file write, so rotating here"
+            err "  would lock every consumer out of the source DB, and keeping it would ship"
+            err "  a published password. Nothing was written."
+            err "  Either recreate the source clusters (a data loss — back them up first,"
+            err "  then remove $ROTATE_CONF/verisim-grocery and $ROTATE_CONF/verisim-support so"
+            err "  the image re-initialises the role), or ALTER ROLE verisim deliberately and"
+            err "  write the new value to global.env yourself."
+            exit 3
+        fi
+        info "source-database clusters survived the wipe — VERISIM_POSTGRES_PASSWORD will be KEPT"
     fi
 fi
 
@@ -571,16 +706,17 @@ AIRFLOW_JWT_EXISTING=$(get_env "$GLOBAL_ENV" "AIRFLOW_JWT_SECRET")
 SUPERSET_EXISTING=$(get_env "$GLOBAL_ENV" "SUPERSET_SECRET_KEY")
 
 # Determine if we need a new shared secret. Generate one if ANY of the three
-# target keys are missing (they should all share the same value).
+# target keys are missing (they should all share the same value). --rotate-all
+# mints one unconditionally and overwrites all three (and the at-rest keys below).
 NEED_SHARED=false
-if is_missing "$SHARED_EXISTING" || is_missing "$AIRFLOW_JWT_EXISTING" || is_missing "$SUPERSET_EXISTING"; then
+if [[ "$ROTATE_ALL" == true ]] || is_missing "$SHARED_EXISTING" || is_missing "$AIRFLOW_JWT_EXISTING" || is_missing "$SUPERSET_EXISTING"; then
     NEED_SHARED=true
     SHARED_SECRET=$(generate_secret)
     info "Generated new shared secret"
 fi
 
 # AIRFLOW_SECRET_KEY
-if is_missing "$SHARED_EXISTING"; then
+if [[ "$ROTATE_ALL" == true ]] || is_missing "$SHARED_EXISTING"; then
     set_env_var "$GLOBAL_ENV" "AIRFLOW_SECRET_KEY" "$SHARED_SECRET"
     success "Set AIRFLOW_SECRET_KEY"
     GENERATED=$((GENERATED + 1))
@@ -591,7 +727,7 @@ else
 fi
 
 # AIRFLOW_JWT_SECRET (reuses shared secret)
-if is_missing "$AIRFLOW_JWT_EXISTING"; then
+if [[ "$ROTATE_ALL" == true ]] || is_missing "$AIRFLOW_JWT_EXISTING"; then
     set_env_var "$GLOBAL_ENV" "AIRFLOW_JWT_SECRET" "$SHARED_SECRET"
     success "Set AIRFLOW_JWT_SECRET"
     GENERATED=$((GENERATED + 1))
@@ -613,7 +749,7 @@ fi
 #     `re-encrypt-secrets`) and verify by decrypting every stored connection, or
 #     leave a marker that start.sh drains if Superset is down.
 SUPERSET_ROTATING=false
-if is_missing "$SUPERSET_EXISTING"; then
+if [[ "$ROTATE_ALL" == true ]] || is_missing "$SUPERSET_EXISTING"; then
     SUPERSET_ROTATING=true
 fi
 
@@ -621,7 +757,11 @@ KEY_TOOL="${SCRIPT_DIR}/scripts/superset-secret-key.sh"
 if [ -x "$KEY_TOOL" ]; then
     log "Recording the SUPERSET_SECRET_KEY candidates (at-rest key ring)..."
     bash "$KEY_TOOL" capture || warn "candidate capture failed — the rotation below may be unrecoverable"
-    if [ "$SUPERSET_ROTATING" = true ]; then
+    # --rotate-all has already PROVEN the metadata DB holds no ciphertext (the
+    # stored-state pre-flight refused otherwise), and the key tool's own guard
+    # short-circuits when global.env holds a concrete live key — so asking it here
+    # would read "no rotation in progress" over a rotation. Skip it for that mode.
+    if [ "$SUPERSET_ROTATING" = true ] && [[ "$ROTATE_ALL" != true ]]; then
         if ! bash "$KEY_TOOL" guard; then
             err "REFUSING to rotate SUPERSET_SECRET_KEY — see the report above."
             err "  Nothing was written. global.env is unchanged."
@@ -651,7 +791,7 @@ fi
 
 # AIRFLOW_FERNET_KEY (unique — not shared)
 FERNET_EXISTING=$(get_env "$GLOBAL_ENV" "AIRFLOW_FERNET_KEY")
-if is_missing "$FERNET_EXISTING"; then
+if [[ "$ROTATE_ALL" == true ]] || is_missing "$FERNET_EXISTING"; then
     FERNET_KEY=$(generate_fernet_key)
     set_env_var "$GLOBAL_ENV" "AIRFLOW_FERNET_KEY" "$FERNET_KEY"
     success "Set AIRFLOW_FERNET_KEY"
@@ -663,12 +803,14 @@ else
         warn "  deliberate step, not a find/replace: it decrypts connection passwords"
         warn "  stored in the Airflow metadata DB. Export the connections under the old"
         warn "  key, change the key, import them under the new one. See global.env (Secrets)."
+        warn "  On a genuinely FRESH environment (no _conf/ runtime data) 'bash generate-secrets.sh --rotate-all'"
+        warn "  mints this key — init.sh does that itself on a fresh or wiped _conf/."
     fi
 fi
 
 # ENCRYPTION_KEY (Dockhand — unique)
 ENC_EXISTING=$(get_env "$GLOBAL_ENV" "ENCRYPTION_KEY")
-if is_missing "$ENC_EXISTING"; then
+if [[ "$ROTATE_ALL" == true ]] || is_missing "$ENC_EXISTING"; then
     ENC_KEY=$(generate_encryption_key)
     set_env_var "$GLOBAL_ENV" "ENCRYPTION_KEY" "$ENC_KEY"
     success "Set ENCRYPTION_KEY"
@@ -681,6 +823,8 @@ else
         warn "  global.env AND dockhand/.env: a clone that predates t_35b04ad9 still"
         warn "  marks that line service-specific, and the sync preserves such a line"
         warn "  instead of carrying the change across. See global.env (Secrets)."
+        warn "  On a genuinely FRESH environment (no _conf/ runtime data) 'bash generate-secrets.sh --rotate-all'"
+        warn "  mints this key — init.sh does that itself on a fresh or wiped _conf/."
     fi
 fi
 
@@ -692,8 +836,13 @@ fi
 # value this script adopts it (preferring CloudBeaver's key) rather than
 # generating a value the running consoles would not accept; concrete aliases
 # that already disagree are KEPT and named — rotating a live console is a
-# deliberate per-service step, not a file edit.
-if is_missing "$(get_env "$GLOBAL_ENV" "CONSOLE_PASSWORD")"; then
+# deliberate per-service step, not a file edit. --rotate-all is the reset mode
+# that DOES replace all of them, with the console services about to re-init.
+if [[ "$ROTATE_ALL" == true ]]; then
+    set_env_var "$GLOBAL_ENV" "CONSOLE_PASSWORD" "$(generate_console_password)"
+    success "Set CONSOLE_PASSWORD (universal console password)"
+    GENERATED=$((GENERATED + 1))
+elif is_missing "$(get_env "$GLOBAL_ENV" "CONSOLE_PASSWORD")"; then
     console_adopted=""
     for console_cand in CB_ADMIN_PASSWORD SUPERSET_ADMIN_PASSWORD AIRFLOW_WWW_USER_PASSWORD MARMOT_ADMIN_PASSWORD; do
         console_val=$(get_env "$GLOBAL_ENV" "$console_cand")
@@ -724,14 +873,21 @@ UNIVERSAL_CONSOLE_KEYS="CB_ADMIN_PASSWORD AIRFLOW_WWW_USER_PASSWORD SUPERSET_ADM
 # CB_ADMIN_NAME / CB_ADMIN_PASSWORD (CloudBeaver console login — unique, not shared)
 CB_NAME_EXISTING=$(get_env "$GLOBAL_ENV" "CB_ADMIN_NAME")
 CB_PASS_EXISTING=$(get_env "$GLOBAL_ENV" "CB_ADMIN_PASSWORD")
-if is_missing "$CB_NAME_EXISTING"; then
+if [[ "$ROTATE_ALL" == true ]] || is_missing "$CB_NAME_EXISTING"; then
     set_env_var "$GLOBAL_ENV" "CB_ADMIN_NAME" "$(generate_cb_admin_name)"
     success "Set CB_ADMIN_NAME"
     GENERATED=$((GENERATED + 1))
 else
     info "CB_ADMIN_NAME already set — skip"
 fi
-if is_missing "$CB_PASS_EXISTING"; then
+# --rotate-all: the workspace is fresh by precondition (the stored-state guard
+# above refused when a CloudBeaver auth DB exists), so the alias is simply set to
+# the new universal console password with no "reset the workspace" caveat.
+if [[ "$ROTATE_ALL" == true ]]; then
+    set_env_var "$GLOBAL_ENV" "CB_ADMIN_PASSWORD" "$CONSOLE_PASSWORD_VALUE"
+    success "Set CB_ADMIN_PASSWORD (universal console password)"
+    GENERATED=$((GENERATED + 1))
+elif is_missing "$CB_PASS_EXISTING"; then
     set_env_var "$GLOBAL_ENV" "CB_ADMIN_PASSWORD" "$CONSOLE_PASSWORD_VALUE"
     success "Set CB_ADMIN_PASSWORD (universal console password)"
     GENERATED=$((GENERATED + 1))
@@ -801,13 +957,9 @@ fi
 #
 # VERISIM_POSTGRES_USER is a ROLE NAME, not a secret (POSTGRES_USER's rule), so
 # it is never generated — only its presence is repaired.
-is_published_console_default() {  # is_published_console_default KEY VALUE
-    case "$1" in
-        AIRFLOW_WWW_USER_PASSWORD|SUPERSET_ADMIN_PASSWORD) [ "$2" = "admin" ] ;;
-        VERISIM_POSTGRES_PASSWORD)                         [ "$2" = "verisim" ] ;;
-        *) return 1 ;;
-    esac
-}
+#
+# is_published_console_default() lives with the other classifiers near the top of
+# this file: --rotate-all's pre-flight calls it BEFORE any write.
 
 console_service_env() {  # console_service_env KEY -> the .env that owns the live value
     case "$1" in
@@ -837,6 +989,28 @@ warn_console_rotation() {  # warn_console_rotation KEY
 
 CONSOLE_KEYS="AIRFLOW_WWW_USER_PASSWORD SUPERSET_ADMIN_PASSWORD VERISIM_POSTGRES_PASSWORD MARMOT_ADMIN_PASSWORD"
 for console_key in $CONSOLE_KEYS; do
+    # --rotate-all: every alias takes the fresh universal console password, except
+    # the source-database role password — which is minted fresh ONLY when its
+    # cluster is gone, and KEPT when the verisim-* data dirs survived the wipe.
+    if [[ "$ROTATE_ALL" == true ]]; then
+        if [ "$console_key" = "VERISIM_POSTGRES_PASSWORD" ]; then
+            if [ "${VERISIM_STATE:-false}" = true ]; then
+                warn "VERISIM_POSTGRES_PASSWORD KEPT — the source-database data dir survived"
+                warn "  the wipe, and the verisim role in it is still on this value. Rotating"
+                warn "  the file alone would lock every consumer out of the source DB."
+                info "KEPT VERISIM_POSTGRES_PASSWORD (surviving source cluster)"
+            else
+                set_env_var "$GLOBAL_ENV" "$console_key" "$(generate_password)"
+                success "Set $console_key"
+                GENERATED=$((GENERATED + 1))
+            fi
+        else
+            set_env_var "$GLOBAL_ENV" "$console_key" "$CONSOLE_PASSWORD_VALUE"
+            success "Set $console_key (universal console password)"
+            GENERATED=$((GENERATED + 1))
+        fi
+        continue
+    fi
     console_current=$(get_env "$GLOBAL_ENV" "$console_key")
     console_env_file="$(console_service_env "$console_key")"
     console_live=""
@@ -913,6 +1087,19 @@ fi
 # unreadable (marmot/README.md explains the backup-and-recreate rotation).
 MARMOT_ENV_PATH="$SCRIPT_DIR/marmot/.env"
 for marmot_key in MARMOT_DB_PASSWORD MARMOT_ENCRYPTION_KEY MARMOT_READER_PASSWORD; do
+    # --rotate-all: mint fresh values for all three. MARMOT_ENCRYPTION_KEY is
+    # safe here ONLY because the stored-state guard above refused if the Marmot
+    # cluster ($CONF/marmot/pgdata) still exists — the ciphertext it keys is gone.
+    if [[ "$ROTATE_ALL" == true ]]; then
+        case "$marmot_key" in
+            MARMOT_ENCRYPTION_KEY) marmot_new=$(generate_encryption_key) ;;
+            *)                     marmot_new=$(generate_password) ;;
+        esac
+        set_env_var "$GLOBAL_ENV" "$marmot_key" "$marmot_new"
+        success "Set $marmot_key"
+        GENERATED=$((GENERATED + 1))
+        continue
+    fi
     marmot_current=$(get_env "$GLOBAL_ENV" "$marmot_key")
     marmot_live=""
     [ -f "$MARMOT_ENV_PATH" ] && marmot_live=$(get_env "$MARMOT_ENV_PATH" "$marmot_key")
@@ -950,9 +1137,12 @@ done
 # already-provisioned case, and it names the exact sequence.
 PG_EXISTING=$(get_env "$GLOBAL_ENV" "POSTGRES_PASSWORD")
 PG_GENERATED_HERE=false
-if needs_rotation "$PG_EXISTING"; then
-    if [[ -n "$PG_EXISTING" ]]; then
+if [[ "$ROTATE_ALL" == true ]] || needs_rotation "$PG_EXISTING"; then
+    if [[ -n "$PG_EXISTING" && "$ROTATE_ALL" != true ]]; then
         warn "POSTGRES_PASSWORD held a published default — rotating it"
+    fi
+    if [[ "$ROTATE_ALL" == true ]]; then
+        info "Rotating POSTGRES_PASSWORD (rotate-all — no EDW cluster exists to be orphaned)"
     fi
     PG_PASSWORD=$(generate_password)
     if [[ "${#PG_PASSWORD}" -lt 16 ]]; then
@@ -986,9 +1176,11 @@ S3_GENERATED_HERE=false
 # The pair is judged as a pair (see the --no-rotate pre-flight above, which has
 # already refused a half-present one). Under --no-rotate this branch therefore
 # sees either two present values (nothing to do) or two absent ones (fill both).
-if needs_rotation "$S3A_EXISTING" || needs_rotation "$S3S_EXISTING"; then
+if [[ "$ROTATE_ALL" == true ]] || needs_rotation "$S3A_EXISTING" || needs_rotation "$S3S_EXISTING"; then
     if [[ "$S3A_SHIPPED" == true || "$S3S_SHIPPED" == true ]]; then
         warn "S3_ACCESS_KEY/S3_SECRET_KEY held a published default — rotating them"
+    elif [[ "$ROTATE_ALL" == true ]]; then
+        info "Rotating the object-storage root pair (rotate-all)"
     else
         info "Generating the absent MinIO root pair"
     fi
@@ -1070,7 +1262,7 @@ fi
 # the stack looks provisioned. Superset stores its connection passwords encrypted
 # under SUPERSET_SECRET_KEY (separate, warned above); what this credential breaks
 # is plain connectivity — every consumer of the EDW URI.
-if [[ "$PG_GENERATED_HERE" == true ]]; then
+if [[ "$PG_GENERATED_HERE" == true ]] && [[ "$ROTATE_ALL" != true ]]; then
     warn "POSTGRES_PASSWORD was the EDW superuser password of an already-running"
     warn "  Postgres. The new value is in global.env and every service .env, but the"
     warn "  ROLE still has the old password — writing the file is not the rotation."
@@ -1129,15 +1321,25 @@ fi
 # the stack is down it writes a pending marker that start.sh drains, so the
 # deferral cannot be forgotten. A failure here is reported as an error, not a
 # warning: the instance is unusable for stored connections until it succeeds.
+#
+# --rotate-all skips this BY CONSTRUCTION: its stored-state guard (above) proved
+# there is no Postgres data dir, so the Superset metadata DB does not exist and
+# there is no ciphertext to re-encrypt. Calling finish there would only write a
+# pending marker that makes start.sh's drain wait for a brand-new Superset to
+# go healthy (10-15 min) on every reset for nothing.
 if [ "${SUPERSET_ROTATING:-false}" = true ] && [ -x "${KEY_TOOL:-}" ]; then
-    log "Re-encrypting Superset's stored connection secrets under the new key..."
-    if bash "$KEY_TOOL" finish; then
-        success "Superset at-rest re-encryption complete"
+    if [[ "$ROTATE_ALL" == true ]]; then
+        log "rotate-all: no metadata DB exists (fresh _conf/) — nothing to re-encrypt"
     else
-        err "the SUPERSET_SECRET_KEY rotation did NOT re-encrypt the metadata DB."
-        err "  Superset cannot read its stored connection passwords until this is"
-        err "  repaired: bash scripts/superset-secret-key.sh status   (then 'drain')"
-        exit 1
+        log "Re-encrypting Superset's stored connection secrets under the new key..."
+        if bash "$KEY_TOOL" finish; then
+            success "Superset at-rest re-encryption complete"
+        else
+            err "the SUPERSET_SECRET_KEY rotation did NOT re-encrypt the metadata DB."
+            err "  Superset cannot read its stored connection passwords until this is"
+            err "  repaired: bash scripts/superset-secret-key.sh status   (then 'drain')"
+            exit 1
+        fi
     fi
 fi
 
@@ -1147,5 +1349,11 @@ if [[ "$GENERATED" -gt 0 ]]; then
     log "${GENERATED} new secret(s) generated and written to global.env"
 else
     log "All secrets already present — nothing to generate"
+fi
+if [[ "$ROTATE_ALL" == true ]]; then
+    log "rotate-all complete — a fresh per-env secret set for a new or reset environment"
+    if [ "${VERISIM_STATE:-false}" = true ]; then
+        log "VERISIM_POSTGRES_PASSWORD was KEPT (source-database data dir survived the wipe)"
+    fi
 fi
 echo ""

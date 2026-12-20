@@ -111,7 +111,11 @@ done
 # well-formed keys or Airflow/Dockhand refuse to start. They work as-is and are
 # recognisable (`base64 -d` prints "data-lab-shipped-default-key-00N"); rotate
 # them deliberately before this instance stores credentials. See the Secrets
-# section of global.env.
+# section of global.env. (On a genuinely fresh environment there is nothing
+# stored to orphan: `init.sh` below runs `generate-secrets.sh --rotate-all`,
+# which mints BOTH key-shaped defaults too, along with every password class —
+# so `bash init.sh` on its own is enough to come up with a full per-env secret
+# set; the explicit generate-secrets.sh run above is the optional step.)
 #
 # One of the three it does replace, SUPERSET_SECRET_KEY, decrypts data at rest
 # as well (Superset stores its connection passwords encrypted with it). On a
@@ -143,6 +147,15 @@ bash generate-secrets.sh
 bash init.sh
 bash start.sh
 ```
+
+On a fresh `_conf/` (and on `bash init.sh --wipe`, the reset path) `init.sh`
+itself mints a fresh per-host secret set — it runs `generate-secrets.sh
+--rotate-all`, which replaces every secret class (session keys, both at-rest
+keys, the universal console password and its aliases, EDW/source passwords, the
+object-store root pair and the Marmot secrets) and REFUSES (exit 3) if stored
+state under `_conf/` would be orphaned. An existing environment is never
+rotated by `init.sh` (a rebuild keeps its keys); `refresh-slot-tree.sh` likewise
+preserves `global.env` and `_conf/`.
 
 ### 4. Superset dashboards (bundled import)
 
@@ -227,6 +240,10 @@ bash init.sh --seed-only   # re-seed _conf/ from this tree ONLY: no wipe, no pro
                            # no TLS, no restart — safe on a live slot (t_c469e624)
 bash setup.sh              # adopt stacks in Dockhand (first-time)
 bash generate-secrets.sh   # generate per-host secrets (replaces global.env's shipped defaults)
+bash generate-secrets.sh --rotate-all  # fresh value for EVERY secret class on a
+                           # genuinely fresh environment (init.sh runs this itself on
+                           # a fresh or wiped _conf/; refuses when stored state would
+                           # be orphaned)
 bash generate-secrets.sh --no-rotate  # on a LIVE instance: fill absent keys only,
                            # keep a published default (rotation needs ALTER USER first)
 python3 global-env-sync.py # sync global.env changes to all .env files

@@ -43,7 +43,16 @@ phase 3 must not reseed over a running platform (t_4a1a8fe2):
 |---|---|---|---|
 | phase 2 WIPE | removes `_conf/` | skipped | skipped |
 | phase 3 secrets | `generate-secrets.sh` — fills absent keys **and rotates** the three published defaults | `generate-secrets.sh --no-rotate` — fills absent keys, **keeps** a published default; a half-present MinIO pair is **refused** (exit 4) | `generate-secrets.sh` (nothing live to preserve: fresh secrets) |
-| phase 3 `init.sh` | seeds `_conf/` | re-seeds the tree's copies, keeps the databases (`init.sh` refuses a non-interactive wipe) | seeds `_conf/` |
+| phase 3 `init.sh` | seeds `_conf/`, and **mints a fresh secret set** (`generate-secrets.sh --rotate-all`) because `_conf/` was just wiped | re-seeds the tree's copies, keeps the databases (`init.sh` refuses a non-interactive wipe) and **never rotates** | seeds `_conf/` and mints a fresh secret set |
+
+On the two fresh paths (`_conf/` wiped or missing) `init.sh` runs
+`generate-secrets.sh --rotate-all` before `seed_conf`: every secret class —
+the at-rest keys included — is minted fresh at the environment-bootstrap step
+itself (t_96c6176d), so no shipped default or pre-reset credential survives a
+reset. On the `--no-wipe` live path the databases (and the ciphertext they hold)
+still exist, so `init.sh` rotates nothing. The mode's own stored-state guard
+refuses (exit 3) rather than orphan state; the full matrix is in
+`test-secret-bootstrap.sh`.
 
 Why the distinction: a published default (`POSTGRES_PASSWORD=postgres`,
 `S3_ACCESS_KEY=admin` / `S3_SECRET_KEY=adminadmin`) in `global.env` is not merely
@@ -437,6 +446,19 @@ bash test-seed-lookup.sh        # offline tests for superset/_superset_lookup.py
                                 # existence maps over a changed_on-DESC listing. Three red
                                 # controls (no fallback / no re-match / setdefault), plus
                                 # wiring checks that init.sh seeds the module (t_3255e0c9)
+
+bash test-secret-bootstrap.sh   # offline tests for the env-level secret bootstrap
+                                # (t_96c6176d): generate-secrets.sh --rotate-all mints a
+                                # fresh value for every secret class on a fresh tree and
+                                # rotates again on a re-run; its live-host guard REFUSES
+                                # (exit 3, nothing written) on an initialised Postgres
+                                # cluster / Dockhand DB / Marmot cluster / CloudBeaver
+                                # workspace, and KEEPS VERISIM_POSTGRES_PASSWORD when the
+                                # source cluster survived the wipe (refusing a published
+                                # default in that case); init.sh runs --rotate-all on a
+                                # fresh _conf/ and on --wipe (before seed_conf, so the
+                                # rendered CloudBeaver datasource carries the new
+                                # passwords) and never rotates when it keeps a _conf/.
 
 bash test-secret-defaults.sh    # offline tests for global.env's shipped secret defaults:
                                 # the three session/JWT keys are the GENERATE_ME_SECRET
