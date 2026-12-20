@@ -756,7 +756,11 @@ basis below):
 → **45** tracked suites; the workflow calls **36** of them
 (`grep -oE '^[[:space:]]*(bash|run: *bash)[[:space:]]+e2e-testing/test-[a-z0-9-]*\.sh' .github/workflows/data-lab-ci.yml | grep -o 'test-[a-z0-9-]*\.sh' | sort -u`
 — anchored to command position, so a comment that *names* a suite is not a caller;
-the unanchored `grep -o 'test-[a-z0-9-]*\.sh'` yields 43).
+the unanchored `grep -o 'test-[a-z0-9-]*\.sh'` yields **44** — the 8 names beyond
+the 36 callers are comment-only: `test-column-profile.sh`, `test-dom-scan-guard.sh`,
+`test-freshness-history-guard.sh`, `test-loyalty-cohort-fanout.sh`, `test-mart-probe.sh`,
+`test-rate-limits.sh`, `test-staging-view-swap.sh`, `test-superset-csrf.sh`;
+it was 43 before `test-secret-bootstrap.sh` was added).
 The rows above account for 8 of the 9 unwired; the ninth,
 `test-rustfs-battery.sh`, has **no entry in this table** — it needs docker +
 boto3 + the pinned RustFS image on a disposable container, and `docs/rustfs.md`
