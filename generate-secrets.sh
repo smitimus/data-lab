@@ -778,13 +778,19 @@ if [ "$SUPERSET_ROTATING" = true ]; then
     set_env_var "$GLOBAL_ENV" "SUPERSET_SECRET_KEY" "$SHARED_SECRET"
     success "Set SUPERSET_SECRET_KEY"
     GENERATED=$((GENERATED + 1))
-    # Not a silent rotation any more: the capture above recorded the outgoing
-    # candidates, `finish` below re-encrypts the metadata DB to the new key, and
-    # `guard` refused outright if that could not be done. The one case that
-    # stays a deliberate step is a host where the old key is already gone —
-    # there the stored password has to be re-entered (global.env, Secrets).
-    warn "SUPERSET_SECRET_KEY rotated — re-encrypting Superset's stored connection"
-    warn "  secrets under the new key (scripts/superset-secret-key.sh finish)."
+    if [[ "$ROTATE_ALL" == true ]]; then
+        # Fresh/wiped env: the pre-flight proved there is no metadata DB, and
+        # `finish` below is skipped, so there is no ciphertext to re-encrypt.
+        log "rotate-all: fresh environment — no stored connection secrets to re-encrypt"
+    else
+        # Not a silent rotation any more: the capture above recorded the outgoing
+        # candidates, `finish` below re-encrypts the metadata DB to the new key, and
+        # `guard` refused outright if that could not be done. The one case that
+        # stays a deliberate step is a host where the old key is already gone —
+        # there the stored password has to be re-entered (global.env, Secrets).
+        warn "SUPERSET_SECRET_KEY rotated — re-encrypting Superset's stored connection"
+        warn "  secrets under the new key (scripts/superset-secret-key.sh finish)."
+    fi
 else
     info "SUPERSET_SECRET_KEY already set — skip"
 fi

@@ -159,24 +159,26 @@ carries it (up to a month on the cron, or the next manual
 
 ### The other offline `e2e-testing` tree guards — thirty-one suites, one step (t_f8f7056d, t_42bcb66b; + `test-secret-bootstrap.sh`, t_96c6176d)
 
-`e2e-testing/` holds 42 `test-*.sh` guards. Before t_f8f7056d the static job ran
+`e2e-testing/` holds 45 `test-*.sh` guards (42 at `fe0a73b` when this step was
+wired; t_3431ab85 measured 44 tracked / 35 wired — see the count basis below).
+Before t_f8f7056d the static job ran
 exactly four of them — the two credential suites, `test-dbt-deps-provisioning.sh`
-and the pin guard above — so 38 guards ran only when a human or an agent typed
+and the pin guard above — so 38 of the 42 then in the tree ran only when a human or an agent typed
 the command by hand. That is the same defect t_6186329e and t_3b04b89a fixed for
 their own suites. The difference between a wireable guard and a slot-only one had
 to be **measured**, because a suite that *mentions* docker is not a suite that
 *needs* it — most stub it on `PATH`.
 
 **What runs.** One blocking step (the job's sixth step, the third
-`e2e-testing/` step, right after the pin guard), thirty suites in alphabetical
+`e2e-testing/` step, right after the pin guard), thirty-one suites in alphabetical
 order, each a plain `bash e2e-testing/<suite>.sh` line — the same shape as the
-pin step and never wrapped in `|| true`. One step rather than thirty: the failure
+pin step and never wrapped in `|| true`. One step rather than thirty-one: the failure
 mode is the same for all of them (a tree invariant drifted) and each suite prints
 its own verdict line. Wave 1 (nine suites, t_f8f7056d) costs 8.9 s; wave 2
-(the twenty-one below, t_42bcb66b) costs ~196 s, so the step is ~205 s against
-the job's `timeout-minutes: 10`. `test-secret-bootstrap.sh` (t_96c6176d, 6.4 s,
-`SECRET-BOOTSTRAP TESTS: PASS (135 assertions)`) joined the same step as the
-thirty-first suite; the wave-2 table below records it beside the rest.
+(the twenty-one below, t_42bcb66b) costs ~196 s; the post-wave addition
+`test-secret-bootstrap.sh` (t_96c6176d, described after the wave-2 table)
+measured 4.7 s in a fresh clone on 2026-12-20. The step is therefore ~210 s against
+the job's `timeout-minutes: 10`.
 
 | suite | wall | verdict line it prints |
 |---|---|---|
@@ -240,7 +242,6 @@ under `unshare -rn` **and** `bash -e`:
 | `test-harness-quoting.sh` | 1.81 s | `HARNESS QUOTING GUARD: PASS (8 self-check cases)` |
 | `test-health-probe-gate.sh` | 0.10 s | `PROBE-GATE TESTS: PASS (14 assertions)` |
 | `test-repair-timeclock-break-pairs.sh` | 0.22 s | `PASS (26 checks)` |
-| `test-secret-bootstrap.sh` | 6.4 s | `SECRET-BOOTSTRAP TESTS: PASS (135 assertions)` |
 | `test-secret-defaults.sh` | 4.55 s | `SECRET-DEFAULT TESTS: PASS (262 assertions)` |
 | `test-secret-defaults-slot-aware.sh` | 40.34 s | `test-secret-defaults-slot-aware.sh: 41 passed, 0 failed` |
 | `test-seed-chart-identity.sh` | 0.29 s | `test-seed-chart-identity.sh: 26 passed, 0 failed` |
@@ -255,6 +256,15 @@ under `unshare -rn` **and** `bash -e`:
 
 `test-dbt-deps-provisioning.sh` (the 22nd) keeps its own step below; it is
 `=== all 35 checks passed ===` in 0.15 s.
+
+**Post-wave addition — `test-secret-bootstrap.sh` (t_96c6176d), not part of the
+22.** The suite did not exist at `6cf5ea6` or `c212b96`; it is a new guard for
+the env-level secret bootstrap `init.sh` runs on a fresh or wiped `_conf/`, so it
+belongs to neither the wave-2 fix nor the wave-2 numbers. Measured on its own
+2026-12-20 in a fresh clone of `5383fab` on this host (plain, under `bash -e` and
+under `unshare -rn`): **4.7 s**, `SECRET-BOOTSTRAP TESTS: PASS (136 assertions)`,
+rc 0 in all three modes. It sits alphabetically inside the same step, as its
+thirty-first suite.
 
 **Two environment facts, measured rather than assumed.**
 `test-seed-concurrent-writers.sh` binds a fake Superset API on `127.0.0.1`, so
@@ -742,7 +752,7 @@ basis below):
 | **needs a live slot / daemon** (refuses, or talks to a real service) — **wired into the slot release gate as `full-cycle.sh` phase 8d** (t_bfa91143) | `test-rate-limits.sh` — **not offline**: it bursts HTTP at a live slot (its default host is the dev slot's LAN address, documented in `docs/rate-limiting.md`), and its `PASS (5/5 checks)` on the dev box was this host's LAN access; it now takes the Superset credential from the slot's `global.env` (`SUPERSET_USER`/`SUPERSET_PASS`) instead of hardcoding the published default pair; `test-freshness-history-guard.sh` (`docker cp … airflow-worker`, and it now stages its own fresh copy of the deployed dags tree); `test-column-profile.sh` (a throwaway cluster — postgres server binaries **or** a `postgres:18` container; with neither it refuses exit 2, so it no longer skips with exit 3); `test-loyalty-cohort-fanout.sh` and `test-staging-view-swap.sh` (a probe schema on the live EDW, real dbt); `test-mart-probe.sh` (the shipped mart probe against the real `mart` schema); `test-superset-csrf.sh` (a slot's `_conf/superset/pip-extra` plus a live postgres/superset) |
 | **vacuous green** (exits 0 but proves almost nothing) | `test-dom-scan-guard.sh` — `DOM SCAN GUARD TESTS: PASS (1 assertions)`, and part 2 `SKIPPED (no host given; pass one or set DOM_SCAN_HOST)`. One assertion plus a skipped live half is not evidence |
 
-**The count basis (t_3431ab85, measured on this tree; +1 for `test-secret-bootstrap.sh`, t_96c6176d).** `ls e2e-testing/test-*.sh`
+**The count basis (t_3431ab85; +1 suite and +1 workflow caller for `test-secret-bootstrap.sh`, t_96c6176d; measured on this tree).** `ls e2e-testing/test-*.sh`
 → **45** tracked suites; the workflow calls **36** of them
 (`grep -oE '^[[:space:]]*(bash|run: *bash)[[:space:]]+e2e-testing/test-[a-z0-9-]*\.sh' .github/workflows/data-lab-ci.yml | grep -o 'test-[a-z0-9-]*\.sh' | sort -u`
 — anchored to command position, so a comment that *names* a suite is not a caller;
