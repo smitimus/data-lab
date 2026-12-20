@@ -29,7 +29,9 @@ SURFACES = [
     ("homepage", 80, 13000, "localhost"),
     ("cloudbeaver", 8978, 18978, None),
     ("dbt-docs", 8082, 18082, None),
-    ("marmot", 8980, 18980, None),
+    # Marmot (:8980) is intentionally absent: the app serves its own strict
+    # hash-based CSP (no csp sidecar), so the "direct upstream is unheadered"
+    # premise does not apply to it. See docs/content-security-policy.md.
 ]
 
 failures = []

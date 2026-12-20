@@ -8,10 +8,9 @@ It supplements CloudBeaver (the SQL IDE) — it does not replace it.
 
 | Item | Value |
 |---|---|
-| URL | `http://SERVER_IP:8980/` (via `csp-marmot`, CSP sidecar) |
+| URL | `http://SERVER_IP:8980/` (published directly; Marmot serves its own strict hash-based CSP) |
 | Username | `admin` |
 | Password | **universal console password** — `CONSOLE_PASSWORD` in `global.env`, the same value as CloudBeaver, Superset and Airflow |
-| Direct (loopback) | `http://127.0.0.1:18980` on the slot — never exposed on the LAN |
 | Homepage tile | **Marmot** (from the container's `homepage.*` labels) |
 
 On a fresh catalog Marmot ships `admin` / `admin` and forces a password change;
@@ -43,10 +42,12 @@ on every non-system schema). The dbt pipeline is skipped until
   mounted at `/etc/pg/tls/ca.crt` and `SSL_CERT_FILE` points Go's x509 at it, so
   `verify-full` checks the certificate's SAN (`DNS:postgres`).
   Mounts `${STACKS}/airflow/dbt/grocery` read-only at `/dbt-target/grocery`.
-- `csp-marmot` — shared `csp-proxy.py` with surface `marmot`; public port
-  `${MARMOT_PORT:-8980}`, app loopback-bound on `${MARMOT_DIRECT_PORT:-18980}`.
-  Its CSP needs `'wasm-unsafe-eval'` in `script-src` because the login page probes
-  WebAssembly; `csp-proxy.py` relays SSE and WebSockets as well.
+- **CSP**: Marmot generates its own strict Content-Security-Policy (script-src
+  `'self'` + inline-script hashes, no `'unsafe-inline'`) on every response, so it
+  is deliberately **not** behind a `csp-proxy.py` sidecar — the sidecar's weaker
+  policy replaced the stronger one (measured 2026-12-20). `test-csp-proxy.py`
+  does not list it for that reason; `csp-proxy.py` still relays SSE/WebSockets
+  for the other surfaces.
 - Marmot's plugin autoinstaller downloads the core plugins from ghcr on a fresh
   container start; the first start takes a minute or two before `bootstrap.py`
   can create pipelines (the script waits for `/api/v1/plugins` to finish loading).

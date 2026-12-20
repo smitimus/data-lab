@@ -646,6 +646,14 @@ start_or_fail objectstore
 #      updates the three pipelines (all idempotent; no secrets in logs).
 #      A bootstrap failure must count as a stack failure — the app container
 #      being up is not the claim; a logged-in, seeded catalog is.
+# A slot that ran the trial before this graduated (d025fbc/261220) still has
+# csp-marmot holding :8980. The real stack publishes marmot itself (built-in hash
+# CSP, no sidecar), so the old sidecar must go or `docker compose up -d` dies on
+# the port bind. Its removal is the upgrade step, mirrored by stop.sh/README.
+if docker inspect csp-marmot >/dev/null 2>&1; then
+    echo "  marmot: removing retired csp-marmot sidecar (now direct :${MARMOT_PORT:-8980} with Marmot's built-in CSP)"
+    docker rm -f csp-marmot >/dev/null 2>&1 || true
+fi
 start_or_fail marmot
 if docker inspect -f '{{.State.Running}}' marmot 2>/dev/null | grep -q true; then
     echo "  marmot: bootstrapping catalog (admin password, EDW role, pipelines)..."

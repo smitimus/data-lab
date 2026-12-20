@@ -61,13 +61,6 @@ _SURFACES: dict[str, dict[str, str]] = {
         "script-src": "'self' 'unsafe-inline'",
         "style-src": "'self' 'unsafe-inline'",
     },
-    "marmot": {
-        # Marmot (261220): self-hosted SvelteKit bundle. The login page probes
-        # WebAssembly; without 'wasm-unsafe-eval' Chromium reports
-        # script-src wasm-eval (the rest of the app loads fine).
-        "script-src": "'self' 'unsafe-inline' 'wasm-unsafe-eval'",
-        "style-src": "'self' 'unsafe-inline'",
-    },
 }
 
 # Directives common to every surface here.

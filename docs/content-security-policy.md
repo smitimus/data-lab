@@ -14,7 +14,7 @@ next audit does not re-derive it.
 | HomePage `:80` | no app-level knob. CSP via the `csp-homepage` sidecar (`csp-proxy.py`). **Deployed 2026-11-16.** |
 | CloudBeaver `:8978` | no app-level knob. CSP via the `csp-cloudbeaver` sidecar. **Deployed 2026-11-16.** |
 | dbt-docs `:8082` | no app-level knob. CSP via the `csp-dbt-docs` sidecar. **Deployed 2026-11-16.** |
-| Marmot `:8980` | no app-level knob. CSP via the `csp-marmot` sidecar (`marmot` surface needs `'wasm-unsafe-eval'` for the login page's WebAssembly probe). **Deployed 2026-12-20.** |
+| Marmot `:8980` | **app-level CSP built into the binary** (hash-based `script-src`, no `'unsafe-inline'`), so NO sidecar — fronting it with one would weaken it. **Deployed 2026-12-20.** |
 
 Verified on CT106 `dev` against the running stack, not by reading config.
 

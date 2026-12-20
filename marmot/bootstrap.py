@@ -19,7 +19,7 @@ compose file.
 
 Environment read from:
   ../global.env     (generated secrets, IP, POSTGRES_USER, dbt/grocery settings)
-  ./.env            (resolved stack values: MARMOT_DIRECT_PORT, STACKS, ...)
+  ./.env            (resolved stack values: MARMOT_PORT, STACKS, ...)
 """
 
 from __future__ import annotations
@@ -70,14 +70,14 @@ def cfg(key: str, default: str = "") -> str:
 
 
 IP = cfg("IP", "127.0.0.1")
-DIRECT_PORT = cfg("MARMOT_DIRECT_PORT", "18980")
+API_PORT = cfg("MARMOT_PORT", "8980")
 STACKS = cfg("STACKS", str(ROOT))
 ADMIN_PASSWORD = cfg("MARMOT_ADMIN_PASSWORD")
 READER_PASSWORD = cfg("MARMOT_READER_PASSWORD")
 POSTGRES_USER = GLOBAL.get("POSTGRES_USER") or "postgres"
 AIRFLOW_PASSWORD = cfg("AIRFLOW_WWW_USER_PASSWORD") or ADMIN_PASSWORD
 AIRFLOW_PORT = cfg("AIRFLOW_PORT", "8080")
-API = f"http://127.0.0.1:{DIRECT_PORT}"
+API = f"http://127.0.0.1:{API_PORT}"
 
 
 def log(msg: str) -> None:

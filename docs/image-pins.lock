@@ -463,5 +463,5 @@ python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe
 # multi-arch index digests below are what compose pins. CVE scan: not yet run on
 # either digest (the dated Trivy scans predate this stack) — run verify-image-pins.sh
 # --online and a Trivy scan before relying on the count.
-ghcr.io/marmotdata/marmot@sha256:4be8ddd2c6d64d9e7e4d07e2f3f68ee35f79a764f7dfefa90573546cbbd9c097	# 0.16.3 (released 2026-12-19); one Go binary + plugin autoinstall from ghcr; app port 8080 behind csp-marmot; telemetry disabled; encryption key MARMOT_ENCRYPTION_KEY; bootstrap via marmot/bootstrap.py (admin password + pipelines + EDW reader role). CVE not scanned yet.
+ghcr.io/marmotdata/marmot@sha256:4be8ddd2c6d64d9e7e4d07e2f3f68ee35f79a764f7dfefa90573546cbbd9c097	# 0.16.3 (released 2026-12-19); one Go binary + plugin autoinstall from ghcr; web UI published directly on :8980 with its own strict hash-based CSP (no csp sidecar); telemetry disabled; encryption key MARMOT_ENCRYPTION_KEY; bootstrap via marmot/bootstrap.py (admin password + pipelines + EDW reader role). CVE not scanned yet.
 postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93	# 16-alpine: dedicated catalog Postgres for marmot-db (not the shared EDW, which stays postgres:18); data in _conf/marmot/pgdata. CVE not scanned yet.

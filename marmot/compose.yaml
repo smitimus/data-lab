@@ -1,11 +1,17 @@
 # Marmot — data catalog (search, lineage, glossary) for the data-lab
 # 261220 - initial stack, graduated from the /opt/marmot-trial proof on test/107.
 #
-# A light OpenMetadata alternative: MIT, one Go binary (ghcr.io/marmotdata/marmot),
-# its own small Postgres for the catalog store, and the shared csp-proxy sidecar
-# because the UI has no CSP knob. Marmot does not replace CloudBeaver (the
-# database IDE); it adds a searchable catalog across the EDW, dbt models and
-# Airflow DAGs.
+# A light OpenMetadata alternative: MIT, one Go binary (ghcr.io/marmotdata/marmot)
+# and its own small Postgres for the catalog store. Marmot does not replace
+# CloudBeaver (the database IDE); it adds a searchable catalog across the EDW,
+# dbt models and Airflow DAGs.
+#
+# CSP: Marmot serves its OWN strict hash-based Content-Security-Policy on every
+# response (script-src 'self' + inline-script hashes, no 'unsafe-inline'; see
+# internal/cmd/run.go::contentSecurityPolicy in marmotdata/marmot 0.16.3). It is
+# the one web surface here that needs no csp-proxy sidecar, and fronting it
+# with one replaced that stronger policy with a weaker one — measured 2026-12-20
+# (direct app had zero browser CSP violations; the sidecar did).
 #
 # Pipelines are written by marmot/bootstrap.py after start (not by init.sh):
 #   edw-postgres  -> postgresql plugin, read-only role marmot_reader, TLS verify-full
@@ -21,8 +27,8 @@
 #   - The EDW crawl uses ssl_mode=verify-full. Go crypto/x509 reads SSL_CERT_FILE;
 #     the CA is mounted at /etc/pg/tls/ca.crt, and its SAN is DNS postgres (the
 #     shared EDW's compose name).
-#   - The UI is reachable on the LAN only through csp-marmot; the app port is
-#     loopback-bound on 127.0.0.1:${MARMOT_DIRECT_PORT:-18980}.
+#   - The UI is published directly on ${MARMOT_PORT:-8980}; Marmot's built-in
+#     hash-based CSP is the LAN policy (no csp-proxy sidecar).
 services:
   marmot-db:
     container_name: marmot-db
@@ -75,7 +81,7 @@ services:
       - ${CONF}/postgres/tls/ca.crt:/etc/pg/tls/ca.crt:ro
       - ${STACKS}/airflow/dbt/grocery:/dbt-target/grocery:ro
     ports:
-      - 127.0.0.1:${MARMOT_DIRECT_PORT:-18980}:8080
+      - "${MARMOT_PORT:-8980}:8080"
     restart: unless-stopped
     labels:
       - homepage.group=${HOMEPAGE_GROUP}
@@ -93,47 +99,6 @@ services:
         max-size: 10m
         max-file: "3"
 
-  csp-marmot:
-    image: python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b  # 3.12.16
-    pull_policy: missing
-    container_name: csp-marmot
-    restart: unless-stopped
-    command:
-      - python
-      - /csp-proxy.py
-      - --surface=marmot
-      - --listen-port=3993
-      - --upstream-host=marmot
-      - --upstream-port=8080
-    volumes:
-      - ../csp-proxy.py:/csp-proxy.py:ro
-    ports:
-      - "${MARMOT_PORT:-8980}:3993"
-    depends_on:
-      - marmot
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - |
-          import sys, urllib.request as u
-          try:
-              sys.exit(0 if u.urlopen("http://127.0.0.1:3993/health", timeout=5).status == 200 else 1)
-          except Exception:
-              sys.exit(1)
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 30s
-    mem_limit: 256m
-    logging:
-      driver: json-file
-      options:
-        max-size: 10m
-        max-file: "3"
-    networks:
-      - marmot_network
 
 networks:
   marmot_network:
