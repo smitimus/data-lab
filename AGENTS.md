@@ -50,7 +50,7 @@ hardening with `init.sh`'s original `chmod 777` grants (kanban t_9219e4fe).
 | `/opt/data-lab/_conf/<service>/` | Runtime data — config files, databases, logs. Seeded by init.sh |
 
 **Self-contained stacks** (source mounted into container): airflow, postgres, verisim-grocery
-**Seeded stacks** (init.sh copies stacks/ → _conf/): superset, cloudbeaver, homepage
+**Seeded stacks** (init.sh copies stacks/ → _conf/): superset, cloudbeaver, homepage, marmot (runtime data dir only)
 
 ## Stack Lifecycle
 
@@ -65,6 +65,7 @@ bash setup.sh   # first-time only: adopt stacks in Dockhand
 
 **Start order**: dockhand → homepage → postgres (**gated on readiness**, not a
 sleep — see `wait_for_postgres` in start.sh) → verisim-grocery → airflow → superset → cloudbeaver → dbt-docs
+→ objectstore → marmot (then `marmot/bootstrap.py`: admin password, EDW reader role, catalog pipelines)
 
 **Fresh deploy** (repo already cloned): `bash init.sh && bash start.sh` then `bash setup.sh` (first-time only: adopt stacks in Dockhand).
 
@@ -86,6 +87,7 @@ sleep — see `wait_for_postgres` in start.sh) → verisim-grocery → airflow �
 ## Environment Variables
 
 - **Source of truth**: `/opt/data-lab/global.env`
+- **Universal console login (261220)**: `CONSOLE_PASSWORD` is the one hand-typed password for every web console (CloudBeaver, Superset, Airflow, Marmot). Each console's own key (`CB_ADMIN_PASSWORD`, `SUPERSET_ADMIN_PASSWORD`, `AIRFLOW_WWW_USER_PASSWORD`, `MARMOT_ADMIN_PASSWORD`) is kept equal to it by `generate-secrets.sh` / `install.sh`. Writing `global.env` is not a live rotation — rotate with each service's own reset; a rebuild keeps the value via infra's `global-env.overrides`. Marmot secrets: `MARMOT_DB_PASSWORD`, `MARMOT_ENCRYPTION_KEY`, `MARMOT_READER_PASSWORD` (marmot/README.md).
 - **Sync**: `cd /opt/data-lab && python3 global-env-sync.py` (pushes globals to all service .env files)
 - **Rule**: Docker Compose only reads `.env` from the same dir as `compose.yaml`. Never use `env_file:` directive.
 - **Override protection**: global-env-sync.py preserves lines with comments: `different`, `override`, `service-specific`, `custom`, `note`
@@ -472,7 +474,8 @@ mart (mart_*) — revenue, labor, inventory, loyalty, products, etc.
   │
   ├── Superset dashboards (BI)
   ├── CloudBeaver (ad-hoc queries)
-  └── dbt Docs (catalog + lineage + tests)
+  ├── dbt Docs (catalog + lineage + tests)
+  └── Marmot (searchable catalog, lineage, glossary)
 ```
 
 ### Staging Layer (41 models)
@@ -504,6 +507,7 @@ stack — they were documentation that reported DOWN for a running service:
 | Superset | `curl -s -o /dev/null -w "%{http_code}" http://localhost:8088/health` | 200 (was `/api/v1/health` → **404**) |
 | dbt Docs | `curl -s -o /dev/null -w "%{http_code}" http://localhost:8082/index.html` | 200 |
 | CloudBeaver | `curl -s -o /dev/null -w "%{http_code}" http://localhost:8978` | 200 |
+| Marmot | `curl -s -o /dev/null -w "%{http_code}" http://localhost:8980/health` | 200 |
 
 Airflow's is the richer one: `/api/v2/monitor/health` reports the metadatabase,
 scheduler, triggerer and dag_processor separately.
@@ -532,6 +536,7 @@ curl -s -o /dev/null -w "%{http_code}" http://localhost:8088/health
 # dbt Docs
 curl -s -o /dev/null -w "%{http_code}" http://localhost:8082/index.html
 
+# Marmot (trial stack: login bootstrap + pipelines via python3 marmot/bootstrap.py)
 # CloudBeaver
 curl -s -o /dev/null -w "%{http_code}" http://localhost:8978
 
@@ -573,7 +578,7 @@ docker ps --format "table {{.Names}}\t{{.Status}}" | grep -v Exited
 init.sh only seeds _conf/ for these 6 services (hardcoded in the script):
 
 ```
-superset cloudbeaver homepage postgres airflow verisim-grocery
+superset cloudbeaver homepage postgres airflow verisim-grocery marmot
 ```
 
 If adding a new seeded stack, add its name to: the wipe-check list, the mkdir section, and the seed section in init.sh.

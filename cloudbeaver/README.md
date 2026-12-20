@@ -5,7 +5,7 @@
 |----------|--------------------------------------------------------------|
 | URL      | http://YOUR_SERVER_IP:8978                                   |
 | Username | value of `CB_ADMIN_NAME` in `global.env` (default: `admin`) |
-| Password | value of `CB_ADMIN_PASSWORD` in `global.env` — generated, not published |
+| Password | the **universal console password** — `CONSOLE_PASSWORD` in `global.env` (= `CB_ADMIN_PASSWORD`), generated per host, not published |
 | Port     | 8978                                                         |
 
 The password is not in this file, and that is the point (t_29683062). It used to

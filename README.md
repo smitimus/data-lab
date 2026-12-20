@@ -2,7 +2,7 @@
 
 A full analytics engineering stack with realistic grocery store mock data, pre-wired and ready to explore. One command on a fresh Debian machine gives you a complete data pipeline.
 
-**Stack:** Verisim Grocery (mock data) → API DAG (Airflow) → PostgreSQL EDW → dbt (transform) → Superset (BI) + dbt Docs (catalog) + CloudBeaver (DB IDE) + Airflow (orchestration)
+**Stack:** Verisim Grocery (mock data) → API DAG (Airflow) → PostgreSQL EDW → dbt (transform) → Superset (BI) + dbt Docs (catalog) + Marmot (searchable catalog, lineage, glossary) + CloudBeaver (DB IDE) + Airflow (orchestration)
 
 ---
 
@@ -32,10 +32,11 @@ Verisim Grocery          →  API DAG (Airflow)      →  PostgreSQL EDW
 | Service | URL | Credentials | Purpose |
 |---------|-----|-------------|---------|
 | Homepage | http://SERVER_IP:80 | no auth | Service dashboard |
-| Airflow | http://SERVER_IP:8080 | admin / generated (see `global.env`) | Pipeline orchestration |
-| Superset | http://SERVER_IP:8088 | admin / generated (see `global.env`) | BI dashboards |
-| CloudBeaver | http://SERVER_IP:8978 | set on first login | Database IDE |
-| dbt Docs | http://SERVER_IP:8082 | no auth | Data catalog |
+| Airflow | http://SERVER_IP:8080 | admin / **universal console password** (`CONSOLE_PASSWORD` in `global.env`) | Pipeline orchestration |
+| Superset | http://SERVER_IP:8088 | admin / **universal console password** | BI dashboards |
+| CloudBeaver | http://SERVER_IP:8978 | admin / **universal console password** | Database IDE |
+| Marmot | http://SERVER_IP:8980 | admin / **universal console password** | Searchable data catalog, lineage, glossary |
+| dbt Docs | http://SERVER_IP:8082 | no auth | dbt lineage and docs |
 | Dockhand | http://SERVER_IP:3000 | no auth (disabled) | Docker management |
 | Verisim UI | http://SERVER_IP:8501 | no auth | Generator control |
 | Verisim API | http://SERVER_IP:8010/docs | no auth | REST API |
@@ -180,6 +181,9 @@ Manual alternative: Superset → Dashboards → ⋮ → Import, then select the 
    the host (the deployed tree): `bash /opt/data-lab/install.sh --dashboards-only`
 4. **Adopt stacks in Dockhand:** `bash setup.sh` (or follow prompts)
 5. **dbt Docs catalog** — browse model lineage and columns at `http://SERVER_IP:8082`
+6. **Marmot catalog** — search assets, lineage and glossary at `http://SERVER_IP:8980`
+   (admin / universal console password); its pipelines for the EDW, dbt models and
+   Airflow DAGs are created by `marmot/bootstrap.py` on stack start
 
 ---
 
@@ -194,6 +198,7 @@ Each service has its own README with access details, config files, and usage not
 | Ingestion (API DAG) | [airflow/dags/grocery_ingest_api.py](airflow/dags/grocery_ingest_api.py) |
 | Superset | [superset/README.md](superset/README.md) |
 | CloudBeaver | [cloudbeaver/README.md](cloudbeaver/README.md) |
+| Marmot | [marmot/README.md](marmot/README.md) — data catalog, universal console login, pipelines |
 | Homepage | [homepage/README.md](homepage/README.md) |
 | dbt Docs | [dbt-docs/compose.yaml](dbt-docs/compose.yaml) |
 | Dockhand | [dockhand/README.md](dockhand/README.md) |

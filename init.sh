@@ -110,7 +110,7 @@ confirm() {
 # is non-empty it means a previous deploy has left data behind; the user is
 # prompted to choose between a clean wipe or an in-place re-seed.
 EXISTING_DIRS=()
-for d in airflow postgres superset cloudbeaver homepage dockhand; do
+for d in airflow postgres superset cloudbeaver homepage dockhand marmot; do
     [ -d "$CONF/$d" ] && EXISTING_DIRS+=("$CONF/$d")
 done
 
@@ -604,6 +604,8 @@ chmod -R u+rwX,g+rwX,o-rwx $CONF/airflow/logs
 mkdir -p $CONF/postgres/data                         # PostgreSQL data files (WAL, tables, indexes)
 mkdir -p $CONF/superset/data                         # Superset cache and export scratch space
 mkdir -p $CONF/dockhand                              # Dockhand app database (SQLite)
+mkdir -p $CONF/marmot/pgdata                         # Marmot catalog Postgres data (own cluster)
+chmod 700 $CONF/marmot $CONF/marmot/pgdata
 
 
 # -----------------------------------------------------------------------------

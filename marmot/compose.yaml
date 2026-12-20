@@ -1,0 +1,143 @@
+# Marmot — data catalog (search, lineage, glossary) for the data-lab
+# 261220 - initial stack, graduated from the /opt/marmot-trial proof on test/107.
+#
+# A light OpenMetadata alternative: MIT, one Go binary (ghcr.io/marmotdata/marmot),
+# its own small Postgres for the catalog store, and the shared csp-proxy sidecar
+# because the UI has no CSP knob. Marmot does not replace CloudBeaver (the
+# database IDE); it adds a searchable catalog across the EDW, dbt models and
+# Airflow DAGs.
+#
+# Pipelines are written by marmot/bootstrap.py after start (not by init.sh):
+#   edw-postgres  -> postgresql plugin, read-only role marmot_reader, TLS verify-full
+#   dbt-grocery   -> dbt plugin reading ${STACKS}/airflow/dbt/grocery/target
+#   airflow-dags  -> airflow plugin (DAGs) against the Airflow web API
+#
+# Security notes:
+#   - MARMOT_ADMIN_PASSWORD equals CONSOLE_PASSWORD (the universal console login).
+#     First login is admin/admin; bootstrap.py sets the password via the API.
+#   - MARMOT_ENCRYPTION_KEY encrypts stored pipeline credentials in the catalog
+#     DB. Losing or changing it makes stored credential columns unreadable; keep
+#     it with the host's global.env.
+#   - The EDW crawl uses ssl_mode=verify-full. Go crypto/x509 reads SSL_CERT_FILE;
+#     the CA is mounted at /etc/pg/tls/ca.crt, and its SAN is DNS postgres (the
+#     shared EDW's compose name).
+#   - The UI is reachable on the LAN only through csp-marmot; the app port is
+#     loopback-bound on 127.0.0.1:${MARMOT_DIRECT_PORT:-18980}.
+services:
+  marmot-db:
+    container_name: marmot-db
+    image: postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93  # 16-alpine
+    pull_policy: missing
+    environment:
+      TZ: ${TZ}
+      POSTGRES_USER: marmot
+      POSTGRES_PASSWORD: ${MARMOT_DB_PASSWORD:?MARMOT_DB_PASSWORD is unset — run bash generate-secrets.sh}
+      POSTGRES_DB: marmot
+    volumes:
+      - ${CONF}/marmot/pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U marmot -d marmot"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - marmot_network
+
+  marmot:
+    container_name: marmot
+    image: ghcr.io/marmotdata/marmot@sha256:4be8ddd2c6d64d9e7e4d07e2f3f68ee35f79a764f7dfefa90573546cbbd9c097  # 0.16.3
+    pull_policy: missing
+    depends_on:
+      marmot-db:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ}
+      MARMOT_DATABASE_HOST: marmot-db
+      MARMOT_DATABASE_PORT: "5432"
+      MARMOT_DATABASE_USER: marmot
+      MARMOT_DATABASE_PASSWORD: ${MARMOT_DB_PASSWORD:?MARMOT_DB_PASSWORD is unset — run bash generate-secrets.sh}
+      MARMOT_DATABASE_NAME: marmot
+      MARMOT_DATABASE_SSLMODE: disable
+      MARMOT_SERVER_ENCRYPTION_KEY: ${MARMOT_ENCRYPTION_KEY:?MARMOT_ENCRYPTION_KEY is unset — run bash generate-secrets.sh}
+      MARMOT_SERVER_ROOT_URL: http://${IP}:${MARMOT_PORT:-8980}
+      MARMOT_TELEMETRY_ENABLED: "false"
+      MARMOT_PLUGINS_ALLOWED_FILE_PATHS: /dbt-target/grocery
+      SSL_CERT_FILE: /etc/pg/tls/ca.crt
+    volumes:
+      - ${CONF}/postgres/tls/ca.crt:/etc/pg/tls/ca.crt:ro
+      - ${STACKS}/airflow/dbt/grocery:/dbt-target/grocery:ro
+    ports:
+      - 127.0.0.1:${MARMOT_DIRECT_PORT:-18980}:8080
+    restart: unless-stopped
+    labels:
+      - homepage.group=${HOMEPAGE_GROUP}
+      - homepage.name=Marmot
+      - homepage.icon=mdi-database
+      - homepage.href=http://${IP}:${MARMOT_PORT:-8980}/
+      - homepage.description=Data catalog — search, lineage, glossary (universal console login)
+    networks:
+      - marmot_network
+      - postgres_network
+    mem_limit: 768m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  csp-marmot:
+    image: python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b  # 3.12.16
+    pull_policy: missing
+    container_name: csp-marmot
+    restart: unless-stopped
+    command:
+      - python
+      - /csp-proxy.py
+      - --surface=marmot
+      - --listen-port=3993
+      - --upstream-host=marmot
+      - --upstream-port=8080
+    volumes:
+      - ../csp-proxy.py:/csp-proxy.py:ro
+    ports:
+      - "${MARMOT_PORT:-8980}:3993"
+    depends_on:
+      - marmot
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys, urllib.request as u
+          try:
+              sys.exit(0 if u.urlopen("http://127.0.0.1:3993/health", timeout=5).status == 200 else 1)
+          except Exception:
+              sys.exit(1)
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - marmot_network
+
+networks:
+  marmot_network:
+    driver: bridge
+  postgres_network:
+    external: true
+    name: postgres_postgres_network

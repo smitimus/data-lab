@@ -637,6 +637,23 @@ remove_legacy_minio() {
 remove_legacy_minio
 start_or_fail objectstore
 
+# 10b. Marmot — data catalog (search, lineage, glossary across EDW/dbt/Airflow).
+#      Started last: needs postgres (EDW TLS + marmot_reader role), airflow
+#      (its web API and the dbt target it generates) and dbt-docs' tree
+#      agreement already established. The catalog's own Postgres lives in
+#      _conf/marmot/pgdata; bootstrap.py waits for the API + plugin load and
+#      then sets the admin password, ensures the EDW reader role and creates/
+#      updates the three pipelines (all idempotent; no secrets in logs).
+#      A bootstrap failure must count as a stack failure — the app container
+#      being up is not the claim; a logged-in, seeded catalog is.
+start_or_fail marmot
+if docker inspect -f '{{.State.Running}}' marmot 2>/dev/null | grep -q true; then
+    echo "  marmot: bootstrapping catalog (admin password, EDW role, pipelines)..."
+    if ! python3 "$STACKS/marmot/bootstrap.py"; then
+        fail_stack "marmot bootstrap" 1
+    fi
+fi
+
 echo ""
 if [ "$FAILURES" -gt 0 ]; then
     echo "=== $FAILURES stack(s) failed to start ==="

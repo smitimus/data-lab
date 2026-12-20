@@ -284,7 +284,7 @@ decision. Re-run the CVE scan whenever a bump happens — Trivy's database moves
 daily, so a scan result is a dated record, not a standing claim, and the committed
 `docs/cve-scan-*.md` files are that history.
 
-## Current state (scan 2026-12-09; objectstore re-pinned 2026-12-09 to RustFS 1.0.7; verisim-grocery re-pinned 2026-12-07 to 1.3.10)
+## Current state (scan 2026-12-09; objectstore re-pinned 2026-12-09 to RustFS 1.0.7; verisim-grocery re-pinned 2026-12-07 to 1.3.10; Marmot catalog images added 2026-12-20, not yet scanned)
 
 | image | pin | registry | CVE (CRIT/HIGH) |
 |---|---|---|---|
@@ -295,6 +295,8 @@ daily, so a scan result is a dated record, not a standing claim, and the committ
 | `docker.io/smiti/verisim-grocery` | `341c874bd6de…` (1.3.10) | **reachable** (Docker Hub; pinned literally since 261219 — estate registry lane retired, its 1.3.8/1.3.9/1.3.10 answered 404 on 261207 while 1.3.6/1.3.8 were mirrored) | 6 / 150 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
 | `smiti/verisim-support` | `480ffb6b8591…` (1.3.9) | **reachable** (Docker Hub, published 2026-12-07) | 6 / 150 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
 | `python:3.12-slim` | `5e2bdb1b0d54…` (3.12.16) | reachable (Docker Hub, re-measured 261207) | 0 / 55 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
+| `ghcr.io/marmotdata/marmot` | `4be8ddd2c6d6…` (0.16.3) | reachable (ghcr.io, public) | not scanned yet (added 261220 with the Marmot catalog stack) |
+| `postgres` | `e7642ac3e515…` (16-alpine) | reachable (Docker Hub, public) | not scanned yet (added 261220; the dedicated `marmot-db`, separate from the EDW's `postgres:18` tag) |
 
 Every live row names its registry host literally and publicly: the objectstore images
 and the Docker Hub pins are public, and since 261219 the grocery pin names

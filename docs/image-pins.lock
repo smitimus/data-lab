@@ -456,3 +456,12 @@ smiti/verisim-support@sha256:480ffb6b859171dab969e52c7d5d845e75a22ff82b4a05260aa
 # the 261116 pin); it now names this record and its counts. The pin's digest text
 # itself is untouched by this edit.
 python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b	# 3.12.16 — CSP sidecar interpreter for cloudbeaver/dbt-docs/homepage (cd58426, t_f4202b79); recorded 261116 by t_3ad51939; CVE scan docs/cve-scan-2026-12-07.md (0 CRITICAL / 55 HIGH)
+
+# --- marmot: catalog app + its own Postgres, PUBLIC, digest-pinned, 261220 ----------
+# Marmot (MIT, ghcr.io/marmotdata/marmot 0.16.3) joined the stack 2026-12-20 after the
+# /opt/marmot-trial proof on test/107. Both images are public and digest-pinned; the
+# multi-arch index digests below are what compose pins. CVE scan: not yet run on
+# either digest (the dated Trivy scans predate this stack) — run verify-image-pins.sh
+# --online and a Trivy scan before relying on the count.
+ghcr.io/marmotdata/marmot@sha256:4be8ddd2c6d64d9e7e4d07e2f3f68ee35f79a764f7dfefa90573546cbbd9c097	# 0.16.3 (released 2026-12-19); one Go binary + plugin autoinstall from ghcr; app port 8080 behind csp-marmot; telemetry disabled; encryption key MARMOT_ENCRYPTION_KEY; bootstrap via marmot/bootstrap.py (admin password + pipelines + EDW reader role). CVE not scanned yet.
+postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93	# 16-alpine: dedicated catalog Postgres for marmot-db (not the shared EDW, which stays postgres:18); data in _conf/marmot/pgdata. CVE not scanned yet.

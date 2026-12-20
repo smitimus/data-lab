@@ -42,7 +42,8 @@ retire_legacy_containers() {
 
 retire_legacy_containers
 
-stop objectstore     # S3 storage (RustFS) — standalone; stop first (reverse of start order)
+stop marmot           # Data catalog — started last (after objectstore); stop first
+stop objectstore      # S3 storage (RustFS) — standalone
 
 # Stacks are stopped in reverse start order so that dependents are torn down
 # before the services they depend on.  Stopping postgres before Airflow, for

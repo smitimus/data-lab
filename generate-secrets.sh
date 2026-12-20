@@ -67,9 +67,15 @@
 #   ENCRYPTION_KEY          – Dockhand credential encryption at rest
 #   CB_ADMIN_NAME           – CloudBeaver console username
 #   CB_ADMIN_PASSWORD       – CloudBeaver console password
+#   CONSOLE_PASSWORD        – universal console password (CloudBeaver, Superset,
+#                             Airflow, Marmot share this one value; 261220)
 #   AIRFLOW_WWW_USER_PASSWORD – Airflow web console admin (t_8bfb10c8)
 #   SUPERSET_ADMIN_PASSWORD – Superset admin login (t_8bfb10c8)
 #   VERISIM_POSTGRES_PASSWORD – source database password (t_8bfb10c8)
+#   MARMOT_ADMIN_PASSWORD   – Marmot catalog admin (alias of CONSOLE_PASSWORD)
+#   MARMOT_DB_PASSWORD      – Marmot catalog Postgres role password
+#   MARMOT_ENCRYPTION_KEY   – Marmot stored-credential encryption key
+#   MARMOT_READER_PASSWORD  – read-only marmot_reader role on the EDW
 #
 # The last three follow a different rule from everything above: they are APPLIED
 # ONCE by their service (first init), so this script FILLS them and never
@@ -229,6 +235,23 @@ generate_password() {
     # a short read is still a valid password, so only a truly empty result fails.
     printf '\n'
 }
+# Universal console password (261220): one value for CloudBeaver, Superset,
+# Airflow and Marmot. 32 chars from the safe alphanumeric alphabet, with at
+# least one lower, one upper and one digit guaranteed so it satisfies
+# CloudBeaver's restored policy (minLength 8, mixed case, minNumberCount 1) on
+# every draw. Uses the same safe charset as generate_password so it survives
+# URLs, YAML, shell and SQL.
+generate_console_password() {
+    python3 - <<'PY'
+import secrets, string
+groups = (string.ascii_lowercase, string.ascii_uppercase, string.digits)
+alphabet = "".join(groups)
+pw = [secrets.choice(g) for g in groups] + [secrets.choice(alphabet) for _ in range(29)]
+secrets.SystemRandom().shuffle(pw)
+print("".join(pw))
+PY
+}
+
 
 # generate_s3_access_key
 # MinIO's root USER, not a password: 20 chars, same safe charset, >= 3.
@@ -661,6 +684,43 @@ else
     fi
 fi
 
+# --- CONSOLE_PASSWORD: one universal console password (261220) --------------
+# The user-facing contract is ONE hand-typed password for every web console on
+# the host. It lives in CONSOLE_PASSWORD; the per-service keys (CB_ADMIN_PASSWORD,
+# AIRFLOW_WWW_USER_PASSWORD, SUPERSET_ADMIN_PASSWORD, MARMOT_ADMIN_PASSWORD) are
+# aliases kept equal on fresh installs. On a host that already has a concrete
+# value this script adopts it (preferring CloudBeaver's key) rather than
+# generating a value the running consoles would not accept; concrete aliases
+# that already disagree are KEPT and named — rotating a live console is a
+# deliberate per-service step, not a file edit.
+if is_missing "$(get_env "$GLOBAL_ENV" "CONSOLE_PASSWORD")"; then
+    console_adopted=""
+    for console_cand in CB_ADMIN_PASSWORD SUPERSET_ADMIN_PASSWORD AIRFLOW_WWW_USER_PASSWORD MARMOT_ADMIN_PASSWORD; do
+        console_val=$(get_env "$GLOBAL_ENV" "$console_cand")
+        case "$console_val" in
+            ""|GENERATE_ME_*|YOUR_*|admin|verisim|postgres) continue ;;
+        esac
+        console_adopted="$console_val"
+        break
+    done
+    if [ -n "$console_adopted" ]; then
+        set_env_var "$GLOBAL_ENV" "CONSOLE_PASSWORD" "$console_adopted"
+        success "Adopted CONSOLE_PASSWORD from an existing console credential"
+    else
+        set_env_var "$GLOBAL_ENV" "CONSOLE_PASSWORD" "$(generate_console_password)"
+        success "Set CONSOLE_PASSWORD (universal console password)"
+        GENERATED=$((GENERATED + 1))
+    fi
+else
+    info "CONSOLE_PASSWORD already set — skip"
+fi
+CONSOLE_PASSWORD_VALUE=$(get_env "$GLOBAL_ENV" "CONSOLE_PASSWORD")
+if is_missing "$CONSOLE_PASSWORD_VALUE"; then
+    err "CONSOLE_PASSWORD is still a placeholder after generation — refusing to continue"
+    exit 1
+fi
+UNIVERSAL_CONSOLE_KEYS="CB_ADMIN_PASSWORD AIRFLOW_WWW_USER_PASSWORD SUPERSET_ADMIN_PASSWORD MARMOT_ADMIN_PASSWORD"
+
 # CB_ADMIN_NAME / CB_ADMIN_PASSWORD (CloudBeaver console login — unique, not shared)
 CB_NAME_EXISTING=$(get_env "$GLOBAL_ENV" "CB_ADMIN_NAME")
 CB_PASS_EXISTING=$(get_env "$GLOBAL_ENV" "CB_ADMIN_PASSWORD")
@@ -672,8 +732,8 @@ else
     info "CB_ADMIN_NAME already set — skip"
 fi
 if is_missing "$CB_PASS_EXISTING"; then
-    set_env_var "$GLOBAL_ENV" "CB_ADMIN_PASSWORD" "$(generate_cb_admin_password)"
-    success "Set CB_ADMIN_PASSWORD"
+    set_env_var "$GLOBAL_ENV" "CB_ADMIN_PASSWORD" "$CONSOLE_PASSWORD_VALUE"
+    success "Set CB_ADMIN_PASSWORD (universal console password)"
     GENERATED=$((GENERATED + 1))
     # This one cannot be a silent write, and the reason is not obvious enough
     # to leave to the reader: CloudBeaver applies CB_ADMIN_NAME /
@@ -697,6 +757,10 @@ if is_missing "$CB_PASS_EXISTING"; then
     warn "  script does for you. See cloudbeaver/README.md."
 else
     info "CB_ADMIN_PASSWORD already set — skip"
+    if [ "$CB_PASS_EXISTING" != "$CONSOLE_PASSWORD_VALUE" ]; then
+        warn "CB_ADMIN_PASSWORD differs from CONSOLE_PASSWORD — KEPT (a live CloudBeaver"
+        warn "  workspace holds the value it initialized with; see cloudbeaver/README.md)"
+    fi
 fi
 
 # --- Service console + source-database credentials (t_8bfb10c8) -------------
@@ -750,6 +814,7 @@ console_service_env() {  # console_service_env KEY -> the .env that owns the liv
         AIRFLOW_WWW_USER_PASSWORD) printf '%s/airflow/.env' "$SCRIPT_DIR" ;;
         SUPERSET_ADMIN_PASSWORD)   printf '%s/superset/.env' "$SCRIPT_DIR" ;;
         VERISIM_POSTGRES_*)        printf '%s/verisim-grocery/.env' "$SCRIPT_DIR" ;;
+        MARMOT_ADMIN_PASSWORD)     printf '%s/marmot/.env' "$SCRIPT_DIR" ;;
     esac
 }
 
@@ -770,7 +835,7 @@ warn_console_rotation() {  # warn_console_rotation KEY
     warn "  kanban t_4c96a817."
 }
 
-CONSOLE_KEYS="AIRFLOW_WWW_USER_PASSWORD SUPERSET_ADMIN_PASSWORD VERISIM_POSTGRES_PASSWORD"
+CONSOLE_KEYS="AIRFLOW_WWW_USER_PASSWORD SUPERSET_ADMIN_PASSWORD VERISIM_POSTGRES_PASSWORD MARMOT_ADMIN_PASSWORD"
 for console_key in $CONSOLE_KEYS; do
     console_current=$(get_env "$GLOBAL_ENV" "$console_key")
     console_env_file="$(console_service_env "$console_key")"
@@ -791,7 +856,13 @@ for console_key in $CONSOLE_KEYS; do
                 success "Adopted $console_key from ${console_env_rel} (file and service agree)"
             fi
         else
-            set_env_var "$GLOBAL_ENV" "$console_key" "$(generate_password)"
+            # Fresh install: console aliases take the universal console password;
+            # VERISIM_POSTGRES_PASSWORD is a database role and stays distinct.
+            if [ "$console_key" = "VERISIM_POSTGRES_PASSWORD" ]; then
+                set_env_var "$GLOBAL_ENV" "$console_key" "$(generate_password)"
+            else
+                set_env_var "$GLOBAL_ENV" "$console_key" "$CONSOLE_PASSWORD_VALUE"
+            fi
             success "Set $console_key"
             GENERATED=$((GENERATED + 1))
         fi
@@ -810,6 +881,13 @@ for console_key in $CONSOLE_KEYS; do
         fi
     else
         info "$console_key already set — skip"
+        case "$console_key" in
+            AIRFLOW_WWW_USER_PASSWORD|SUPERSET_ADMIN_PASSWORD|MARMOT_ADMIN_PASSWORD)
+                if [ "$console_current" != "$CONSOLE_PASSWORD_VALUE" ]; then
+                    warn "$console_key differs from CONSOLE_PASSWORD — KEPT (rotate the live"
+                    warn "  console deliberately; do not desynchronise a running login by rewrite)"
+                fi ;;
+        esac
         if [ -n "$console_live" ] && [ "$console_live" != "$console_current" ]; then
             warn "$console_key: global.env and ${console_env_rel} disagree — global.env"
             warn "  is the declaration; the sync below makes the service follow it."
@@ -824,6 +902,40 @@ if is_missing "$(get_env "$GLOBAL_ENV" VERISIM_POSTGRES_USER)"; then
     set_env_var "$GLOBAL_ENV" VERISIM_POSTGRES_USER "verisim"
     success "Set VERISIM_POSTGRES_USER (role name)"
 fi
+
+# --- Marmot catalog stack secrets (261220) ----------------------------------
+# MARMOT_DB_PASSWORD (its own Postgres), MARMOT_ENCRYPTION_KEY (encrypts stored
+# pipeline credentials) and MARMOT_READER_PASSWORD (read-only role on the EDW).
+# All three are sentinels in the template. On a live host the value in
+# marmot/.env is the one the container is running with, so a missing global key
+# ADOPTS that value; a fresh clone generates. MARMOT_ENCRYPTION_KEY is never
+# rotated by this script: changing it makes every stored pipeline credential
+# unreadable (marmot/README.md explains the backup-and-recreate rotation).
+MARMOT_ENV_PATH="$SCRIPT_DIR/marmot/.env"
+for marmot_key in MARMOT_DB_PASSWORD MARMOT_ENCRYPTION_KEY MARMOT_READER_PASSWORD; do
+    marmot_current=$(get_env "$GLOBAL_ENV" "$marmot_key")
+    marmot_live=""
+    [ -f "$MARMOT_ENV_PATH" ] && marmot_live=$(get_env "$MARMOT_ENV_PATH" "$marmot_key")
+    if is_missing "$marmot_current"; then
+        if [ -n "$marmot_live" ] && ! is_missing "$marmot_live"; then
+            set_env_var "$GLOBAL_ENV" "$marmot_key" "$marmot_live"
+            success "Adopted $marmot_key from marmot/.env"
+        else
+            case "$marmot_key" in
+                MARMOT_ENCRYPTION_KEY) marmot_new=$(generate_encryption_key) ;;
+                *)                     marmot_new=$(generate_password) ;;
+            esac
+            set_env_var "$GLOBAL_ENV" "$marmot_key" "$marmot_new"
+            success "Set $marmot_key"
+            GENERATED=$((GENERATED + 1))
+        fi
+    else
+        info "$marmot_key already set — skip"
+        if [ "$marmot_key" = "MARMOT_ENCRYPTION_KEY" ] && [ ${#marmot_current} -lt 32 ]; then
+            warn "MARMOT_ENCRYPTION_KEY is only ${#marmot_current} chars — Marmot may refuse it"
+        fi
+    fi
+done
 
 # POSTGRES_PASSWORD (EDW superuser — unique)
 # Was a concrete `postgres` in global.env's body, outside this script's scope, so

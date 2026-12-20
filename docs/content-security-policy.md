@@ -14,6 +14,7 @@ next audit does not re-derive it.
 | HomePage `:80` | no app-level knob. CSP via the `csp-homepage` sidecar (`csp-proxy.py`). **Deployed 2026-11-16.** |
 | CloudBeaver `:8978` | no app-level knob. CSP via the `csp-cloudbeaver` sidecar. **Deployed 2026-11-16.** |
 | dbt-docs `:8082` | no app-level knob. CSP via the `csp-dbt-docs` sidecar. **Deployed 2026-11-16.** |
+| Marmot `:8980` | no app-level knob. CSP via the `csp-marmot` sidecar (`marmot` surface needs `'wasm-unsafe-eval'` for the login page's WebAssembly probe). **Deployed 2026-12-20.** |
 
 Verified on CT106 `dev` against the running stack, not by reading config.
 
@@ -331,6 +332,6 @@ subresource still loads. Both print `ALL CHECKS PASSED` and exit non-zero on fai
 
 ## Deliberately left without a CSP
 
-None. All five web surfaces (Superset, Airflow, HomePage, CloudBeaver, dbt-docs) serve a policy.
+None. All six web surfaces (Superset, Airflow, HomePage, CloudBeaver, dbt-docs, Marmot) serve a policy.
 The audit's four named surfaces plus dbt-docs, which was added because it is the same class of
 surface (self-hosted docs UI, no knob) and is linked from HomePage.

@@ -172,6 +172,20 @@ print("".join(pw))
 PY
 }
 
+# Universal console password (261220): 32 chars from the safe alphanumeric
+# alphabet, guaranteed one lower/upper/digit — satisfies CloudBeaver's policy
+# and survives URLs/YAML/shell/SQL. Keep in step with generate-secrets.sh.
+generate_console_password() {
+  python3 - <<'PY'
+import secrets, string
+groups = (string.ascii_lowercase, string.ascii_uppercase, string.digits)
+alphabet = "".join(groups)
+pw = [secrets.choice(g) for g in groups] + [secrets.choice(alphabet) for _ in range(29)]
+secrets.SystemRandom().shuffle(pw)
+print("".join(pw))
+PY
+}
+
 # EDW superuser password and MinIO root credentials (t_521f96b2, ported from
 # generate-secrets.sh).
 #
@@ -868,11 +882,19 @@ main() {
   PG_PASSWORD=$(generate_password)
   S3_ACCESS_KEY=$(generate_s3_access_key)
   S3_SECRET_KEY=$(generate_password)
-  # Service console + source-database credentials (t_8bfb10c8). Distinct values,
-  # never the shared session secret: see fill_env's token list.
-  AIRFLOW_ADMIN_PW=$(generate_password)
-  SUPERSET_ADMIN_PW=$(generate_password)
+  # Console credentials (261220): ONE universal console password for every web
+  # console (CloudBeaver, Superset, Airflow, Marmot); the source database role
+  # keeps its own distinct password. Never the shared session secret.
+  CONSOLE_PW=$(generate_console_password)
+  AIRFLOW_ADMIN_PW="$CONSOLE_PW"
+  SUPERSET_ADMIN_PW="$CONSOLE_PW"
+  MARMOT_ADMIN_PW="$CONSOLE_PW"
   VERISIM_DB_PW=$(generate_password)
+  # Marmot catalog secrets (261220): internal DB role, credential-encryption key,
+  # read-only EDW role.
+  MARMOT_DB_PW=$(generate_password)
+  MARMOT_ENC_KEY=$(generate_encryption_key)
+  MARMOT_READER_PW=$(generate_password)
   # Both floors are asserted, not assumed: they are the same ones
   # generate-secrets.sh enforces, and a value below either one leaves a host
   # that cannot boot the service (MinIO refuses < 8-char root secrets outright).
@@ -1005,7 +1027,15 @@ main() {
   # with a :? guard, so a sentinel that survived this install would stop the
   # cloudbeaver stack from starting rather than falling back to a default.
   patch_global_secret CB_ADMIN_NAME       "$(generate_cb_admin_name)"
-  patch_global_secret CB_ADMIN_PASSWORD   "$(generate_cb_admin_password)"
+  patch_global_secret CB_ADMIN_PASSWORD   "$CONSOLE_PW"
+  # Universal console password (261220) + Marmot catalog secrets. The alias keys
+  # already get $CONSOLE_PW above/below; these add the primary key and the keys
+  # of the Marmot stack (own Postgres role, stored-credential key, EDW reader).
+  patch_global_secret_if_missing CONSOLE_PASSWORD        "$CONSOLE_PW"
+  patch_global_secret_if_missing MARMOT_ADMIN_PASSWORD   "$MARMOT_ADMIN_PW"
+  patch_global_secret_if_missing MARMOT_DB_PASSWORD      "$MARMOT_DB_PW"
+  patch_global_secret_if_missing MARMOT_ENCRYPTION_KEY   "$MARMOT_ENC_KEY"
+  patch_global_secret_if_missing MARMOT_READER_PASSWORD  "$MARMOT_READER_PW"
   # The EDW and MinIO credentials (t_521f96b2).  Same rule, same reason, and the
   # reason the rule exists at all: while global.env still holds one of the values
   # this tree published (postgres / admin / adminadmin) these go in, and on a

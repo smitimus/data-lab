@@ -253,7 +253,8 @@ KEYS_GENERATED="$KEYS_STRING $KEYS_SHAPED $KEYS_CRED $KEYS_CLOUDBEAVER"
 # passwords that are only ever filled (KEYS_CONSOLE). Part 6's footprint
 # assertion is a SET against this, so a new secret cannot land without teaching
 # the assertion about it.
-KEYS_PATCHED="$KEYS_GENERATED $KEYS_CONSOLE"
+KEYS_MARMOT="CONSOLE_PASSWORD MARMOT_ADMIN_PASSWORD MARMOT_DB_PASSWORD MARMOT_ENCRYPTION_KEY MARMOT_READER_PASSWORD"
+KEYS_PATCHED="$KEYS_GENERATED $KEYS_CONSOLE $KEYS_MARMOT"
 
 env_value() {   # env_value <file> <key>   (strips an inline comment)
   sed -n "s/^$2=//p" "$1" | head -1 | sed 's/[[:space:]]*#.*$//'
@@ -647,14 +648,18 @@ for k in $KEYS_CONSOLE; do
   [ "$v" = "$SHARED" ] && DUP="$DUP $k=shared-secret"
 done
 check_eq "no console password equals the shared session secret" "$DUP" ""
-DUP=""
-for k in $KEYS_CONSOLE; do
-  for j in $KEYS_CONSOLE; do
-    [ "$k" = "$j" ] && continue
-    [ "$(env_value "$WORK/global.env" "$k")" = "$(env_value "$WORK/global.env" "$j")" ] && DUP="$DUP $k=$j"
-  done
+# 261220: the console credentials now share ONE universal password
+# (CONSOLE_PASSWORD). The source-database role (VERISIM_POSTGRES_PASSWORD)
+# stays distinct. Assert aliases == CONSOLE_PASSWORD and verisim != console.
+UNIV="$(env_value "$WORK/global.env" CONSOLE_PASSWORD)"
+MISMATCH=""
+for k in CB_ADMIN_PASSWORD AIRFLOW_WWW_USER_PASSWORD SUPERSET_ADMIN_PASSWORD MARMOT_ADMIN_PASSWORD; do
+  [ "$(env_value "$WORK/global.env" "$k")" = "$UNIV" ] || MISMATCH="$MISMATCH $k"
 done
-check_eq "the three console passwords are distinct from each other" "$DUP" ""
+check_eq "console aliases equal the universal CONSOLE_PASSWORD" "$MISMATCH" ""
+check "CONSOLE_PASSWORD is set and not empty" "$([ -n "$UNIV" ] && echo 0 || echo 1)"
+check "VERISIM_POSTGRES_PASSWORD stays distinct from CONSOLE_PASSWORD" \
+  "$([ "$(env_value "$WORK/global.env" VERISIM_POSTGRES_PASSWORD)" != "$UNIV" ] && echo 0 || echo 1)"
 
 SUM_BEFORE="$(sed -n 's/^\(AIRFLOW_[A-Z_]*\|SUPERSET_SECRET_KEY\|ENCRYPTION_KEY\|SUPERSET_ADMIN_PASSWORD\|VERISIM_POSTGRES_[A-Z]*\)=.*/&/p' "$WORK/global.env" | md5sum)"
 ( cd "$WORK" && bash generate-secrets.sh ) > /dev/null 2>&1
@@ -760,6 +765,11 @@ P_S3S="SYNTHETIC-s3-secret-01"
 P_AFP="SYNTHETIC-airflow-admin-pw-01"
 P_SSP="SYNTHETIC-superset-admin-pw-01"
 P_VPW="SYNTHETIC-verisim-db-pw-01"
+# ...and the universal console password + Marmot secrets (261220)
+P_CONSOLE="SYNTHETIC-console-pw-01"
+P_MDB="SYNTHETIC-marmot-db-pw-01"
+P_MEK="U1lOVEhFVElDLW1hcm1vdC1rZXktMzItYnl0ZXM="
+P_MRD="SYNTHETIC-marmot-reader-01"
 # install.sh's logger, stubbed: the extracted functions log what they did
 log() { :; }
 # the patch writes `global.env` in its cwd, so give it one
@@ -782,6 +792,11 @@ cp "$GLOBAL" "$WORK/patchdir/global.env"
   patch_global_secret_if_missing AIRFLOW_WWW_USER_PASSWORD "$P_AFP"
   patch_global_secret_if_missing SUPERSET_ADMIN_PASSWORD   "$P_SSP"
   patch_global_secret_if_missing VERISIM_POSTGRES_PASSWORD "$P_VPW"
+  patch_global_secret_if_missing CONSOLE_PASSWORD        "$P_CONSOLE"
+  patch_global_secret_if_missing MARMOT_ADMIN_PASSWORD   "$P_CONSOLE"
+  patch_global_secret_if_missing MARMOT_DB_PASSWORD      "$P_MDB"
+  patch_global_secret_if_missing MARMOT_ENCRYPTION_KEY   "$P_MEK"
+  patch_global_secret_if_missing MARMOT_READER_PASSWORD  "$P_MRD"
 ) > "$WORK/patch.log" 2>&1
 check "the extracted patch functions run" $?
 for k in $KEYS_STRING; do
@@ -808,6 +823,12 @@ check_eq_secret "install.sh writes SUPERSET_ADMIN_PASSWORD into global.env" \
   "$(env_value "$WORK/patchdir/global.env" SUPERSET_ADMIN_PASSWORD)" "$P_SSP"
 check_eq_secret "install.sh writes VERISIM_POSTGRES_PASSWORD into global.env" \
   "$(env_value "$WORK/patchdir/global.env" VERISIM_POSTGRES_PASSWORD)" "$P_VPW"
+for kv in "CONSOLE_PASSWORD:$P_CONSOLE" "MARMOT_ADMIN_PASSWORD:$P_CONSOLE" \
+          "MARMOT_DB_PASSWORD:$P_MDB" "MARMOT_ENCRYPTION_KEY:$P_MEK" \
+          "MARMOT_READER_PASSWORD:$P_MRD"; do
+  check_eq_secret "install.sh writes ${kv%%:*} into global.env" \
+    "$(env_value "$WORK/patchdir/global.env" "${kv%%:*}")" "${kv#*:}"
+done
 # Scoped to a KEY=<sentinel> line, not the bare word: global.env's prose may name
 # the sentinel vocabulary, and a bare grep would then fail on a file that had in
 # fact been fully patched (t_521f96b2).
@@ -998,6 +1019,8 @@ chmod 755 "$WORK/gp/global.env"          # what a fresh clone has (tracked 10075
   # a `secret-assignment` finding in the mirror scan.
   PG_PASSWORD=fx-pg S3_ACCESS_KEY=fx-s3a S3_SECRET_KEY=fx-s3s
   AIRFLOW_ADMIN_PW=fx-af SUPERSET_ADMIN_PW=fx-ss VERISIM_DB_PW=fx-vd
+  CONSOLE_PW=fx-console MARMOT_ADMIN_PW=fx-console MARMOT_DB_PW=fx-mdb
+  MARMOT_ENC_KEY=fx-mek MARMOT_READER_PW=fx-mrd
   patch_global_secret() { :; }           # part 6 owns what that function writes
   patch_global_secret_if_missing() { :; }
   generate_cb_admin_name() { echo cb-fixture-user; }

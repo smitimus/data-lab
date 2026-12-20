@@ -29,6 +29,7 @@ SURFACES = [
     ("homepage", 80, 13000, "localhost"),
     ("cloudbeaver", 8978, 18978, None),
     ("dbt-docs", 8082, 18082, None),
+    ("marmot", 8980, 18980, None),
 ]
 
 failures = []

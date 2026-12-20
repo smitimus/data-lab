@@ -61,6 +61,13 @@ _SURFACES: dict[str, dict[str, str]] = {
         "script-src": "'self' 'unsafe-inline'",
         "style-src": "'self' 'unsafe-inline'",
     },
+    "marmot": {
+        # Marmot (261220): self-hosted SvelteKit bundle. The login page probes
+        # WebAssembly; without 'wasm-unsafe-eval' Chromium reports
+        # script-src wasm-eval (the rest of the app loads fine).
+        "script-src": "'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+        "style-src": "'self' 'unsafe-inline'",
+    },
 }
 
 # Directives common to every surface here.
@@ -277,8 +284,16 @@ class CspProxyHandler(BaseHTTPRequestHandler):
                 body = self.rfile.read(int(length))
             conn.request(self.command, upstream_path, body=body, headers=headers)
             resp = conn.getresponse()
-            data = resp.read()
+            # Server-Sent Events (261220, found on Marmot's UI, same class as
+            # DbGate's /api/stream): resp.read() waits for EOF, which an SSE
+            # stream never sends, so the browser never receives an event. Relay
+            # SSE chunks as they arrive and end the body by closing the client
+            # connection (no Content-Length). Every other response stays
+            # buffered byte-for-byte as before.
+            is_sse = "text/event-stream" in (resp.getheader("Content-Type") or "").lower()
+            data = None if is_sse else resp.read()
         except Exception as exc:  # upstream down / timeout
+            conn.close()
             # The error response carries the policy too. It costs nothing and it
             # keeps one invariant true for every response this proxy emits: if a
             # browser is talking to this surface, the answer is headered. A 502
@@ -298,38 +313,55 @@ class CspProxyHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
+
+        try:
+            self.send_response(resp.status, resp.reason)
+            csp_name, policy = self._policy_header()
+            upstream_length = None
+            for k, v in resp.getheaders():
+                lk = k.lower()
+                if lk in _HOP_BY_HOP or lk == "content-security-policy":
+                    continue
+                if lk == "content-length":
+                    # Not forwarded as-is: the length is re-stated below from the
+                    # bytes actually written, so a chunked upstream (no length
+                    # arriving here) and a compressed one both stay framed.
+                    upstream_length = v
+                    continue
+                # Everything else goes through verbatim -- including
+                # Content-Encoding, which describes the untouched body below.
+                self.send_header(k, v)
+            for k, v in _EXTRA_HEADERS.items():
+                self.send_header(k, v)
+            self.send_header(csp_name, policy)
+            if self.command == "HEAD":
+                # No body is written for HEAD; the upstream's declared length is
+                # the only truthful value available, so echo it rather than "0".
+                if upstream_length is not None:
+                    self.send_header("Content-Length", upstream_length)
+            elif is_sse:
+                self.close_connection = True
+                self.send_header("Connection", "close")
+                self.send_header("Cache-Control", "no-cache")
+            else:
+                self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command == "HEAD":
+                pass
+            elif is_sse:
+                while True:
+                    try:
+                        chunk = resp.read1(4096)
+                    except Exception:
+                        break
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            else:
+                self.wfile.write(data)
         finally:
             conn.close()
-
-        self.send_response(resp.status, resp.reason)
-        csp_name, policy = self._policy_header()
-        upstream_length = None
-        for k, v in resp.getheaders():
-            lk = k.lower()
-            if lk in _HOP_BY_HOP or lk == "content-security-policy":
-                continue
-            if lk == "content-length":
-                # Not forwarded as-is: the length is re-stated below from the
-                # bytes actually written, so a chunked upstream (no length
-                # arriving here) and a compressed one both stay framed.
-                upstream_length = v
-                continue
-            # Everything else goes through verbatim -- including
-            # Content-Encoding, which describes the untouched body below.
-            self.send_header(k, v)
-        for k, v in _EXTRA_HEADERS.items():
-            self.send_header(k, v)
-        self.send_header(csp_name, policy)
-        if self.command == "HEAD":
-            # No body is written for HEAD; the upstream's declared length is the
-            # only truthful value available, so echo it rather than "0".
-            if upstream_length is not None:
-                self.send_header("Content-Length", upstream_length)
-        else:
-            self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(data)
 
     do_GET = _proxy
     do_HEAD = _proxy
