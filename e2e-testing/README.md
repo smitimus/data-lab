@@ -660,8 +660,9 @@ bash test-accepted-sockets.sh    # the accepted /var/run/docker.sock set (audit 
                                 # the list must resolve or the run refuses with
                                 # exit 2 naming it (t_be4787ed: a stack dropped by a
                                 # resolver error made the check run on 7 of 9 stacks
-                                # and report ok); the five `:?` variables are filled
-                                # with interpolation-only placeholders when unset so
+                                # and report ok); every `:?` variable the seven
+                                # guarding stacks declare (eleven) is filled with
+                                # interpolation-only placeholders when unset so
                                 # a bare checkout with no rendered `_conf/` resolves
                                 # all of them. A red control re-adds the socket to
                                 # airflow-scheduler in a temp copy, proves the

@@ -139,12 +139,13 @@ throwaway copy to prove the guard can fail.
    `compose.yaml` through `docker compose config` (so YAML anchors and merge keys
    are expanded exactly as the daemon sees them) and fails on any socket mount or
    `group_add` outside the table above. It needs the docker CLI but **not** a
-   running daemon, and it works on a bare checkout with no rendered `_conf/`: the
-   five variables two stacks guard with `:?` (`POSTGRES_PASSWORD`,
-   `S3_ACCESS_KEY`, `S3_SECRET_KEY` for airflow; `CB_ADMIN_NAME`,
-   `CB_ADMIN_PASSWORD` for cloudbeaver) are filled with interpolation-only
-   placeholders when unset, so what is audited is the *resolved set*, never a
-   partial one.
+   running daemon, and it works on a bare checkout with no rendered `_conf/`:
+   every `:?` variable the seven guarding stacks declare (`POSTGRES_PASSWORD`,
+   `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `CB_ADMIN_NAME`, `CB_ADMIN_PASSWORD`,
+   `AIRFLOW_WWW_USER_PASSWORD`, `SUPERSET_ADMIN_PASSWORD`,
+   `VERISIM_POSTGRES_USER`, `VERISIM_POSTGRES_PASSWORD`, `MARMOT_DB_PASSWORD`,
+   `MARMOT_ENCRYPTION_KEY`) is filled with interpolation-only placeholders when
+   unset, so what is audited is the *resolved set*, never a partial one.
 3. A stack the resolver cannot read is **refused** (exit 2, named) rather than
    skipped: a skipped stack used to be compared as if it held nothing, and on a
    bare checkout that made the accepted-set check run on 7 of 9 stacks and report

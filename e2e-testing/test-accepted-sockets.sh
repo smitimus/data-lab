@@ -45,13 +45,15 @@
 #
 # A RESOLVER THAT SKIPS A STACK IS NOT A PASS
 # -------------------------------------------
-# Five stacks in the list guard a variable with `:?`, so `docker compose config`
+# Seven stacks in the list guard a variable with `:?`, so `docker compose config`
 # cannot interpolate them on a checkout with no rendered `_conf/`: airflow needs
-# POSTGRES_PASSWORD / S3_ACCESS_KEY / S3_SECRET_KEY (plus the console logins),
+# POSTGRES_PASSWORD / S3_ACCESS_KEY / S3_SECRET_KEY / AIRFLOW_WWW_USER_PASSWORD /
+# SUPERSET_ADMIN_PASSWORD, objectstore S3_ACCESS_KEY / S3_SECRET_KEY,
 # cloudbeaver CB_ADMIN_NAME / CB_ADMIN_PASSWORD, superset
 # SUPERSET_ADMIN_PASSWORD, verisim-grocery VERISIM_POSTGRES_USER /
-# VERISIM_POSTGRES_PASSWORD, and dbt-docs POSTGRES_PASSWORD (t_bca11a62 — its
-# profile used to fall back to the published literal instead). Until t_be4787ed
+# VERISIM_POSTGRES_PASSWORD, dbt-docs POSTGRES_PASSWORD (t_bca11a62 — its
+# profile used to fall back to the published literal instead) and marmot
+# MARMOT_DB_PASSWORD / MARMOT_ENCRYPTION_KEY. Until t_be4787ed
 # the resolver below dropped
 # each of them with `|| continue`, so the accepted-set comparison ran on 7 of 9
 # stacks and printed `ok` — a truncated set reported as a complete one. Two fixes,
@@ -216,9 +218,11 @@ fi
 # t_8bfb10c8 added the four service console/source keys to the ``:?`` set, so they
 # belong here too: without a value the airflow/superset/verisim stacks do not
 # resolve at all, and a resolver that cannot read a stack must not be mistaken
-# for one with no socket (t_be4787ed).
+# for one with no socket (t_be4787ed). marmot/compose.yaml (d025fbc) guards
+# MARMOT_DB_PASSWORD and MARMOT_ENCRYPTION_KEY with `:?`; without them the stack
+# does not resolve at all (t_09ea3f26).
 INTERP_VALUE="socket-audit-interpolation-only"
-INTERP_VARS="POSTGRES_PASSWORD S3_ACCESS_KEY S3_SECRET_KEY CB_ADMIN_NAME CB_ADMIN_PASSWORD AIRFLOW_WWW_USER_PASSWORD SUPERSET_ADMIN_PASSWORD VERISIM_POSTGRES_USER VERISIM_POSTGRES_PASSWORD"
+INTERP_VARS="POSTGRES_PASSWORD S3_ACCESS_KEY S3_SECRET_KEY CB_ADMIN_NAME CB_ADMIN_PASSWORD AIRFLOW_WWW_USER_PASSWORD SUPERSET_ADMIN_PASSWORD VERISIM_POSTGRES_USER VERISIM_POSTGRES_PASSWORD MARMOT_DB_PASSWORD MARMOT_ENCRYPTION_KEY"
 INTERP_FILLED=""
 for _v in $INTERP_VARS; do
   if [ -z "${!_v:-}" ]; then
