@@ -23,9 +23,13 @@
 #          deploy/reset, and the app re-initialises the DB auth-OFF on first boot.
 #          Measured twice: the 2026-10-01 fix (t_0452633c) recorded 401 on
 #          `/api/stacks`; the slot redeploy on 2026-12-13 22:53 re-created
-#          `_conf/dockhand` and the API was 200 with no credential again 2 s later
-#          (`auth_settings.created_at == updated_at == 22:53:35`, users 0). So a
-#          DB edit is not a fix — it is a fix that lasts until the next deploy.
+#          `_conf/dockhand` (container StartedAt 22:53:33Z, DB row
+#          `auth_settings.created_at == updated_at == 22:53:35`, users 0), and
+#          the API was answering 200 with no credential again when re-probed at
+#          2026-12-14 02:20–02:40Z (41,654 B `/api/stacks`). Nobody probed the
+#          API in the 22:53 minute; the row clock is the DB's own `created_at`.
+#          So a DB edit is not a fix — it is a fix that lasts until the next
+#          deploy.
 #
 #          The durable half is the PUBLISH BINDING, because it lives in this file
 #          and `deploy.sh` resets this file to origin/main. 127.0.0.1 keeps the

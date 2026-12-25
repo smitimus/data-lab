@@ -87,11 +87,15 @@ That is the part worth keeping:
   row. `DOCKHAND_*` in the image build has no auth switch at all.
 - `${CONF}/dockhand` is derived state. Any deploy/reset re-creates it empty and the
   app re-initialises the DB **auth-off** on first boot. Measured on `test`/107:
-  the tree redeployed at 2026-12-13 22:52–22:54, `auth_settings.created_at ==
-  updated_at == 22:53:35`, `users` = 0, and by 22:53:5x the API was answering 200
-  with no credential again (from the LAN listener `0.0.0.0:3000`: `/api/stacks`
+  the tree redeployed at 2026-12-13 22:52–22:54 (container `StartedAt`
+  22:53:33Z), the DB row reads `auth_settings.created_at == updated_at ==
+  22:53:35` with `users` = 0 and `auth_enabled` = 0, and when re-probed at
+  2026-12-14 02:20–02:40Z (3.5 h later) the API was answering 200 with no
+  credential again (from the LAN listener `0.0.0.0:3000`: `/api/stacks`
   200, 41,654 B; `/api/containers?env=1&all=true` 200, 55,871 B;
   `/api/users` 200 `[]`; `/api/auth/tokens` 400 "Authentication is not enabled").
+  No session probed the API in the 22:53 minute — that clock is the DB row's
+  `created_at`, not a probe time.
   A DB-only fix is therefore a fix that lasts until the next deploy.
 
 The durable half is the **publish binding**, because it lives in a file

@@ -8,10 +8,11 @@
 # (t_0452633c: /api/stacks -> 401, one admin user, auth_enabled=1) and the fix did
 # not survive: dockhand's auth is NOT an environment variable, it is
 # `auth_settings.auth_enabled` + a `users` row inside ${CONF}/dockhand, which any
-# deploy re-creates. Measured on test/107 at 2026-12-13 22:53 — the slot
-# redeployed, the app re-initialised the DB auth-off, and the LAN listener was
-# answering 200 with no credential again (stacks 41,654 B, containers 55,871 B,
-# users []).
+# deploy re-creates. Measured on test/107: the slot redeployed on 2026-12-13
+# 22:53 (container StartedAt 22:53:33Z), the app re-initialised the DB auth-off
+# at 22:53:35 (`auth_settings.created_at == updated_at == 22:53:35`, users 0),
+# and when re-probed at 2026-12-14 02:20-02:40Z the LAN listener was answering
+# 200 with no credential (stacks 41,654 B, containers 55,871 B, users []).
 #
 # So the durable property is not "auth is on" (it cannot be made durable by an
 # edit to this repo) — it is "the port is not published on the LAN". That lives
