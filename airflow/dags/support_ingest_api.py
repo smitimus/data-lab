@@ -64,9 +64,17 @@ customers, ticket comments/actions, courses) — stays `full`. Nothing on those
 routes projects a clock: `ticket_comments`/`ticket_actions` are append-only but
 their payload carries only business time (`created_dt`), which the generator
 backdates, so a watermark on it would strand exactly the rows a backfill writes
-late. They are also the largest relations by count and the cheapest to re-read
-(measured: 190k rows / 13 pages for the whole support surface at the routes' own
-5,000-row cap), so a full mirror costs less than the guard a delta would need.
+late. They are also almost the whole surface by count — `ticket_comments` 2.93M
+rows and `ticket_actions` 2.88M are 96% of the 14-relation 6.04M rows (test/107,
+2026-12-27) — and still cheap enough to re-read that a full mirror costs less
+than the guard a delta would need: measured on test/107 2026-12-27, the two
+whole-table walks finish on try 1 in 824 s (`ticket_comments`, 616 pages at the
+routes' own 5,000-row cap, 2,925,160 rows landed) and 768 s (`ticket_actions`,
+607 pages, 2,882,406 landed), inside the 60-min `execution_timeout`. That cost
+holds only because of verisim t_1002fa38's order indexes (`idx_tcom_created` /
+`idx_tact_created`): without them every OFFSET page sorted the entire table,
+both tasks were killed at the 60-min bound nightly and `retries: 1` walked them
+from offset 0 a second time (see the timeout comment at the DAG).
 Promoting one is a data change to TABLE_CONFIGS plus the source-side route
 parameter, and `dags/tests/test_support_ingest_contract.py` fails by name if a
 table claims a clock its route does not serve.
@@ -744,7 +752,8 @@ class _Pager:
     reaches the FIRST page's `total` (t_f7698f0e, measured on prod/109
     2026-12-19): these routes page a MOVING list — `ORDER BY created_dt DESC,
     comment_id DESC` — so a live generator prepends rows while the walk is in
-    progress. On `support.ticket_comments` (~1.3M rows, 277 pages, ~6.5 min) the
+    progress. On `support.ticket_comments` (2.93M rows, 616 pages at the 5,000-row
+    cap, 824 s on try 1 in the post-index test/107 run of 2026-12-27) the
     source grew by ~1,000 rows during the walk, and stopping at the first
     `total=1,315,669` left the TAIL of the now-longer list (its OLDEST rows)
     beyond the cutoff: raw landed 1,314,999 and `verify_raw_vs_source` failed
@@ -1459,6 +1468,10 @@ with build_dag(
         f"module docstring). Every delta is proven landed row-for-row against the "
         f"source by verify_raw_vs_source."
     ),
+    # retries stays 1 and execution_timeout stays 60 min, measured against the
+    # post-index walk (see the comment on execution_timeout below): with both
+    # ticket tasks back inside the bound the retry covers a transient API error,
+    # not a second full walk from offset 0.
     default_args={"retries": 1},
     start_date=datetime(2026, 1, 1),
     schedule=None,
@@ -1502,6 +1515,22 @@ with build_dag(
                         "api_end_param": api_end_param,
                         "cut_from": sorted(cut_from.get(tid, ())),
                     },
+                    # 60 min KEPT, with ~4.4x headroom: post-index (verisim
+                    # t_1002fa38) the two ticket tasks finish on try 1 in 824 s
+                    # (ticket_comments, 2.93M rows / 616 pages) and 768 s
+                    # (ticket_actions, 2.88M rows / 607 pages), measured on
+                    # test/107 2026-12-27; the whole run took 13m52s. Before the
+                    # index both tasks were killed at exactly this bound every
+                    # night (12-24..12-27) and `retries: 1` re-walked from
+                    # offset 0 — ~2 h of full-table sorting. Raising the bound is
+                    # NOT the fix (it would only lengthen the sort); no resume
+                    # state was added either, because at 824 s a retry cannot be
+                    # a second walk. Residual: the OFFSET walk is O(n^2) in rows,
+                    # so at the measured ~74k rows/day growth the comments walk
+                    # reaches this bound again at ~8.5M rows (~75 days) — the
+                    # durable fix is keyset paging on both routes (option (c):
+                    # `created_before` + id tiebreaker, a verisim route contract
+                    # change not taken in t_cbf61112).
                     execution_timeout=timedelta(minutes=60),
                 ))
 
