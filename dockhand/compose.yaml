@@ -16,6 +16,16 @@
 # 261001 - PINNED BY DIGEST (was `:latest`). Audit finding H6, card t_c7a88c03.
 #          This tag had ALREADY drifted under us — see the note on the `image:` line.
 # 261214 - LOOPBACK-ONLY PUBLISH (card t_ce4519d2). Closes the open gap below.
+# 261228 - RE-PINNED v1.0.48 -> v1.0.62 (card t_b575d11a, CVE decision
+#          2026-12-28). The v1.0.48 bytes (`63ffc7dd…`, 2026-09-14) read
+#          4 CRITICAL / 54 HIGH in the 2026-12-28 scan (CVE-2026-91403
+#          ca-certificates ×2, CVE-2026-111497 libbrotli ×2, plus 54 HIGH) and
+#          all of them are fixed in the v1.0.62 Wolfi base. v1.0.62
+#          (`ec63e06a…`, 2026-12-20) is also `latest` on Docker Hub, verified
+#          with e2e-testing/lib/registry-digest.sh. Version read out of the
+#          image: /app/package.json `"version": "1.0.62"` (the old v1.0.48
+#          image's package.json reported 1.0.46 — tag and npm version were
+#          already out of step, one more reason the digest is the pin).
 #
 #          Auth is NOT an environment variable on this image: it is a row in
 #          `${CONF}/dockhand/db/dockhand.db` (`auth_settings.auth_enabled`) plus a
@@ -67,7 +77,12 @@ services:
     # `missing` so `compose up` uses the exact bytes named here when the host
     # already has them, rather than re-resolving anything. With a digest pin the
     # two are the same image, so this costs nothing and saves a registry round trip.
-    image: fnsys/dockhand@sha256:63ffc7dd086f5d10506ccf488bcb30ce40401975212fcc1bed9ec891243c9fb4
+    #
+    # Re-pinned 2026-12-28 to v1.0.62 (t_b575d11a): index
+    # sha256:ec63e06a52b4050c239f21a7d2206d4eb126a51193d71b5d68a8d69cbf83371f,
+    # amd64 child sha256:ac7f4dc10c16…; Docker Hub tag v1.0.62 == `latest`
+    # (published 2026-12-20). See the 261228 header note.
+    image: fnsys/dockhand@sha256:ec63e06a52b4050c239f21a7d2206d4eb126a51193d71b5d68a8d69cbf83371f
     pull_policy: missing
     container_name: dockhand
     restart: unless-stopped

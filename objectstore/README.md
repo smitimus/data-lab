@@ -27,13 +27,15 @@ smoke test is the per-cycle guard from here on.
 
 ## The image is PINNED BY DIGEST, from Docker Hub
 
-    image: rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    image: rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
 
-Version **1.0.7** (revision `03c8a173`, built 2026-11-26). The digest is the **multi-arch
-index** digest, so the same pin resolves on amd64 and arm64; the amd64 child is
-`sha256:d56a18b7…`. A floating tag is not a version — `rustfs/rustfs:1.0.7` starts moving
-the moment 1.0.8 publishes, and the bytes that passed the battery are the bytes this stack
-must run.
+Version **1.1.0** (image labels `release: 1.1.0`, `version: v1.1.0`, vcs-ref
+`6fcef9a75995…`; published 2026-12-18; re-pinned 2026-12-28 by `t_b575d11a`,
+superseding 1.0.7 = `69bd3c4d…`). The digest is the **multi-arch index** digest,
+so the same pin resolves on amd64 and arm64; the amd64 child is
+`sha256:731e5da6197a…`. A floating tag is not a version — `rustfs/rustfs:1.1.0`
+starts moving the moment 1.1.1 publishes, and the bytes that passed the battery are
+the bytes this stack must run.
 
 `pull_policy: missing` is kept from the MinIO stack. It is no longer load-bearing (the
 image really is pullable anywhere), but it still means a slot that already holds the bytes
@@ -73,7 +75,8 @@ path (see *Rollback*).
 its `mc` dependency. `minio/mc` is deleted from Docker Hub and 401s on quay, so the old
 bootstrap could only run where the bytes already existed — one of the two images the estate
 had to republish privately. It is replaced by public, digest-pinned **`amazon/aws-cli`**
-(2.43.5, index `sha256:3919b7ef…`):
+(2.44.8, index `sha256:907b541299a1…`, re-pinned 2026-12-28 by `t_b575d11a` from
+2.43.5 = `3919b7ef…`):
 
 ```sh
 until aws --endpoint-url "$S3_ENDPOINT_URL" s3api list-buckets >/dev/null 2>&1; do sleep 1; done
@@ -84,7 +87,9 @@ aws --endpoint-url "$S3_ENDPOINT_URL" s3api head-bucket --bucket "$S3_BUCKET" 2>
 `head-bucket` returns 404 for a missing bucket, so the `||` arm creates it once and does
 nothing afterwards. Measured against the pinned RustFS image on 2026-12-09: head-bucket on a
 missing bucket → `An error occurred (404)`; `create-bucket` → `{"Location":"/reports"}`;
-head-bucket again → exit 0. Its `Exited (0)` is the healthy state; `docker logs
+head-bucket again → exit 0. Re-verified 2026-12-28 with the 2.44.8 client against the 1.1.0
+pin on a disposable container: the same three answers (404 rc 254, `{"Location":"/reports"}`,
+exit 0). Its `Exited (0)` is the healthy state; `docker logs
 objectstore-init` ends `objectstore-init: bucket 'reports' ready.`
 
 ## Operations
@@ -152,4 +157,5 @@ this section goes with it.
   (`e2e-testing/verify-image-pins.sh`) and the reviewed-digest record (audit H6).
 - `reporting/README.md` — the scheduled digest and this bucket's role in it.
 - `airflow/dags/exec_report_s3_export_dag.py` — the DAG (`0 6 * * *`, `catchup=False`).
-- The CVE scan of this pin is in `docs/cve-scan-*.md`; the row names `rustfs/rustfs@69bd3c4d…`.
+- The CVE scan of this pin is in `docs/cve-scan-*.md`; the newest record
+  (`docs/cve-scan-2026-12-28T0630Z.md`) names `rustfs/rustfs@2b7ab5b9…` (0/0/0).

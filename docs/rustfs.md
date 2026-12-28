@@ -5,7 +5,9 @@
 `rustfs/rustfs@sha256:69bd3c4d…` into `objectstore/compose.yaml` and retired
 `minio/compose.yaml`. What the swap measured on dev/106 is recorded on that card; the
 re-runnable evidence is the stack's own smoke test and, for a pin bump, the battery
-below.
+below. **Re-pinned 2026-12-28** by `t_b575d11a` to
+`rustfs/rustfs@sha256:2b7ab5b9…` (1.1.0, published 2026-12-18) after the battery
+passed on those bytes first (see *Measured numbers* → 2026-12-28).
 
 ## Why the replacement exists at all
 
@@ -18,7 +20,9 @@ start. The replacement has to remove that cause, not paper over it.
 ## Decision
 
 **RustFS** — Apache-2.0, published on Docker Hub as `rustfs/rustfs`, 1.0.0 GA
-2026-09-16, 1.0.7 published 2026-11-26. One image, publicly digest-pinnable, no
+2026-09-16, 1.0.7 published 2026-11-26, 1.1.0 published 2026-12-18 (pinned
+2026-12-28 after the same battery passed on the new bytes — a minor bump is
+admitted by the gate, not by the tag). One image, publicly digest-pinnable, no
 registry indirection.
 
 Alternatives screened on 2026-12-09:
@@ -129,6 +133,26 @@ where the CVE-class and adoption evidence comes from:
 The gate is the durable record; the one-off numbers are here because they are
 the reason the swap was attempted at all. Re-run the gate for current numbers
 rather than quoting this table.
+
+**2026-12-28, the re-pin to 1.1.0 (t_b575d11a, CVE decision 2026-12-28).** The
+battery was run FIRST on `rustfs/rustfs@sha256:2b7ab5b9…` (1.1.0, published
+2026-12-18) before the pin moved, on prod/109 with boto3 1.37.9 (python3-boto3),
+a disposable container and a throwaway data directory:
+
+| what | measured |
+|---|---|
+| checks | 15/15 PASS, exit 0 |
+| cold boot to ready | 71 ms (container start 281 ms) |
+| SIGKILL then restart to ready | exit code 137 confirmed; 118 ms after restart (wall 339 ms) |
+| data after the crash | 3 buckets / 1,203 objects in `raw-landing`, both checksums identical, versioning still Enabled |
+| documented refusals | 6 awkward keys round-tripped; `..`, `//` and control-character keys refused with `InvalidArgument` (unchanged) |
+| RSS after the 1,200-object + 64 MB run | 300.9 MiB / 12 GiB |
+| non-vacuity controls | `--fault wrong-secret` 1/15, rc 1; `--fault bad-bucket` 2/15, rc 1 |
+
+The one-off 1.0.7 numbers above stay as the swap's dated record; this battery is
+the admission evidence for the pin now in `objectstore/compose.yaml`. The 1.0.7
+CVE acceptance is superseded — the 1.1.0 row reads 0 CRITICAL / 0 HIGH / 0
+MEDIUM in `docs/cve-scan-2026-12-28T0630Z.md`.
 
 ## Known deviations from S3
 

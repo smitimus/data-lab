@@ -53,6 +53,21 @@
 # Repo is the registry-qualified path with NO tag and NO digest. One line per image.
 # `#` starts a comment. verify-image-pins.sh parses this file; keep the format.
 
+# --- 261228: CVE re-pin batch (card t_b575d11a, from t_4f7ed4e4) --------------
+# Five pins moved in one commit on the 2026-12-28 CVE decision (scan
+# docs/cve-scan-2026-12-28.md): rustfs 1.0.7 -> 1.1.0 (after the admission
+# battery, docs/rustfs.md), aws-cli 2.43.5 -> 2.44.8, dockhand v1.0.48 ->
+# v1.0.62, homepage v2.9.1 -> v2.11.0, python:3.12-slim refreshed 3.12.16 build
+# (5e2bdb1b… -> df5f432e…). Every candidate digest was re-probed 2026-12-28
+# with e2e-testing/lib/registry-digest.sh and its version read out of the
+# image before moving; the re-scan is docs/cve-scan-2026-12-28T0630Z.md (all 9
+# pins scanned, not-scanned 0, trivy 0.77.0 on prod/109, --host root@192.168.3.9).
+# postgres@e7642ac3 (16-alpine) and marmot@4be8ddd2 (0.16.3) did NOT move:
+# their tags still answer the pinned digests (no newer digest to re-pin to) and
+# the remaining findings are accept-with-note in the decision record
+# (docs/cve-decision-2026-12-28.md, data-dev card t_e5ea37ca). Counts on the five lines below are the fresh
+# record, NOT carried from 2026-12-09 — the Trivy DB moved and the bytes moved.
+
 # --- objectstore: RustFS + aws-cli, PUBLIC and digest-pinned, 261209 ----------
 # t_2c9dfdd8 swapped the MinIO stack for RustFS. This section used to record
 # MinIO's two privately republished images
@@ -73,16 +88,17 @@
 # `minio/mc` in the one-shot bucket bootstrap (head-bucket || create-bucket).
 # A stack may pin several images — verify-image-pins.sh compares per IMAGE, not
 # per stack — so both lines are required.
-rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c	# 1.0.7 (2026-11-26, revision 03c8a173) — MULTI-ARCH INDEX digest; amd64 child sha256:d56a18b7…; Docker Hub, pullable anonymously. Admission test: e2e-testing/test-rustfs-battery.sh 15/15 + SIGKILL/restart on the same data dir, 2026-12-09 (docs/rustfs.md). Runs as uid/gid 10001; console at /rustfs/console/; API on 9000, console on 9001. CVE 0 CRITICAL / 7 HIGH / 4 MEDIUM — docs/cve-scan-2026-12-09.md (re-scanned 2026-12-28: 0 CRITICAL / 13 HIGH / 10 MEDIUM — docs/cve-scan-2026-12-28.md); accepted until re-pin to 1.1.0 (published 2026-12-18) after e2e-testing/test-rustfs-battery.sh — docs/cve-decision-2026-12-28.md. The old "1.0.7 is the current release" basis is superseded.
-amazon/aws-cli@sha256:3919b7efc68a94246b3b602a2dfb80ebfe4335374bce8132ba2f5fea6892e184	# 2.43.5 (2026-12-08) — index digest, amd64 child sha256:a477f3b8…; the one-shot bucket bootstrap in objectstore/compose.yaml (it replaced minio/mc, which is deleted from Docker Hub and 401s on quay). Verified 2026-12-09 against the pinned RustFS image: --endpoint-url resolves path-style, head-bucket → 404 on a missing bucket, create-bucket → {"Location":"/reports"}, head-bucket again → exit 0. CVE 0 / 0 / 0 — docs/cve-scan-2026-12-09.md.
+rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620	# 1.1.0 (2026-12-18; image labels release 1.1.0 / version v1.1.0, vcs-ref 6fcef9a75995…) — MULTI-ARCH INDEX digest; amd64 child sha256:731e5da6197a…; Docker Hub, pullable anonymously; `latest` == 1.1.0, re-probed 2026-12-28 with e2e-testing/lib/registry-digest.sh. Re-pinned 2026-12-28 (t_b575d11a, minor bump after the admission gate): e2e-testing/test-rustfs-battery.sh ran FIRST on these bytes on prod/109 and passed 15/15 protocol checks + SIGKILL/restart durability on the same data dir, with both non-vacuity controls failing as designed (--fault wrong-secret 1/15 rc1; --fault bad-bucket 2/15 rc1). docs/rustfs.md carries the decision/battery record. Superseded pin 1.0.7 = sha256:69bd3c4d… (2026-11-26, revision 03c8a173; docs/cve-scan-2026-12-09.md 0/7/4, ACCEPTED then; re-scanned 2026-12-28 as 0 CRITICAL / 13 HIGH / 10 MEDIUM — docs/cve-scan-2026-12-28.md — and superseded once 1.1.0 published; the 1.1.0 row is clean). Decision: re-pin after the battery — docs/cve-decision-2026-12-28.md. Runs as uid/gid 10001; console at /rustfs/console/; API on 9000, console on 9001. CVE: 0 CRITICAL / 0 HIGH / 0 MEDIUM — docs/cve-scan-2026-12-28T0630Z.md.
+amazon/aws-cli@sha256:907b541299a1205cec6fb80ac7c4aec3c7bff7159b1cf5e2241a03fe253e60a1	# 2.44.8 (2026-12-23; `aws --version` read from the image = aws-cli/2.44.8 Python/3.14.10) — index digest, amd64 child sha256:ea66c04a3b2a…; re-pinned 2026-12-28 by t_b575d11a (superseded 2.43.5 = 3919b7ef…, 19 HIGH all fixed: expat ×15, glibc ×3, libyaml). The one-shot bucket bootstrap in objectstore/compose.yaml (it replaced minio/mc, which is deleted from Docker Hub and 401s on quay). Boot path re-verified 2026-12-28 against the RustFS 1.1.0 pin on a disposable prod/109 container: --endpoint-url resolves path-style, head-bucket on a missing bucket → 404 (rc 254), create-bucket → {"Location":"/reports"}, head-bucket again → exit 0 ({"BucketRegion":"us-east-1"}). CVE: 0 / 0 / 0 — docs/cve-scan-2026-12-28T0630Z.md.
 
 # --- dockhand: pinned 261001, and the case that proves the finding -----------
 # `:latest` had ALREADY moved before this pin: on 2026-09-30 Docker Hub's
 # fnsys/dockhand:latest resolved to sha256:aeb119a8… (v1.0.50) while both slots were
 # still running the v1.0.48 bytes below. A rebuild on either slot would therefore
 # have been an unreviewed jump two releases. This digest still resolves (HTTP 200)
-# and is also published as tag v1.0.48.
-fnsys/dockhand@sha256:63ffc7dd086f5d10506ccf488bcb30ce40401975212fcc1bed9ec891243c9fb4	# v1.0.48 (2026-09-14) — what dev 106 and test 107 both ran on 2026-10-01
+# and is also published as tag v1.0.48. 261228: SUPERSEDED — the pin line below now
+# names v1.0.62 (ec63e06a…); 63ffc7dd… (v1.0.48) stays as the audit-H6 history.
+fnsys/dockhand@sha256:ec63e06a52b4050c239f21a7d2206d4eb126a51193d71b5d68a8d69cbf83371f	# v1.0.62 (2026-12-20; /app/package.json reports "version": "1.0.62" — the superseded v1.0.48 image's package.json said 1.0.46) — index digest, amd64 child sha256:ac7f4dc10c16…; Docker Hub tag v1.0.62 == `latest`, registry-digest.sh OK 2026-12-28. Re-pinned 2026-12-28 by t_b575d11a: superseded v1.0.48 = 63ffc7dd… read 4 CRITICAL / 54 HIGH (CVE-2026-91403 ca-certificates ×2, CVE-2026-111497 libbrotli ×2 + 54 HIGH), all fixed in the Wolfi base; the 4 CRIT are gone. CVE: 0 CRITICAL / 1 HIGH / 1 MEDIUM — docs/cve-scan-2026-12-28T0630Z.md; the remaining HIGH is fixable (parse5 8.0.1 → 8.1.1 in the app's npm tree), no no-fix HIGH.
 
 # --- homepage: pinned 261001, re-pinned 261206 -------------------------------
 # 261001: `:latest` == v2.4.0; pinned by digest (audit H6, t_c7a88c03) because a
@@ -93,7 +109,9 @@ fnsys/dockhand@sha256:63ffc7dd086f5d10506ccf488bcb30ce40401975212fcc1bed9ec89124
 # never reached the rendered groups. Upstream restored `getServerSideProps` in
 # v2.6.0; v2.9.1 is the current release (and carries the v2.6.0 GHSA fix). Digest
 # resolved 2026-12-06 from the ghcr image-index manifest of tag v2.9.1.
-ghcr.io/gethomepage/homepage@sha256:62d91aa40aaa6ce04facb0d378d683f0b1e1b55c5d529153ecf589d87e5fd35e	# v2.9.1 (2026-12-02)
+# 261228: re-pinned to v2.11.0 (4a82cc6e…) by t_b575d11a — the v2.4.0/v2.9.1
+# notes above stay as history; the v2.6.0 getServerSideProps floor still applies.
+ghcr.io/gethomepage/homepage@sha256:4a82cc6e2cd63d709039a9ea8827274751a1bb04575ef354b8f7295c1d5403b3	# v2.11.0 (built 2026-12-22; image labels org.opencontainers.image.version = v2.11.0, revision 97a69822f95b…) — index digest == Docker-Content-Digest for ghcr tag v2.11.0 == `latest`. Re-pinned 2026-12-28 by t_b575d11a; superseded v2.9.1 = 62d91aa4… (2026-12-02) read 0 CRIT / 36 HIGH on the 2026-12-28 morning scan. The v2.6.0 `getServerSideProps` floor and the `/api/revalidate` cache step still apply (version-bump skill; docs/homepage-dashboard-cache.md) — verified on the new container. CVE: 0 CRITICAL / 26 HIGH / 14 MEDIUM — docs/cve-scan-2026-12-28T0630Z.md; 25 fixable base packages (tar 7.5.22 → 8.0.x ×22, busybox/busybox-binsh/ssl_client 1.38.0-r9 → r12 ×3), 1 no-fix (promzard 3.0.1).
 
 # --- verisim-grocery: our own code, pinned 260921 ---------------------------
 # This one is a DATA CONTRACT, not just a service: the DAG ingests 32 named
@@ -501,7 +519,7 @@ smiti/verisim-support@sha256:a9e7e5bb65529efd8ba89b82aa21e08bbb71082be4b671e010b
 # The trailing note on the pin line below was written before this scan (it recorded
 # the 261116 pin); it now names this record and its counts. The pin's digest text
 # itself is untouched by this edit.
-python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b	# 3.12.16 — CSP sidecar interpreter for cloudbeaver/dbt-docs/homepage (cd58426, t_f4202b79); recorded 261116 by t_3ad51939; CVE scan docs/cve-scan-2026-12-07.md (0 CRITICAL / 55 HIGH); re-scanned 2026-12-28 on the same digest: 0 CRITICAL / 65 HIGH / 143 MEDIUM — docs/cve-scan-2026-12-28.md, decision re-pin to the refreshed 3.12.16-slim build (2026-12-23) — accept-with-note 53 no-fix — docs/cve-decision-2026-12-28.md
+python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76	# 3.12.16 (rebuilt 2026-12-23; `python --version` read from the image = Python 3.12.16) — CSP sidecar interpreter for cloudbeaver/dbt-docs/homepage (cd58426, t_f4202b79); first recorded 261116 by t_3ad51939; re-pinned 261228 by t_b575d11a to the refreshed 3.12.16-slim build (`df5f432e…`, index, amd64 child c0f2c86b…; superseded `5e2bdb1b…`, built 2026-11-05). Same 3.12.16 version; the 12 fixable HIGH in the old bytes are closed (openssl/libssl3t64/openssl-provider-legacy 3.5.7-1~deb13u3 → 3.5.10-1~deb13u1 ×6, libc6/libc-bin 2.41-12+deb13u4 → deb13u6 ×2, login.defs/passwd 1:4.17.4-2 → 1:4.17.5-0+deb13u1 ×2, libzstd1, zlib1g). CVE: 0 CRITICAL / 53 HIGH / 88 MEDIUM — docs/cve-scan-2026-12-28T0630Z.md; all 53 remaining are no-fix (0 fixable); accept-with-note those 53 — docs/cve-decision-2026-12-28.md.
 
 # --- marmot: catalog app + its own Postgres, PUBLIC, digest-pinned, 261220 ----------
 # Marmot (MIT, ghcr.io/marmotdata/marmot 0.16.3) joined the stack 2026-12-20 after the

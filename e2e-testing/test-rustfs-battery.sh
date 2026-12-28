@@ -59,11 +59,13 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LIB="$HERE/lib/rustfs_battery.py"
 
-# Pinned by the multi-arch index digest, not by tag: 1.0.7 is a moving target
-# once 1.0.8 publishes, and the whole point of this gate is that the bytes that
+# Pinned by the multi-arch index digest, not by tag: 1.1.0 is a moving target
+# once 1.1.1 publishes, and the whole point of this gate is that the bytes that
 # passed are the bytes the stack will run. `docker manifest inspect
-# rustfs/rustfs:1.0.7` resolved to this index on 2026-12-09.
-RUSTFS_IMAGE="${RUSTFS_IMAGE:-rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c}"
+# rustfs/rustfs:1.1.0` / registry-digest.sh resolved to this index on 2026-12-28
+# (the 1.1.0 re-pin, t_b575d11a — the battery passed 15/15 + SIGKILL/restart on
+# these bytes the same day; 1.0.7 = 69bd3c4d… was the first pin, gate 2026-12-09).
+RUSTFS_IMAGE="${RUSTFS_IMAGE:-rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620}"
 DOCKER="${DOCKER:-docker}"
 PY="${BATTERY_PYTHON:-python3}"
 

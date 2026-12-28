@@ -90,7 +90,7 @@ rm -rf "$d"
 # invalid — only that it is not the one we reviewed. This is the "green CI, stale
 # artifact" trap: a plausible pin that nobody compared to anything.
 d="$(fresh)"
-sed -i 's|@sha256:63ffc7dd086f5d10506ccf488bcb30ce40401975212fcc1bed9ec891243c9fb4|@sha256:aeb119a8ad1082e112396b9fad60e83419318dfe6bd84ecccf99f6339a169cfc|' "$d/dockhand/compose.yaml"
+sed -i 's|@sha256:ec63e06a52b4050c239f21a7d2206d4eb126a51193d71b5d68a8d69cbf83371f|@sha256:aeb119a8ad1082e112396b9fad60e83419318dfe6bd84ecccf99f6339a169cfc|' "$d/dockhand/compose.yaml"
 expect "re-pointed VALID digest FAILS (reviewed-record check)" fail "$(run "$d")"
 grep -q "does NOT match the reviewed record" /tmp/pinout.$$ \
   && echo "         (named the reviewed-record mismatch — the right diagnosis)" \

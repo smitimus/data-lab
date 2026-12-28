@@ -25,6 +25,14 @@
 #          Upstream restored server-side rendering in v2.6.0 (`getServerSideProps`
 #          via `withPageAuth`); v2.9.1 is the current release and also carries the
 #          v2.6.0 GHSA fix. Never pin below v2.6.0 here.
+# 261228 - RE-PINNED v2.9.1 -> v2.11.0 (card t_b575d11a, CVE decision
+#          2026-12-28). v2.9.1 (`62d91aa4…`) read 35 HIGH fixed (npm tar ×22,
+#          alpine busybox ×9, openssl ×4) + 1 HIGH no-fix on the 2026-12-28
+#          scan; v2.11.0 (`4a82cc6e…`) is the current release and `latest`
+#          on ghcr (image label org.opencontainers.image.version = v2.11.0,
+#          created 2026-12-22). The v2.6.0+ server-side rendering contract
+#          this file depends on still holds: /api/revalidate answers
+#          {"revalidated":true} and the served `/` lists the real groups.
 services:
   homepage:
     # PINNED BY DIGEST — do not put a floating tag back here.
@@ -44,7 +52,13 @@ services:
     #
     # Digest resolved 2026-12-06 from the ghcr image-index manifest of tag v2.9.1
     # (Docker-Content-Digest on /v2/gethomepage/homepage/manifests/v2.9.1).
-    image: ghcr.io/gethomepage/homepage@sha256:62d91aa40aaa6ce04facb0d378d683f0b1e1b55c5d529153ecf589d87e5fd35e
+    #
+    # Re-pinned 2026-12-28 to v2.11.0 (t_b575d11a): index
+    # sha256:4a82cc6e2cd63d709039a9ea8827274751a1bb04575ef354b8f7295c1d5403b3,
+    # Docker-Content-Digest of ghcr image-index manifest for tag v2.11.0 (==
+    # `latest`); image label revision 97a69822f95b7ca62e8f1b1e6f551875b92433c0,
+    # built 2026-12-22. See the 261228 header note.
+    image: ghcr.io/gethomepage/homepage@sha256:4a82cc6e2cd63d709039a9ea8827274751a1bb04575ef354b8f7295c1d5403b3
     pull_policy: missing
     container_name: homepage
     restart: unless-stopped
@@ -127,7 +141,7 @@ services:
   # HOMEPAGE_ALLOWED_HOSTS, port included. Rewriting it 400s every dashboard
   # load while the container's own healthcheck (localhost) still says healthy.
   csp-homepage:
-    image: python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+    image: python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
     pull_policy: missing
     container_name: csp-homepage
     restart: unless-stopped

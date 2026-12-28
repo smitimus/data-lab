@@ -284,19 +284,19 @@ decision. Re-run the CVE scan whenever a bump happens — Trivy's database moves
 daily, so a scan result is a dated record, not a standing claim, and the committed
 `docs/cve-scan-*.md` files are that history.
 
-## Current state (scan 2026-12-09; objectstore re-pinned 2026-12-09 to RustFS 1.0.7; verisim-grocery re-pinned 2026-12-07 to 1.3.10; verisim-support re-pinned 2026-12-28 to 1.3.12; Marmot catalog images added 2026-12-20, scanned 2026-12-28)
+## Current state (CVE re-pin batch 2026-12-28 — newest scan cve-scan-2026-12-28T0630Z.md; decision cve-decision-2026-12-28.md; objectstore RustFS 1.0.7 → 1.1.0 and aws-cli 2.43.5 → 2.44.8; dockhand v1.0.48 → v1.0.62; homepage v2.9.1 → v2.11.0; python:3.12-slim refreshed 3.12.16 build; verisim-grocery 1.3.10 (2026-12-07); verisim-support 1.3.12 (2026-12-28); Marmot catalog images added 2026-12-20)
 
 | image | pin | registry | CVE (CRIT/HIGH) |
 |---|---|---|---|
-| `rustfs/rustfs` | `69bd3c4d8d79…` (1.0.7) | reachable (Docker Hub; no indirection since 261209) | 0 / 7 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
-| `amazon/aws-cli` | `3919b7efc68a…` (2.43.5) | reachable (Docker Hub) | 0 / 0 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
-| `fnsys/dockhand` | `63ffc7dd086f…` (v1.0.48) | reachable | 4 / 39 — [scan 2026-12-09](cve-scan-2026-12-09.md) (0 / 7 on 2026-10-01 against this same digest: the Trivy DB moved, the bytes did not) |
-| `ghcr.io/gethomepage/homepage` | `62d91aa40aaa…` (v2.9.1) | reachable | 0 / 29 — [scan 2026-12-09](cve-scan-2026-12-09.md) (v2.4.0 read 2 / 18 on 2026-10-01; the new bytes are a newer Node base, and CRITICAL is now 0) |
+| `rustfs/rustfs` | `2b7ab5b97481…` (1.1.0) | reachable (Docker Hub; `latest` == 1.1.0) | 0 / 0 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md); battery 15/15 + SIGKILL (docs/rustfs.md) |
+| `amazon/aws-cli` | `907b541299a1…` (2.44.8) | reachable (Docker Hub) | 0 / 0 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) |
+| `fnsys/dockhand` | `ec63e06a52b4…` (v1.0.62) | reachable (Docker Hub; `latest` == v1.0.62) | 0 / 1 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (was 4 / 54 on v1.0.48: the 4 CRITICAL are gone; 1 fixable HIGH, parse5 8.0.1 → 8.1.1) |
+| `ghcr.io/gethomepage/homepage` | `4a82cc6e2cd6…` (v2.11.0) | reachable (ghcr.io; `latest` == v2.11.0) | 0 / 26 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (was 0 / 36 on v2.9.1; 25 fixable base packages + 1 no-fix promzard) |
 | `docker.io/smiti/verisim-grocery` | `341c874bd6de…` (1.3.10) | **reachable** (Docker Hub; pinned literally since 261219 — estate registry lane retired, its 1.3.8/1.3.9/1.3.10 answered 404 on 261207 while 1.3.6/1.3.8 were mirrored) | 6 / 150 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
 | `smiti/verisim-support` | `a9e7e5bb6552…` (1.3.12) | **reachable** (Docker Hub, published 2026-12-28 by local build+push — support CI run 52228031337 failed at Docker login, expired token) | 6 / 159 — [scan 2026-12-28](cve-scan-2026-12-28.md) |
-| `python:3.12-slim` | `5e2bdb1b0d54…` (3.12.16) | reachable (Docker Hub, re-measured 261207) | 0 / 55 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
-| `ghcr.io/marmotdata/marmot` | `4be8ddd2c6d6…` (0.16.3) | reachable (ghcr.io, public) | 0 / 1 — [scan 2026-12-28](cve-scan-2026-12-28.md) (added 261220 with the Marmot catalog stack) |
-| `postgres` | `e7642ac3e515…` (16-alpine) | reachable (Docker Hub, public) | 1 / 32 — [scan 2026-12-28](cve-scan-2026-12-28.md) (added 261220; the dedicated `marmot-db`, separate from the EDW's `postgres:18` tag) |
+| `python:3.12-slim` | `df5f432edede…` (3.12.16) | reachable (Docker Hub; refreshed build 2026-12-23) | 0 / 53 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (12 fixable HIGH closed vs the `5e2bdb1b` build; 53 no-fix remain, accept-with-note) |
+| `ghcr.io/marmotdata/marmot` | `4be8ddd2c6d6…` (0.16.3) | reachable (ghcr.io, public) | 0 / 1 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (no-fix go-jose; accept-with-note in [the decision](cve-decision-2026-12-28.md); pin == latest) |
+| `postgres` | `e7642ac3e515…` (16-alpine) | reachable (Docker Hub, public) | 1 / 32 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (gosu CVE-2025-68121 + 32 HIGH; no newer 16-alpine digest to re-pin to; accept-with-note in [the decision](cve-decision-2026-12-28.md); separate from the EDW's `postgres:18` tag) |
 
 Every live row names its registry host literally and publicly: the objectstore images
 and the Docker Hub pins are public, and since 261219 the grocery pin names
@@ -312,9 +312,12 @@ Every count above is the count in the dated scan its row cites. The newest recor
 locked images scanned, none skipped, `not-scanned: 0`), taken when the objectstore pins
 entered the lock. Its two new rows are the reason to read the counts as dated:
 `rustfs@69bd3c4d…` reads 0 CRITICAL / 7 HIGH / 4 MEDIUM and `aws-cli@3919b7ef…` reads
-clean. **The 7 HIGH on RustFS was an ACCEPTED finding, not an oversight** — 1.0.7 was the
-current release at the time, the count is base-image packages, and `docs/image-pins.lock:76`
-records the decision; superseded by [`cve-decision-2026-12-28.md`](cve-decision-2026-12-28.md).
+clean. **The 7 HIGH on RustFS was an ACCEPTED finding at that record, not an oversight** —
+1.0.7 was the then-current release, the count is base-image packages, and the acceptance
+lives in `docs/image-pins.lock:76` (the 12-09 record; `docs/rustfs.md` holds the admission
+gate and the battery, not an ACCEPT decision). It was re-scanned on the next re-pin and
+superseded by [`cve-decision-2026-12-28.md`](cve-decision-2026-12-28.md): the 1.1.0 row
+reads 0 / 0 / 0 on 2026-12-28T0630Z — never carry these numbers forward.
 [`cve-scan-2026-12-07T2146Z.md`](cve-scan-2026-12-07T2146Z.md) remains the record for
 the 1.3.10 grocery bytes as the lock stood before this swap, and
 [`cve-scan-2026-12-07.md`](cve-scan-2026-12-07.md) is the 20:33Z run of that day, which
@@ -334,12 +337,32 @@ on prod/109, `--host root@192.168.3.9`), taken for the verisim-support 1.3.12 re
 row reads higher there than in the 12-09 count because the Trivy DB moved, not because
 the bytes did (grocery `341c874bd6de…` 6/172, rustfs `69bd3c4d8d79…` 13 HIGH, homepage
 `62d91aa40aaa…` 36 HIGH); the table above keeps citing the 12-09 scan for the pins that
-have not been re-pinned since, and the RustFS ACCEPT above (1.0.7 was the current
-release when it was written) is not re-decided by a DB refresh — but it is superseded by
-[`cve-decision-2026-12-28.md`](cve-decision-2026-12-28.md), since `rustfs/rustfs:1.1.0` was
-published 2026-12-18. A CRITICAL/HIGH response is a per-finding decision — this scan states
-counts, the pin check is the gate. The response — patch, re-pin, or accept-with-note for
-each pin — is recorded in [`cve-decision-2026-12-28.md`](cve-decision-2026-12-28.md).
+have not been re-pinned since. The RustFS ACCEPT above (1.0.7 was the current release
+when written) is not re-decided by a DB refresh — it is superseded by
+[`cve-decision-2026-12-28.md`](cve-decision-2026-12-28.md) (1.1.0 was published
+2026-12-18) and by the 1.1.0 re-pin below. A CRITICAL/HIGH response is a per-finding
+decision — this scan states counts, the pin check is the gate. The response — patch,
+re-pin, or accept-with-note for each pin — is recorded in
+[`cve-decision-2026-12-28.md`](cve-decision-2026-12-28.md).
+
+The newest record is now [`cve-scan-2026-12-28T0630Z.md`](cve-scan-2026-12-28T0630Z.md)
+(Trivy 0.77.0 on prod/109, `--host root@192.168.3.9`), the re-scan taken with the
+2026-12-28 CVE re-pin batch (t_b575d11a, from decision t_4f7ed4e4): all 9 pins
+scanned, `not-scanned: 0`, every count a measurement of the new bytes. The five moved
+rows are: `rustfs@2b7ab5b97481…` 1.1.0 **0 / 0 / 0 clean** (was 13 HIGH on 1.0.7;
+admission battery 15/15 + SIGKILL, docs/rustfs.md); `aws-cli@907b541299a1…` 2.44.8
+0 / 0 / 0; `dockhand@ec63e06a52b4…` v1.0.62 0 / 1 / 1 (was 4 CRITICAL / 54 HIGH on
+v1.0.48 — the 4 CRIT are gone; 1 fixable HIGH remains, parse5 8.0.1 → 8.1.1 in the
+app's npm tree); `homepage@4a82cc6e2cd6…` v2.11.0 0 / 26 / 14 (was 0 / 36 on v2.9.1:
+25 fixable base packages — tar 7.5.22 → 8.0.x ×22, busybox/busybox-binsh/ssl_client
+1.38.0-r9 → r12 ×3 — and 1 no-fix, promzard 3.0.1); `python:3.12-slim@df5f432edede…`
+3.12.16 refreshed build 0 / 53 / 88 (12 fixable HIGH closed vs `5e2bdb1b…`, all 53
+remaining no-fix). Grocery `341c874bd6de…`, support `a9e7e5bb6552…`, postgres
+`e7642ac3e515…` and marmot `4be8ddd2c6d6…` did not move; their rows repeat the
+05:20Z counts because the bytes and the Trivy DB are the same (6/172, 6/159, 1/32,
+0/1). postgres and marmot are accept-with-note in
+[`cve-decision-2026-12-28.md`](cve-decision-2026-12-28.md), not re-decided here — no
+newer digest to re-pin to on either. A record is evidence of when; a re-pin re-scans.
 
 [`cve-scan-2026-10-01.md`](cve-scan-2026-10-01.md) is the earlier record of the same
 minio/mc/dockhand bytes — it reads lower because the Trivy database moves daily:
