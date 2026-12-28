@@ -151,6 +151,27 @@
 #          was retired 261219 (t_18b938c5) and the indirection that could select it
 #          is gone, so Docker Hub is the only address this pin can render. 1.3.9
 #          (f05528c1…) stays on Hub, so a rollback is still a re-pin.
+# 261228 - THE FALLBACK MOVES TO 1.3.14 — THE PYTHON-HALF CVE PATCH + DEAD-UI FIX
+#          (t_b575d11a). 1.3.14 = 1.3.13 + the base/ui/app.py /health-key fix
+#          (t_5797360b: the Streamlit UI read `industries`, the API serves
+#          `details`, so every published image rendered only "Cannot reach API"
+#          while /_stcore/health stayed 200) + tests/docs/workflow test-dep pins only.
+#          1.3.13 (a1b9164) is a fast-forward over 2501fc5 (1.3.12) changing only
+#          VERSION/pyproject, the pinned requirements and the standalone
+#          Dockerfiles — no app code. Those pins now resolve to streamlit 1.69.0
+#          (pillow 13.0.0) and fastapi 0.169.1 (starlette 1.11.2), and the
+#          Dockerfile's setuptools upgrade lands 84.2.1 instead of 79.0.1
+#          (vendored jaraco_context 6.1.0 / wheel 0.46.3). Moving the fallback
+#          from 1.3.10 also carries the releases between (1.3.11 = 74ef190
+#          generator fixes — a written_off writer, DSD vendor retirement in-window,
+#          per-day loyalty pool re-read — and 1.3.12 = 2501fc5 support indexes;
+#          1.3.11/1.3.12 were never pinned here; 1.3.13 was never pinned either).
+#          Published 2026-12-28T08:16Z to Docker Hub by a local `docker build
+#          --platform linux/amd64` of c71d8e1: tags `1.3.14` / `latest` /
+#          `c71d8e1b…` all answer index sha256:a92f69ad110a… (amd64 child
+#          d2d1dd93…, plus one unknown/unknown attestation — no arm64). Rollback
+#          1.3.10 = 341c874b… is still on Hub. The reviewed record and CVE clause
+#          are in docs/image-pins.lock; the dated re-scan is docs/cve-scan-2026-12-28T0819Z.md.
 
 services:
 
@@ -277,11 +298,13 @@ services:
     # actually run; do not infer it from this file.
     #
     # The default below is the last digest THIS REPO published and verified
-    # (verisim 4527b0f / release 1.3.10, 2026-12-07 — see the 261207 notes at the top
-    # of this file). 1.3.10 is 1.3.9 plus 4527b0f, the one-time-bootstrap
-    # pos.price_history seed, so it keeps every contract property 1.3.9 introduced
-    # and adds the fix that stops a source retention prune being re-created on the
-    # next generator restart. It is what a clone with no `.env` pin runs, so a fresh slot
+    # (verisim c71d8e1 / release 1.3.14, 2026-12-28 — see the 261228 notes at the top
+    # of this file). 1.3.14 is the 2026-12-28 CVE decision's Python-half patch
+    # (pillow 13.0.0 / starlette 1.11.2 via streamlit 1.69.0 / fastapi 0.169.1) +
+    # the /health `details` Streamlit fix (t_5797360b), on top of the 1.3.11
+    # generator fixes and the 1.3.12 support indexes — every
+    # contract property 1.3.9/1.3.10 introduced is unchanged. It is what a clone
+    # with no `.env` pin runs, so a fresh slot
     # still comes up on real, pullable bytes instead of failing at `compose config`.
     # It is also what a slot silently falls back to if its `.env` is lost — which is
     # why `start.sh` now runs `schema-gate.sh` and `scripts/check-health-probe.sh`
@@ -295,7 +318,7 @@ services:
     # 41 TABLE_CONFIGS routes, and it carries 160c473 / 5849c64 / 76aae63 — the three
     # fixes that made the site-local override on dev/106 necessary in the first
     # place (t_b3be20ca), so that override has no reason to exist any more.
-    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:341c874bd6dea4f5f6bc157288001762a4262bcbdb5e45bdcd852fcedc7789aa}
+    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:a92f69ad110acb1304da575d7e458bd91dd64f20f1bbdbd52e28848786049948}
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
     # on a host that already holds the pinned image. A host that does NOT hold them

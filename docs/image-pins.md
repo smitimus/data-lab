@@ -284,7 +284,7 @@ decision. Re-run the CVE scan whenever a bump happens — Trivy's database moves
 daily, so a scan result is a dated record, not a standing claim, and the committed
 `docs/cve-scan-*.md` files are that history.
 
-## Current state (CVE re-pin batch 2026-12-28 — newest scan cve-scan-2026-12-28T0630Z.md; decision cve-decision-2026-12-28.md; objectstore RustFS 1.0.7 → 1.1.0 and aws-cli 2.43.5 → 2.44.8; dockhand v1.0.48 → v1.0.62; homepage v2.9.1 → v2.11.0; python:3.12-slim refreshed 3.12.16 build; verisim-grocery 1.3.10 (2026-12-07); verisim-support 1.3.12 (2026-12-28); Marmot catalog images added 2026-12-20)
+## Current state (CVE re-pin batch 2026-12-28 + verisim 1.3.14 re-pin — newest scan cve-scan-2026-12-28T0819Z.md; decision cve-decision-2026-12-28.md; objectstore RustFS 1.0.7 → 1.1.0 and aws-cli 2.43.5 → 2.44.8; dockhand v1.0.48 → v1.0.62; homepage v2.9.1 → v2.11.0; python:3.12-slim refreshed 3.12.16 build; verisim-grocery 1.3.14 (2026-12-28); verisim-support 1.3.14 (2026-12-28); Marmot catalog images added 2026-12-20)
 
 | image | pin | registry | CVE (CRIT/HIGH) |
 |---|---|---|---|
@@ -292,8 +292,8 @@ daily, so a scan result is a dated record, not a standing claim, and the committ
 | `amazon/aws-cli` | `907b541299a1…` (2.44.8) | reachable (Docker Hub) | 0 / 0 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) |
 | `fnsys/dockhand` | `ec63e06a52b4…` (v1.0.62) | reachable (Docker Hub; `latest` == v1.0.62) | 0 / 1 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (was 4 / 54 on v1.0.48: the 4 CRITICAL are gone; 1 fixable HIGH, parse5 8.0.1 → 8.1.1) |
 | `ghcr.io/gethomepage/homepage` | `4a82cc6e2cd6…` (v2.11.0) | reachable (ghcr.io; `latest` == v2.11.0) | 0 / 26 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (was 0 / 36 on v2.9.1; 25 fixable base packages + 1 no-fix promzard) |
-| `docker.io/smiti/verisim-grocery` | `341c874bd6de…` (1.3.10) | **reachable** (Docker Hub; pinned literally since 261219 — estate registry lane retired, its 1.3.8/1.3.9/1.3.10 answered 404 on 261207 while 1.3.6/1.3.8 were mirrored) | 6 / 150 — [scan 2026-12-09](cve-scan-2026-12-09.md) |
-| `smiti/verisim-support` | `a9e7e5bb6552…` (1.3.12) | **reachable** (Docker Hub, published 2026-12-28 by local build+push — support CI run 52228031337 failed at Docker login, expired token) | 6 / 159 — [scan 2026-12-28](cve-scan-2026-12-28.md) |
+| `docker.io/smiti/verisim-grocery` | `a92f69ad110a…` (1.3.14) | **reachable** (Docker Hub; pinned literally since 261219 — estate registry lane retired; 1.3.10 `341c874b…` stays on Hub as the rollback) | 1 / 118 — [scan 2026-12-28T0819Z](cve-scan-2026-12-28T0819Z.md) (was 6 / 172 on 1.3.10: 5 CRITICAL pillow + 41 HIGH closed; 1 no-fix CRITICAL + 115 no-fix HIGH + 3 fixable vendoring artefacts remain) |
+| `smiti/verisim-support` | `1682406d5b8d…` (1.3.14) | **reachable** (Docker Hub, published 2026-12-28 by local build+push — support CI run 52228031337 failed at Docker login, expired token) | 1 / 118 — [scan 2026-12-28T0819Z](cve-scan-2026-12-28T0819Z.md) (was 6 / 159 on 1.3.12: 5 CRITICAL pillow + 41 of 44 fixable HIGH closed; same residual as grocery) |
 | `python:3.12-slim` | `df5f432edede…` (3.12.16) | reachable (Docker Hub; refreshed build 2026-12-23) | 0 / 53 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (12 fixable HIGH closed vs the `5e2bdb1b` build; 53 no-fix remain, accept-with-note) |
 | `ghcr.io/marmotdata/marmot` | `4be8ddd2c6d6…` (0.16.3) | reachable (ghcr.io, public) | 0 / 1 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (no-fix go-jose; accept-with-note in [the decision](cve-decision-2026-12-28.md); pin == latest) |
 | `postgres` | `e7642ac3e515…` (16-alpine) | reachable (Docker Hub, public) | 1 / 32 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (gosu CVE-2025-68121 + 32 HIGH; no newer 16-alpine digest to re-pin to; accept-with-note in [the decision](cve-decision-2026-12-28.md); separate from the EDW's `postgres:18` tag) |
@@ -363,6 +363,28 @@ remaining no-fix). Grocery `341c874bd6de…`, support `a9e7e5bb6552…`, postgre
 0/1). postgres and marmot are accept-with-note in
 [`cve-decision-2026-12-28.md`](cve-decision-2026-12-28.md), not re-decided here — no
 newer digest to re-pin to on either. A record is evidence of when; a re-pin re-scans.
+
+The newest record is now [`cve-scan-2026-12-28T0819Z.md`](cve-scan-2026-12-28T0819Z.md)
+(Trivy 0.77.0 on prod/109, `--host root@192.168.3.9`), the re-scan taken when the two
+verisim pins moved to 1.3.14 (t_b575d11a, the Python-half PATCH from
+[`cve-decision-2026-12-28.md`](cve-decision-2026-12-28.md) — verisim card t_bdfbdb9e —
+carried through the dead-Streamlit-dashboard fix, verisim card t_5797360b; 1.3.13 was
+never pinned here, 1.3.14 superseded it ~84 min after the push): all 9 pins scanned,
+`not-scanned: 0`. Both moved rows read **1 CRITICAL / 118 HIGH / 286 MEDIUM** —
+`verisim-support@1682406d5b8d…` (was 6/159/310 on 1.3.12,
+[scan 2026-12-28](cve-scan-2026-12-28.md)) and `verisim-grocery@a92f69ad110a…` (was
+6/172/348 on 1.3.10, [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md)): the 5
+CRITICAL pillow findings and 41 of the 44 fixable HIGH are gone, and 1.3.14 changes no
+package over 1.3.13 (same count on the interim 1.3.13 scan of the 07:49Z lock — not
+committed, that pin was never published to the tree). The 1 remaining CRITICAL is
+libxml2 CVE-2026-6653 (no fix; accept-with-note in the decision); of the 118 HIGH, 115
+are Debian no-fix (same note) and 3 are fixable vendoring artefacts the uplift did not
+reach — setuptools 70.3.0 (CVE-2025-47273) read out of the venv's
+`pip/_vendor/vendor.txt:15` (the installed setuptools is 84.2.1) and jaraco.context
+5.3.0 + wheel 0.45.1 vendored inside the base image's system setuptools 79.0.1 (the
+app runs the venv, whose setuptools 84.2.1 vendors 6.1.0 / 0.46.3). The other seven
+rows read the same as in the 0630Z record because neither the bytes nor the Trivy DB
+moved. A count is a dated record; a re-pin re-scans.
 
 [`cve-scan-2026-10-01.md`](cve-scan-2026-10-01.md) is the earlier record of the same
 minio/mc/dockhand bytes — it reads lower because the Trivy database moves daily:

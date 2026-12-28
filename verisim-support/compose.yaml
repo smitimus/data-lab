@@ -7,49 +7,59 @@
 # ingest read a DIFFERENT instance's dataset instead of failing).
 #
 # ── PINNED BY DIGEST, SOURCE COMMIT AND TAGS RECORDED (t_f335d8ce;
-#    RE-PINNED to 1.3.12 by t_6b78c995) ──
+#    RE-PINNED to 1.3.12 by t_6b78c995; RE-PINNED to 1.3.14 by t_b575d11a) ──
 # `smiti/verisim-support` was 404 on Docker Hub until verisim-dev published it
 # (t_a77de3ce). The `image:` line below names the published BYTES, not a tag —
 # the same rule grocery follows, and for the same measured reason (a floating
 # `:latest` once had dev and test running different bytes under one tag,
 # t_9f544379/t_6543a6fe).
 #
-# This pin is release 1.3.12, which carries the support ORDER BY indexes:
-# 002_ticket_order_indexes.sql (t_1002fa38: idx_tcom_created on
-# support.ticket_comments (created_dt DESC, comment_id DESC) and idx_tact_created
-# on support.ticket_actions (created_dt DESC, action_id DESC)) and
-# 003_support_paging_order_indexes.sql (t_33de9c51: idx_srv_sent,
-# idx_trn_assigned, idx_ticket_created_id, idx_call_offered_id,
-# idx_chat_started_id, and DROP of the three superseded single-column date
-# indexes idx_ticket_created, idx_call_offered, idx_chat_started). Index-only
-# landing: no table/column/route contract change, so the 14 reconciled support
-# tables and the dbt staging layer are untouched (data-lab source card t_cbf61112
-# owns the keyset-paging option B). Both migrations are idempotent and applied by
-# entrypoint.sh on every boot of an already-initialised data dir; a fresh volume
-# gets them from schema.sql and the same files are no-ops. 1.3.9's digest stays
-# in docs/image-pins.lock as the rollback record.
+# This pin is release 1.3.14 — the 2026-12-28 CVE decision's PATCH of the Python
+# half (docs/cve-decision-2026-12-28.md; verisim card t_bdfbdb9e, data-lab card
+# t_b575d11a) carried through the 1.3.14 release (verisim card t_5797360b, merge
+# c71d8e1 of PR #121). 1.3.14 = 1.3.13 + the dead-Streamlit-dashboard fix in
+# base/ui/app.py (it read /health under `industries` while the API serves
+# `details`, so the UI rendered only "Cannot reach API" while /_stcore/health
+# stayed 200) + tests/docs/workflow test-dep pins; no API change and no package
+# change. 1.3.13 itself was never pinned here (1.3.14 superseded it ~84 min after
+# the push). 1.3.13's release commit a1b9164 is a fast-forward over 2501fc5
+# touching only VERSION/pyproject, the pinned requirements and the standalone
+# Dockerfiles, so the resolver picks the fixed lines —
+#   streamlit 1.41.1 -> 1.69.0   (Requires-Dist pillow<14,>=9.2.0 -> pillow 13.0.0)
+#   fastapi   0.115.6 -> 0.169.1 (Requires-Dist starlette>=1.6.0 -> starlette 1.11.2)
+# and the Dockerfile's `pip install --upgrade setuptools` moves 79.0.1 -> 84.2.1
+# (vendored jaraco_context 6.1.0 / wheel 0.46.3, replacing 5.3.0 / 0.45.1).
+# The 1.3.12 ORDER BY index migrations (002_ticket_order_indexes.sql from
+# t_1002fa38, 003_support_paging_order_indexes.sql from t_33de9c51) are unchanged,
+# idempotent, and still in the image's /app/migrations/ (001, 002, 003). 1.3.12's
+# digest stays in docs/image-pins.lock as the rollback record.
 #
 #   digest (OCI index, what `image:` names)
-#     smiti/verisim-support@sha256:a9e7e5bb65529efd8ba89b82aa21e08bbb71082be4b671e010b4293ab41f4e40
+#     smiti/verisim-support@sha256:1682406d5b8dbc13f1d577edb0bcc2101fb6caece1c3e44910f60e4f7813e03f
 #   linux/amd64 manifest
-#     sha256:632817d3d7e8086a7b47652bf101ba1c4e54cfd41108e9f2d29ee04fec4da795
-#   published tags, all resolving to the index digest above: `1.3.12`, `latest`,
-#     `2501fc5acf6933d693ed0d4dedb7f4aee54af569`
-#   source commit: origin/main 2501fc5acf6933d693ed0d4dedb7f4aee54af569 (VERSION 1.3.12;
-#     merge c7e4069 of t_1002fa38 @ f2cf9c0 + t_33de9c51 @ 04f1eb6)
+#     sha256:d9ff725c6fb24c6dd0e37d3970a530048db6b746cc9d9e817a69ea931fa3af52
+#   published tags, all resolving to the index digest above: `1.3.14`, `latest`,
+#     `c71d8e1b59424e672aa1f6a38dd135c8220bfc3f`
+#   source commit: origin/main c71d8e1b59424e672aa1f6a38dd135c8220bfc3f (VERSION 1.3.14;
+#     merge PR #121 of t_5797360b: 9597ff0 base/ui/app.py /health `details` fix +
+#     1aab38f VERSION/pyproject 1.3.13 -> 1.3.14, on top of 1.3.13's a1b9164)
 #   reviewed record: docs/image-pins.lock (same commit, as its update path requires)
 #
-# Verified for this pin (t_6b78c995, 2026-12-28): `docker compose config --images`
-# renders the digest above; the image's /app/migrations/ holds 001, 002
-# (sha256 61b1456e…) and 003; a fresh-volume bootstrap creates idx_tcom_created
-# (created_dt DESC, comment_id DESC) and idx_tact_created (created_dt DESC,
-# action_id DESC) plus the five 003 composites, with none of the three dropped
-# single-column indexes. Published 2026-12-28T05:11Z to Docker Hub by a local
-# `docker build` of commit 2501fc5 + `docker push` of the three tags, NOT by
-# GitHub Actions: support CI run 52228031337 failed at `Log in to Docker Hub`
-# ("personal access token is expired" — the DOCKER_PASSWORD secret was last set
-# 2026-09-21); credential renewal is a separate operator card. The image carries
-# the generator-aware HEALTHCHECK (verisim >= 100c2bd, t_14321053) and boots to
+# Verified for this pin (t_b575d11a, 2026-12-28): `e2e-testing/lib/registry-digest.sh
+# smiti/verisim-support sha256:1682406d…` rc 0; Hub v2 API reads `1.3.14`, `latest`
+# and `c71d8e1b…` all as this one index digest (last updated 2026-12-28T08:16Z);
+# `docker pull` of the digest on prod/109 landed image id 1682406d5b8d…; pip freeze
+# inside the image reads pillow 13.0.0, starlette 1.11.2, fastapi 0.169.1,
+# streamlit 1.69.0, uvicorn 0.34.0, pydantic 2.10.4 (1.3.12 read pillow 11.3.0,
+# starlette 0.41.3, fastapi 0.115.6, streamlit 1.41.1), and /app/ui/app.py carries
+# the /health `details` fix; /app/migrations holds 001, 002, 003. Diff vs 1.3.13
+# is base/ui/app.py + VERSION/pyproject (1.3.13 -> 1.3.14) + tests/docs + one
+# workflow test-dep pin only (verisim-dev measured on the published bytes;
+# data-lab diffed the tree c71d8e1..a1b9164).
+# Published 2026-12-28T08:16Z by a local `docker build --platform linux/amd64` of
+# c71d8e1 + `docker push` (same local channel 1.3.12 used while the GitHub support
+# CI's Docker Hub token is expired, run 52228031337). The image carries the
+# generator-aware HEALTHCHECK (verisim >= 100c2bd, t_14321053) and boots to
 # `mode: realtime` with support's 14 data tables populated.
 #
 # The ref carries NO registry-prefix indirection, deliberately: these bytes are
@@ -80,9 +90,9 @@ services:
 
   verisim-support:
     container_name: verisim-support
-    # PINNED BY DIGEST (index), tags `1.3.12`/`latest`/`2501fc5acf69`, source commit 2501fc5.
+    # PINNED BY DIGEST (index), tags `1.3.14`/`latest`/`c71d8e1b…`, source commit c71d8e1.
     # Do not replace this with a tag: a tag can move with no edit and no diff.
-    image: smiti/verisim-support@sha256:a9e7e5bb65529efd8ba89b82aa21e08bbb71082be4b671e010b4293ab41f4e40
+    image: smiti/verisim-support@sha256:1682406d5b8dbc13f1d577edb0bcc2101fb6caece1c3e44910f60e4f7813e03f
     pull_policy: missing
     ports:
       - "${VERISIM_SUPPORT_POSTGRES_PORT:-5501}:5432"
@@ -113,7 +123,7 @@ services:
     # Two consequences of this deletion, both load-bearing:
     #   * the image MUST be built from verisim >= 100c2bd. An older build carries
     #     no probe, and this stack would then read `Up` with no health status at
-    #     all — silence, not health. The pinned image is 1.3.12 (commit 2501fc5),
+    #     all — silence, not health. The pinned image is 1.3.14 (commit c71d8e1),
     #     which is well past that line and carries the probe.
     #   * start.sh runs `scripts/check-health-probe.sh --container verisim-support`
     #     right after this step (t_f335d8ce), exactly as the grocery step does, so
