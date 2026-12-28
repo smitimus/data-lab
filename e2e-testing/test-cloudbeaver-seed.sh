@@ -239,9 +239,12 @@ PY
   # The scope is asserted, not assumed: every tree that ships code has to be in
   # it, so narrowing the scan to nothing (or losing a directory to a refactor)
   # goes red here. `109` is the shipping-file count when this was written; it is
-  # a tripwire against a silent collapse, and it moves with the tree.
+  # a tripwire against a silent collapse, and it moves with the tree. The literal
+  # is the scan's own sorted COVERS output, so a newly tracked shipping tree has
+  # to be added here in the same commit — `marmot` (tracked 2026-12-20) was
+  # missing and turned this assertion red on a clean tree (t_ffe1adb0).
   eq "the scan still covers every shipping tree ($SCANNED tracked files)" \
-    "$COVERS" ". airflow data-tests dockhand postgres reporting scripts superset verisim-grocery"
+    "$COVERS" ". airflow data-tests dockhand marmot postgres reporting scripts superset verisim-grocery"
   [ "${SCANNED:-0}" -ge 100 ] \
     && pass "the scan reads the whole shipping tree ($SCANNED files, was 109)" \
     || fail "the scan reads the whole shipping tree (got '$SCANNED' files, was 109)"
