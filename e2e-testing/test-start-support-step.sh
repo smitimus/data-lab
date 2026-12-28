@@ -33,7 +33,16 @@ START="$ROOT/start.sh"
 STOP="$ROOT/stop.sh"
 COMPOSE="$ROOT/verisim-support/compose.yaml"
 LOCK="$ROOT/docs/image-pins.lock"
-DIGEST="sha256:480ffb6b859171dab969e52c7d5d845e75a22ff82b4a05260aa1c1e69c114f6b"
+# Derived from the reviewed record, not hardcoded: this test used to carry the
+# 1.3.9 digest verbatim, so the next re-pin would have made it assert an old
+# digest (the same stale-literal trap as t_f30e3cfd's publish-gate self-test).
+# The record and compose must AGREE; the lock is the one that is checked here and
+# by verify-image-pins.sh independently.
+DIGEST=""
+if [ -f "$LOCK" ]; then
+  DIGEST="$(grep -E '^smiti/verisim-support@sha256:' "$LOCK" | head -1 | sed -E 's/.*@(sha256:[0-9a-f]{64}).*/\1/')"
+fi
+[ -n "$DIGEST" ] || DIGEST="sha256:0000000000000000000000000000000000000000000000000000000000000000"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -125,7 +134,12 @@ if [ -f "$LOCK" ]; then
   LOCK_LINE="$(grep -E "^smiti/verisim-support@sha256:" "$LOCK" | head -1)"
   check "the lock records smiti/verisim-support" "$([ -n "$LOCK_LINE" ] && echo 0 || echo 1)"
   contains "  ...at the digest the compose file pins" "$LOCK_LINE" "$DIGEST"
-  contains "  ...with the source commit in the note"   "$LOCK_LINE" '31c84f2'
+  SOURCE_NOTE_RC=0
+  if ! printf '%s' "$LOCK_LINE" | grep -Eq 'source commit [0-9a-f]{40}' \
+     || ! printf '%s' "$LOCK_LINE" | grep -Eq 'VERSION/pyproject [0-9]+\.[0-9]+\.[0-9]+'; then
+    SOURCE_NOTE_RC=1
+  fi
+  check "  ...with the source commit and VERSION in the note" "$SOURCE_NOTE_RC"
 else
   check "docs/image-pins.lock exists" 1
 fi

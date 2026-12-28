@@ -7,32 +7,48 @@
 # ingest read a DIFFERENT instance's dataset instead of failing).
 #
 # ── PINNED BY DIGEST, SOURCE COMMIT AND TAGS RECORDED (t_f335d8ce;
-#    RE-PINNED to 1.3.9 by t_15842d6f) ──
+#    RE-PINNED to 1.3.12 by t_6b78c995) ──
 # `smiti/verisim-support` was 404 on Docker Hub until verisim-dev published it
 # (t_a77de3ce). The `image:` line below names the published BYTES, not a tag —
 # the same rule grocery follows, and for the same measured reason (a floating
 # `:latest` once had dev and test running different bytes under one tag,
 # t_9f544379/t_6543a6fe).
 #
-# This pin is release 1.3.9, which carries the contract-route fix (t_2a7996b5,
-# squash-merged as 68502c1): support no longer claims "the generator has not
-# published the contract yet"; /support/generator/contract now answers
-# publishes_contract:false with a by-design note. The fix is base/api/main.py
-# only — no schema, no migration, so the 14 reconciled support tables are
-# untouched. 1.3.8's digest stays in docs/image-pins.lock as the rollback record.
+# This pin is release 1.3.12, which carries the support ORDER BY indexes:
+# 002_ticket_order_indexes.sql (t_1002fa38: idx_tcom_created on
+# support.ticket_comments (created_dt DESC, comment_id DESC) and idx_tact_created
+# on support.ticket_actions (created_dt DESC, action_id DESC)) and
+# 003_support_paging_order_indexes.sql (t_33de9c51: idx_srv_sent,
+# idx_trn_assigned, idx_ticket_created_id, idx_call_offered_id,
+# idx_chat_started_id, and DROP of the three superseded single-column date
+# indexes idx_ticket_created, idx_call_offered, idx_chat_started). Index-only
+# landing: no table/column/route contract change, so the 14 reconciled support
+# tables and the dbt staging layer are untouched (data-lab source card t_cbf61112
+# owns the keyset-paging option B). Both migrations are idempotent and applied by
+# entrypoint.sh on every boot of an already-initialised data dir; a fresh volume
+# gets them from schema.sql and the same files are no-ops. 1.3.9's digest stays
+# in docs/image-pins.lock as the rollback record.
 #
 #   digest (OCI index, what `image:` names)
-#     smiti/verisim-support@sha256:480ffb6b859171dab969e52c7d5d845e75a22ff82b4a05260aa1c1e69c114f6b
+#     smiti/verisim-support@sha256:a9e7e5bb65529efd8ba89b82aa21e08bbb71082be4b671e010b4293ab41f4e40
 #   linux/amd64 manifest
-#     sha256:4b1be6eb1b55a6eae6f959f84254baa6d22320faf6df9c98dc2d6e1892779200
-#   published tags, both resolving to the index digest above: `1.3.9`, `latest`
-#   source commit: origin/main 31c84f284d09573c7009c9024ec109d61a2d3d77 (VERSION 1.3.9)
+#     sha256:632817d3d7e8086a7b47652bf101ba1c4e54cfd41108e9f2d29ee04fec4da795
+#   published tags, all resolving to the index digest above: `1.3.12`, `latest`,
+#     `2501fc5acf6933d693ed0d4dedb7f4aee54af569`
+#   source commit: origin/main 2501fc5acf6933d693ed0d4dedb7f4aee54af569 (VERSION 1.3.12;
+#     merge c7e4069 of t_1002fa38 @ f2cf9c0 + t_33de9c51 @ 04f1eb6)
 #   reviewed record: docs/image-pins.lock (same commit, as its update path requires)
 #
-# Verified for this pin: `docker compose config --images` renders the digest
-# above, and the image's own /app/api/main.py contains
-# CONTRACT_PUBLISHING_INDUSTRIES (6 hits) — the 1.3.8 image does not. The
-# earlier boot evidence for the release line still applies: the image carries
+# Verified for this pin (t_6b78c995, 2026-12-28): `docker compose config --images`
+# renders the digest above; the image's /app/migrations/ holds 001, 002
+# (sha256 61b1456e…) and 003; a fresh-volume bootstrap creates idx_tcom_created
+# (created_dt DESC, comment_id DESC) and idx_tact_created (created_dt DESC,
+# action_id DESC) plus the five 003 composites, with none of the three dropped
+# single-column indexes. Published 2026-12-28T05:11Z to Docker Hub by a local
+# `docker build` of commit 2501fc5 + `docker push` of the three tags, NOT by
+# GitHub Actions: support CI run 52228031337 failed at `Log in to Docker Hub`
+# ("personal access token is expired" — the DOCKER_PASSWORD secret was last set
+# 2026-09-21); credential renewal is a separate operator card. The image carries
 # the generator-aware HEALTHCHECK (verisim >= 100c2bd, t_14321053) and boots to
 # `mode: realtime` with support's 14 data tables populated.
 #
@@ -64,9 +80,9 @@ services:
 
   verisim-support:
     container_name: verisim-support
-    # PINNED BY DIGEST (index), tags `1.3.9`/`latest`, source commit 31c84f2.
+    # PINNED BY DIGEST (index), tags `1.3.12`/`latest`/`2501fc5acf69`, source commit 2501fc5.
     # Do not replace this with a tag: a tag can move with no edit and no diff.
-    image: smiti/verisim-support@sha256:480ffb6b859171dab969e52c7d5d845e75a22ff82b4a05260aa1c1e69c114f6b
+    image: smiti/verisim-support@sha256:a9e7e5bb65529efd8ba89b82aa21e08bbb71082be4b671e010b4293ab41f4e40
     pull_policy: missing
     ports:
       - "${VERISIM_SUPPORT_POSTGRES_PORT:-5501}:5432"
@@ -97,7 +113,7 @@ services:
     # Two consequences of this deletion, both load-bearing:
     #   * the image MUST be built from verisim >= 100c2bd. An older build carries
     #     no probe, and this stack would then read `Up` with no health status at
-    #     all — silence, not health. The pinned image is 1.3.9 (commit 31c84f2),
+    #     all — silence, not health. The pinned image is 1.3.12 (commit 2501fc5),
     #     which is well past that line and carries the probe.
     #   * start.sh runs `scripts/check-health-probe.sh --container verisim-support`
     #     right after this step (t_f335d8ce), exactly as the grocery step does, so
