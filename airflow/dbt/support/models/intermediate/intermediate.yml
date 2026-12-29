@@ -84,3 +84,49 @@ models:
           combination_of_columns: ['interaction_type', 'interaction_id']
       - dbt_expectations.expect_table_row_count_to_be_between:
           min_value: 1
+      - not_null:
+          arguments:
+            column_name: interaction_dt
+      - not_null:
+          arguments:
+            column_name: queue_id
+      - not_null:
+          arguments:
+            column_name: queue_code
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: handoff_count
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: sla_breach_count
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: channel_detail
+      - accepted_values:
+          arguments:
+            column_name: priority
+            values: ['low', 'medium', 'high', 'urgent']
+      - accepted_values:
+          arguments:
+            column_name: resolution_state
+            values: ['abandoned', 'open', 'resolved']
+      - accepted_values:
+          arguments:
+            column_name: sentiment
+            values: ['positive', 'neutral', 'negative']
+      - relationships:
+          arguments:
+            column_name: category_id
+            to: ref('stg_support_categories')
+            field: category_id
+      - not_null:
+          arguments:
+            column_name: was_answered
+      - not_null:
+          arguments:
+            column_name: is_resolved
+      - not_null:
+          arguments:
+            column_name: is_first_contact_resolution

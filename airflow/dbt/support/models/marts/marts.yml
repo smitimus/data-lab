@@ -60,6 +60,105 @@ models:
     data_tests:
       - dbt_utils.unique_combination_of_columns:
           combination_of_columns: ['ticket_date', 'queue_id']
+      - not_null:
+          arguments:
+            column_name: queue_code
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: queue_sla_hours
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: queue_avg_resolve_hours
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: tickets_created
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: tickets_answered
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: tickets_unanswered
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: tickets_resolved
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: tickets_open
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: tickets_within_sla
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: tickets_breached_sla
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_first_response_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: p50_first_response_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: p90_first_response_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_resolve_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: p90_resolve_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_close_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_closure_lag_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: reopened_tickets
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: reopen_count_mismatch
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: reopen_action_without_count
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: total_touch_count
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_touch_count
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: source_sla_breach_events
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: fcr_interactions
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: fcr_resolved_first_contact
+            min_value: 0
 
   - name: mart_support_voice_service_level
     description: >
@@ -119,6 +218,89 @@ models:
     data_tests:
       - dbt_utils.unique_combination_of_columns:
           combination_of_columns: ['offered_date', 'queue_id']
+      - not_null:
+          arguments:
+            column_name: queue_code
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: calls_offered
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: calls_inbound
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: calls_outbound
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: calls_abandoned
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_speed_of_answer_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_speed_of_answer_offered_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: p80_offered_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_queue_wait_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: p80_queue_wait_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_talk_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_hold_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_acw_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_handle_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: talk_minutes
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: handle_minutes
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: calls_transferred
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: calls_voicemail
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: calls_abandoned_by_disposition
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: calls_with_follow_up_ticket
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: calls_with_second_contact
+            min_value: 0
 
   - name: mart_support_snps_trend
     description: >
@@ -186,6 +368,57 @@ models:
     data_tests:
       - dbt_utils.unique_combination_of_columns:
           combination_of_columns: ['contact_date', 'channel']
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: contacts_closed
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: contacts_resolved
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: surveys_sent_is_estimated
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: nps_responses
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: csat_responses
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: promoters
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: passives
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: detractors
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_nps_score
+            min_value: 0
+            max_value: 10
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_csat_score
+            min_value: 1
+            max_value: 5
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: min_nps_score
+            min_value: 0
+            max_value: 10
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: max_nps_score
+            min_value: 0
+            max_value: 10
 
   - name: mart_support_agent_scorecard
     description: >
@@ -279,6 +512,94 @@ models:
     data_tests:
       - dbt_utils.unique_combination_of_columns:
           combination_of_columns: ['interaction_date', 'agent_id']
+      - accepted_values:
+          arguments:
+            column_name: department
+            values: ['agent', 'team_lead']
+      - not_null:
+          arguments:
+            column_name: location_id
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: hourly_rate
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: interactions_answered
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: interactions_resolved
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: tickets_owned
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: calls_handled
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: chats_handled
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: ticket_actions_taken
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: handoffs_made
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: comments_written
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: internal_notes_written
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: customer_replies_written
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: handle_minutes
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_response_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_handle_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: median_agent_handle_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: survey_responses
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: promoters
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: detractors
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_csat_score
+            min_value: 1
+            max_value: 5
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: sla_breaches_recorded
+            min_value: 0
 
   - name: mart_support_training_compliance
     description: >
@@ -342,3 +663,63 @@ models:
     data_tests:
       - dbt_utils.unique_combination_of_columns:
           combination_of_columns: ['agent_id', 'course_id']
+      - accepted_values:
+          arguments:
+            column_name: department
+            values: ['agent', 'team_lead', 'qa', 'training', 'management']
+      - not_null:
+          arguments:
+            column_name: location_id
+      - not_null:
+          arguments:
+            column_name: hire_date
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: days_employed
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: course_code
+      - accepted_values:
+          arguments:
+            column_name: course_category
+            values: ['onboarding', 'product', 'compliance', 'soft_skills', 'system']
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: duration_minutes
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: required_pass_score
+            min_value: 0
+            max_value: 100
+      - not_null:
+          arguments:
+            column_name: has_assignment
+      - accepted_values:
+          arguments:
+            column_name: assignment_status
+            values: ['assigned', 'in_progress', 'completed', 'overdue', 'expired']
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: score_pct
+            min_value: 0
+            max_value: 100
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: attempts
+            min_value: 1
+      - accepted_values:
+          arguments:
+            column_name: trigger_reason
+            values: ['scheduled', 'onboarding', 'qa_finding', 'new_feature', 'recall_event', 'manager_request']
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: days_to_complete
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: is_currently_overdue
+      - not_null:
+          arguments:
+            column_name: has_empty_target_list

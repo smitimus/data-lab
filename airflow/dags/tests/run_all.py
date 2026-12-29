@@ -265,7 +265,7 @@ SUITES = {
         "reads the dbt project on disk + yaml — no dbt, no DB"),
     "test_dbt_test_coverage.py": (
         "static",
-        "reads the committed column inventory + coverage/exemptions.json + dbt "
+        "reads the committed column inventories + coverage/exemptions.json + dbt "
         "YAML/tests — no dbt, no DB"),
     "test_exec_report_export.py": (
         "static",
@@ -370,7 +370,7 @@ SUITES = {
 # in os.environ wins — a caller pointing a suite at a probe tree keeps control.
 ENV_TEMPLATES = {
     "test_dbt_build_concurrency.py": {"DBT_PROJECT": "{dbt}/grocery"},
-    "test_dbt_test_coverage.py": {"DBT_PROJECT": "{dbt}/grocery"},
+    "test_dbt_test_coverage.py": {"DBT_ROOT": "{dbt}"},
     "test_dbt_inventory.py": {"DBT_PROJECT": "{dbt}/grocery"},
     "test_dbt_grocery_test_order.py": {"DBT_PROJECT": "{dbt}/grocery"},
     "test_dbt_layer_test_order.py": {"DBT_PROJECT": "{dbt}/support"},

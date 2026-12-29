@@ -138,7 +138,7 @@ docker exec -e PYTHONPATH=/opt/airflow/dags airflow-worker \
 
 | tier | suites | needs | where it runs |
 |---|---|---|---|
-| `static` | 14 | stdlib + PyYAML only — no `airflow`, no `psycopg2`, no database, no network, no docker | **blocks CI** (the static job's "dags/tests battery (blocking)" step) and runs on any checkout; also runs in `full-cycle.sh` **phase 8a-vii** on a slot, where `REQUIRE_SOURCE_CONTRACT=1` makes the source-contract skip a failure. **Two of the 14 read the repo tree** (`AGENTS.md`/`docs/`, `superset/setup.py`), which the worker does not mount: they are SKIPPED with the reason there, FAIL if a visible checkout has lost the file, and run from a complete checkout — see below; `test_dbt_test_coverage.py` (t_e4e8d1ef) reads only the mounted dbt project (`coverage/column_inventory.json` + YAML) and runs on a slot too |
+| `static` | 14 | stdlib + PyYAML only — no `airflow`, no `psycopg2`, no database, no network, no docker | **blocks CI** (the static job's "dags/tests battery (blocking)" step) and runs on any checkout; also runs in `full-cycle.sh` **phase 8a-vii** on a slot, where `REQUIRE_SOURCE_CONTRACT=1` makes the source-contract skip a failure. **Two of the 14 read the repo tree** (`AGENTS.md`/`docs/`, `superset/setup.py`), which the worker does not mount: they are SKIPPED with the reason there, FAIL if a visible checkout has lost the file, and run from a complete checkout — see below; `test_dbt_test_coverage.py` (t_e4e8d1ef grocery, t_43ea9c1b support) reads only the mounted dbt tree (`grocery/` and `support/` `coverage/column_inventory.json` + YAML) and runs on a slot too |
 | `worker` | 20 | the airflow image (`airflow`, `psycopg2`, the dbt tree, the `/opt/airflow/dags` layout) — still hermetic of any warehouse | `full-cycle.sh` **phase 8a-vii** in `airflow-worker` (the cycle's caller), and `--all` by hand; not GitHub CI (a hosted runner has none of it) |
 | `live` | 5 | a live EDW / source API / Airflow metadata DB; two write to a scratch schema | `full-cycle.sh` **phase 8b-iv** in `airflow-worker`, once the raw layer and the source are populated; `--tier live` by hand on a slot |
 
@@ -195,7 +195,7 @@ neither `airflow` nor `psycopg2` installed — what CI's static job gets):
 ── static tier ──────────────────────────────────────────────────────
   PASS  test_dag_registry_guard.py             20 passed, 0 failed    1.2s
   PASS  test_dbt_build_concurrency.py          13 passed, 0 failed    0.1s
-  PASS  test_dbt_test_coverage.py             1746 passed, 0 failed    0.6s
+  PASS  test_dbt_test_coverage.py             2161 passed, 0 failed    0.6s
   PASS  test_exec_report_export.py             21 passed, 0 failed    0.3s
   PASS  test_manifest_vs_docs.py               22 passed, 0 failed    0.1s
   PASS  test_retention_registry.py             71 passed, 0 failed    0.4s
@@ -210,11 +210,11 @@ neither `airflow` nor `psycopg2` installed — what CI's static job gets):
 
 
 TOTAL: 14 passed, 0 failed, 0 skipped
-checks: 2510 passed, 0 failed (from 12 suite(s) that print a tally)
+checks: 2925 passed, 0 failed (from 12 suite(s) that print a tally)
 ```
 
 `--hermetic` re-runs that tier with `airflow`, `psycopg2`, `requests` and `boto3`
-made unimportable — the same **14 passed, 0 failed, 2510 checks**, which is what
+made unimportable — the same **14 passed, 0 failed, 2925 checks**, which is what
 makes "these are the CI suites" a measurement rather than a claim. A suite that
 needed one of them reddens here and gets `worker` instead.
 
@@ -261,7 +261,7 @@ fresh one must go through untouched and silently.
 Adding the two measured phases gives a full battery on that slot of **37 passed,
 0 failed, 2 skipped** with this registry — `12 static + 20 worker + 5 live = 37`
 (14 static − the 2 repo-tree skips) — and the static half gains
-`test_dbt_test_coverage.py`'s 1,746 checks on top of the 369 recorded above; the
+`test_dbt_test_coverage.py`'s 2,161 checks on top of the 369 recorded above; the
 phase 8a-vii totals quoted above were measured at tree `23e93abe`, before that
 suite existed, so they read `TOTAL: 32 passed, 0 failed, 2 skipped` on a tree that
 carries it. The watermark suite is green, and the two repo-tree suites skip with

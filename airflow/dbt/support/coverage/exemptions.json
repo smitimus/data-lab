@@ -1,0 +1,690 @@
+{
+ "version": 1,
+ "generated_at": "2026-12-29",
+ "measured_on": "test/107 (192.168.3.7) EDW grocery, slot tree 9999f2e, 2026-12-29",
+ "policy": "Every relation and every column that can carry an invariant has a dbt test. A column left untested must carry an entry here naming WHY it is not testable; test_dbt_test_coverage.py fails on any untested column without one, on an unknown class, on a reason whose measured basis is absent, and on a stale entry (the column is tested now).",
+ "classes": {
+  "nullable_by_design": "measured NULL rows carry meaning (optional attribute / absent parent / open state); validated against inventory nulls > 0",
+  "free_text_dimension": "open text dimension (names, codes, free text) with no key or enum contract; validated: text-typed column",
+  "derived_no_invariant": "derived/computed value with no bounded domain (ratio/score/span/as-of date); validated: numeric/date/boolean column",
+  "provenance_audit": "loader provenance/branch-flavour column written by the ingest or the model's degraded branch, not a business attribute; validated: known column name"
+ },
+ "exempt": {
+  "intermediate.int_support_interactions.customer_id": {
+   "class": "nullable_by_design",
+   "reason": "nullable uuid attribute: 9469 of 68849 rows NULL (13.8%) on test/107 \u2014 NULL for an unidentified contact (voice/chat without a known customer)",
+   "measured": {
+    "nulls": 9469,
+    "rows": 68849
+   }
+  },
+  "intermediate.int_support_interactions.handle_seconds": {
+   "class": "nullable_by_design",
+   "reason": "nullable numeric attribute: 2740 of 68849 rows NULL (4.0%) on test/107 \u2014 NULL for an open interaction not yet resolved/closed",
+   "measured": {
+    "nulls": 2740,
+    "rows": 68849
+   }
+  },
+  "intermediate.int_support_interactions.hold_seconds": {
+   "class": "nullable_by_design",
+   "reason": "nullable double attribute: 31003 of 68849 rows NULL (45.0%) on test/107 \u2014 NULL for ticket and chat interactions (voice-only field, typed NULL in the union)",
+   "measured": {
+    "nulls": 31003,
+    "rows": 68849
+   }
+  },
+  "intermediate.int_support_interactions.reopen_count": {
+   "class": "nullable_by_design",
+   "reason": "nullable integer attribute: 49838 of 68849 rows NULL (72.4%) on test/107 \u2014 NULL for voice and chat interactions (ticket-only column)",
+   "measured": {
+    "nulls": 49838,
+    "rows": 68849
+   }
+  },
+  "intermediate.int_support_interactions.response_seconds": {
+   "class": "nullable_by_design",
+   "reason": "nullable numeric attribute: 3801 of 68849 rows NULL (5.5%) on test/107 \u2014 NULL when nobody responded (never coalesced to 0)",
+   "measured": {
+    "nulls": 3801,
+    "rows": 68849
+   }
+  },
+  "intermediate.int_support_interactions.scenario_tag": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "intermediate.int_support_interactions.touch_count": {
+   "class": "nullable_by_design",
+   "reason": "nullable integer attribute: 49838 of 68849 rows NULL (72.4%) on test/107 \u2014 NULL for voice and chat interactions (ticket-only column)",
+   "measured": {
+    "nulls": 49838,
+    "rows": 68849
+   }
+  },
+  "mart.mart_support_agent_scorecard.full_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 86
+   }
+  },
+  "mart.mart_support_agent_scorecard.handle_seconds_vs_typical": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain: avg minus median handle seconds; a peer delta can be negative and has no floor; column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2690,
+    "min": "-76390.7",
+    "max": "1315522.5"
+   }
+  },
+  "mart.mart_support_agent_scorecard.job_title": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "mart.mart_support_agent_scorecard.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "mart.mart_support_training_compliance.assigned_dt": {
+   "class": "nullable_by_design",
+   "reason": "nullable timestamp attribute: 37 of 349 rows NULL (10.6%) on test/107 \u2014 NULL when has_assignment is false",
+   "measured": {
+    "nulls": 37,
+    "rows": 349
+   }
+  },
+  "mart.mart_support_training_compliance.assignment_id": {
+   "class": "nullable_by_design",
+   "reason": "nullable uuid attribute: 37 of 349 rows NULL (10.6%) on test/107 \u2014 NULL when the agent has no assignment row (not_assigned)",
+   "measured": {
+    "nulls": 37,
+    "rows": 349
+   }
+  },
+  "mart.mart_support_training_compliance.completed_dt": {
+   "class": "nullable_by_design",
+   "reason": "nullable timestamp attribute: 37 of 349 rows NULL (10.6%) on test/107 \u2014 NULL when the assignment is not completed",
+   "measured": {
+    "nulls": 37,
+    "rows": 349
+   }
+  },
+  "mart.mart_support_training_compliance.completed_late": {
+   "class": "nullable_by_design",
+   "reason": "nullable boolean attribute: 37 of 349 rows NULL (10.6%) on test/107 \u2014 NULL when has_assignment is false",
+   "measured": {
+    "nulls": 37,
+    "rows": 349
+   }
+  },
+  "mart.mart_support_training_compliance.course_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "mart.mart_support_training_compliance.due_dt": {
+   "class": "nullable_by_design",
+   "reason": "nullable timestamp attribute: 37 of 349 rows NULL (10.6%) on test/107 \u2014 NULL when has_assignment is false",
+   "measured": {
+    "nulls": 37,
+    "rows": 349
+   }
+  },
+  "mart.mart_support_training_compliance.full_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 104
+   }
+  },
+  "mart.mart_support_training_compliance.is_compliant": {
+   "class": "nullable_by_design",
+   "reason": "nullable boolean attribute: 37 of 349 rows NULL (10.6%) on test/107 \u2014 NULL when has_assignment is false; true/false otherwise",
+   "measured": {
+    "nulls": 37,
+    "rows": 349
+   }
+  },
+  "mart.mart_support_training_compliance.passed": {
+   "class": "nullable_by_design",
+   "reason": "nullable boolean attribute: 37 of 349 rows NULL (10.6%) on test/107 \u2014 NULL when has_assignment is false (no score to judge)",
+   "measured": {
+    "nulls": 37,
+    "rows": 349
+   }
+  },
+  "mart.mart_support_training_compliance.started_dt": {
+   "class": "nullable_by_design",
+   "reason": "nullable timestamp attribute: 37 of 349 rows NULL (10.6%) on test/107 \u2014 NULL when the assignment was never started",
+   "measured": {
+    "nulls": 37,
+    "rows": 349
+   }
+  },
+  "mart.mart_support_training_compliance.target_departments": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_support_voice_service_level.avg_answer_minus_queue_wait_seconds": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain: avg answer time minus source queue-wait; a measurement delta with no bounded domain; column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 1,
+    "distinct": 103,
+    "min": "6.0",
+    "max": "29.7"
+   }
+  },
+  "staging.stg_support_categories._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 30
+   }
+  },
+  "staging.stg_support_categories.category_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 30
+   }
+  },
+  "staging.stg_support_chat_messages._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 107922
+   }
+  },
+  "staging.stg_support_chat_messages.body": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 7495
+   }
+  },
+  "staging.stg_support_chat_sessions._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 12011
+   }
+  },
+  "staging.stg_support_chat_sessions.first_response_dt": {
+   "class": "nullable_by_design",
+   "reason": "nullable timestamp attribute: 1219 of 12011 rows NULL (10.1%) on test/107 \u2014 NULL when the session was abandoned while waiting or never answered",
+   "measured": {
+    "nulls": 1219,
+    "rows": 12011
+   }
+  },
+  "staging.stg_support_chat_sessions.first_response_seconds": {
+   "class": "nullable_by_design",
+   "reason": "nullable numeric attribute: 1219 of 12011 rows NULL (10.1%) on test/107 \u2014 NULL when first_response_dt is NULL (session never answered)",
+   "measured": {
+    "nulls": 1219,
+    "rows": 12011
+   }
+  },
+  "staging.stg_support_chat_sessions.scenario_tag": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_support_customers._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 16681
+   }
+  },
+  "staging.stg_support_customers.first_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 676
+   }
+  },
+  "staging.stg_support_customers.full_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 15011
+   }
+  },
+  "staging.stg_support_customers.last_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1000
+   }
+  },
+  "staging.stg_support_customers.phone": {
+   "class": "nullable_by_design",
+   "reason": "nullable text attribute: 4774 of 16681 rows NULL (28.6%) on test/107 \u2014 optional contact number, absent on the rows that have none",
+   "measured": {
+    "nulls": 4774,
+    "rows": 16681
+   }
+  },
+  "staging.stg_support_hr_employees._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 145
+   }
+  },
+  "staging.stg_support_hr_employees.first_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 109
+   }
+  },
+  "staging.stg_support_hr_employees.full_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 145
+   }
+  },
+  "staging.stg_support_hr_employees.job_title": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 13
+   }
+  },
+  "staging.stg_support_hr_employees.last_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 120
+   }
+  },
+  "staging.stg_support_hr_employees.skill_groups": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 39
+   }
+  },
+  "staging.stg_support_hr_employees.skill_groups_clean": {
+   "class": "nullable_by_design",
+   "reason": "nullable text attribute: 14 of 145 rows NULL (9.7%) on test/107 \u2014 NULL where skill_groups is blank (agent has no qualified queue)",
+   "measured": {
+    "nulls": 14,
+    "rows": 145
+   }
+  },
+  "staging.stg_support_hr_employees.termination_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date attribute: 137 of 145 rows NULL (94.5%) on test/107 \u2014 NULL while the employee is active (only terminated staff carry a date)",
+   "measured": {
+    "nulls": 137,
+    "rows": 145
+   }
+  },
+  "staging.stg_support_hr_locations._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 4
+   }
+  },
+  "staging.stg_support_hr_locations.address": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_support_hr_locations.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_support_hr_locations.phone": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_support_hr_locations.state": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_support_hr_locations.zip": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_support_queues._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 6
+   }
+  },
+  "staging.stg_support_queues.description": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 6
+   }
+  },
+  "staging.stg_support_queues.queue_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 6
+   }
+  },
+  "staging.stg_support_surveys._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 61526
+   }
+  },
+  "staging.stg_support_surveys.agent_id": {
+   "class": "nullable_by_design",
+   "reason": "nullable uuid attribute: 3444 of 61526 rows NULL (5.6%) on test/107 \u2014 NULL for survey rows with no attributed agent",
+   "measured": {
+    "nulls": 3444,
+    "rows": 61526
+   }
+  },
+  "staging.stg_support_surveys.customer_id": {
+   "class": "nullable_by_design",
+   "reason": "nullable uuid attribute: 8525 of 61526 rows NULL (13.9%) on test/107 \u2014 NULL for survey rows with no attributed customer",
+   "measured": {
+    "nulls": 8525,
+    "rows": 61526
+   }
+  },
+  "staging.stg_support_surveys.reason_tag": {
+   "class": "nullable_by_design",
+   "reason": "nullable text attribute: 42687 of 61526 rows NULL (69.4%) on test/107 \u2014 NULL for an unanswered survey",
+   "measured": {
+    "nulls": 42687,
+    "rows": 61526
+   }
+  },
+  "staging.stg_support_surveys.responded_dt": {
+   "class": "nullable_by_design",
+   "reason": "nullable timestamp attribute: 42687 of 61526 rows NULL (69.4%) on test/107 \u2014 NULL for a sent-and-never-answered survey (is_complete false)",
+   "measured": {
+    "nulls": 42687,
+    "rows": 61526
+   }
+  },
+  "staging.stg_support_surveys.response_seconds": {
+   "class": "nullable_by_design",
+   "reason": "nullable numeric attribute: 42687 of 61526 rows NULL (69.4%) on test/107 \u2014 NULL while responded_dt is NULL (unanswered survey)",
+   "measured": {
+    "nulls": 42687,
+    "rows": 61526
+   }
+  },
+  "staging.stg_support_surveys.verbatim": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 54063,
+    "distinct": 10
+   }
+  },
+  "staging.stg_support_ticket_actions._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 3330370
+   }
+  },
+  "staging.stg_support_ticket_actions.from_value": {
+   "class": "nullable_by_design",
+   "reason": "nullable text attribute: 43150 of 3330370 rows NULL (1.3%) on test/107 \u2014 NULL when the action has no previous value (e.g. created)",
+   "measured": {
+    "nulls": 43150,
+    "rows": 3330370
+   }
+  },
+  "staging.stg_support_ticket_actions.to_value": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 104
+   }
+  },
+  "staging.stg_support_ticket_comments._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 3376809
+   }
+  },
+  "staging.stg_support_ticket_comments.body": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 20970
+   }
+  },
+  "staging.stg_support_tickets._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 19042
+   }
+  },
+  "staging.stg_support_tickets.closed_dt": {
+   "class": "nullable_by_design",
+   "reason": "nullable timestamp attribute: 3380 of 19042 rows NULL (17.8%) on test/107 \u2014 NULL until the ticket is closed",
+   "measured": {
+    "nulls": 3380,
+    "rows": 19042
+   }
+  },
+  "staging.stg_support_tickets.description": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 6973
+   }
+  },
+  "staging.stg_support_tickets.resolved_dt": {
+   "class": "nullable_by_design",
+   "reason": "nullable timestamp attribute: 116 of 19042 rows NULL (0.6%) on test/107 \u2014 NULL while the ticket is open/unresolved",
+   "measured": {
+    "nulls": 116,
+    "rows": 19042
+   }
+  },
+  "staging.stg_support_tickets.scenario_tag": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_support_tickets.subject": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 6592
+   }
+  },
+  "staging.stg_support_training_assignments._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 1639
+   }
+  },
+  "staging.stg_support_training_assignments.course_code": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5
+   }
+  },
+  "staging.stg_support_training_assignments.course_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5
+   }
+  },
+  "staging.stg_support_training_courses._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 10
+   }
+  },
+  "staging.stg_support_training_courses.course_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 10
+   }
+  },
+  "staging.stg_support_training_courses.target_departments": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "staging.stg_support_voice_calls._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 37922
+   }
+  },
+  "staging.stg_support_voice_calls.customer_id": {
+   "class": "nullable_by_design",
+   "reason": "nullable uuid attribute: 9491 of 37922 rows NULL (25.0%) on test/107 \u2014 NULL when the caller was not identified as a known customer",
+   "measured": {
+    "nulls": 9491,
+    "rows": 37922
+   }
+  },
+  "staging.stg_support_voice_calls.handle_seconds": {
+   "class": "nullable_by_design",
+   "reason": "nullable numeric attribute: 2587 of 37922 rows NULL (6.8%) on test/107 \u2014 NULL when the call was never connected (abandoned)",
+   "measured": {
+    "nulls": 2587,
+    "rows": 37922
+   }
+  },
+  "staging.stg_support_voice_calls.recording_url": {
+   "class": "nullable_by_design",
+   "reason": "nullable text attribute: 17605 of 37922 rows NULL (46.4%) on test/107 \u2014 NULL when no recording exists for the call",
+   "measured": {
+    "nulls": 17605,
+    "rows": 37922
+   }
+  },
+  "staging.stg_support_voice_calls.ring_dt": {
+   "class": "nullable_by_design",
+   "reason": "nullable timestamp attribute: 2587 of 37922 rows NULL (6.8%) on test/107 \u2014 NULL when the call never rang (abandoned before connect)",
+   "measured": {
+    "nulls": 2587,
+    "rows": 37922
+   }
+  },
+  "staging.stg_support_voice_calls.scenario_tag": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_support_voice_calls.transferred_to_queue_id": {
+   "class": "nullable_by_design",
+   "reason": "nullable uuid attribute: 32914 of 37922 rows NULL (86.8%) on test/107 \u2014 NULL when the call was never transferred",
+   "measured": {
+    "nulls": 32914,
+    "rows": 37922
+   }
+  }
+ }
+}

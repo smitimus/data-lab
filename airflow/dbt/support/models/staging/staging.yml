@@ -41,6 +41,14 @@ models:
           so a per-site clock (not the host's) is the correct basis for anything
           time-of-day.
         tests: [not_null]
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: opened_date
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: seat_capacity
+            min_value: 0
 
   - name: stg_support_hr_employees
     description: >
@@ -98,8 +106,25 @@ models:
           - accepted_values:
               values: ['active', 'terminated', 'on_leave', 'training']
 
-  # ── Ticketing ──────────────────────────────────────────────────────────────
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: email
+      - not_null:
+          arguments:
+            column_name: hire_date
+      - not_null:
+          arguments:
+            column_name: has_skill_groups
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: aht_factor
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: is_active
 
+  # ── Ticketing ──────────────────────────────────────────────────────────────
   - name: stg_support_queues
     description: >
       Service queues, one row per queue.
@@ -163,6 +188,13 @@ models:
         description: >
           Carried from the route's own join rather than re-derived here, so this view
           needs no dependency on stg_support_queues to answer "which queue".
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: queue_code
+      - not_null:
+          arguments:
+            column_name: is_active
 
   - name: stg_support_customers
     description: >
@@ -193,6 +225,13 @@ models:
         tests: [not_null]
       - name: signup_date
         tests: [not_null]
+    data_tests:
+      - unique:
+          arguments:
+            column_name: email
+      - not_null:
+          arguments:
+            column_name: email
 
   - name: stg_support_tickets
     description: >
@@ -273,6 +312,56 @@ models:
         description: >
           created_dt to resolved_dt. The interval the SLA is measured against,
           because support.queues.avg_resolve_hours describes the same thing.
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: queue_code
+      - relationships:
+          arguments:
+            column_name: category_id
+            to: ref('stg_support_categories')
+            field: category_id
+      - accepted_values:
+          arguments:
+            column_name: sentiment
+            values: ['positive', 'neutral', 'negative']
+      - not_null:
+          arguments:
+            column_name: created_dt
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: first_response_dt
+            min_value: "'2000-01-01'::timestamp"
+            max_value: "'2100-01-01'::timestamp"
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: reopen_count
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: touch_count
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: has_first_response
+      - not_null:
+          arguments:
+            column_name: is_resolved
+      - not_null:
+          arguments:
+            column_name: is_closed
+      - not_null:
+          arguments:
+            column_name: was_reopened
+      - not_null:
+          arguments:
+            column_name: created_date
+      - not_null:
+          arguments:
+            column_name: created_at
+      - not_null:
+          arguments:
+            column_name: updated_at
 
   - name: stg_support_ticket_comments
     description: >
@@ -313,6 +402,16 @@ models:
               field: employee_id
       - name: created_dt
         tests: [not_null]
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: is_internal
+      - not_null:
+          arguments:
+            column_name: is_from_agent
+      - not_null:
+          arguments:
+            column_name: is_from_customer
 
   - name: stg_support_ticket_actions
     description: >
@@ -356,6 +455,16 @@ models:
         tests: [not_null]
 
   # ── Voice ──────────────────────────────────────────────────────────────────
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: is_handoff
+      - not_null:
+          arguments:
+            column_name: is_sla_breach
+      - not_null:
+          arguments:
+            column_name: is_reopen
 
   - name: stg_support_voice_calls
     description: >
@@ -421,6 +530,52 @@ models:
               field: employee_id
 
   # ── Chat ───────────────────────────────────────────────────────────────────
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: queue_code
+      - accepted_values:
+          arguments:
+            column_name: direction
+            values: ['inbound', 'outbound']
+      - not_null:
+          arguments:
+            column_name: queued_dt
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: wait_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: talk_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: hold_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: hold_count
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: after_call_work_seconds
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: has_ticket
+      - not_null:
+          arguments:
+            column_name: was_answered
+      - not_null:
+          arguments:
+            column_name: was_transferred
+      - not_null:
+          arguments:
+            column_name: has_after_call_work
+      - not_null:
+          arguments:
+            column_name: offered_date
 
   - name: stg_support_chat_sessions
     description: >
@@ -473,6 +628,47 @@ models:
           The SOURCE's count, which includes sender_type='system' rows. Use
           stg_support_chat_messages.is_conversation_message for a count of what was
           actually said.
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: queue_code
+      - not_null:
+          arguments:
+            column_name: customer_id
+      - not_null:
+          arguments:
+            column_name: ended_dt
+      - not_null:
+          arguments:
+            column_name: transferred_to_ticket
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: message_count
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: wait_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: duration_seconds
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: was_answered
+      - not_null:
+          arguments:
+            column_name: has_ended
+      - not_null:
+          arguments:
+            column_name: did_not_complete
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: session_seconds
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: started_date
 
   - name: stg_support_chat_messages
     description: >
@@ -519,6 +715,19 @@ models:
         tests: [not_null]
 
   # ── Surveys ────────────────────────────────────────────────────────────────
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: is_conversation_message
+      - not_null:
+          arguments:
+            column_name: is_from_agent
+      - not_null:
+          arguments:
+            column_name: is_from_customer
+      - not_null:
+          arguments:
+            column_name: sent_date
 
   - name: stg_support_surveys
     description: >
@@ -598,6 +807,25 @@ models:
           1-5. A mean is the right aggregation for CSAT, unlike NPS.
 
   # ── Training ───────────────────────────────────────────────────────────────
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: is_complete
+      - not_null:
+          arguments:
+            column_name: has_nps
+      - not_null:
+          arguments:
+            column_name: has_csat
+      - not_null:
+          arguments:
+            column_name: sent_date
+      - not_null:
+          arguments:
+            column_name: created_at
+      - not_null:
+          arguments:
+            column_name: updated_at
 
   - name: stg_support_training_courses
     description: >
@@ -647,6 +875,14 @@ models:
           aimed at NOBODY, not everybody. The compliance mart relies on that reading,
           and it is the safe one: a mandatory course with no audience would otherwise
           put every agent permanently in violation.
+    data_tests:
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: duration_minutes
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: is_active
 
   - name: stg_support_training_assignments
     description: >
@@ -700,6 +936,64 @@ models:
           "was this on time".
       - name: score_pct
         description: Compare against THIS course's pass_score, not a constant.
+    data_tests:
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: assigned_dt
+            min_value: "'2000-01-01'::timestamp"
+            max_value: "'2100-01-01'::timestamp"
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: started_dt
+            min_value: "'2000-01-01'::timestamp"
+            max_value: "'2100-01-01'::timestamp"
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: completed_dt
+            min_value: "'2000-01-01'::timestamp"
+            max_value: "'2100-01-01'::timestamp"
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: score_pct
+            min_value: 0
+            max_value: 100
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: attempts
+            min_value: 1
+      - accepted_values:
+          arguments:
+            column_name: trigger_reason
+            values: ['scheduled', 'onboarding', 'qa_finding', 'new_feature', 'recall_event', 'manager_request']
+      - not_null:
+          arguments:
+            column_name: is_overdue
+      - not_null:
+          arguments:
+            column_name: is_completed
+      - not_null:
+          arguments:
+            column_name: has_completed
+      - not_null:
+          arguments:
+            column_name: is_open
+      - not_null:
+          arguments:
+            column_name: was_overdue
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: completion_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: allotted_days
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: created_at
+      - not_null:
+          arguments:
+            column_name: updated_at
 
 # The intermediate (`int_support_*`) and mart (`mart_support_*`) entries that
 # used to sit below this line now live in their own layer directories —

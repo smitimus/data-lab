@@ -1,0 +1,3947 @@
+{
+ "version": 1,
+ "generated_at": "2026-12-29",
+ "source": {
+  "slot": "test/107 (192.168.3.7)",
+  "slot_tree": "9999f2e",
+  "dbt_tree_vs_repo_main": "no airflow/dbt/support model changes between 9999f2e and 5a91d7e; coverage tests added on top by t_43ea9c1b do not alter the relations",
+  "stats_measured": "2026-12-29, test_dbt_test_coverage.py --refresh against the EDW on test/107 (read-only)",
+  "what_it_is": "model -> column -> type + measured nullfraction/distinct/min/max; the policy gate compares this against every dbt test"
+ },
+ "relations": {
+  "intermediate.int_support_interactions": {
+   "model": "int_support_interactions",
+   "schema": "intermediate",
+   "resource": "model",
+   "path": "models/intermediate/int_support_interactions.sql",
+   "rows": 68849,
+   "columns": [
+    {
+     "name": "interaction_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 68849
+    },
+    {
+     "name": "interaction_type",
+     "type": "text",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "chat",
+     "max": "voice"
+    },
+    {
+     "name": "interaction_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 56390,
+     "min": "2026-11-12 23:46:13",
+     "max": "2026-12-28 22:55:56.526538"
+    },
+    {
+     "name": "interaction_date",
+     "type": "date",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 47,
+     "min": "2026-11-12",
+     "max": "2026-12-28"
+    },
+    {
+     "name": "customer_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 5,
+     "nulls": 9469,
+     "distinct": 11731
+    },
+    {
+     "name": "queue_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 6
+    },
+    {
+     "name": "queue_code",
+     "type": "text",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "account",
+     "max": "technical"
+    },
+    {
+     "name": "agent_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 8,
+     "nulls": 3801,
+     "distinct": 86
+    },
+    {
+     "name": "response_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 9,
+     "nulls": 3801,
+     "distinct": 2385,
+     "min": "0.818988",
+     "max": "7191.590934"
+    },
+    {
+     "name": "handle_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 10,
+     "nulls": 2740,
+     "distinct": 11098,
+     "min": "0.514022",
+     "max": "1437577.169061"
+    },
+    {
+     "name": "hold_seconds",
+     "type": "double precision",
+     "nullable": true,
+     "position": 11,
+     "nulls": 31003,
+     "distinct": 303,
+     "min": "0",
+     "max": "356"
+    },
+    {
+     "name": "touch_count",
+     "type": "integer",
+     "nullable": true,
+     "position": 12,
+     "nulls": 49838,
+     "distinct": 1477,
+     "min": "2",
+     "max": "4656"
+    },
+    {
+     "name": "reopen_count",
+     "type": "integer",
+     "nullable": true,
+     "position": 13,
+     "nulls": 49838,
+     "distinct": 786,
+     "min": "0",
+     "max": "1931"
+    },
+    {
+     "name": "handoff_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 14,
+     "nulls": 0,
+     "distinct": 233,
+     "min": "0",
+     "max": "462"
+    },
+    {
+     "name": "sla_breach_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 15,
+     "nulls": 0,
+     "distinct": 2,
+     "min": "0",
+     "max": "1"
+    },
+    {
+     "name": "channel_detail",
+     "type": "text",
+     "nullable": true,
+     "position": 16,
+     "nulls": 0,
+     "distinct": 8,
+     "min": "android_app",
+     "max": "web"
+    },
+    {
+     "name": "priority",
+     "type": "text",
+     "nullable": true,
+     "position": 17,
+     "nulls": 49838,
+     "distinct": 4,
+     "min": "high",
+     "max": "urgent"
+    },
+    {
+     "name": "interaction_status",
+     "type": "text",
+     "nullable": true,
+     "position": 18,
+     "nulls": 0,
+     "distinct": 11,
+     "min": "abandoned",
+     "max": "voicemail"
+    },
+    {
+     "name": "resolution_state",
+     "type": "text",
+     "nullable": true,
+     "position": 19,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "abandoned",
+     "max": "resolved"
+    },
+    {
+     "name": "sentiment",
+     "type": "text",
+     "nullable": true,
+     "position": 20,
+     "nulls": 49838,
+     "distinct": 3,
+     "min": "negative",
+     "max": "positive"
+    },
+    {
+     "name": "category_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 21,
+     "nulls": 49838,
+     "distinct": 30
+    },
+    {
+     "name": "scenario_tag",
+     "type": "text",
+     "nullable": true,
+     "position": 22,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "holiday_week",
+     "max": "rush_hour"
+    },
+    {
+     "name": "was_answered",
+     "type": "boolean",
+     "nullable": true,
+     "position": 23,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "is_resolved",
+     "type": "boolean",
+     "nullable": true,
+     "position": 24,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "was_abandoned",
+     "type": "boolean",
+     "nullable": true,
+     "position": 25,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "is_first_contact_resolution",
+     "type": "boolean",
+     "nullable": true,
+     "position": 26,
+     "nulls": 0,
+     "distinct": 2
+    }
+   ]
+  },
+  "mart.mart_support_agent_scorecard": {
+   "model": "mart_support_agent_scorecard",
+   "schema": "mart",
+   "resource": "model",
+   "path": "models/marts/mart_support_agent_scorecard.sql",
+   "rows": 2741,
+   "columns": [
+    {
+     "name": "agent_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 86
+    },
+    {
+     "name": "full_name",
+     "type": "text",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 86,
+     "min": "Adam Lee",
+     "max": "William Gilmore"
+    },
+    {
+     "name": "department",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "agent",
+     "max": "agent"
+    },
+    {
+     "name": "job_title",
+     "type": "text",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "Billing Specialist",
+     "max": "Technical Support Agent"
+    },
+    {
+     "name": "location_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 4
+    },
+    {
+     "name": "location_name",
+     "type": "text",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "CarePoint Contact Center #1",
+     "max": "CarePoint Remote Hub #2"
+    },
+    {
+     "name": "hourly_rate",
+     "type": "numeric",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 83,
+     "min": "16.02",
+     "max": "25.67"
+    },
+    {
+     "name": "interaction_date",
+     "type": "date",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 47,
+     "min": "2026-11-12",
+     "max": "2026-12-28"
+    },
+    {
+     "name": "interactions_handled",
+     "type": "bigint",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 116,
+     "min": "1",
+     "max": "193"
+    },
+    {
+     "name": "interactions_answered",
+     "type": "bigint",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 116,
+     "min": "1",
+     "max": "193"
+    },
+    {
+     "name": "interactions_resolved",
+     "type": "bigint",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 110,
+     "min": "1",
+     "max": "183"
+    },
+    {
+     "name": "tickets_owned",
+     "type": "bigint",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 47,
+     "min": "0",
+     "max": "71"
+    },
+    {
+     "name": "calls_handled",
+     "type": "bigint",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 75,
+     "min": "0",
+     "max": "114"
+    },
+    {
+     "name": "chats_handled",
+     "type": "bigint",
+     "nullable": true,
+     "position": 14,
+     "nulls": 0,
+     "distinct": 27,
+     "min": "0",
+     "max": "30"
+    },
+    {
+     "name": "interactions_abandoned",
+     "type": "bigint",
+     "nullable": true,
+     "position": 15,
+     "nulls": 0,
+     "distinct": 5,
+     "min": "0",
+     "max": "4"
+    },
+    {
+     "name": "ticket_actions_taken",
+     "type": "bigint",
+     "nullable": true,
+     "position": 16,
+     "nulls": 0,
+     "distinct": 1096,
+     "min": "0",
+     "max": "9030"
+    },
+    {
+     "name": "handoffs_made",
+     "type": "bigint",
+     "nullable": true,
+     "position": 17,
+     "nulls": 0,
+     "distinct": 405,
+     "min": "0",
+     "max": "609"
+    },
+    {
+     "name": "comments_written",
+     "type": "bigint",
+     "nullable": true,
+     "position": 18,
+     "nulls": 0,
+     "distinct": 1003,
+     "min": "0",
+     "max": "4989"
+    },
+    {
+     "name": "internal_notes_written",
+     "type": "bigint",
+     "nullable": true,
+     "position": 19,
+     "nulls": 0,
+     "distinct": 409,
+     "min": "0",
+     "max": "614"
+    },
+    {
+     "name": "customer_replies_written",
+     "type": "bigint",
+     "nullable": true,
+     "position": 20,
+     "nulls": 0,
+     "distinct": 980,
+     "min": "0",
+     "max": "4456"
+    },
+    {
+     "name": "handle_minutes",
+     "type": "numeric",
+     "nullable": true,
+     "position": 21,
+     "nulls": 0,
+     "distinct": 2706,
+     "min": "0.8",
+     "max": "99128.3"
+    },
+    {
+     "name": "avg_response_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 22,
+     "nulls": 0,
+     "distinct": 2479,
+     "min": "25.0",
+     "max": "7010.9"
+    },
+    {
+     "name": "avg_handle_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 23,
+     "nulls": 0,
+     "distinct": 2725,
+     "min": "45.0",
+     "max": "1382400.0"
+    },
+    {
+     "name": "median_agent_handle_seconds",
+     "type": "double precision",
+     "nullable": true,
+     "position": 24,
+     "nulls": 0,
+     "distinct": 47,
+     "min": "689",
+     "max": "76592.5"
+    },
+    {
+     "name": "handle_seconds_vs_typical",
+     "type": "numeric",
+     "nullable": true,
+     "position": 25,
+     "nulls": 0,
+     "distinct": 2690,
+     "min": "-76390.7",
+     "max": "1315522.5"
+    },
+    {
+     "name": "handoff_ratio",
+     "type": "numeric",
+     "nullable": true,
+     "position": 26,
+     "nulls": 0,
+     "distinct": 438,
+     "min": "0.00",
+     "max": "100.00"
+    },
+    {
+     "name": "first_contact_resolution_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 27,
+     "nulls": 0,
+     "distinct": 455,
+     "min": "0.00",
+     "max": "100.00"
+    },
+    {
+     "name": "abandon_rate_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 28,
+     "nulls": 0,
+     "distinct": 118,
+     "min": "0.00",
+     "max": "50.00"
+    },
+    {
+     "name": "survey_responses",
+     "type": "bigint",
+     "nullable": true,
+     "position": 29,
+     "nulls": 0,
+     "distinct": 81,
+     "min": "0",
+     "max": "101"
+    },
+    {
+     "name": "promoters",
+     "type": "bigint",
+     "nullable": true,
+     "position": 30,
+     "nulls": 0,
+     "distinct": 15,
+     "min": "0",
+     "max": "16"
+    },
+    {
+     "name": "detractors",
+     "type": "bigint",
+     "nullable": true,
+     "position": 31,
+     "nulls": 0,
+     "distinct": 18,
+     "min": "0",
+     "max": "17"
+    },
+    {
+     "name": "agent_snps",
+     "type": "numeric",
+     "nullable": true,
+     "position": 32,
+     "nulls": 168,
+     "distinct": 396,
+     "min": "-100.00",
+     "max": "100.00"
+    },
+    {
+     "name": "avg_csat_score",
+     "type": "numeric",
+     "nullable": true,
+     "position": 33,
+     "nulls": 258,
+     "distinct": 192,
+     "min": "1.00",
+     "max": "5.00"
+    },
+    {
+     "name": "sla_breaches_recorded",
+     "type": "bigint",
+     "nullable": true,
+     "position": 34,
+     "nulls": 0,
+     "distinct": 34,
+     "min": "0",
+     "max": "34"
+    }
+   ]
+  },
+  "mart.mart_support_snps_trend": {
+   "model": "mart_support_snps_trend",
+   "schema": "mart",
+   "resource": "model",
+   "path": "models/marts/mart_support_snps_trend.sql",
+   "rows": 137,
+   "columns": [
+    {
+     "name": "contact_date",
+     "type": "date",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 46,
+     "min": "2026-11-12",
+     "max": "2026-12-27"
+    },
+    {
+     "name": "channel",
+     "type": "text",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "chat",
+     "max": "voice"
+    },
+    {
+     "name": "contacts_closed",
+     "type": "bigint",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 123,
+     "min": "1",
+     "max": "1589"
+    },
+    {
+     "name": "contacts_resolved",
+     "type": "bigint",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 130,
+     "min": "1",
+     "max": "1491"
+    },
+    {
+     "name": "surveys_responded",
+     "type": "bigint",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 105,
+     "min": "1",
+     "max": "511"
+    },
+    {
+     "name": "surveys_sent",
+     "type": "bigint",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 125,
+     "min": "1",
+     "max": "1589"
+    },
+    {
+     "name": "surveys_sent_is_estimated",
+     "type": "boolean",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 1
+    },
+    {
+     "name": "response_rate_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 129,
+     "min": "15.86",
+     "max": "100.00"
+    },
+    {
+     "name": "nps_responses",
+     "type": "bigint",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 105,
+     "min": "1",
+     "max": "511"
+    },
+    {
+     "name": "csat_responses",
+     "type": "bigint",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 105,
+     "min": "1",
+     "max": "511"
+    },
+    {
+     "name": "promoters",
+     "type": "bigint",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 71,
+     "min": "0",
+     "max": "146"
+    },
+    {
+     "name": "passives",
+     "type": "bigint",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 63,
+     "min": "0",
+     "max": "164"
+    },
+    {
+     "name": "detractors",
+     "type": "bigint",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 88,
+     "min": "1",
+     "max": "247"
+    },
+    {
+     "name": "promoter_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 14,
+     "nulls": 0,
+     "distinct": 125,
+     "min": "0.00",
+     "max": "53.33"
+    },
+    {
+     "name": "detractor_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 15,
+     "nulls": 0,
+     "distinct": 125,
+     "min": "25.00",
+     "max": "100.00"
+    },
+    {
+     "name": "snps",
+     "type": "numeric",
+     "nullable": true,
+     "position": 16,
+     "nulls": 0,
+     "distinct": 129,
+     "min": "-100.00",
+     "max": "23.08"
+    },
+    {
+     "name": "avg_nps_score",
+     "type": "numeric",
+     "nullable": true,
+     "position": 17,
+     "nulls": 0,
+     "distinct": 96,
+     "min": "3.67",
+     "max": "7.73"
+    },
+    {
+     "name": "avg_csat_score",
+     "type": "numeric",
+     "nullable": true,
+     "position": 18,
+     "nulls": 0,
+     "distinct": 70,
+     "min": "1.33",
+     "max": "3.75"
+    },
+    {
+     "name": "min_nps_score",
+     "type": "numeric",
+     "nullable": true,
+     "position": 19,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "0.0",
+     "max": "4.0"
+    },
+    {
+     "name": "max_nps_score",
+     "type": "numeric",
+     "nullable": true,
+     "position": 20,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "4.0",
+     "max": "10.0"
+    }
+   ]
+  },
+  "mart.mart_support_ticket_sla": {
+   "model": "mart_support_ticket_sla",
+   "schema": "mart",
+   "resource": "model",
+   "path": "models/marts/mart_support_ticket_sla.sql",
+   "rows": 276,
+   "columns": [
+    {
+     "name": "ticket_date",
+     "type": "date",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 46,
+     "min": "2026-11-13",
+     "max": "2026-12-28"
+    },
+    {
+     "name": "queue_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 6
+    },
+    {
+     "name": "queue_code",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "account",
+     "max": "technical"
+    },
+    {
+     "name": "queue_sla_hours",
+     "type": "integer",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 5,
+     "min": "8",
+     "max": "48"
+    },
+    {
+     "name": "queue_avg_resolve_hours",
+     "type": "numeric",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "5.00",
+     "max": "30.00"
+    },
+    {
+     "name": "tickets_created",
+     "type": "bigint",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 117,
+     "min": "6",
+     "max": "585"
+    },
+    {
+     "name": "tickets_answered",
+     "type": "bigint",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 117,
+     "min": "6",
+     "max": "585"
+    },
+    {
+     "name": "tickets_unanswered",
+     "type": "bigint",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "0",
+     "max": "0"
+    },
+    {
+     "name": "tickets_resolved",
+     "type": "bigint",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 118,
+     "min": "6",
+     "max": "551"
+    },
+    {
+     "name": "tickets_open",
+     "type": "bigint",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 12,
+     "min": "0",
+     "max": "34"
+    },
+    {
+     "name": "tickets_within_sla",
+     "type": "bigint",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 100,
+     "min": "0",
+     "max": "551"
+    },
+    {
+     "name": "tickets_breached_sla",
+     "type": "bigint",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 65,
+     "min": "0",
+     "max": "169"
+    },
+    {
+     "name": "sla_compliance_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 182,
+     "min": "0.00",
+     "max": "100.00"
+    },
+    {
+     "name": "sla_breach_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 14,
+     "nulls": 0,
+     "distinct": 182,
+     "min": "0.00",
+     "max": "100.00"
+    },
+    {
+     "name": "avg_first_response_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 15,
+     "nulls": 0,
+     "distinct": 272,
+     "min": "1860.0",
+     "max": "3495.5"
+    },
+    {
+     "name": "p50_first_response_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 16,
+     "nulls": 0,
+     "distinct": 91,
+     "min": "1230.0",
+     "max": "3974.8"
+    },
+    {
+     "name": "p90_first_response_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 17,
+     "nulls": 0,
+     "distinct": 137,
+     "min": "3870.0",
+     "max": "5400.0"
+    },
+    {
+     "name": "avg_resolve_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 18,
+     "nulls": 0,
+     "distinct": 271,
+     "min": "16842.3",
+     "max": "446574.1"
+    },
+    {
+     "name": "p90_resolve_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 19,
+     "nulls": 0,
+     "distinct": 172,
+     "min": "32768.6",
+     "max": "740876.3"
+    },
+    {
+     "name": "avg_close_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 20,
+     "nulls": 12,
+     "distinct": 259,
+     "min": "180107.5",
+     "max": "607288.7"
+    },
+    {
+     "name": "avg_closure_lag_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 21,
+     "nulls": 12,
+     "distinct": 79,
+     "min": "68692.4",
+     "max": "181348.8"
+    },
+    {
+     "name": "reopened_tickets",
+     "type": "bigint",
+     "nullable": true,
+     "position": 22,
+     "nulls": 0,
+     "distinct": 77,
+     "min": "0",
+     "max": "218"
+    },
+    {
+     "name": "reopen_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 23,
+     "nulls": 0,
+     "distinct": 85,
+     "min": "0.00",
+     "max": "100.00"
+    },
+    {
+     "name": "reopen_count_mismatch",
+     "type": "bigint",
+     "nullable": true,
+     "position": 24,
+     "nulls": 0,
+     "distinct": 2,
+     "min": "0",
+     "max": "1"
+    },
+    {
+     "name": "reopen_action_without_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 25,
+     "nulls": 0,
+     "distinct": 2,
+     "min": "0",
+     "max": "1"
+    },
+    {
+     "name": "total_touch_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 26,
+     "nulls": 0,
+     "distinct": 249,
+     "min": "55",
+     "max": "140916"
+    },
+    {
+     "name": "avg_touch_count",
+     "type": "numeric",
+     "nullable": true,
+     "position": 27,
+     "nulls": 0,
+     "distinct": 188,
+     "min": "3.74",
+     "max": "889.27"
+    },
+    {
+     "name": "source_sla_breach_events",
+     "type": "numeric",
+     "nullable": true,
+     "position": 28,
+     "nulls": 0,
+     "distinct": 75,
+     "min": "0",
+     "max": "168"
+    },
+    {
+     "name": "fcr_interactions",
+     "type": "bigint",
+     "nullable": true,
+     "position": 29,
+     "nulls": 0,
+     "distinct": 117,
+     "min": "6",
+     "max": "585"
+    },
+    {
+     "name": "fcr_resolved_first_contact",
+     "type": "bigint",
+     "nullable": true,
+     "position": 30,
+     "nulls": 0,
+     "distinct": 96,
+     "min": "0",
+     "max": "351"
+    },
+    {
+     "name": "first_contact_resolution_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 31,
+     "nulls": 0,
+     "distinct": 198,
+     "min": "0.00",
+     "max": "100.00"
+    }
+   ]
+  },
+  "mart.mart_support_training_compliance": {
+   "model": "mart_support_training_compliance",
+   "schema": "mart",
+   "resource": "model",
+   "path": "models/marts/mart_support_training_compliance.sql",
+   "rows": 349,
+   "columns": [
+    {
+     "name": "agent_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 104
+    },
+    {
+     "name": "full_name",
+     "type": "text",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 104,
+     "min": "Adam Castro",
+     "max": "William Gilmore"
+    },
+    {
+     "name": "department",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "agent",
+     "max": "team_lead"
+    },
+    {
+     "name": "location_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 4
+    },
+    {
+     "name": "hire_date",
+     "type": "date",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 104,
+     "min": "2015-03-18",
+     "max": "2026-11-23"
+    },
+    {
+     "name": "days_employed",
+     "type": "integer",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 104,
+     "min": "35",
+     "max": "4303"
+    },
+    {
+     "name": "course_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 4
+    },
+    {
+     "name": "course_code",
+     "type": "text",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "CMP-301",
+     "max": "ONB-102"
+    },
+    {
+     "name": "course_name",
+     "type": "text",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "CarePoint Onboarding: Systems & Tools",
+     "max": "Onboarding: Empathy & Communication"
+    },
+    {
+     "name": "course_category",
+     "type": "text",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 2,
+     "min": "compliance",
+     "max": "onboarding"
+    },
+    {
+     "name": "duration_minutes",
+     "type": "integer",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "60",
+     "max": "120"
+    },
+    {
+     "name": "target_departments",
+     "type": "text",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "agent",
+     "max": "agent,team_lead"
+    },
+    {
+     "name": "required_pass_score",
+     "type": "numeric",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "80.00",
+     "max": "90.00"
+    },
+    {
+     "name": "has_assignment",
+     "type": "boolean",
+     "nullable": true,
+     "position": 14,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "assignment_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 15,
+     "nulls": 37,
+     "distinct": 312
+    },
+    {
+     "name": "assignment_status",
+     "type": "text",
+     "nullable": true,
+     "position": 16,
+     "nulls": 37,
+     "distinct": 1,
+     "min": "completed",
+     "max": "completed"
+    },
+    {
+     "name": "assigned_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 17,
+     "nulls": 37,
+     "distinct": 17,
+     "min": "2026-12-13 17:54:47.538209",
+     "max": "2026-12-28 00:00:21.167672"
+    },
+    {
+     "name": "due_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 18,
+     "nulls": 37,
+     "distinct": 17,
+     "min": "2026-12-20 17:54:47.538209",
+     "max": "2027-01-04 00:00:21.167672"
+    },
+    {
+     "name": "started_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 19,
+     "nulls": 37,
+     "distinct": 101,
+     "min": "2026-12-13 17:56:58.73087",
+     "max": "2026-12-28 00:18:34.777074"
+    },
+    {
+     "name": "completed_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 20,
+     "nulls": 37,
+     "distinct": 180,
+     "min": "2026-12-13 17:56:58.868064",
+     "max": "2026-12-28 00:54:58.598232"
+    },
+    {
+     "name": "score_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 21,
+     "nulls": 37,
+     "distinct": 130,
+     "min": "80.00",
+     "max": "100.00"
+    },
+    {
+     "name": "attempts",
+     "type": "integer",
+     "nullable": true,
+     "position": 22,
+     "nulls": 37,
+     "distinct": 1,
+     "min": "1",
+     "max": "1"
+    },
+    {
+     "name": "trigger_reason",
+     "type": "text",
+     "nullable": true,
+     "position": 23,
+     "nulls": 37,
+     "distinct": 1,
+     "min": "onboarding",
+     "max": "onboarding"
+    },
+    {
+     "name": "passed",
+     "type": "boolean",
+     "nullable": true,
+     "position": 24,
+     "nulls": 37,
+     "distinct": 1
+    },
+    {
+     "name": "completed_late",
+     "type": "boolean",
+     "nullable": true,
+     "position": 25,
+     "nulls": 37,
+     "distinct": 1
+    },
+    {
+     "name": "days_to_complete",
+     "type": "numeric",
+     "nullable": true,
+     "position": 26,
+     "nulls": 37,
+     "distinct": 1,
+     "min": "0",
+     "max": "0"
+    },
+    {
+     "name": "compliance_status",
+     "type": "text",
+     "nullable": true,
+     "position": 27,
+     "nulls": 0,
+     "distinct": 2,
+     "min": "compliant",
+     "max": "not_assigned"
+    },
+    {
+     "name": "is_compliant",
+     "type": "boolean",
+     "nullable": true,
+     "position": 28,
+     "nulls": 37,
+     "distinct": 1
+    },
+    {
+     "name": "is_currently_overdue",
+     "type": "boolean",
+     "nullable": true,
+     "position": 29,
+     "nulls": 0,
+     "distinct": 1
+    },
+    {
+     "name": "has_empty_target_list",
+     "type": "boolean",
+     "nullable": true,
+     "position": 30,
+     "nulls": 0,
+     "distinct": 1
+    }
+   ]
+  },
+  "mart.mart_support_voice_service_level": {
+   "model": "mart_support_voice_service_level",
+   "schema": "mart",
+   "resource": "model",
+   "path": "models/marts/mart_support_voice_service_level.sql",
+   "rows": 280,
+   "columns": [
+    {
+     "name": "offered_date",
+     "type": "date",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 47,
+     "min": "2026-11-12",
+     "max": "2026-12-28"
+    },
+    {
+     "name": "queue_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 6
+    },
+    {
+     "name": "queue_code",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "account",
+     "max": "technical"
+    },
+    {
+     "name": "calls_offered",
+     "type": "bigint",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 174,
+     "min": "1",
+     "max": "1115"
+    },
+    {
+     "name": "calls_inbound",
+     "type": "bigint",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 174,
+     "min": "1",
+     "max": "1115"
+    },
+    {
+     "name": "calls_outbound",
+     "type": "bigint",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "0",
+     "max": "0"
+    },
+    {
+     "name": "calls_answered",
+     "type": "bigint",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 160,
+     "min": "0",
+     "max": "1031"
+    },
+    {
+     "name": "calls_abandoned",
+     "type": "bigint",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 30,
+     "min": "0",
+     "max": "84"
+    },
+    {
+     "name": "abandonment_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 216,
+     "min": "0.00",
+     "max": "100.00"
+    },
+    {
+     "name": "avg_speed_of_answer_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 10,
+     "nulls": 1,
+     "distinct": 214,
+     "min": "44.0",
+     "max": "139.8"
+    },
+    {
+     "name": "avg_speed_of_answer_offered_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 219,
+     "min": "44.0",
+     "max": "146.5"
+    },
+    {
+     "name": "p80_offered_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 200,
+     "min": "44.0",
+     "max": "268.4"
+    },
+    {
+     "name": "avg_queue_wait_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 225,
+     "min": "21.5",
+     "max": "123.7"
+    },
+    {
+     "name": "p80_queue_wait_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 14,
+     "nulls": 0,
+     "distinct": 203,
+     "min": "25.4",
+     "max": "252.2"
+    },
+    {
+     "name": "avg_answer_minus_queue_wait_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 15,
+     "nulls": 1,
+     "distinct": 103,
+     "min": "6.0",
+     "max": "29.7"
+    },
+    {
+     "name": "avg_talk_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 16,
+     "nulls": 0,
+     "distinct": 267,
+     "min": "0.0",
+     "max": "1073.0"
+    },
+    {
+     "name": "avg_hold_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 17,
+     "nulls": 0,
+     "distinct": 176,
+     "min": "0.0",
+     "max": "49.8"
+    },
+    {
+     "name": "avg_acw_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 18,
+     "nulls": 0,
+     "distinct": 110,
+     "min": "0.0",
+     "max": "52.4"
+    },
+    {
+     "name": "avg_handle_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 19,
+     "nulls": 1,
+     "distinct": 266,
+     "min": "250.4",
+     "max": "1141.8"
+    },
+    {
+     "name": "talk_minutes",
+     "type": "numeric",
+     "nullable": true,
+     "position": 20,
+     "nulls": 0,
+     "distinct": 276,
+     "min": "0.0",
+     "max": "8076.0"
+    },
+    {
+     "name": "handle_minutes",
+     "type": "numeric",
+     "nullable": true,
+     "position": 21,
+     "nulls": 1,
+     "distinct": 277,
+     "min": "11.5",
+     "max": "9289.0"
+    },
+    {
+     "name": "calls_resolved",
+     "type": "bigint",
+     "nullable": true,
+     "position": 22,
+     "nulls": 0,
+     "distinct": 148,
+     "min": "0",
+     "max": "767"
+    },
+    {
+     "name": "calls_follow_up_ticket",
+     "type": "bigint",
+     "nullable": true,
+     "position": 23,
+     "nulls": 0,
+     "distinct": 32,
+     "min": "0",
+     "max": "70"
+    },
+    {
+     "name": "calls_transferred",
+     "type": "bigint",
+     "nullable": true,
+     "position": 24,
+     "nulls": 0,
+     "distinct": 51,
+     "min": "0",
+     "max": "151"
+    },
+    {
+     "name": "calls_voicemail",
+     "type": "bigint",
+     "nullable": true,
+     "position": 25,
+     "nulls": 0,
+     "distinct": 22,
+     "min": "0",
+     "max": "43"
+    },
+    {
+     "name": "calls_abandoned_by_disposition",
+     "type": "bigint",
+     "nullable": true,
+     "position": 26,
+     "nulls": 0,
+     "distinct": 30,
+     "min": "0",
+     "max": "84"
+    },
+    {
+     "name": "calls_with_follow_up_ticket",
+     "type": "bigint",
+     "nullable": true,
+     "position": 27,
+     "nulls": 0,
+     "distinct": 32,
+     "min": "0",
+     "max": "70"
+    },
+    {
+     "name": "calls_with_second_contact",
+     "type": "bigint",
+     "nullable": true,
+     "position": 28,
+     "nulls": 0,
+     "distinct": 66,
+     "min": "0",
+     "max": "221"
+    },
+    {
+     "name": "resolution_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 29,
+     "nulls": 1,
+     "distinct": 217,
+     "min": "66.28",
+     "max": "100.00"
+    },
+    {
+     "name": "strict_resolution_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 30,
+     "nulls": 1,
+     "distinct": 230,
+     "min": "58.33",
+     "max": "100.00"
+    }
+   ]
+  },
+  "staging.stg_support_categories": {
+   "model": "stg_support_categories",
+   "schema": "staging",
+   "resource": "model",
+   "path": "models/staging/stg_support_categories.sql",
+   "rows": 30,
+   "columns": [
+    {
+     "name": "category_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 30
+    },
+    {
+     "name": "queue_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 6
+    },
+    {
+     "name": "queue_code",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "account",
+     "max": "technical"
+    },
+    {
+     "name": "category_name",
+     "type": "text",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 30,
+     "min": "Address correction",
+     "max": "Wrong item shipped"
+    },
+    {
+     "name": "severity",
+     "type": "text",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "high",
+     "max": "normal"
+    },
+    {
+     "name": "is_active",
+     "type": "boolean",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 1
+    },
+    {
+     "name": "_extracted_at",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "2026-12-29 08:47:36.074633",
+     "max": "2026-12-29 08:47:36.074633"
+    }
+   ]
+  },
+  "staging.stg_support_chat_messages": {
+   "model": "stg_support_chat_messages",
+   "schema": "staging",
+   "resource": "model",
+   "path": "models/staging/stg_support_chat_messages.sql",
+   "rows": 107922,
+   "columns": [
+    {
+     "name": "message_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 107922
+    },
+    {
+     "name": "session_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 10792
+    },
+    {
+     "name": "sender_type",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "agent",
+     "max": "system"
+    },
+    {
+     "name": "sender_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 4,
+     "nulls": 59520,
+     "distinct": 86
+    },
+    {
+     "name": "body",
+     "type": "text",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 7495,
+     "min": "All set on my end \u2014 feel free to reach out again.",
+     "max": "Why was I charged twice?"
+    },
+    {
+     "name": "sent_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 103628,
+     "min": "2026-11-12 23:58:19",
+     "max": "2026-12-29 02:20:05.930247"
+    },
+    {
+     "name": "is_conversation_message",
+     "type": "boolean",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "is_from_agent",
+     "type": "boolean",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "is_from_customer",
+     "type": "boolean",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "sent_date",
+     "type": "date",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 48,
+     "min": "2026-11-12",
+     "max": "2026-12-29"
+    },
+    {
+     "name": "_extracted_at",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 15,
+     "min": "2026-12-19 19:33:07.909442",
+     "max": "2026-12-29 08:47:24.078031"
+    }
+   ]
+  },
+  "staging.stg_support_chat_sessions": {
+   "model": "stg_support_chat_sessions",
+   "schema": "staging",
+   "resource": "model",
+   "path": "models/staging/stg_support_chat_sessions.sql",
+   "rows": 12011,
+   "columns": [
+    {
+     "name": "session_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 12011
+    },
+    {
+     "name": "queue_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 6
+    },
+    {
+     "name": "queue_code",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "account",
+     "max": "technical"
+    },
+    {
+     "name": "customer_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 5640
+    },
+    {
+     "name": "agent_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 5,
+     "nulls": 1219,
+     "distinct": 86
+    },
+    {
+     "name": "started_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 11940,
+     "min": "2026-11-12 23:57:50",
+     "max": "2026-12-29 02:12:39.930247"
+    },
+    {
+     "name": "first_response_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 7,
+     "nulls": 1219,
+     "distinct": 10737,
+     "min": "2026-11-12 23:58:19",
+     "max": "2026-12-29 02:12:59.930247"
+    },
+    {
+     "name": "ended_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 11954,
+     "min": "2026-11-13 00:10:33",
+     "max": "2026-12-29 02:20:15.930247"
+    },
+    {
+     "name": "status",
+     "type": "text",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "abandoned",
+     "max": "transferred"
+    },
+    {
+     "name": "platform",
+     "type": "text",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "android_app",
+     "max": "web"
+    },
+    {
+     "name": "transferred_to_ticket",
+     "type": "boolean",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "message_count",
+     "type": "integer",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 13,
+     "min": "0",
+     "max": "20"
+    },
+    {
+     "name": "wait_seconds",
+     "type": "integer",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 166,
+     "min": "5",
+     "max": "265"
+    },
+    {
+     "name": "duration_seconds",
+     "type": "integer",
+     "nullable": true,
+     "position": 14,
+     "nulls": 0,
+     "distinct": 1009,
+     "min": "0",
+     "max": "1248"
+    },
+    {
+     "name": "scenario_tag",
+     "type": "text",
+     "nullable": true,
+     "position": 15,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "holiday_week",
+     "max": "rush_hour"
+    },
+    {
+     "name": "was_answered",
+     "type": "boolean",
+     "nullable": true,
+     "position": 16,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "has_ended",
+     "type": "boolean",
+     "nullable": true,
+     "position": 17,
+     "nulls": 0,
+     "distinct": 1
+    },
+    {
+     "name": "did_not_complete",
+     "type": "boolean",
+     "nullable": true,
+     "position": 18,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "first_response_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 19,
+     "nulls": 1219,
+     "distinct": 171,
+     "min": "5.000000",
+     "max": "267.000000"
+    },
+    {
+     "name": "session_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 20,
+     "nulls": 0,
+     "distinct": 1095,
+     "min": "5.000000",
+     "max": "1258.000000"
+    },
+    {
+     "name": "started_date",
+     "type": "date",
+     "nullable": true,
+     "position": 21,
+     "nulls": 0,
+     "distinct": 48,
+     "min": "2026-11-12",
+     "max": "2026-12-29"
+    },
+    {
+     "name": "_extracted_at",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 22,
+     "nulls": 0,
+     "distinct": 15,
+     "min": "2026-12-19 19:33:26.234602",
+     "max": "2026-12-29 08:47:33.727387"
+    }
+   ]
+  },
+  "staging.stg_support_customers": {
+   "model": "stg_support_customers",
+   "schema": "staging",
+   "resource": "model",
+   "path": "models/staging/stg_support_customers.sql",
+   "rows": 16681,
+   "columns": [
+    {
+     "name": "customer_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 16681
+    },
+    {
+     "name": "first_name",
+     "type": "text",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 676,
+     "min": "Aaron",
+     "max": "Zoe"
+    },
+    {
+     "name": "last_name",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 1000,
+     "min": "Abbott",
+     "max": "Zuniga"
+    },
+    {
+     "name": "full_name",
+     "type": "text",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 15011,
+     "min": "Aaron Atkins",
+     "max": "Zoe Young"
+    },
+    {
+     "name": "email",
+     "type": "text",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 16681,
+     "min": "aadams@example.com",
+     "max": "zyoung@example.org"
+    },
+    {
+     "name": "phone",
+     "type": "text",
+     "nullable": true,
+     "position": 6,
+     "nulls": 4774,
+     "distinct": 11907,
+     "min": "(000) 176-6382",
+     "max": "(999) 918-4129"
+    },
+    {
+     "name": "tier",
+     "type": "text",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "plus",
+     "max": "vip"
+    },
+    {
+     "name": "signup_date",
+     "type": "date",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 1722,
+     "min": "2019-01-01",
+     "max": "2026-12-29"
+    },
+    {
+     "name": "lifetime_value",
+     "type": "numeric",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 15182,
+     "min": "20.00",
+     "max": "24936.53"
+    },
+    {
+     "name": "_extracted_at",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "2026-12-29 08:47:38.333574",
+     "max": "2026-12-29 08:47:38.333574"
+    }
+   ]
+  },
+  "staging.stg_support_hr_employees": {
+   "model": "stg_support_hr_employees",
+   "schema": "staging",
+   "resource": "model",
+   "path": "models/staging/stg_support_hr_employees.sql",
+   "rows": 145,
+   "columns": [
+    {
+     "name": "employee_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 145
+    },
+    {
+     "name": "location_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 4
+    },
+    {
+     "name": "first_name",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 109,
+     "min": "Adam",
+     "max": "William"
+    },
+    {
+     "name": "last_name",
+     "type": "text",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 120,
+     "min": "Aguirre",
+     "max": "Zamora"
+    },
+    {
+     "name": "full_name",
+     "type": "text",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 145,
+     "min": "Adam Castro",
+     "max": "William Gilmore"
+    },
+    {
+     "name": "email",
+     "type": "text",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 145,
+     "min": "adam.castro217@example-carepoint.com",
+     "max": "william.gilmore355@example-carepoint.com"
+    },
+    {
+     "name": "hire_date",
+     "type": "date",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 143,
+     "min": "2015-03-02",
+     "max": "2026-11-23"
+    },
+    {
+     "name": "termination_date",
+     "type": "date",
+     "nullable": true,
+     "position": 8,
+     "nulls": 137,
+     "distinct": 8,
+     "min": "2026-12-14",
+     "max": "2026-12-28"
+    },
+    {
+     "name": "department",
+     "type": "text",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 5,
+     "min": "agent",
+     "max": "training"
+    },
+    {
+     "name": "job_title",
+     "type": "text",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 13,
+     "min": "Billing Specialist",
+     "max": "VP Customer Care"
+    },
+    {
+     "name": "hourly_rate",
+     "type": "numeric",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 141,
+     "min": "16.02",
+     "max": "62.81"
+    },
+    {
+     "name": "status",
+     "type": "text",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 2,
+     "min": "active",
+     "max": "terminated"
+    },
+    {
+     "name": "skill_groups",
+     "type": "text",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 39,
+     "min": "",
+     "max": "technical,shipping"
+    },
+    {
+     "name": "skill_groups_clean",
+     "type": "text",
+     "nullable": true,
+     "position": 14,
+     "nulls": 14,
+     "distinct": 38,
+     "min": "account",
+     "max": "technical,shipping"
+    },
+    {
+     "name": "has_skill_groups",
+     "type": "boolean",
+     "nullable": true,
+     "position": 15,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "aht_factor",
+     "type": "numeric",
+     "nullable": true,
+     "position": 16,
+     "nulls": 0,
+     "distinct": 41,
+     "min": "0.810",
+     "max": "1.340"
+    },
+    {
+     "name": "is_active",
+     "type": "boolean",
+     "nullable": true,
+     "position": 17,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "_extracted_at",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 18,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "2026-12-29 08:47:34.92621",
+     "max": "2026-12-29 08:47:34.92621"
+    }
+   ]
+  },
+  "staging.stg_support_hr_locations": {
+   "model": "stg_support_hr_locations",
+   "schema": "staging",
+   "resource": "model",
+   "path": "models/staging/stg_support_hr_locations.sql",
+   "rows": 4,
+   "columns": [
+    {
+     "name": "location_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 4
+    },
+    {
+     "name": "location_name",
+     "type": "text",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "CarePoint Contact Center #1",
+     "max": "CarePoint Remote Hub #2"
+    },
+    {
+     "name": "address",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "109 Frazier Pike Apt. 512",
+     "max": "5143 Simmons Harbor Apt. 605"
+    },
+    {
+     "name": "city",
+     "type": "text",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "Gutierrezborough",
+     "max": "Port Ruben"
+    },
+    {
+     "name": "state",
+     "type": "text",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "IL",
+     "max": "OH"
+    },
+    {
+     "name": "zip",
+     "type": "text",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "14331",
+     "max": "62262"
+    },
+    {
+     "name": "phone",
+     "type": "text",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "(202) 727-1456",
+     "max": "(731) 494-3672"
+    },
+    {
+     "name": "opened_date",
+     "type": "date",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "2015-09-26",
+     "max": "2022-09-02"
+    },
+    {
+     "name": "location_type",
+     "type": "text",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 2,
+     "min": "contact_center",
+     "max": "satellite"
+    },
+    {
+     "name": "seat_capacity",
+     "type": "integer",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "21",
+     "max": "148"
+    },
+    {
+     "name": "timezone",
+     "type": "text",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "America/New_York",
+     "max": "America/New_York"
+    },
+    {
+     "name": "is_active",
+     "type": "boolean",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 1
+    },
+    {
+     "name": "_extracted_at",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "2026-12-29 08:47:37.196612",
+     "max": "2026-12-29 08:47:37.196612"
+    }
+   ]
+  },
+  "staging.stg_support_queues": {
+   "model": "stg_support_queues",
+   "schema": "staging",
+   "resource": "model",
+   "path": "models/staging/stg_support_queues.sql",
+   "rows": 6,
+   "columns": [
+    {
+     "name": "queue_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 6
+    },
+    {
+     "name": "queue_code",
+     "type": "text",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "account",
+     "max": "technical"
+    },
+    {
+     "name": "queue_name",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "Account Management",
+     "max": "Technical Support"
+    },
+    {
+     "name": "description",
+     "type": "text",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "Delivery status, tracking, address changes",
+     "max": "VIP issues, legal threats, churn save attempts"
+    },
+    {
+     "name": "sla_hours",
+     "type": "integer",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 5,
+     "min": "8",
+     "max": "48"
+    },
+    {
+     "name": "avg_resolve_hours",
+     "type": "numeric",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "5.00",
+     "max": "30.00"
+    },
+    {
+     "name": "is_active",
+     "type": "boolean",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 1
+    },
+    {
+     "name": "_extracted_at",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "2026-12-29 08:47:40.985433",
+     "max": "2026-12-29 08:47:40.985433"
+    }
+   ]
+  },
+  "staging.stg_support_surveys": {
+   "model": "stg_support_surveys",
+   "schema": "staging",
+   "resource": "model",
+   "path": "models/staging/stg_support_surveys.sql",
+   "rows": 61526,
+   "columns": [
+    {
+     "name": "survey_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 61526
+    },
+    {
+     "name": "channel",
+     "type": "text",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "chat",
+     "max": "voice"
+    },
+    {
+     "name": "interaction_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 61526
+    },
+    {
+     "name": "customer_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 4,
+     "nulls": 8525,
+     "distinct": 9736
+    },
+    {
+     "name": "agent_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 5,
+     "nulls": 3444,
+     "distinct": 86
+    },
+    {
+     "name": "sent_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 51139,
+     "min": "2026-11-13 02:52:39",
+     "max": "2026-12-28 09:00:00"
+    },
+    {
+     "name": "responded_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 7,
+     "nulls": 42687,
+     "distinct": 18764,
+     "min": "2026-11-13 08:53:01",
+     "max": "2026-12-29 01:23:37"
+    },
+    {
+     "name": "nps_score",
+     "type": "integer",
+     "nullable": true,
+     "position": 8,
+     "nulls": 42687,
+     "distinct": 11,
+     "min": "0",
+     "max": "10"
+    },
+    {
+     "name": "csat_score",
+     "type": "integer",
+     "nullable": true,
+     "position": 9,
+     "nulls": 42687,
+     "distinct": 5,
+     "min": "1",
+     "max": "5"
+    },
+    {
+     "name": "reason_tag",
+     "type": "text",
+     "nullable": true,
+     "position": 10,
+     "nulls": 42687,
+     "distinct": 16,
+     "min": "Above and beyond",
+     "max": "Transferred too many times"
+    },
+    {
+     "name": "verbatim",
+     "type": "text",
+     "nullable": true,
+     "position": 11,
+     "nulls": 54063,
+     "distinct": 10,
+     "min": "Agent clearly didn't know the product.",
+     "max": "Your agent was fantastic \u2014 fixed everything in one call!"
+    },
+    {
+     "name": "is_complete",
+     "type": "boolean",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "has_nps",
+     "type": "boolean",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "has_csat",
+     "type": "boolean",
+     "nullable": true,
+     "position": 14,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "nps_bucket",
+     "type": "text",
+     "nullable": true,
+     "position": 15,
+     "nulls": 42687,
+     "distinct": 3,
+     "min": "detractor",
+     "max": "promoter"
+    },
+    {
+     "name": "response_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 16,
+     "nulls": 42687,
+     "distinct": 1545,
+     "min": "7200.000000",
+     "max": "136380.000000"
+    },
+    {
+     "name": "sent_date",
+     "type": "date",
+     "nullable": true,
+     "position": 17,
+     "nulls": 0,
+     "distinct": 46,
+     "min": "2026-11-13",
+     "max": "2026-12-28"
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "nullable": true,
+     "position": 18,
+     "nulls": 0,
+     "distinct": 14910,
+     "min": "2026-12-13 17:54:58.09567-05",
+     "max": "2026-12-29 03:18:54.069415-05"
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "nullable": true,
+     "position": 19,
+     "nulls": 0,
+     "distinct": 15006,
+     "min": "2026-12-13 17:54:58.09567-05",
+     "max": "2026-12-29 03:18:54.069415-05"
+    },
+    {
+     "name": "_extracted_at",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 20,
+     "nulls": 0,
+     "distinct": 15,
+     "min": "2026-12-19 19:33:07.895761",
+     "max": "2026-12-29 08:47:29.617436"
+    }
+   ]
+  },
+  "staging.stg_support_ticket_actions": {
+   "model": "stg_support_ticket_actions",
+   "schema": "staging",
+   "resource": "model",
+   "path": "models/staging/stg_support_ticket_actions.sql",
+   "rows": 3330370,
+   "columns": [
+    {
+     "name": "action_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 3330370
+    },
+    {
+     "name": "ticket_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 19042
+    },
+    {
+     "name": "action_type",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 9,
+     "min": "assigned",
+     "max": "status_change"
+    },
+    {
+     "name": "from_value",
+     "type": "text",
+     "nullable": true,
+     "position": 4,
+     "nulls": 43150,
+     "distinct": 97,
+     "min": "00000eb8-14e4-4814-8fa2-3c7d4e6f2263",
+     "max": "urgent"
+    },
+    {
+     "name": "to_value",
+     "type": "text",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 104,
+     "min": "00000eb8-14e4-4814-8fa2-3c7d4e6f2263",
+     "max": "VIP tier"
+    },
+    {
+     "name": "performed_by",
+     "type": "uuid",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 86
+    },
+    {
+     "name": "created_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 44431,
+     "min": "2026-11-13 00:00:00",
+     "max": "2026-12-29 03:38:38.839866"
+    },
+    {
+     "name": "is_handoff",
+     "type": "boolean",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "is_sla_breach",
+     "type": "boolean",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "is_reopen",
+     "type": "boolean",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "_extracted_at",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "2026-12-29 08:38:17.398392",
+     "max": "2026-12-29 08:38:17.398392"
+    }
+   ]
+  },
+  "staging.stg_support_ticket_comments": {
+   "model": "stg_support_ticket_comments",
+   "schema": "staging",
+   "resource": "model",
+   "path": "models/staging/stg_support_ticket_comments.sql",
+   "rows": 3376809,
+   "columns": [
+    {
+     "name": "comment_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 3376809
+    },
+    {
+     "name": "ticket_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 19042
+    },
+    {
+     "name": "author_type",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "agent",
+     "max": "system"
+    },
+    {
+     "name": "author_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 4,
+     "nulls": 1513244,
+     "distinct": 86
+    },
+    {
+     "name": "body",
+     "type": "text",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 20970,
+     "min": "Added a one-time goodwill credit of $100.26 to the account.",
+     "max": "Yes it's fixed now. Appreciate the quick turnaround."
+    },
+    {
+     "name": "is_internal",
+     "type": "boolean",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "created_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 63457,
+     "min": "2026-11-13 00:00:00",
+     "max": "2026-12-29 03:43:32.823274"
+    },
+    {
+     "name": "is_from_agent",
+     "type": "boolean",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "is_from_customer",
+     "type": "boolean",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "_extracted_at",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "2026-12-29 08:27:11.190168",
+     "max": "2026-12-29 08:27:11.190168"
+    }
+   ]
+  },
+  "staging.stg_support_tickets": {
+   "model": "stg_support_tickets",
+   "schema": "staging",
+   "resource": "model",
+   "path": "models/staging/stg_support_tickets.sql",
+   "rows": 19042,
+   "columns": [
+    {
+     "name": "ticket_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 19042
+    },
+    {
+     "name": "ticket_number",
+     "type": "bigint",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 19042,
+     "min": "1",
+     "max": "19105"
+    },
+    {
+     "name": "customer_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 7256
+    },
+    {
+     "name": "queue_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 6
+    },
+    {
+     "name": "queue_code",
+     "type": "text",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "account",
+     "max": "technical"
+    },
+    {
+     "name": "assigned_agent_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 86
+    },
+    {
+     "name": "subject",
+     "type": "text",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 6592,
+     "min": "App crashes when I open checkout",
+     "max": "Wrong size delivered, order 999595"
+    },
+    {
+     "name": "category_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 30
+    },
+    {
+     "name": "description",
+     "type": "text",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 6973,
+     "min": "Customer contacted via chat. Reported: app crashes when i open checkout.",
+     "max": "Customer contacted via web. Reported: wrong size delivered, order 979053."
+    },
+    {
+     "name": "channel",
+     "type": "text",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 5,
+     "min": "chat",
+     "max": "web"
+    },
+    {
+     "name": "priority",
+     "type": "text",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "high",
+     "max": "urgent"
+    },
+    {
+     "name": "status",
+     "type": "text",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "closed",
+     "max": "resolved"
+    },
+    {
+     "name": "sentiment",
+     "type": "text",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "negative",
+     "max": "positive"
+    },
+    {
+     "name": "created_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 14,
+     "nulls": 0,
+     "distinct": 8118,
+     "min": "2026-11-13 00:00:00",
+     "max": "2026-12-29 03:24:22.7848"
+    },
+    {
+     "name": "first_response_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 15,
+     "nulls": 0,
+     "distinct": 16916,
+     "min": "2026-11-13 00:58:00",
+     "max": "2026-12-29 03:40:07.898912"
+    },
+    {
+     "name": "resolved_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 16,
+     "nulls": 116,
+     "distinct": 4938,
+     "min": "2026-11-13 03:00:00",
+     "max": "2026-12-29 03:47:02.59164"
+    },
+    {
+     "name": "closed_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 17,
+     "nulls": 3380,
+     "distinct": 3908,
+     "min": "2026-11-15 03:00:00",
+     "max": "2026-12-28 23:50:52.295254"
+    },
+    {
+     "name": "reopen_count",
+     "type": "integer",
+     "nullable": true,
+     "position": 18,
+     "nulls": 0,
+     "distinct": 792,
+     "min": "0",
+     "max": "1957"
+    },
+    {
+     "name": "touch_count",
+     "type": "integer",
+     "nullable": true,
+     "position": 19,
+     "nulls": 0,
+     "distinct": 1488,
+     "min": "2",
+     "max": "4823"
+    },
+    {
+     "name": "scenario_tag",
+     "type": "text",
+     "nullable": true,
+     "position": 20,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "holiday_week",
+     "max": "rush_hour"
+    },
+    {
+     "name": "has_first_response",
+     "type": "boolean",
+     "nullable": true,
+     "position": 21,
+     "nulls": 0,
+     "distinct": 1
+    },
+    {
+     "name": "is_resolved",
+     "type": "boolean",
+     "nullable": true,
+     "position": 22,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "is_closed",
+     "type": "boolean",
+     "nullable": true,
+     "position": 23,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "was_reopened",
+     "type": "boolean",
+     "nullable": true,
+     "position": 24,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "first_response_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 25,
+     "nulls": 0,
+     "distinct": 1948,
+     "min": "0.818988",
+     "max": "7191.590934"
+    },
+    {
+     "name": "resolve_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 26,
+     "nulls": 116,
+     "distinct": 8758,
+     "min": "0.514022",
+     "max": "1437577.169061"
+    },
+    {
+     "name": "close_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 27,
+     "nulls": 3380,
+     "distinct": 6309,
+     "min": "172830.132626",
+     "max": "1444899.822096"
+    },
+    {
+     "name": "created_date",
+     "type": "date",
+     "nullable": true,
+     "position": 28,
+     "nulls": 0,
+     "distinct": 47,
+     "min": "2026-11-13",
+     "max": "2026-12-29"
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "nullable": true,
+     "position": 29,
+     "nulls": 0,
+     "distinct": 8132,
+     "min": "2026-12-13 17:54:47.820079-05",
+     "max": "2026-12-29 03:24:22.789775-05"
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "nullable": true,
+     "position": 30,
+     "nulls": 0,
+     "distinct": 4872,
+     "min": "2026-12-13 17:55:00.001749-05",
+     "max": "2026-12-29 03:47:02.761881-05"
+    },
+    {
+     "name": "_extracted_at",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 31,
+     "nulls": 0,
+     "distinct": 14,
+     "min": "2026-12-19 19:45:18.714293",
+     "max": "2026-12-29 08:47:25.19684"
+    }
+   ]
+  },
+  "staging.stg_support_training_assignments": {
+   "model": "stg_support_training_assignments",
+   "schema": "staging",
+   "resource": "model",
+   "path": "models/staging/stg_support_training_assignments.sql",
+   "rows": 1639,
+   "columns": [
+    {
+     "name": "assignment_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 1639
+    },
+    {
+     "name": "agent_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 86
+    },
+    {
+     "name": "course_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 5
+    },
+    {
+     "name": "course_code",
+     "type": "text",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 5,
+     "min": "CMP-301",
+     "max": "SFT-410"
+    },
+    {
+     "name": "course_name",
+     "type": "text",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 5,
+     "min": "CarePoint Onboarding: Systems & Tools",
+     "max": "Onboarding: Empathy & Communication"
+    },
+    {
+     "name": "assigned_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 1311,
+     "min": "2026-11-15 15:00:00",
+     "max": "2026-12-28 15:58:18.582984"
+    },
+    {
+     "name": "due_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 1311,
+     "min": "2026-11-20 15:00:00",
+     "max": "2027-01-04 00:00:21.167672"
+    },
+    {
+     "name": "started_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 1222,
+     "min": "2026-11-15 22:00:00",
+     "max": "2026-12-28 19:06:08.186509"
+    },
+    {
+     "name": "completed_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 1329,
+     "min": "2026-11-16 03:00:00",
+     "max": "2026-12-28 19:06:39.09992"
+    },
+    {
+     "name": "status",
+     "type": "text",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "completed",
+     "max": "completed"
+    },
+    {
+     "name": "score_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 246,
+     "min": "75.00",
+     "max": "100.00"
+    },
+    {
+     "name": "attempts",
+     "type": "integer",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "1",
+     "max": "1"
+    },
+    {
+     "name": "trigger_reason",
+     "type": "text",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 2,
+     "min": "onboarding",
+     "max": "qa_finding"
+    },
+    {
+     "name": "is_overdue",
+     "type": "boolean",
+     "nullable": true,
+     "position": 14,
+     "nulls": 0,
+     "distinct": 1
+    },
+    {
+     "name": "is_completed",
+     "type": "boolean",
+     "nullable": true,
+     "position": 15,
+     "nulls": 0,
+     "distinct": 1
+    },
+    {
+     "name": "has_completed",
+     "type": "boolean",
+     "nullable": true,
+     "position": 16,
+     "nulls": 0,
+     "distinct": 1
+    },
+    {
+     "name": "is_open",
+     "type": "boolean",
+     "nullable": true,
+     "position": 17,
+     "nulls": 0,
+     "distinct": 1
+    },
+    {
+     "name": "was_overdue",
+     "type": "boolean",
+     "nullable": true,
+     "position": 18,
+     "nulls": 0,
+     "distinct": 1
+    },
+    {
+     "name": "completion_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 19,
+     "nulls": 0,
+     "distinct": 1486,
+     "min": "30.115828",
+     "max": "219600.000000"
+    },
+    {
+     "name": "allotted_days",
+     "type": "numeric",
+     "nullable": true,
+     "position": 20,
+     "nulls": 0,
+     "distinct": 2,
+     "min": "5",
+     "max": "7"
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "nullable": true,
+     "position": 21,
+     "nulls": 0,
+     "distinct": 1381,
+     "min": "2026-12-13 17:54:47.537956-05",
+     "max": "2026-12-28 19:05:59.982324-05"
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "nullable": true,
+     "position": 22,
+     "nulls": 0,
+     "distinct": 1329,
+     "min": "2026-12-13 17:55:04.77017-05",
+     "max": "2026-12-28 19:06:39.402368-05"
+    },
+    {
+     "name": "_extracted_at",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 23,
+     "nulls": 0,
+     "distinct": 14,
+     "min": "2026-12-19 19:33:30.798122",
+     "max": "2026-12-29 08:47:32.37158"
+    }
+   ]
+  },
+  "staging.stg_support_training_courses": {
+   "model": "stg_support_training_courses",
+   "schema": "staging",
+   "resource": "model",
+   "path": "models/staging/stg_support_training_courses.sql",
+   "rows": 10,
+   "columns": [
+    {
+     "name": "course_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 10
+    },
+    {
+     "name": "course_code",
+     "type": "text",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 10,
+     "min": "CMP-301",
+     "max": "SYS-505"
+    },
+    {
+     "name": "course_name",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 10,
+     "min": "ACD & Telephony Troubleshooting",
+     "max": "Ticket Queue Management"
+    },
+    {
+     "name": "category",
+     "type": "text",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 5,
+     "min": "compliance",
+     "max": "system"
+    },
+    {
+     "name": "duration_minutes",
+     "type": "integer",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 8,
+     "min": "40",
+     "max": "120"
+    },
+    {
+     "name": "pass_score",
+     "type": "numeric",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "75.00",
+     "max": "90.00"
+    },
+    {
+     "name": "is_mandatory",
+     "type": "boolean",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "is_active",
+     "type": "boolean",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 1
+    },
+    {
+     "name": "target_departments",
+     "type": "text",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "agent",
+     "max": "agent,team_lead"
+    },
+    {
+     "name": "_extracted_at",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "2026-12-29 08:47:42.110787",
+     "max": "2026-12-29 08:47:42.110787"
+    }
+   ]
+  },
+  "staging.stg_support_voice_calls": {
+   "model": "stg_support_voice_calls",
+   "schema": "staging",
+   "resource": "model",
+   "path": "models/staging/stg_support_voice_calls.sql",
+   "rows": 37922,
+   "columns": [
+    {
+     "name": "call_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 37922
+    },
+    {
+     "name": "queue_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 6
+    },
+    {
+     "name": "queue_code",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "account",
+     "max": "technical"
+    },
+    {
+     "name": "customer_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 4,
+     "nulls": 9491,
+     "distinct": 8649
+    },
+    {
+     "name": "agent_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 5,
+     "nulls": 2587,
+     "distinct": 86
+    },
+    {
+     "name": "transferred_to_queue_id",
+     "type": "uuid",
+     "nullable": true,
+     "position": 6,
+     "nulls": 32914,
+     "distinct": 5
+    },
+    {
+     "name": "direction",
+     "type": "text",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "inbound",
+     "max": "inbound"
+    },
+    {
+     "name": "offered_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 37045,
+     "min": "2026-11-12 23:46:13",
+     "max": "2026-12-29 03:24:15.7848"
+    },
+    {
+     "name": "queued_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 37077,
+     "min": "2026-11-12 23:46:17",
+     "max": "2026-12-29 03:28:37.7848"
+    },
+    {
+     "name": "ring_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 10,
+     "nulls": 2587,
+     "distinct": 34610,
+     "min": "2026-11-12 23:46:24",
+     "max": "2026-12-29 03:28:53.7848"
+    },
+    {
+     "name": "connect_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 11,
+     "nulls": 2587,
+     "distinct": 34577,
+     "min": "2026-11-12 23:46:38",
+     "max": "2026-12-29 03:29:05.7848"
+    },
+    {
+     "name": "end_dt",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 37409,
+     "min": "2026-11-12 23:47:23",
+     "max": "2026-12-29 03:36:24.7848"
+    },
+    {
+     "name": "wait_seconds",
+     "type": "integer",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 456,
+     "min": "1",
+     "max": "750"
+    },
+    {
+     "name": "talk_seconds",
+     "type": "integer",
+     "nullable": true,
+     "position": 14,
+     "nulls": 0,
+     "distinct": 2272,
+     "min": "0",
+     "max": "5665"
+    },
+    {
+     "name": "hold_seconds",
+     "type": "integer",
+     "nullable": true,
+     "position": 15,
+     "nulls": 0,
+     "distinct": 303,
+     "min": "0",
+     "max": "356"
+    },
+    {
+     "name": "hold_count",
+     "type": "integer",
+     "nullable": true,
+     "position": 16,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "0",
+     "max": "3"
+    },
+    {
+     "name": "after_call_work_seconds",
+     "type": "integer",
+     "nullable": true,
+     "position": 17,
+     "nulls": 0,
+     "distinct": 82,
+     "min": "0",
+     "max": "90"
+    },
+    {
+     "name": "abandoned",
+     "type": "boolean",
+     "nullable": true,
+     "position": 18,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "disposition",
+     "type": "text",
+     "nullable": true,
+     "position": 19,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "abandoned_customer",
+     "max": "voicemail"
+    },
+    {
+     "name": "has_ticket",
+     "type": "boolean",
+     "nullable": true,
+     "position": 20,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "recording_url",
+     "type": "text",
+     "nullable": true,
+     "position": 21,
+     "nulls": 17605,
+     "distinct": 20317,
+     "min": "/recordings/2026/11/0004a5a9e4f8.wav",
+     "max": "/recordings/2026/12/fff54c154981.wav"
+    },
+    {
+     "name": "scenario_tag",
+     "type": "text",
+     "nullable": true,
+     "position": 22,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "holiday_week",
+     "max": "rush_hour"
+    },
+    {
+     "name": "was_answered",
+     "type": "boolean",
+     "nullable": true,
+     "position": 23,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "was_connected",
+     "type": "boolean",
+     "nullable": true,
+     "position": 24,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "was_transferred",
+     "type": "boolean",
+     "nullable": true,
+     "position": 25,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "has_after_call_work",
+     "type": "boolean",
+     "nullable": true,
+     "position": 26,
+     "nulls": 0,
+     "distinct": 2
+    },
+    {
+     "name": "speed_of_answer_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 27,
+     "nulls": 2587,
+     "distinct": 449,
+     "min": "3.000000",
+     "max": "778.000000"
+    },
+    {
+     "name": "handle_seconds",
+     "type": "numeric",
+     "nullable": true,
+     "position": 28,
+     "nulls": 2587,
+     "distinct": 2379,
+     "min": "40.000000",
+     "max": "5734.000000"
+    },
+    {
+     "name": "offered_date",
+     "type": "date",
+     "nullable": true,
+     "position": 29,
+     "nulls": 0,
+     "distinct": 48,
+     "min": "2026-11-12",
+     "max": "2026-12-29"
+    },
+    {
+     "name": "_extracted_at",
+     "type": "timestamp without time zone",
+     "nullable": true,
+     "position": 30,
+     "nulls": 0,
+     "distinct": 15,
+     "min": "2026-12-19 19:33:31.863499",
+     "max": "2026-12-29 08:47:26.364543"
+    }
+   ]
+  }
+ },
+ "totals": {
+  "relations": 20,
+  "columns": 395
+ }
+}

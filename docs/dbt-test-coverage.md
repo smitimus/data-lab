@@ -1,6 +1,6 @@
 # dbt test coverage — grocery project
 
-Generated from `airflow/dbt/grocery/coverage/column_inventory.json` + `coverage/exemptions.json` and the project's YAML/singular tests by `airflow/dags/tests/test_dbt_test_coverage.py --write-report`.
+Generated from `airflow/dbt/grocery/coverage/column_inventory.json` + `airflow/dbt/grocery/coverage/exemptions.json` and the project's YAML/singular tests by `airflow/dags/tests/test_dbt_test_coverage.py --write-report`.
 
 Measured: 2026-12-29 against test/107 (192.168.3.7) EDW (slot tree `9999f2e`; no airflow/dbt changes between 9999f2e and c3a1a1e (`git diff --stat 9999f2e..c3a1a1e -- airflow/dbt` empty)).
 
@@ -733,8 +733,9 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 ## Reproduce / refresh
 
 ```
-python3 airflow/dags/tests/test_dbt_test_coverage.py            # the gate
-python3 airflow/dags/tests/test_dbt_test_coverage.py --write-report docs/dbt-test-coverage.md
-python3 airflow/dags/tests/test_dbt_test_coverage.py --refresh --host 192.168.3.7   # re-measure the inventory (needs the EDW)
+python3 airflow/dags/tests/test_dbt_test_coverage.py            # the gate (every project)
+python3 airflow/dags/tests/test_dbt_test_coverage.py --project airflow/dbt/grocery
+python3 airflow/dags/tests/test_dbt_test_coverage.py --project airflow/dbt/grocery --write-report docs/dbt-test-coverage.md
+python3 airflow/dags/tests/test_dbt_test_coverage.py --project airflow/dbt/grocery --refresh --host 192.168.3.7   # re-measure the inventory (needs the EDW)
 ```
 

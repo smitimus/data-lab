@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-dbt test-coverage meta-check for the grocery project (t_e4e8d1ef)
-==================================================================
+dbt test-coverage meta-check for the grocery and support projects (t_e4e8d1ef,
+support added by t_43ea9c1b)
+================================================================================
 
 PDD v0.2: every table and every column that can be tested carries a dbt
 test, and any untested column carries a written reason. The project had 56+
@@ -9,13 +10,16 @@ custom asserts and hundreds of YAML tests, but nothing measured coverage:
 a column added to a model with no test was invisible, and so was a test
 deleted from a model.
 
-This suite IS that measurement and gate. It reads three things from the dbt
-project only — no dbt, no database, no network:
+This suite IS that measurement and gate for BOTH dbt projects in
+`airflow/dbt/` — `grocery` was the first scope (t_e4e8d1ef) and `support` is
+the second (t_43ea9c1b), sharing one policy and one suite registered in
+`run_all.py`'s static tier. It reads three things from each dbt project only —
+no dbt, no database, no network:
 
   * `coverage/column_inventory.json` — the committed relation -> column ->
     type inventory, measured from the EDW (`test/107`) and the dbt manifest
-    on 2026-12-29 (model -> column -> type, plus measured null/distinct/min/max
-    used as the basis for exemption reasons);
+    (model -> column -> type, plus measured null/distinct/min/max used as the
+    basis for exemption reasons);
   * the project's own YAML (`models/**/*.yml`, `snapshots/*.yml`) and
     singular tests (`tests/assert_*.sql`) — the tests that exist;
   * `coverage/exemptions.json` — the recorded reason for every column left
@@ -50,11 +54,24 @@ The gate FAILS when:
     singular test).
 
 Run:
-    python3 airflow/dags/tests/test_dbt_test_coverage.py
-    python3 airflow/dags/tests/test_dbt_test_coverage.py --write-report docs/dbt-test-coverage.md
-    python3 airflow/dags/tests/test_dbt_test_coverage.py --refresh --host 192.168.3.7
-    python3 airflow/dags/tests/test_dbt_test_coverage.py --refresh \
+    python3 airflow/dags/tests/test_dbt_test_coverage.py                 # gate, both projects
+    python3 airflow/dags/tests/test_dbt_test_coverage.py --project airflow/dbt/support
+    python3 airflow/dags/tests/test_dbt_test_coverage.py \
+        --project airflow/dbt/grocery --write-report docs/dbt-test-coverage.md
+    python3 airflow/dags/tests/test_dbt_test_coverage.py \
+        --project airflow/dbt/support --write-report docs/dbt-test-coverage-support.md
+    python3 airflow/dags/tests/test_dbt_test_coverage.py \
+        --project airflow/dbt/support --refresh --host 192.168.3.7
+    python3 airflow/dags/tests/test_dbt_test_coverage.py \
+        --project airflow/dbt/grocery --refresh \
         --psql-cmd 'docker exec -i postgres psql -U postgres -d grocery'
+
+`--project` takes a path or a bare project name (`grocery`, `support`). With
+neither `--project` nor `DBT_PROJECT` set, the suite checks every project
+listed in `PROJECT_NAMES` that exists under `airflow/dbt/` (or `/dbt/` in the
+worker layout), and sums their checks into one trailing tally for `run_all.py`.
+`DBT_ROOT` (exported by `run_all.py --dbt-root`) aims the project lookup at a
+candidate tree; `DBT_PROJECT` pins a single project (a probe copy, for example).
 
 `--refresh` re-measures `coverage/column_inventory.json` from the project tree
 + a live EDW (information_schema for types + one profile pass for nulls,
@@ -79,6 +96,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DAGS_DIR = os.path.dirname(HERE)
 DEFAULT_PROJECT = os.path.join(os.path.dirname(DAGS_DIR), "dbt", "grocery")
 PROJECT = os.environ.get("DBT_PROJECT", DEFAULT_PROJECT)
+# The two dbt projects this gate covers, in the order they are reported. A bare
+# `--project` name resolves against the same dbt root discovery uses.
+PROJECT_NAMES = ("grocery", "support")
 
 NUMERIC = {"integer", "bigint", "smallint", "numeric", "double precision", "real", "decimal"}
 DATEISH = {"date", "timestamp without time zone", "timestamp with time zone"}
@@ -94,25 +114,57 @@ SCHEMA_BY_DIR = {
 }
 
 
-def find_project(start):
-    """Locate the grocery dbt project: DBT_PROJECT, then this file's repo, then the
-    /opt/airflow layout (the worker mounts dags/ and dbt/ as siblings)."""
-    cands = []
-    if os.environ.get("DBT_PROJECT"):
-        cands.append(os.environ["DBT_PROJECT"])
+def dbt_root(start=HERE):
+    """The `dbt/` directory holding the dbt projects: DBT_ROOT if exported,
+    then the worker layout (`/opt/airflow/dags` sibling `/opt/airflow/dbt`),
+    then this file's repo (`<repo>/airflow/dbt`)."""
+    env_root = os.environ.get("DBT_ROOT")
+    if env_root and os.path.isdir(env_root):
+        return env_root
     d = start
-    for _ in range(6):
-        cands.append(os.path.join(d, "airflow", "dbt", "grocery"))
-        cands.append(os.path.join(d, "dbt", "grocery"))
+    for _ in range(8):
+        for cand in (os.path.join(d, "airflow", "dbt"), os.path.join(d, "dbt")):
+            if os.path.isdir(cand):
+                return cand
         parent = os.path.dirname(d)
         if parent == d:
             break
         d = parent
-    for cand in cands:
-        if os.path.isfile(os.path.join(cand, "dbt_project.yml")) and os.path.isfile(
-                os.path.join(cand, "coverage", "column_inventory.json")):
-            return cand
-    return DEFAULT_PROJECT
+    return os.path.dirname(DEFAULT_PROJECT)
+
+
+def find_project(start, name="grocery"):
+    """Locate one dbt project by bare name or path under the discovered dbt
+    root. `DBT_PROJECT` is handled by resolve_projects(), before this."""
+    if os.path.isfile(os.path.join(name, "dbt_project.yml")):
+        return name  # a path was passed
+    cand = os.path.join(dbt_root(start), name)
+    if os.path.isfile(os.path.join(cand, "dbt_project.yml")):
+        return cand
+    return cand
+
+
+def project_label(project):
+    """The dbt project's own `name:` (grocery, support), else its dir name."""
+    path = os.path.join(project, "dbt_project.yml")
+    if os.path.isfile(path):
+        try:
+            name = load_yaml(path).get("name")
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+        except Exception:
+            pass
+    return os.path.basename(os.path.abspath(project))
+
+
+def display_project_path(project):
+    """`airflow/dbt/<name>` for report prose, from either the repo checkout or
+    the worker's `/opt/airflow` layout."""
+    parts = os.path.abspath(project).replace("\\", "/").split("/")
+    for i in range(len(parts) - 1):
+        if parts[i] == "airflow" and parts[i + 1] == "dbt":
+            return "/".join(parts[i:])
+    return os.path.basename(os.path.abspath(project))
 
 
 def load_yaml(path):
@@ -232,7 +284,8 @@ def disk_relations(project):
     return out
 
 
-def check(project, inv, exc, quiet=False):
+def check(project, inv, exc, label=None, quiet=False):
+    label = label or project_label(project)
     fails = []
     passes = 0
     relations = inv.get("relations") or {}
@@ -343,7 +396,7 @@ def check(project, inv, exc, quiet=False):
         "class_counts": dict(class_counts),
     }
     if not quiet:
-        print("dbt test coverage (grocery)")
+        print(f"dbt test coverage ({label})")
         print(f"  relations:  {summary['relations']} (models + snapshots)")
         print(f"  columns:    {summary['columns']}")
         n = max(summary["columns"], 1)
@@ -364,16 +417,18 @@ def check(project, inv, exc, quiet=False):
     return passes, fails, summary, per_relation
 
 
-def write_report(project, inv, exc, summary, per_relation, path):
+def write_report(project, inv, exc, summary, per_relation, path, label=None):
+    label = label or project_label(project)
+    relproj = display_project_path(project)
     rels = inv["relations"]
     exc_map = exc.get("exempt") or {}
     yentry = yaml_entries(project)
     sing = singular_tests(project)
     lines = []
-    lines.append("# dbt test coverage — grocery project\n")
-    lines.append("Generated from `airflow/dbt/grocery/coverage/column_inventory.json` + "
-                 "`coverage/exemptions.json` and the project's YAML/singular tests by "
-                 "`airflow/dags/tests/test_dbt_test_coverage.py --write-report`.\n")
+    lines.append(f"# dbt test coverage — {label} project\n")
+    lines.append(f"Generated from `{relproj}/coverage/column_inventory.json` + "
+                 f"`{relproj}/coverage/exemptions.json` and the project's YAML/singular tests by "
+                 f"`airflow/dags/tests/test_dbt_test_coverage.py --write-report`.\n")
     lines.append(f"Measured: {inv.get('generated_at')} against {inv['source'].get('slot')} EDW "
                  f"(slot tree `{inv['source'].get('slot_tree')}`; {inv['source'].get('dbt_tree_vs_repo_main')}).\n")
     lines.append("## Totals\n")
@@ -420,9 +475,10 @@ def write_report(project, inv, exc, summary, per_relation, path):
     lines.append("")
     lines.append("## Reproduce / refresh\n")
     lines.append("```")
-    lines.append("python3 airflow/dags/tests/test_dbt_test_coverage.py            # the gate")
-    lines.append("python3 airflow/dags/tests/test_dbt_test_coverage.py --write-report docs/dbt-test-coverage.md")
-    lines.append("python3 airflow/dags/tests/test_dbt_test_coverage.py --refresh --host 192.168.3.7   # re-measure the inventory (needs the EDW)")
+    lines.append("python3 airflow/dags/tests/test_dbt_test_coverage.py            # the gate (every project)")
+    lines.append(f"python3 airflow/dags/tests/test_dbt_test_coverage.py --project {relproj}")
+    lines.append(f"python3 airflow/dags/tests/test_dbt_test_coverage.py --project {relproj} --write-report {path}")
+    lines.append(f"python3 airflow/dags/tests/test_dbt_test_coverage.py --project {relproj} --refresh --host 192.168.3.7   # re-measure the inventory (needs the EDW)")
     lines.append("```")
     lines.append("")
     with open(path, "w") as fh:
@@ -433,10 +489,14 @@ def write_report(project, inv, exc, summary, per_relation, path):
 # ----------------------------------------------------------------- refresh ----
 
 def psql(psql_argv, sql, timeout=900):
-    if "ssh" in psql_argv:
-        cmd = list(psql_argv) + ["-At", "-F|", "-v", "ON_ERROR_STOP=0"]
+    tail = ["-At", "-F|", "-v", "ON_ERROR_STOP=0"]
+    if os.path.basename(psql_argv[0]) == "ssh":
+        # ssh joins its argv with spaces and the remote shell re-parses them, so
+        # an unquoted `-F|` becomes a shell pipe (`-v: command not found`).
+        # Quote the whole remote command as one argument instead.
+        cmd = list(psql_argv[:-1]) + [psql_argv[-1] + " " + " ".join(shlex.quote(a) for a in tail)]
     else:
-        cmd = list(psql_argv) + ["-At", "-F|", "-v", "ON_ERROR_STOP=0"]
+        cmd = list(psql_argv) + tail
     p = subprocess.run(cmd, input=sql, capture_output=True, text=True, timeout=timeout)
     if p.returncode != 0:
         raise RuntimeError(f"psql transport failed rc={p.returncode}: {p.stderr.strip()[:400]}")
@@ -522,9 +582,27 @@ def refresh_inventory(project, psql_argv):
     return inv
 
 
+def resolve_projects(args):
+    """The project list this run checks: --project (a path or a bare name),
+    then DBT_PROJECT (a single pinned project, e.g. a probe copy), then every
+    project in PROJECT_NAMES present under the discovered dbt root."""
+    if args.project:
+        if os.path.isfile(os.path.join(args.project, "dbt_project.yml")):
+            return [args.project]
+        return [find_project(HERE, args.project)]
+    env = os.environ.get("DBT_PROJECT")
+    if env and os.path.isfile(os.path.join(env, "dbt_project.yml")):
+        return [env]
+    root = dbt_root(HERE)
+    out = [os.path.join(root, name) for name in PROJECT_NAMES
+           if os.path.isfile(os.path.join(root, name, "dbt_project.yml"))]
+    return out or [DEFAULT_PROJECT]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="dbt test coverage meta-check")
-    ap.add_argument("--project", default=PROJECT)
+    ap.add_argument("--project", default=None,
+                    help="dbt project path or name (grocery, support); default: both")
     ap.add_argument("--write-report", help="write the markdown coverage report here")
     ap.add_argument("--refresh", action="store_true", help="re-measure coverage/column_inventory.json from the EDW")
     ap.add_argument("--host", help="slot IP for --refresh")
@@ -533,9 +611,12 @@ def main(argv=None):
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args(argv)
 
-    project = args.project if os.path.isfile(os.path.join(args.project, "dbt_project.yml")) else find_project(HERE)
-    covdir = os.path.join(project, "coverage")
+    projects = resolve_projects(args)
+    if args.write_report and len(projects) > 1:
+        print("--write-report needs one project: pass --project <name|path>", file=sys.stderr)
+        return 2
 
+    argv_psql = None
     if args.refresh:
         if args.psql_cmd:
             argv_psql = shlex.split(args.psql_cmd)
@@ -546,29 +627,42 @@ def main(argv=None):
         else:
             print("--refresh needs --host or --psql-cmd", file=sys.stderr)
             return 2
-        try:
-            inv = refresh_inventory(project, argv_psql)
-        except Exception as e:
-            print(f"refresh failed: {e}", file=sys.stderr)
-            return 2
-        os.makedirs(covdir, exist_ok=True)
-        with open(os.path.join(covdir, "column_inventory.json"), "w") as fh:
-            json.dump(inv, fh, indent=1)
-            fh.write("\n")
-        print(f"refreshed inventory: {inv['totals']}")
 
-    inv_path = os.path.join(covdir, "column_inventory.json")
-    exc_path = os.path.join(covdir, "exemptions.json")
-    if not os.path.isfile(inv_path) or not os.path.isfile(exc_path):
-        print(f"missing coverage artifacts under {covdir}", file=sys.stderr)
-        return 2
-    inv = json.load(open(inv_path))
-    exc = json.load(open(exc_path))
-    passes, fails, summary, per_relation = check(project, inv, exc, quiet=args.quiet)
-    if args.write_report:
-        write_report(project, inv, exc, summary, per_relation, args.write_report)
-        print(f"wrote coverage report: {args.write_report}")
-    return 0 if not fails else 1
+    total_passed = 0
+    total_failed = 0
+    for project in projects:
+        label = project_label(project)
+        covdir = os.path.join(project, "coverage")
+
+        if args.refresh:
+            try:
+                inv = refresh_inventory(project, argv_psql)
+            except Exception as e:
+                print(f"refresh failed ({label}): {e}", file=sys.stderr)
+                return 2
+            os.makedirs(covdir, exist_ok=True)
+            with open(os.path.join(covdir, "column_inventory.json"), "w") as fh:
+                json.dump(inv, fh, indent=1)
+                fh.write("\n")
+            print(f"refreshed inventory ({label}): {inv['totals']}")
+
+        inv_path = os.path.join(covdir, "column_inventory.json")
+        exc_path = os.path.join(covdir, "exemptions.json")
+        if not os.path.isfile(inv_path) or not os.path.isfile(exc_path):
+            print(f"missing coverage artifacts under {covdir}", file=sys.stderr)
+            return 2
+        inv = json.load(open(inv_path))
+        exc = json.load(open(exc_path))
+        passes, fails, summary, per_relation = check(project, inv, exc, label=label, quiet=args.quiet)
+        total_passed += passes
+        total_failed += len(fails)
+        if args.write_report:
+            write_report(project, inv, exc, summary, per_relation, args.write_report, label=label)
+            print(f"wrote coverage report: {args.write_report}")
+
+    if len(projects) > 1 and not args.quiet:
+        print(f"{total_passed} passed, {total_failed} failed")
+    return 0 if total_failed == 0 else 1
 
 
 if __name__ == "__main__":
