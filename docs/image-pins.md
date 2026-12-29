@@ -348,13 +348,15 @@ bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.9 --ssh-key
 
 As of 2026-12-29 (11 tree pins + 1 slot-local pin in the lock) the run prints
 `PASS (37 assertions)` offline, `PASS (49 assertions)` with `--online`, and
-`PASS (61 assertions)` with `--host` on test/107 (12 pinned refs + 12 read-backs).
-On prod/109 the slot-local line is a note, not a check (that slot does not run the
-container), so the `--host` run there asserts one fewer; note the brain host shares
-Docker Hub's anonymous rate limit (100 per rolling hour, `x-ratelimit-remaining: 0`
-seen 2026-12-29T12:58Z) — a Hub-hosted row can answer `http-429` on a `--online` run
-(that is a rate limit, not a pin: re-probe or wait for the window). Quote the line the
-run prints — the count is a function of the pin set, not a constant.
+`PASS (61 assertions)` with `--host` on test/107 (12 pinned refs + 12 read-backs);
+on prod/109 the slot-local line is a note, not a check (that slot does not run the
+container), so the `--online --host` run there prints `PASS (60 assertions)`
+(measured on both slots 2026-12-29 from 5b7bb1c). One caveat on measurement: the
+brain host shares Docker Hub's anonymous rate limit (100 per rolling hour —
+`x-ratelimit-remaining: 0` seen 2026-12-29T12:58Z), so a Hub-hosted row can answer
+`http-429` on an `--online` run; that is a rate limit, not a pin — re-probe or wait
+for the window. Quote the line the run prints — the count is a function of the pin
+set, not a constant.
 
 Editing only the compose file is a silent unaudited redeploy and the checker fails
 on it. That is the intended behaviour, not an obstacle.
