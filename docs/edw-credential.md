@@ -149,12 +149,16 @@ way that looks like something else:
   A rotated EDW password leaves the stored URI stale: `/api/v1/database/` errors
   while login and dashboards stay 200. Re-enter it with
   `docker exec superset superset set-database-uri -d Grocery -u "postgresql+psycopg2://$POSTGRES_USER:$POSTGRES_PASSWORD@postgres:5432/grocery"`.
-* **CloudBeaver** stores its data sources in the workspace, not in the environment —
-  but `init.sh --seed-only` re-renders them from `global.env` (mode 600), so the
-  re-seed is the whole fix: `bash init.sh --seed-only`, then restart the cloudbeaver
-  container. `scripts/check-conf-drift.sh` reports the workspace file as STALE while
-  it still holds the previous password. Anything saved in the console since is
-  CloudBeaver's own state and is not touched by the seed.
+* **CloudBeaver** stores its data sources in the workspace, not in the environment.
+  Since t_e4d8ed68 (Option B) the seeded workspace file carries user names only and
+  **no password** — the console prompts once per connection on first use — and is
+  mode 600 owned by uid 8978 (`dbeaver`), the uid the server runs as. A rotation
+  therefore needs no re-seed for the console: the next prompt uses the new value.
+  `bash init.sh --seed-only` refreshes the user names and the file's mode/owner;
+  `scripts/check-conf-drift.sh` reports the workspace file as STALE while it carries
+  a `password` key, is the wrong mode/owner, or disagrees with the tree's seed or
+  `global.env`'s user names. Anything saved in the console since is CloudBeaver's
+  own state and is not touched by the seed.
 
 Finally, anything *outside* this stack that reads `global.env` literally must be
 re-derived from the new file. The per-slot postgres exporters are that consumer,

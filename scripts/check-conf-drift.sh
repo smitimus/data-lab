@@ -69,15 +69,17 @@ STALE=0
 # render_is_current SRC DEST — is a RENDERED seeded file current for this host?
 # Prints the reason and exits 1 when it is not.
 #
-# Byte-identity is the wrong question for these: init.sh renders the host's
-# POSTGRES_PASSWORD into them at seed time (render_cloudbeaver_datasources), so a
-# correct copy NEVER equals its source. The right question is "was it rendered
-# from this tree's seed AND this host's current global.env?" — compared here
-# without invoking the renderer, because a report must not write.
-#
-# The password comparison is what catches the real case: a rotation that updated
-# global.env but did not re-seed leaves CloudBeaver's console unable to
-# authenticate, and it would otherwise look in step because nothing else changed.
+# Since t_e4d8ed68 (Option B) init.sh renders NO database password into the
+# CloudBeaver workspace file: it carries the tree's connection definitions plus
+# this host's user names, mode 0600, owned by the CloudBeaver uid (8978). So the
+# questions are:
+#   * mode 0600 and (when this check runs as root) owner 8978:8978 — the JVM
+#     runs as uid 8978 and cannot read a root-owned 0600 file; a re-seed with
+#     the wrong owner is what made the console show zero connections;
+#   * no connection carries a "password" key — a plaintext credential on disk;
+#   * every other field matches the tree's seed, and each user name matches
+#     this host's global.env.
+# Compared here without invoking the renderer, because a report must not write.
 render_is_current() {
     STACKS="$STACKS" SRC="$1" DEST="$2" python3 <<'PY'
 import json, os, re, stat, sys
@@ -101,9 +103,13 @@ def global_value(key):
     return ""
 
 
-mode = stat.S_IMODE(os.stat(dest).st_mode)
+st = os.stat(dest)
+mode = stat.S_IMODE(st.st_mode)
 if mode != 0o600:
-    fail("is mode %04o, not 0600 (it carries this host's credentials)" % mode)
+    fail("is mode %04o, not 0600" % mode)
+if os.geteuid() == 0 and (st.st_uid, st.st_gid) != (8978, 8978):
+    fail("is owned %d:%d, not 8978:8978 — CloudBeaver runs as uid 8978 and cannot read it"
+         % (st.st_uid, st.st_gid))
 
 try:
     seed = json.load(open(src))
@@ -119,32 +125,33 @@ def shape(conn):
     conf = out.get("configuration", {})
     conf.pop("_datalab-seed-note", None)
     auth = conf.get("auth-properties", {})
-    auth.pop("password", None)
     auth.pop("user", None)
     return out
 
 
-pw = global_value("POSTGRES_PASSWORD")
-if pw == "" or pw == "GENERATE_ME_SECRET" or pw.startswith("YOUR_"):
-    # init.sh's degraded path: no usable password, so the file is the plain seed.
-    if open(src, "rb").read() != open(dest, "rb").read():
-        fail("was rendered from a password this tree cannot read, and differs from the seed")
-    sys.exit(0)
+expected_users = {
+    "postgres-jdbc-grocery-edw": global_value("POSTGRES_USER") or "postgres",
+    "postgres-jdbc-airflow-meta": global_value("POSTGRES_USER") or "postgres",
+    "postgres-jdbc-grocery-source": global_value("VERISIM_POSTGRES_USER") or "verisim",
+}
+
+extra = set(got.get("connections", {})) - set(seed.get("connections", {}))
+if extra:
+    fail("has connection(s) not in the tree's seed: %s" % ", ".join(sorted(extra)))
 
 for cid, seed_conn in seed.get("connections", {}).items():
     got_conn = got.get("connections", {}).get(cid)
     if got_conn is None:
         fail("is missing connection %s" % cid)
+    auth = got_conn.get("configuration", {}).get("auth-properties", {})
+    if "password" in auth:
+        fail("carries a plaintext password for connection %s — CloudBeaver must be"
+             " seeded without one; re-seed" % cid)
     if shape(got_conn) != shape(seed_conn):
         fail("connection %s no longer matches the tree's seed" % cid)
-
-expected_user = global_value("POSTGRES_USER") or "postgres"
-for cid in ("postgres-jdbc-grocery-edw", "postgres-jdbc-airflow-meta"):
-    auth = got.get("connections", {}).get(cid, {}).get("configuration", {}).get("auth-properties", {})
-    if auth.get("password") != pw:
-        fail("holds a different POSTGRES_PASSWORD than global.env — re-seed so the console can log in")
-    if auth.get("user") != expected_user:
-        fail("holds a different POSTGRES_USER (%s) than global.env" % auth.get("user"))
+    if auth.get("user") != expected_users.get(cid):
+        fail("connection %s holds user %r, not global.env's %r"
+             % (cid, auth.get("user"), expected_users.get(cid)))
 PY
 }
 

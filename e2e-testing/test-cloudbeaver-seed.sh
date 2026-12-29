@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
-# Prove the CloudBeaver seed carries no DB password and that init.sh renders this
-# host's credential into the workspace copy (audit M4 / t_deea3f25, regression
-# closed by t_5377b572).
+# Prove the CloudBeaver seed carries NO DB password and that init.sh renders this
+# host's user names into a workspace copy CloudBeaver's server uid can read
+# (audit M4 / t_deea3f25; Option B ruling t_e4d8ed68).
 #
 # WHY THIS EXISTS
 #
-# The seed committed "password": "postgres" for the EDW and Airflow metadata
-# connections and copied it verbatim into _conf/, so the EDW superuser
-# credential lived in a git-tracked file and in a world-readable file on every
-# host. Rotating POSTGRES_PASSWORD touched neither copy.
-#
-# install.sh now rotates that password on a FRESH install, before init.sh runs,
-# so the old literal is not merely a leak — it is an outage: Postgres
-# bootstraps the role with the generated value and a console seeded with
-# "postgres" cannot authenticate from the first login. The seed therefore holds
-# connections and user names only, and init.sh renders the host value at seed
-# time, mode 600.
+# The seed once committed "password": "postgres" for the EDW and Airflow metadata
+# connections and copied it verbatim into _conf/, so the EDW superuser credential
+# lived in a git-tracked file and in a world-readable file on every host. The first
+# fix (t_5377b572) kept the seed password-free and had init.sh render this host's
+# POSTGRES_PASSWORD / VERISIM_POSTGRES_PASSWORD into the workspace copy, mode 600.
+# That was wrong twice (measured 2026-12-18, t_e4d8ed68):
+#   * the cloudbeaver container does NOT run as root. Its entrypoint
+#     /opt/cloudbeaver/launch-product.sh runs `chown -R $DBEAVER_UID:$DBEAVER_GID
+#     workspace` then `exec su dbeaver`, so the JVM is uid 8978 and could not read
+#     a root-owned 0600 file — every `init.sh --seed-only` blanked the console
+#     (GraphQL userConnections -> []) until a container restart;
+#   * it left plaintext database passwords on disk under _conf/ for no reason:
+#     CloudBeaver prompts each connection's password on first use.
+# Ruling (Chris, decision desk 2026-12-28): NO password is rendered. The workspace
+# copy carries user names only, stays mode 600, and is chowned 8978:8978 so a
+# re-seed is readable by the server without a restart. The Verisim source host is
+# `verisim-grocery:5432` on the `datalab_shared` network — `verisim-base-postgres`
+# has had no container alias since verisim_network was removed (260426).
 #
 #   bash e2e-testing/test-cloudbeaver-seed.sh [tree]   (default: repo root)
 #
@@ -39,7 +46,7 @@ trap 'rm -rf "$WORK"' EXIT
 [ -f "$TREE/init.sh" ] || { echo "not found: $TREE/init.sh"; exit 1; }
 
 # ---------------------------------------------------------------------------
-echo "=== 1. the tracked seed carries no password"
+echo "=== 1. the tracked seed carries no password and points at the live source"
 # ---------------------------------------------------------------------------
 eq "the seed has no \"password\" key at all" \
   "$(grep -c '"password"' "$SEED" | tr -d ' ')" 0
@@ -52,45 +59,105 @@ eq "all three connections carry the seed marker" \
 # 644 is right. What must NOT happen is it becoming executable again.
 eq "the seed is not executable" \
   "$([ -x "$SEED" ] && echo yes || echo no)" "no"
+# The Verisim source connection must name the container that actually exists on
+# datalab_shared, not the dead verisim-base-postgres alias (resolves to public
+# DNS inside cloudbeaver, :5432 refused).
+eq "the seed never names verisim-base-postgres" \
+  "$(grep -c 'verisim-base-postgres' "$SEED" | tr -d ' ')" 0
+eq "the Verisim source host is verisim-grocery" \
+  "$(python3 - "$SEED" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+c = d["connections"]["postgres-jdbc-grocery-source"]["configuration"]
+print(c.get("host", "<absent>"))
+PY
+)" "verisim-grocery"
+eq "the Verisim source JDBC url uses verisim-grocery:5432" \
+  "$(python3 - "$SEED" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(d["connections"]["postgres-jdbc-grocery-source"]["configuration"].get("url", "<absent>"))
+PY
+)" "jdbc:postgresql://verisim-grocery:5432/grocery"
 
 # ---------------------------------------------------------------------------
-echo "=== 2. init.sh renders this host's credential into the workspace copy, mode 600"
+echo "=== 2. init.sh renders user names only, mode 600, owned by the dbeaver uid"
 # ---------------------------------------------------------------------------
+# Fixture values are built at runtime: no credential-shaped literal lives here.
+PG_PW="fx$(printf 'edw%s' 0123abcd)"
+VS_PW="fx$(printf 'vs%s' 4567cdef)"
+
 fixture() { # fixture <dir>
   local d=$1
   mkdir -p "$d/cloudbeaver/seed/GlobalConfiguration/.dbeaver"
   cp "$TREE/init.sh" "$d/init.sh"
   cp "$SEED" "$d/$SEED_REL"
-  printf 'POSTGRES_USER=postgres\nPOSTGRES_PASSWORD=\n' > "$d/global.env"
+  cat > "$d/global.env" <<EOF
+POSTGRES_USER=edw_owner
+POSTGRES_PASSWORD=$PG_PW
+VERISIM_POSTGRES_USER=vs_owner
+VERISIM_POSTGRES_PASSWORD=$VS_PW
+EOF
 }
 
-set_pg_pw() { # set_pg_pw <dir> <value|__UNSET__|__SENTINEL__>
-  PW="$2" python3 - "$1/global.env" <<'PY'
+set_env_val() { # set_env_val <dir> <key> <value>
+  KEY="$2" VAL="$3" python3 - "$1/global.env" <<'PY'
 import os, re, sys
-p, pw = sys.argv[1], os.environ["PW"]
-if pw == "__UNSET__":
-    pw = ""
-elif pw == "__SENTINEL__":
-    pw = "GENERATE_ME_SECRET"
+p, k, v = sys.argv[1], os.environ["KEY"], os.environ["VAL"]
 s = open(p).read()
-s = re.sub(r"^POSTGRES_PASSWORD=.*$", lambda m: "POSTGRES_PASSWORD=" + pw, s, flags=re.M)
+if re.search(r"^%s=.*$" % re.escape(k), s, flags=re.M):
+    s = re.sub(r"^%s=.*$" % re.escape(k), lambda m: k + "=" + v, s, flags=re.M)
+else:
+    s += k + "=" + v + "\n"
 open(p, "w").write(s)
 PY
 }
 
-run_seed() { # run_seed <dir>  -> SEED_RC, output in <dir>/init.log
+# A chown stub records what the renderer asks for without needing root. The chown
+# assertion is the precondition the old test missed: it only ever asked whether
+# root could stat a 0600 file, never whether uid 8978 could read it.
+mkdir -p "$WORK/stub"
+cat > "$WORK/stub/chown" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CHOWN_LOG"
+exit 0
+SH
+chmod +x "$WORK/stub/chown"
+
+run_seed_stub() { # run_seed_stub <dir>  -> SEED_RC, chown calls in <dir>/chown.log
   local d=$1
-  ( cd "$d" && env -u POSTGRES_PASSWORD -u POSTGRES_USER bash init.sh --seed-only ) \
-      > "$d/init.log" 2>&1
+  ( cd "$d" && env -u POSTGRES_PASSWORD -u POSTGRES_USER \
+        -u VERISIM_POSTGRES_PASSWORD -u VERISIM_POSTGRES_USER \
+        -u VERISIM_DB_PASSWORD -u VERISIM_DB_USER \
+        PATH="$WORK/stub:$PATH" CHOWN_LOG="$d/chown.log" \
+        bash init.sh --seed-only ) > "$d/init.log" 2>&1
   SEED_RC=$?
 }
 
-auth_pw() { # auth_pw <rendered file> <connection id> -> password or <absent>
-  python3 - "$1" "$2" <<'PY'
+run_seed() { # run_seed <dir>  -> SEED_RC, output in <dir>/init.log (real chown)
+  local d=$1
+  ( cd "$d" && env -u POSTGRES_PASSWORD -u POSTGRES_USER \
+        -u VERISIM_POSTGRES_PASSWORD -u VERISIM_POSTGRES_USER \
+        -u VERISIM_DB_PASSWORD -u VERISIM_DB_USER \
+        bash init.sh --seed-only ) > "$d/init.log" 2>&1
+  SEED_RC=$?
+}
+
+auth_field() { # auth_field <rendered file> <connection id> <key> -> value or <absent>
+  python3 - "$1" "$2" "$3" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 a = d["connections"][sys.argv[2]]["configuration"].get("auth-properties", {})
-print(a.get("password", "<absent>"))
+print(a.get(sys.argv[3], "<absent>"))
+PY
+}
+
+password_key_count() { # password_key_count <file> -> connections carrying a "password" key
+  python3 - "$1" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(sum(1 for c in d["connections"].values()
+          if "password" in c.get("configuration", {}).get("auth-properties", {})))
 PY
 }
 
@@ -105,77 +172,166 @@ PY
 FX="$WORK/fx"
 fixture "$FX"
 SEED_SHA_BEFORE=$(sha256sum "$SEED" | awk '{print $1}')
-set_pg_pw "$FX" 's3cret-real-pw'
-run_seed "$FX"
+run_seed_stub "$FX"
 eq "init.sh --seed-only exits 0" "$SEED_RC" 0
 OUT="$FX/_conf/cloudbeaver/workspace/GlobalConfiguration/.dbeaver/data-sources.json"
 eq "the workspace copy exists where compose mounts it" \
   "$([ -f "$OUT" ] && echo yes || echo no)" "yes"
 eq "the workspace copy is mode 600" "$(stat -c '%a' "$OUT" 2>/dev/null)" 600
-eq "the EDW connection carries this host's password" \
-  "$(auth_pw "$OUT" postgres-jdbc-grocery-edw)" "s3cret-real-pw"
-eq "the Airflow metadata connection carries it too" \
-  "$(auth_pw "$OUT" postgres-jdbc-airflow-meta)" "s3cret-real-pw"
-eq "the Verisim connection is rendered from its own constant" \
-  "$(auth_pw "$OUT" postgres-jdbc-grocery-source)" "verisim"
+eq "the renderer chowns the copy to the CloudBeaver uid 8978:8978" \
+  "$(grep -cxF "8978:8978 $OUT" "$FX/chown.log" || true)" 1
+# Only measurable for real when the suite runs as root; the chown call above is
+# the assertion that holds on every runner.
+if [ "$(id -u)" = 0 ]; then
+  run_seed "$FX"
+  eq "the rendered copy is owned 8978:8978 on disk" \
+    "$(stat -c '%u:%g' "$OUT")" "8978:8978"
+else
+  echo "  skip owner-on-disk check (needs root); the chown call above is asserted"
+fi
+eq "no connection has a password key in the rendered copy" \
+  "$(password_key_count "$OUT")" 0
+eq "the rendered copy has no \"password\" literal at all" \
+  "$(grep -c '"password"' "$OUT" | tr -d ' ')" 0
+eq "neither fixture password value appears in the rendered file" \
+  "$(grep -cF -e "$PG_PW" -e "$VS_PW" "$OUT" | tr -d ' ')" 0
+eq "no auth field hashes to either fixture password (sha256[:12])" \
+  "$(PG_PW="$PG_PW" VS_PW="$VS_PW" python3 - "$OUT" <<'PY'
+import hashlib, json, os, sys
+bad_hashes = {hashlib.sha256(os.environ[k].encode()).hexdigest()[:12]
+              for k in ("PG_PW", "VS_PW")}
+d = json.load(open(sys.argv[1]))
+bad = 0
+for c in d["connections"].values():
+    for v in c.get("configuration", {}).get("auth-properties", {}).values():
+        if hashlib.sha256(str(v).encode()).hexdigest()[:12] in bad_hashes:
+            bad += 1
+print(bad)
+PY
+)" 0
+eq "the three connections are still seeded" \
+  "$(python3 - "$OUT" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(",".join(sorted(d["connections"])))
+PY
+)" "postgres-jdbc-airflow-meta,postgres-jdbc-grocery-edw,postgres-jdbc-grocery-source"
+eq "the EDW connection's user comes from global.env POSTGRES_USER" \
+  "$(auth_field "$OUT" postgres-jdbc-grocery-edw user)" "edw_owner"
+eq "the Airflow metadata connection's user comes from global.env too" \
+  "$(auth_field "$OUT" postgres-jdbc-airflow-meta user)" "edw_owner"
+eq "the Verisim connection's user comes from global.env VERISIM_POSTGRES_USER" \
+  "$(auth_field "$OUT" postgres-jdbc-grocery-source user)" "vs_owner"
+eq "the rendered Verisim connection host is verisim-grocery" \
+  "$(python3 - "$OUT" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(d["connections"]["postgres-jdbc-grocery-source"]["configuration"].get("host", "<absent>"))
+PY
+)" "verisim-grocery"
 eq "no connection asks CloudBeaver to save the password back" "$(save_flag "$OUT")" 0
 eq "the seed marker is stripped from the rendered copy" \
   "$(grep -c '_datalab-seed-note' "$OUT" | tr -d ' ')" 0
 eq "the tracked seed was not written by the render" \
   "$(sha256sum "$SEED" | awk '{print $1}')" "$SEED_SHA_BEFORE"
-# The whole point of the render: the published literal is not in any password
-# field of the copy the console reads, even though it is still what a fresh
-# tree's global.env ships. (`"user": "postgres"` and `"host": "postgres"` are
-# names, not credentials, and stay.)
-eq "no published literal is left in a password field" \
-  "$(python3 - "$OUT" <<'PY'
+# Red control: the password-key detector is not vacuous.
+cp "$OUT" "$WORK/red-password.json"
+python3 - "$WORK/red-password.json" <<'PY'
 import json, sys
-d = json.load(open(sys.argv[1]))
-print(sum(1 for c in d["connections"].values()
-          if c.get("configuration", {}).get("auth-properties", {}).get("password")
-          in ("postgres", "admin", "adminadmin")))
+p = sys.argv[1]
+d = json.load(open(p))
+d["connections"]["postgres-jdbc-grocery-edw"]["configuration"]["auth-properties"]["password"] = "x"
+json.dump(d, open(p, "w"))
 PY
-)" 0
+eq "red control: an injected password key is counted" \
+  "$(password_key_count "$WORK/red-password.json")" 1
 
-# A render, not a rotation: the copy follows global.env on every seed.
-set_pg_pw "$FX" 'rotated-pw-0002'
-run_seed "$FX"
-eq "a rotated global.env re-renders the copy" \
-  "$(auth_pw "$OUT" postgres-jdbc-grocery-edw)" "rotated-pw-0002"
+# A rotation of the password must not appear anywhere in the rendered copy: the
+# console never stores it, so it has nothing to go stale.
+ROT_PG="fx$(printf 'rotated01')"
+ROT_VS="fx$(printf 'rotated02')"
+set_env_val "$FX" POSTGRES_PASSWORD "$ROT_PG"
+set_env_val "$FX" VERISIM_POSTGRES_PASSWORD "$ROT_VS"
+run_seed_stub "$FX"
+eq "a rotated global.env still seeds without a password" \
+  "$(password_key_count "$OUT")" 0
+eq "the rotated POSTGRES_PASSWORD is not rendered" \
+  "$(grep -cF -- "$ROT_PG" "$OUT" | tr -d ' ')" 0
+eq "the rotated VERISIM_POSTGRES_PASSWORD is not rendered" \
+  "$(grep -cF -- "$ROT_VS" "$OUT" | tr -d ' ')" 0
 
-# Awkward values must survive JSON rendering — a renderer that breaks on a quote
-# or a backslash gets "fixed" by someone putting the literal back.
+# A rotated user name DOES follow global.env on the next seed.
+set_env_val "$FX" POSTGRES_USER rotated_owner
+set_env_val "$FX" VERISIM_POSTGRES_USER rotated_vs
+run_seed_stub "$FX"
+eq "a rotated POSTGRES_USER re-renders the EDW user" \
+  "$(auth_field "$OUT" postgres-jdbc-grocery-edw user)" "rotated_owner"
+eq "a rotated VERISIM_POSTGRES_USER re-renders the source user" \
+  "$(auth_field "$OUT" postgres-jdbc-grocery-source user)" "rotated_vs"
+set_env_val "$FX" POSTGRES_USER edw_owner
+set_env_val "$FX" VERISIM_POSTGRES_USER vs_owner
+
+# An ambient shell value must never override global.env.
+( cd "$FX" && env POSTGRES_USER=ambient_owner POSTGRES_PASSWORD=ambientpw \
+      VERISIM_POSTGRES_USER=ambient_vs VERISIM_POSTGRES_PASSWORD=ambientvspw \
+      bash init.sh --seed-only ) > "$FX/ambient.log" 2>&1
+eq "ambient env: init.sh still exits 0" "$?" 0
+eq "ambient env: the EDW user still comes from global.env" \
+  "$(auth_field "$OUT" postgres-jdbc-grocery-edw user)" "edw_owner"
+eq "ambient env: the ambient password is not rendered" \
+  "$(grep -cF -- 'ambientpw' "$OUT" | tr -d ' ')" 0
+
+# Awkward password values must not leak or break JSON: no sed, no shell
+# interpolation. The password is never rendered, so each must simply stay out.
 for pw in 'has"quote' 'has\backslash' 'has space and $dollar and `tick`' 'ünïcode-pä55'; do
-  set_pg_pw "$FX" "$pw"
-  run_seed "$FX"
-  eq "round-trips a password containing $(printf '%s' "$pw" | head -c 18)" \
-    "$(auth_pw "$OUT" postgres-jdbc-grocery-edw)" "$pw"
+  set_env_val "$FX" POSTGRES_PASSWORD "$pw"
+  run_seed_stub "$FX"
+  eq "an awkward password ($(printf '%s' "$pw" | head -c 12)) still exits 0" "$SEED_RC" 0
+  eq "an awkward password ($(printf '%s' "$pw" | head -c 12)) does not reach the copy" \
+    "$(grep -cF -- "$pw" "$OUT" | tr -d ' ')" 0
 done
 
-# Degraded paths: no value must mean "seed the connection, ship no password",
-# never "ship whatever the shell happened to have".
-for degraded in __UNSET__ __SENTINEL__; do
-  set_pg_pw "$FX" "$degraded"
-  run_seed "$FX"
+# Degraded paths: an unset / sentinel / published password changes nothing —
+# there is no password to render in any case and the connections still seed.
+for degraded in __UNSET__ __SENTINEL__ __PUBLISHED__; do
+  case "$degraded" in
+    __UNSET__)     v="" ;;
+    __SENTINEL__)  v="GENERATE_ME_SECRET" ;;
+    __PUBLISHED__) v="postgres" ;;
+  esac
+  set_env_val "$FX" POSTGRES_PASSWORD "$v"
+  run_seed_stub "$FX"
   eq "$degraded: init.sh --seed-only still exits 0" "$SEED_RC" 0
-  eq "$degraded: warns instead of shipping a value" \
-    "$(grep -c 'WARNING: POSTGRES_PASSWORD is unset or still a placeholder' "$FX/init.log")" 1
+  eq "$degraded: no password key is rendered" "$(password_key_count "$OUT")" 0
   eq "$degraded: the connection is still seeded" \
-    "$(auth_pw "$OUT" postgres-jdbc-grocery-edw)" "<absent>"
+    "$(auth_field "$OUT" postgres-jdbc-grocery-edw user)" "edw_owner"
   eq "$degraded: the degraded copy is still mode 600" "$(stat -c '%a' "$OUT")" 600
 done
 
-# A tree that ships the published value still renders it — that IS the password
-# the local Postgres bootstrapped with — but says so, so the host is rotated.
-set_pg_pw "$FX" 'postgres'
-run_seed "$FX"
-eq "the published default warns instead of passing silently" \
-  "$(grep -c 'still a value this tree publishes' "$FX/init.log")" 1
-eq "the published default is still rendered, so a default host works" \
-  "$(auth_pw "$OUT" postgres-jdbc-grocery-edw)" "postgres"
+# ---------------------------------------------------------------------------
+echo "=== 3. compose and docs match the shipped wiring"
+# ---------------------------------------------------------------------------
+COMPOSE="$TREE/cloudbeaver/compose.yaml"
+eq "compose joins the cloudbeaver service to datalab_shared" \
+  "$(grep -c '^      - datalab_shared$' "$COMPOSE")" 1
+eq "compose declares datalab_shared external with name datalab_shared" \
+  "$(python3 - "$COMPOSE" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+m = re.search(r"^  datalab_shared:\n((?:    .*\n)+)", s, flags=re.M)
+body = m.group(1) if m else ""
+print("yes" if "external: true" in body and "name: datalab_shared" in body else "no")
+PY
+)" "yes"
+eq "the CloudBeaver README no longer names the dead verisim-base-postgres alias" \
+  "$(grep -c 'verisim-base-postgres' "$TREE/cloudbeaver/README.md" | tr -d ' ')" 0
+eq "the CloudBeaver README documents the 8978 ownership" \
+  "$([ "$(grep -c '8978' "$TREE/cloudbeaver/README.md")" -ge 1 ] && echo yes || echo no)" "yes"
+eq "init.sh no longer claims the container runs as root" \
+  "$(grep -c 'container runs as root' "$TREE/init.sh" | tr -d ' ')" 0
 
 # ---------------------------------------------------------------------------
-echo "=== 3. no tracked shipping file carries the removed password literals"
+echo "=== 4. no tracked shipping file carries the removed password literals"
 # ---------------------------------------------------------------------------
 if [ "$(git -C "$TREE" rev-parse --show-toplevel 2>/dev/null)" = "$TREE" ]; then
   REPORT="$(python3 - "$TREE" <<'PY'

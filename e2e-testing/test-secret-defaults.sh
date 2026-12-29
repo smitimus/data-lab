@@ -1236,13 +1236,15 @@ check_eq "the red-control run reports all three as kept" \
 
 # --- part 8b: the seed CloudBeaver's console actually reads -----------------
 # install.sh rotates POSTGRES_PASSWORD BEFORE it runs init.sh, so the connection
-# file CloudBeaver seeds must be RENDERED from global.env at seed time — a copy
-# of the tracked seed would carry the published literal and both Postgres
-# connections would fail to authenticate on a fresh host. init.sh's renderer is
-# EXTRACTED here and run on the same fixture part 8 just rotated, so this is the
-# end-to-end claim: generated password in global.env -> console can log in, and
-# nothing sensitive is in the file the repo ships.
-echo "part 8b — init.sh renders the CloudBeaver seed from global.env (extracted, run)"
+# file CloudBeaver reads must be seeded from global.env at seed time. Since
+# t_e4d8ed68 (Option B ruling) the renderer writes USER NAMES ONLY and no
+# password: the console prompts once per connection, nothing plaintext sits in
+# _conf/, and the copy is mode 600 chowned to the dbeaver uid (8978) so the server
+# can read it. init.sh's renderer is EXTRACTED here and run on the same fixture
+# part 8 just rotated, so this is the end-to-end claim: generated user names in
+# global.env -> the connection file has them, and no generated password is in the
+# file the console reads or the file the repo ships.
+echo "part 8b — init.sh renders the CloudBeaver connection file from global.env (extracted, run)"
 # The function's body contains a heredoc whose python closes a dict on a line
 # that starts with `}` — so extract to the NEXT top-level marker, not to the
 # first line that looks like a closing brace.
@@ -1263,22 +1265,13 @@ cp "$ROOT/cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json" "$I8_
 ) > "$I8/render.log" 2>&1
 check "the renderer runs on the rotated fixture" $?
 check_eq "the seeded CloudBeaver file is 0600" "$(mode_of "$I8_CB")" 600
-cb_auth() {   # cb_auth <connection id> -> rendered password
+cb_auth() {   # cb_auth <connection id> -> rendered password or <absent>
   python3 - "$I8_CB" "$1" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 print(d["connections"][sys.argv[2]]["configuration"]["auth-properties"].get("password", "<absent>"))
 PY
 }
-for cid in postgres-jdbc-grocery-edw postgres-jdbc-airflow-meta; do
-  check_eq_secret "CloudBeaver's $cid carries the generated POSTGRES_PASSWORD" \
-    "$(cb_auth "$cid")" "$I8_PG"
-done
-check "CloudBeaver's Verisim connection was rendered too" \
-  "$([ -n "$(cb_auth postgres-jdbc-grocery-source)" ] && [ "$(cb_auth postgres-jdbc-grocery-source)" != "<absent>" ] && echo 0 || echo 1)"
-# The source connection is the other credential this card generated (t_8bfb10c8).
-# A hardcoded `verisim` in init.sh's renderer — which is what it had — would seed
-# the console with a password the source DB has not accepted since the install.
 cb_user() {   # cb_user <connection id> -> rendered user name
   python3 - "$I8_CB" "$1" <<'PY'
 import json, sys
@@ -1286,12 +1279,24 @@ d = json.load(open(sys.argv[1]))
 print(d["connections"][sys.argv[2]]["configuration"]["auth-properties"].get("user", "<absent>"))
 PY
 }
-check_eq_secret "CloudBeaver's source connection carries the generated VERISIM_POSTGRES_PASSWORD" \
-  "$(cb_auth postgres-jdbc-grocery-source)" "$(env_value "$I8/global.env" VERISIM_POSTGRES_PASSWORD)"
+check_eq "the rendered CloudBeaver file carries no \"password\" key" \
+  "$(grep -c '"password"' "$I8_CB" | tr -d ' ')" 0
+for cid in postgres-jdbc-grocery-edw postgres-jdbc-airflow-meta; do
+  check_eq "CloudBeaver's $cid carries no password (Option B)" \
+    "$(cb_auth "$cid")" "<absent>"
+  check_eq "CloudBeaver's $cid user is global.env POSTGRES_USER" \
+    "$(cb_user "$cid")" "$(env_value "$I8/global.env" POSTGRES_USER)"
+done
+check_eq "CloudBeaver's source connection carries no password either" \
+  "$(cb_auth postgres-jdbc-grocery-source)" "<absent>"
 check_eq "CloudBeaver's source connection user is the documented role name" \
   "$(cb_user postgres-jdbc-grocery-source)" verisim
-check_eq_secret "no published EDW credential in the console's password fields" \
-  "$(for cid in postgres-jdbc-grocery-edw postgres-jdbc-airflow-meta; do cb_auth "$cid"; done | grep -cE '^(postgres|admin|adminadmin)$')" 0
+check_eq_secret "no generated POSTGRES_PASSWORD value is in the console's file" \
+  "$(grep -cF -- "$I8_PG" "$I8_CB" | tr -d ' ')" 0
+check_eq_secret "no generated VERISIM_POSTGRES_PASSWORD value is in the console's file" \
+  "$(grep -cF -- "$(env_value "$I8/global.env" VERISIM_POSTGRES_PASSWORD)" "$I8_CB" | tr -d ' ')" 0
+check_eq "the renderer logs the passwordless seed" \
+  "$(grep -c 'Seeded 3 connections without passwords' "$I8/render.log")" 1
 check_eq "the tracked seed carries no password value at all" \
   "$(grep -c '"password"' "$I8_SEED" | tr -d ' ')" 0
 check "the rendered copy really was rendered, not copied" \

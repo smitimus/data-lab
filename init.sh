@@ -208,6 +208,16 @@ SUPERSET_UID=1000
 # uid 0, was given) is not enough — it has to be owned by 10001.
 OBJECTSTORE_UID=10001
 
+# CloudBeaver's server process: the image entrypoint (/opt/cloudbeaver/
+# launch-product.sh) sets DBEAVER_UID=DBEAVER_GID=8978, runs
+# `chown -R $DBEAVER_UID:$DBEAVER_GID workspace` and then
+# `exec su dbeaver -c ./run-cloudbeaver-server.sh`. The JVM is uid 8978 —
+# compose.yaml declares no `user:` and the container does NOT run as root.
+# The rendered data-sources.json must therefore be owned by this uid or the
+# server cannot read it (t_e4d8ed68).
+DBEAVER_UID=8978
+DBEAVER_GID=8978
+
 # set_owner PATH UID:GID -- chown a directory tree, best effort. init.sh normally
 # runs as root; when it does not we say so loudly instead of dying under `set -e`
 # or silently leaving a mode that the non-root container user cannot write to.
@@ -311,130 +321,81 @@ seed_service_header() {
     esac
 }
 
-# render_cloudbeaver_datasources SRC DEST — seed CloudBeaver's connections with
-# THIS host's database credentials instead of copying them out of git.
+# render_cloudbeaver_datasources SRC DEST — seed CloudBeaver's connections,
+# WITHOUT any database password, with this host's user names.
 #
-# The seed used to commit "password": "postgres" for the EDW and the Airflow
-# metadata DB and "verisim" for the source, with save-password true, and the
-# seed step copied it verbatim — so the EDW superuser credential lived in a
-# git-tracked file AND in a world-readable file under _conf/ on every host, and
-# rotating POSTGRES_PASSWORD (audit C1) touched neither copy. That is audit M4
-# (t_deea3f25). install.sh now rotates POSTGRES_PASSWORD on a fresh install
-# (t_5377b572), so a copy of the old literal would ALSO stop authenticating the
-# moment the superuser role is bootstrapped with the generated value — this
-# render step is what keeps the console working across that rotation.
+# History (audit M4, t_deea3f25): the seed used to commit "password": "postgres"
+# for the EDW and the Airflow metadata DB and "verisim" for the source. The first
+# fix (t_5377b572) kept the seed password-free and rendered this host's
+# POSTGRES_PASSWORD / VERISIM_POSTGRES_PASSWORD into the workspace copy mode 600.
 #
-# Rendered rather than simply left out: CloudBeaver only populates its encrypted
-# credentials-config.json after a human opens a connection once, so a seed with
-# no password would prompt on first login and lose the "connections appear on
-# first login" property cloudbeaver/README.md documents. save-password is false
-# in the rendered copy, so CloudBeaver does not mirror the credential back into
-# this file after that first connect.
+# That was broken in two ways (t_e4d8ed68, measured 2026-12-18):
+#   1. the cloudbeaver container does NOT run as root. Its entrypoint
+#      (launch-product.sh:14-16) chowns the workspace to DBEAVER_UID=8978 and
+#      `exec su dbeaver -c ./run-cloudbeaver-server.sh`, so the JVM is uid 8978
+#      and could not read a root-owned 0600 file — every `init.sh --seed-only`
+#      blanked the console until a container restart chowned the file;
+#   2. it stored plaintext database passwords on disk for no reason: the
+#      console only needs them the first time a human opens a connection.
 #
-# Mode 0600: the cloudbeaver container runs as root (its compose.yaml declares no
-# `user:`), so root is the only uid that reads it, and no group on this stack
-# needs it. The file lives in _conf/, which is not tracked.
+# Ruling (Chris, decision desk 2026-12-28, Option B): do NOT render passwords.
+# This function writes the user names from global.env and keeps the seed's
+# password-free `auth-properties`. CloudBeaver prompts for each connection's
+# password once on first use; `save-password: false` keeps it from mirroring the
+# credential back into this file after that. Any `password` key is stripped
+# defensively so a hand-edited seed cannot re-introduce a credential.
+#
+# Ownership and mode: the rendered copy is mode 0600 and chowned to
+# ${DBEAVER_UID}:${DBEAVER_GID} (8978:8978) — the uid the server runs as. That is
+# what makes a re-seed live again without a container restart. `_conf/` is not
+# tracked.
 #
 # CloudBeaver's own mechanism — a secret provider (AWS Secrets Manager, HashiCorp
-# Vault, CyberArk) — was checked and rejected: every supported provider needs an
-# external vault server and this estate has none, so a secret reference here
-# would be correct in the file and broken at runtime.
+# Vault, CyberArk) — was checked and rejected: every supported provider is an
+# Enterprise/AWS/GCP-edition feature and needs an external vault server this
+# estate does not have.
 render_cloudbeaver_datasources() {
     local src=$1 dest=$2
-    local pg_user="" pg_pw="" verisim_user="" verisim_pw="" rc
+    local pg_user="" verisim_user="" rc
+    local dbeaver_uid="${DBEAVER_UID:-8978}" dbeaver_gid="${DBEAVER_GID:-8978}"
 
-    # Read all four values out of global.env rather than trusting the caller's
-    # environment: init.sh runs from a shell where they are usually unset, and
-    # shipping an empty password would look identical to success right up until
-    # someone tried to connect.
+    # Read the two user names out of global.env rather than trusting the caller's
+    # environment: init.sh runs from a shell where they are usually unset, and a
+    # blank user would be wrong in a way that only shows up when someone connects.
     #
-    # The two verisim values joined them in t_8bfb10c8: the source password is
-    # generated per host now, so a hardcoded `verisim` in this renderer would
-    # seed every CloudBeaver connection with a credential the database has not
-    # accepted since the install.
+    # No PASSWORD is read here at all (Option B, t_e4d8ed68): the rendered copy
+    # carries user names only, so the console prompts on first connect.
     #
-    # Parsed in python, not `sed | tr`. The obvious shell form is wrong in a way
-    # that is silent and reads like a renderer bug: `tr -d '[:space:]'` DELETES
-    # THE CHARACTERS in the set, not whitespace runs, so it eats every s, c, r,
-    # e, t, p, a, w, space and tab in the password ("s3cret-real-pw" -> "p").
-    # Trailing whitespace and an inline comment are trimmed and nothing else, so
-    # a password containing a space, colon, quote or backslash survives intact.
+    # Parsed in python, not sed: an inline comment is trimmed and nothing else, so
+    # a value containing whitespace, quotes or backslashes survives intact.
     if [ -f "$STACKS/global.env" ]; then
-        { IFS=$'\t' read -r pg_user pg_pw verisim_user verisim_pw; } < <(STACKS="$STACKS" python3 <<'PY'
+        { IFS=$'\t' read -r pg_user verisim_user; } < <(STACKS="$STACKS" python3 <<'PY'
 import os, re
 path = os.path.join(os.environ["STACKS"], "global.env")
-vals = {"POSTGRES_USER": "", "POSTGRES_PASSWORD": "",
-        "VERISIM_POSTGRES_USER": "", "VERISIM_POSTGRES_PASSWORD": ""}
+vals = {"POSTGRES_USER": "", "VERISIM_POSTGRES_USER": ""}
 try:
     for line in open(path, errors="replace"):
-        m = re.match(r"^(POSTGRES_USER|POSTGRES_PASSWORD|VERISIM_POSTGRES_USER|VERISIM_POSTGRES_PASSWORD)=(.*)$", line.rstrip("\n"))
+        m = re.match(r"^(POSTGRES_USER|VERISIM_POSTGRES_USER)=(.*)$", line.rstrip("\n"))
         if m and not vals[m.group(1)]:
             vals[m.group(1)] = m.group(2).split("#")[0].strip()
 except OSError:
     pass
-print("%s\t%s\t%s\t%s" % (vals["POSTGRES_USER"], vals["POSTGRES_PASSWORD"],
-                          vals["VERISIM_POSTGRES_USER"], vals["VERISIM_POSTGRES_PASSWORD"]))
+print("%s\t%s" % (vals["POSTGRES_USER"], vals["VERISIM_POSTGRES_USER"]))
 PY
         )
     fi
-    # PRECEDENCE: global.env is the source of truth; the ambient environment only
-    # wins when the file holds nothing usable. Taking the environment
-    # unconditionally is how this renderer first "failed" in testing — a leftover
-    # POSTGRES_PASSWORD=p in the operator's own shell overrode the file and every
-    # rendered credential came out as "p".
-    case "$pg_pw" in
-        ""|GENERATE_ME_SECRET|YOUR_*)
-            if [ -n "${POSTGRES_USER:-}" ] && [ -n "${POSTGRES_PASSWORD:-}" ] \
-               && [ "${POSTGRES_PASSWORD}" != "GENERATE_ME_SECRET" ]; then
-                pg_user="$POSTGRES_USER"
-                pg_pw="$POSTGRES_PASSWORD"
-                echo "  (global.env has no usable POSTGRES_PASSWORD — using the environment)"
-            fi
-            ;;
-    esac
+    # global.env is the source of truth; the seed's own names are the last resort
+    # (a slot whose global.env predates VERISIM_POSTGRES_USER still connects as
+    # `verisim`). No ambient-environment fallback: a leftover POSTGRES_USER in the
+    # operator's shell must not override the file.
     [ -n "$pg_user" ] || pg_user="postgres"
+    [ -n "$verisim_user" ] || verisim_user="verisim"
 
-    # The verisim source credential (t_8bfb10c8). global.env is the declaration;
-    # the ambient environment only wins when the file has nothing usable — the
-    # precedence the EDW pair above already uses. A slot that predates this key
-    # has no VERISIM_POSTGRES_* line in global.env at all and its source DB still
-    # holds `verisim`, which is why that literal survives as the last resort: it
-    # is the live value there, not a new default. Where global.env carries the
-    # generated password (every fresh install, every deployed slot), that wins.
-    verisim_user="${VERISIM_DB_USER:-${verisim_user:-verisim}}"
-    verisim_pw="${VERISIM_DB_PASSWORD:-${verisim_pw:-verisim}}"
-    case "$verisim_pw" in
-        ""|GENERATE_ME_*|YOUR_*)
-            echo "  WARNING: VERISIM_POSTGRES_PASSWORD is unset or still a placeholder." >&2
-            echo "  The source connection will be seeded with an unusable password;" >&2
-            echo "  run bash generate-secrets.sh (or install.sh) and re-run this step." >&2
-            ;;
-    esac
-
-    case "$pg_pw" in
-        ""|GENERATE_ME_SECRET|YOUR_*)
-            echo "  WARNING: POSTGRES_PASSWORD is unset or still a placeholder." >&2
-            echo "  Seeding connections WITHOUT the EDW password — CloudBeaver will" >&2
-            echo "  prompt for it on first use. Run 'bash generate-secrets.sh' (or" >&2
-            echo "  install.sh) and re-run this script for a working console." >&2
-            cp "$src" "$dest"
-            chmod 600 "$dest"
-            return 0
-            ;;
-        postgres|admin|adminadmin)
-            echo "  WARNING: POSTGRES_PASSWORD is still a value this tree publishes." >&2
-            echo "           The console will work against a Postgres bootstrapped with" >&2
-            echo "           it, but the EDW is on a published credential: run install.sh" >&2
-            echo "           or 'bash generate-secrets.sh', then re-run this script." >&2
-            ;;
-    esac
-
-    # Insert the credentials with python: a password can contain characters sed
-    # would treat as a delimiter, and JSON escaping is not something to hand-roll
-    # in a shell. Written to a temp file then renamed, because a half-written
-    # credentials file in the workspace is worse than none.
-    SEED="$src" DEST="$dest" PG_USER="$pg_user" PG_PW="$pg_pw" \
-    VERISIM_USER="$verisim_user" VERISIM_PW="$verisim_pw" \
+    # Rewrite it with python: a user name can contain characters sed would treat
+    # as a delimiter, and JSON escaping is not something to hand-roll in a shell.
+    # Written to a temp file then renamed, because a half-written connections file
+    # in the workspace is worse than none.
+    if SEED="$src" DEST="$dest" PG_USER="$pg_user" VERISIM_USER="$verisim_user" \
     python3 <<'PY'
 import json, os, sys
 
@@ -442,24 +403,24 @@ seed, dest = os.environ["SEED"], os.environ["DEST"]
 with open(seed) as fh:
     doc = json.load(fh)
 
-creds = {
-    "postgres-jdbc-grocery-edw": (os.environ["PG_USER"], os.environ["PG_PW"]),
-    "postgres-jdbc-airflow-meta": (os.environ["PG_USER"], os.environ["PG_PW"]),
-    "postgres-jdbc-grocery-source": (os.environ["VERISIM_USER"], os.environ["VERISIM_PW"]),
+users = {
+    "postgres-jdbc-grocery-edw": os.environ["PG_USER"],
+    "postgres-jdbc-airflow-meta": os.environ["PG_USER"],
+    "postgres-jdbc-grocery-source": os.environ["VERISIM_USER"],
 }
-missing = set(doc.get("connections", {})) - set(creds)
+missing = set(doc.get("connections", {})) - set(users)
 if missing:
-    sys.exit("no credential mapping for connection(s): %s" % ", ".join(sorted(missing)))
+    sys.exit("no user mapping for connection(s): %s" % ", ".join(sorted(missing)))
 
 for cid, conn in doc["connections"].items():
-    user, pw = creds[cid]
     conf = conn.setdefault("configuration", {})
     auth = conf.setdefault("auth-properties", {})
-    auth["user"] = user
-    auth["password"] = pw
-    # false: CloudBeaver keeps the credential only in its encrypted
-    # credentials-config.json after a human connects once, rather than
-    # mirroring it back into this file.
+    auth["user"] = users[cid]
+    # Option B (t_e4d8ed68): a rendered connection NEVER carries a password.
+    # Pops one defensively so a hand-edited seed cannot put it back.
+    auth.pop("password", None)
+    # false: CloudBeaver keeps the credential only in its own encrypted store
+    # after a human types it once, never mirroring it back into this file.
     conn["save-password"] = False
     conf.pop("_datalab-seed-note", None)
     conn.pop("_datalab-seed-note", None)
@@ -471,17 +432,31 @@ with open(tmp, "w") as fh:
 os.chmod(tmp, 0o600)
 os.replace(tmp, dest)
 PY
-    rc=$?
+    then
+        rc=0
+    else
+        rc=$?
+    fi
     if [ "$rc" != 0 ]; then
-        echo "  ERROR: could not render CloudBeaver credentials (exit $rc)." >&2
-        echo "  Leaving the unseeded connections in place — the console will ask" >&2
-        echo "  for the password, which is correct but not convenient." >&2
+        echo "  ERROR: could not render CloudBeaver connection file (exit $rc)." >&2
+        echo "  Falling back to the tracked seed (no passwords, but user names" >&2
+        echo "  may not match global.env)." >&2
         cp "$src" "$dest"
-        chmod 600 "$dest"
-        return 0
+    else
+        echo "  Seeded 3 connections without passwords (mode 600)."
+    fi
+    # The server JVM runs as uid 8978 (dbeaver), not root. A root-owned 0600 file
+    # is unreadable to it, so a re-seed must leave the file owned by that uid —
+    # otherwise the console shows zero connections until a container restart.
+    if chown "${dbeaver_uid}:${dbeaver_gid}" "$dest" 2>/dev/null; then
+        :
+    else
+        echo "  WARNING: could not chown '$dest' to ${dbeaver_uid}:${dbeaver_gid} (needs root)." >&2
+        echo "           CloudBeaver's server runs as uid ${dbeaver_uid} and must read this" >&2
+        echo "           file. On a slot init.sh runs as root; as a non-root user, restart" >&2
+        echo "           the cloudbeaver container so its entrypoint chowns the workspace." >&2
     fi
     chmod 600 "$dest"
-    echo "  Seeded 3 connections with this host's credentials (mode 600)."
 }
 
 # seed_conf — copy the seeded set from this tree into _conf/. THAT IS ALL: no
@@ -607,8 +582,9 @@ fi
 # generate-secrets.sh --rotate-all re-checks that precondition itself (stored
 # state under _conf/ -> exit 3, nothing written) and refuses rather than
 # orphan state. Running it HERE, before the runtime directories and seed_conf
-# below, is what lets the CloudBeaver datasource seed render the NEW EDW and
-# source passwords instead of the ones just rotated away.
+# below, is what lets every per-host value rendered or read at seed time see the
+# NEW credentials instead of the ones just rotated away. (CloudBeaver's seed
+# renders user names only and never a password since t_e4d8ed68.)
 #
 # reset-slot.sh, app-layer.sh, full-cycle.sh and install.sh all reach this step
 # through `init.sh` / `init.sh --wipe`; refresh-slot-tree.sh keeps _conf/ and so

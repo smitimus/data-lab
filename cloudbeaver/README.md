@@ -21,28 +21,41 @@ If it says `GENERATE_ME_SECRET`, the host has never run the generator:
 `bash generate-secrets.sh`.
 
 ## What It Does
-Web-based database IDE (DBeaver in a browser). Pre-configured with connections to all databases in the stack:
-- **Grocery — EDW** — `postgres:5432/grocery`, superuser `POSTGRES_USER` + `POSTGRES_PASSWORD` from `global.env`
-- **Verisim Grocery** — `verisim-base-postgres:5432/grocery`, user `VERISIM_POSTGRES_USER` + `VERISIM_POSTGRES_PASSWORD` from `global.env`
-- **Airflow metadata** — `postgres:5432/airflow`, the same superuser and password
+Web-based database IDE (DBeaver in a browser). Pre-configured with connections to all databases in the stack (each asks for its password once on first use):
+- **Grocery — EDW** — `postgres:5432/grocery`, superuser `POSTGRES_USER` from `global.env`
+- **Verisim Grocery** — `verisim-grocery:5432/grocery` on the `datalab_shared` network, user `VERISIM_POSTGRES_USER` from `global.env`
+- **Airflow metadata** — `postgres:5432/airflow`, the same superuser
 
-**No database password is committed to this repository.** The tracked seed
+**No database password is committed to this repository, and none is rendered into
+`_conf/` either (t_e4d8ed68).** The tracked seed
 (`cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json`) carries the
-connections and user names only; `init.sh` renders this host's `POSTGRES_*` and
-`VERISIM_POSTGRES_*` values into the workspace copy at seed time and installs it mode
-**600**, with `save-password: false`. That matters on a fresh install: `install.sh`
-rotates the EDW superuser password *before* it seeds, so a copy of the published
-literal would fail to authenticate from the first login (t_5377b572 / audit M4).
+connections and user names only; `init.sh` renders this host's `POSTGRES_USER` and
+`VERISIM_POSTGRES_USER` into the workspace copy at seed time and installs it mode
+**600**, owned by **uid/gid 8978** (`dbeaver`), with `save-password: false`. There
+is no `password` key at all: CloudBeaver prompts once per connection on first use
+and keeps the credential only in its own store. That matters on a fresh install:
+`install.sh` rotates the EDW superuser password *before* it seeds, so a copy of the
+published literal would fail to authenticate from the first login (t_5377b572 /
+audit M4).
 
-Rotating `POSTGRES_PASSWORD` on a running host therefore needs a re-seed: after
-`global.env` changes, run `bash init.sh --seed-only`, then reconnect the console
-once. Until then the rendered file holds the old value and both Postgres
-connections fail — `scripts/check-conf-drift.sh` reports it as STALE, naming the
-cause.
+The ownership is load-bearing: the image entrypoint (`launch-product.sh`) chowns
+the workspace to `DBEAVER_UID=8978` and `exec su dbeaver`, so the JVM runs as uid
+8978, **not root**. A root-owned 0600 file is unreadable to it — an earlier
+revision rendered `POSTGRES_PASSWORD`/`VERISIM_POSTGRES_PASSWORD` there and a
+re-seed blanked the console until a container restart (Option B ruling,
+2026-12-28; the rendered copy now carries no password and is chowned 8978:8978).
+
+Rotating `POSTGRES_PASSWORD` therefore needs no re-seed for the console: the
+connection stores no password, so the next prompt uses the new value.
+`bash init.sh --seed-only` only refreshes the user names and the copy's
+mode/owner; the server can read it immediately (restart `cloudbeaver` only when
+connection definitions themselves change). `scripts/check-conf-drift.sh` reports
+the workspace file as STALE if it carries a `password` key, is the wrong
+mode/owner, or disagrees with the tree's seed or `global.env`'s user names.
 
 ## Key Config Files
 - `cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json` — tracked connection definitions (**no passwords**)
-- `_conf/cloudbeaver/workspace/GlobalConfiguration/.dbeaver/data-sources.json` — the copy CloudBeaver reads: rendered per host from the seed by `init.sh`, mode 600, not in git
+- `_conf/cloudbeaver/workspace/GlobalConfiguration/.dbeaver/data-sources.json` — the copy CloudBeaver reads: seeded per host from the seed by `init.sh` (user names only, no password), mode 600 owned by 8978:8978, not in git
 
 ## Usage Notes
 - **Admin credentials:** `CB_ADMIN_NAME` / `CB_ADMIN_PASSWORD` from `global.env`,

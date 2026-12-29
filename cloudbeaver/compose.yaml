@@ -4,6 +4,10 @@
 # 260320 - consolidated data/ into conf/
 # 260321 - added verisim_network for direct access to verisim-base-postgres
 # 260426 - removed verisim_network: release stack uses published ports (5499), not docker network
+# 261228 - join datalab_shared again (owned by verisim-grocery/compose.yaml) and address the
+#   Verisim source as `verisim-grocery:5432`. The 260426 removal left the seed pointing at
+#   `verisim-base-postgres`, which no container aliases, so inside cloudbeaver it resolved to
+#   public DNS and :5432 was refused (t_e4d8ed68).
 # 260712 - added CB_* env vars + seed initial-data.conf for admin/admin pre-seeding; pinned to 25.3.5 (26.x has H2 migration bug)
 # 260901 - admin credentials + password policy are env-driven (t_29683062); the
 #   literal "admin"/"admin" was hardcoded here, so no host could override it
@@ -63,6 +67,10 @@ services:
     networks:
       - cloudbeaver_network
       - postgres_network
+      # Verisim source DB is addressed as `verisim-grocery:5432` on this
+      # network (airflow-worker joins it for the same reason). Owned by
+      # verisim-grocery/compose.yaml; start.sh starts that stack first.
+      - datalab_shared
 
   # --- CSP sidecar (audit H4, t_f4202b79) -----------------------------------
   # CloudBeaver is Jetty with a `${VAR:default}` HOCON config and ZERO references
@@ -116,3 +124,7 @@ networks:
   postgres_network:
     external: true
     name: postgres_postgres_network
+  # Source network (Verisim grocery DB), owned by verisim-grocery/compose.yaml.
+  datalab_shared:
+    external: true
+    name: datalab_shared

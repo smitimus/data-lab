@@ -5,7 +5,7 @@
 			"provider": "postgresql",
 			"driver": "postgres-jdbc",
 			"name": "Grocery — EDW",
-			"_datalab-seed-note": "Credentials are NOT in this file. init.sh renders it per host with global.env's POSTGRES_PASSWORD and installs the copy mode 600; see the block comment on render_cloudbeaver_datasources() in init.sh and cloudbeaver/README.md. Reason: audit M4 (t_deea3f25).",
+			"_datalab-seed-note": "Credentials are NOT in this file. init.sh seeds the workspace copy with global.env's user names only and NO password (CloudBeaver prompts on first connect), mode 600 owned by the CloudBeaver uid (8978); see render_cloudbeaver_datasources() in init.sh and cloudbeaver/README.md. Reason: audit M4 (t_deea3f25), Option B (t_e4d8ed68).",
 			"save-password": false,
 			"configuration": {
 				"host": "postgres",
@@ -31,10 +31,10 @@
 			"_datalab-seed-note": "Credentials are NOT in this file — see the note on the EDW connection above.",
 			"save-password": false,
 			"configuration": {
-				"host": "verisim-base-postgres",
+				"host": "verisim-grocery",
 				"port": "5432",
 				"database": "grocery",
-				"url": "jdbc:postgresql://verisim-base-postgres:5432/grocery",
+				"url": "jdbc:postgresql://verisim-grocery:5432/grocery",
 				"configurationType": "MANUAL",
 				"type": "dev",
 				"closeIdleConnection": true,

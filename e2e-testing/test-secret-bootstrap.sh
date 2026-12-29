@@ -351,23 +351,29 @@ else
 fi
 has "fresh init: init.sh announces the fresh mint" "Minting a fresh per-host secret set (fresh environment)" "$(cat "$I1/init.log")"
 check_secret_set "fresh init" "$I1/global.env"
-# The CloudBeaver datasource seed is rendered from global.env DURING init.sh, so
-# it must carry the NEW EDW and source passwords — proof the rotation ran before
-# seed_conf and the sync.
+# The CloudBeaver datasource seed is written from global.env DURING init.sh. Since
+# t_e4d8ed68 (Option B) it carries USER NAMES ONLY and no password, so what must
+# hold on a fresh host is: the file was seeded, it has no plaintext credential,
+# and neither the newly minted EDW nor source password appears in it.
 CB_SEED="$I1/_conf/cloudbeaver/workspace/GlobalConfiguration/.dbeaver/data-sources.json"
 if [ -f "$CB_SEED" ]; then
   ok "fresh init: the CloudBeaver datasource seed was rendered"
   cur_edw=$(val "$I1/global.env" POSTGRES_PASSWORD)
   cur_vs=$(val "$I1/global.env" VERISIM_POSTGRES_PASSWORD)
-  if grep -qF -- "\"password\": \"$cur_edw\"" "$CB_SEED"; then
-    ok "fresh init: the CloudBeaver seed carries the rotated EDW password"
+  if grep -q '"password"' "$CB_SEED"; then
+    bad "fresh init: the CloudBeaver seed carries a plaintext password key"
   else
-    bad "fresh init: the CloudBeaver seed does not carry the rotated EDW password"
+    ok "fresh init: the CloudBeaver seed carries no plaintext password"
   fi
-  if grep -qF -- "\"password\": \"$cur_vs\"" "$CB_SEED"; then
-    ok "fresh init: the CloudBeaver seed carries the rotated source password"
+  if grep -qF -- "$cur_edw" "$CB_SEED"; then
+    bad "fresh init: the CloudBeaver seed contains the rotated EDW password"
   else
-    bad "fresh init: the CloudBeaver seed does not carry the rotated source password"
+    ok "fresh init: the CloudBeaver seed does not contain the rotated EDW password"
+  fi
+  if grep -qF -- "$cur_vs" "$CB_SEED"; then
+    bad "fresh init: the CloudBeaver seed contains the rotated source password"
+  else
+    ok "fresh init: the CloudBeaver seed does not contain the rotated source password"
   fi
 else
   bad "fresh init: the CloudBeaver datasource seed was not rendered"

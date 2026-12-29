@@ -180,35 +180,63 @@ expect_same "repair: homepage/services.yaml now the tree's" \
 expect_eq "repair: an unseeded copy was not rewritten" \
   "$(sha256sum "$FIX/_conf/superset/_superset_query_context.py" | awk '{print $1}')" "$SHA_OTHER"
 
-# --- 7b. a rendered seed is per-host, 600, and stale after a rotation -------
+# --- 7b. a rendered seed carries users, no password, 600, owned by 8978 ------
 # cloudbeaver's connection file is NOT a copy of the tree's seed: init.sh renders
-# the host's POSTGRES_PASSWORD into _conf/ at seed time (install.sh rotates that
-# password before init.sh runs, so a copied literal would not authenticate). The
-# report has to ask the right question for that file — "rendered from THIS
-# global.env?" — because byte-identity is false by construction, and a rotation
-# without a re-seed is the failure that locks the console out.
-echo "== render: the CloudBeaver workspace file is rendered per host, not copied"
+# this host's user names into _conf/ at seed time. Since t_e4d8ed68 (Option B) it
+# renders NO password (CloudBeaver prompts on first connect) and chowns the copy
+# to the dbeaver uid 8978 — the JVM runs as 8978 and cannot read a root-owned 0600
+# file. The report has to ask the right questions for that file: the tree's seed
+# shape, the host's user names, no plaintext password, mode 600 (and owner 8978
+# when checked as root). A rotation of POSTGRES_PASSWORD no longer stales it,
+# because the file never stored the password.
+echo "== render: the CloudBeaver workspace file is rendered per host without a password"
 SEED_REL='cloudbeaver/seed/GlobalConfiguration/.dbeaver/data-sources.json'
 CB="$FIX/_conf/cloudbeaver/workspace/GlobalConfiguration/.dbeaver/data-sources.json"
 expect_file "render" "$CB"
 expect_eq "render: the seeded copy is mode 600" "$(stat -c '%a' "$CB")" 600
-cb_pw() {
-    python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["connections"]["postgres-jdbc-grocery-edw"]["configuration"]["auth-properties"].get("password",""))' "$1"
+cb_auth() {
+    python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["connections"][sys.argv[2]]["configuration"]["auth-properties"].get(sys.argv[3],"<absent>"))' "$CB" "$1" "${2:-password}"
 }
-expect_eq "render: it carries this host's POSTGRES_PASSWORD" "$(cb_pw "$CB")" "$FIXTURE_PW"
+expect_eq "render: the EDW connection carries no password" "$(cb_auth postgres-jdbc-grocery-edw)" "<absent>"
+expect_eq "render: the EDW connection carries this host's POSTGRES_USER" \
+  "$(cb_auth postgres-jdbc-grocery-edw user)" "$(sed -n 's/^POSTGRES_USER=//p' "$FIX/global.env" | head -1)"
+expect_eq "render: the source connection carries no password" "$(cb_auth postgres-jdbc-grocery-source)" "<absent>"
 expect_eq "render: the tracked seed carries no password value" \
   "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sum(1 for c in d["connections"].values() if "password" in c["configuration"].get("auth-properties", {})))' "$FIX/$SEED_REL")" 0
 run_chk
 expect_rc "render: a freshly rendered copy is in step" "$RC" 0
-# rotate the credential without re-seeding: the console would still send the old one
+# Rotating POSTGRES_PASSWORD does not stale the file: no password is stored.
 sed -i 's|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=rot2|' "$FIX/global.env"
 run_chk
-expect_rc "render: a rotated global.env is STALE" "$RC" 1
-expect_has "render: the rotation is named" "$OUT" "holds a different POSTGRES_PASSWORD than global.env"
+expect_rc "render: a rotated POSTGRES_PASSWORD does not stale the passwordless copy" "$RC" 0
+# A plaintext password in the workspace file IS stale — that is the Option B rule.
+python3 - "$CB" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["connections"]["postgres-jdbc-grocery-edw"]["configuration"]["auth-properties"]["password"] = "leaked"
+json.dump(d, open(p, "w"), indent="\t")
+PY
+run_chk
+expect_rc "render: a plaintext password in the copy is STALE" "$RC" 1
+expect_has "render: the plaintext password is named" "$OUT" "carries a plaintext password"
 run_init --seed-only
 run_chk
-expect_rc "render: re-seeding the slot clears it" "$RC" 0
-expect_eq "render: the copy now carries the rotated value" "$(cb_pw "$CB")" "rot2"
+expect_rc "render: re-seeding clears the plaintext password" "$RC" 0
+# A user name that disagrees with global.env is stale too.
+python3 - "$CB" <<'PY'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["connections"]["postgres-jdbc-grocery-edw"]["configuration"]["auth-properties"]["user"] = "wronguser"
+json.dump(d, open(p, "w"), indent="\t")
+PY
+run_chk
+expect_rc "render: a wrong user name is STALE" "$RC" 1
+expect_has "render: the wrong user is named" "$OUT" "holds user"
+run_init --seed-only
+run_chk
+expect_rc "render: re-seeding clears the wrong user" "$RC" 0
 # restore the section's fixture value for what follows
 sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$FIXTURE_PW|" "$FIX/global.env"
 run_init --seed-only

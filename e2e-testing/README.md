@@ -457,8 +457,9 @@ bash test-secret-bootstrap.sh   # offline tests for the env-level secret bootstr
                                 # source cluster survived the wipe (refusing a published
                                 # default in that case); init.sh runs --rotate-all on a
                                 # fresh _conf/ and on --wipe (before seed_conf, so the
-                                # rendered CloudBeaver datasource carries the new
-                                # passwords) and never rotates when it keeps a _conf/.
+                                # CloudBeaver datasource renderer and the env-level
+                                # reads see the post-rotation global.env) and never
+                                # rotates when it keeps a _conf/.
 
 bash test-secret-defaults.sh    # offline tests for global.env's shipped secret defaults:
                                 # the three session/JWT keys are the GENERATE_ME_SECRET
@@ -484,8 +485,9 @@ bash test-secret-defaults.sh    # offline tests for global.env's shipped secret 
                                 # Part 8 runs install.sh's own Generate-secrets +
                                 # Patch blocks + the sync on a fresh-tree fixture,
                                 # and part 8b runs init.sh's CloudBeaver renderer on
-                                # it, so the generated POSTGRES_PASSWORD reaches the
-                                # console's connections (t_5377b572).
+                                # it, so the generated user names reach the console's
+                                # connections while NO generated password does
+                                # (t_5377b572, t_e4d8ed68 Option B).
                                 # Part 10 is the only part that needs docker: it
                                 # resolves airflow/compose.yaml with `docker compose
                                 # config` and requires every service on the shared
@@ -504,16 +506,18 @@ bash test-secret-defaults.sh    # offline tests for global.env's shipped secret 
                                 # shipped-defaults guard on a slot" below.
 
 bash test-cloudbeaver-seed.sh  # the seed CloudBeaver's console reads (t_5377b572,
-                                # audit M4): the tracked data-sources.json carries NO
-                                # password and no save-password: true, and init.sh
-                                # RENDERS this host's POSTGRES_PASSWORD into the
-                                # workspace copy at seed time, mode 600 — including
-                                # awkward values (quote, backslash, space, unicode),
-                                # the degraded path (unset / sentinel: seed the
-                                # connection, ship no password, warn) and a re-render
-                                # after a rotation. Why it matters: install.sh rotates
-                                # the superuser password BEFORE init.sh runs, so a
-                                # copied literal cannot authenticate on a fresh host.
+                                # audit M4; t_e4d8ed68 Option B): the tracked
+                                # data-sources.json carries NO password, points
+                                # the Verisim source at verisim-grocery on
+                                # datalab_shared, and init.sh renders this host's
+                                # USER NAMES ONLY into the workspace copy — no
+                                # password key at all — mode 600, chowned to the
+                                # dbeaver uid 8978 so the server can read it, with
+                                # a chown-call stub plus awkward/degraded/rotated
+                                # values and a red control on the password detector.
+                                # Why it matters: the JVM is uid 8978, not root, so
+                                # a root-owned 0600 render blanked the console until
+                                # a restart and stored plaintext credentials.
 
 bash test-superset-secret-rotation.sh # offline tests for the SUPERSET_SECRET_KEY rotation
                                 # guard (t_002d0cd4): a tree reset restores the
