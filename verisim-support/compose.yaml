@@ -7,60 +7,52 @@
 # ingest read a DIFFERENT instance's dataset instead of failing).
 #
 # ── PINNED BY DIGEST, SOURCE COMMIT AND TAGS RECORDED (t_f335d8ce;
-#    RE-PINNED to 1.3.12 by t_6b78c995; RE-PINNED to 1.3.14 by t_b575d11a) ──
+#    RE-PINNED to 1.3.12 by t_6b78c995; RE-PINNED to 1.3.14 by t_b575d11a;
+#    RE-PINNED to 1.3.15 by t_32e782a6) ──
 # `smiti/verisim-support` was 404 on Docker Hub until verisim-dev published it
 # (t_a77de3ce). The `image:` line below names the published BYTES, not a tag —
 # the same rule grocery follows, and for the same measured reason (a floating
 # `:latest` once had dev and test running different bytes under one tag,
 # t_9f544379/t_6543a6fe).
 #
-# This pin is release 1.3.14 — the 2026-12-28 CVE decision's PATCH of the Python
-# half (docs/cve-decision-2026-12-28.md; verisim card t_bdfbdb9e, data-lab card
-# t_b575d11a) carried through the 1.3.14 release (verisim card t_5797360b, merge
-# c71d8e1 of PR #121). 1.3.14 = 1.3.13 + the dead-Streamlit-dashboard fix in
-# base/ui/app.py (it read /health under `industries` while the API serves
-# `details`, so the UI rendered only "Cannot reach API" while /_stcore/health
-# stayed 200) + tests/docs/workflow test-dep pins; no API change and no package
-# change. 1.3.13 itself was never pinned here (1.3.14 superseded it ~84 min after
-# the push). 1.3.13's release commit a1b9164 is a fast-forward over 2501fc5
-# touching only VERSION/pyproject, the pinned requirements and the standalone
-# Dockerfiles, so the resolver picks the fixed lines —
-#   streamlit 1.41.1 -> 1.69.0   (Requires-Dist pillow<14,>=9.2.0 -> pillow 13.0.0)
-#   fastapi   0.115.6 -> 0.169.1 (Requires-Dist starlette>=1.6.0 -> starlette 1.11.2)
-# and the Dockerfile's `pip install --upgrade setuptools` moves 79.0.1 -> 84.2.1
-# (vendored jaraco_context 6.1.0 / wheel 0.46.3, replacing 5.3.0 / 0.45.1).
-# The 1.3.12 ORDER BY index migrations (002_ticket_order_indexes.sql from
-# t_1002fa38, 003_support_paging_order_indexes.sql from t_33de9c51) are unchanged,
-# idempotent, and still in the image's /app/migrations/ (001, 002, 003). 1.3.12's
-# digest stays in docs/image-pins.lock as the rollback record.
+# This pin is release 1.3.15 — the image-size release (verisim t_1440eff1;
+# verisim card t_c649e0ca, data-lab card t_32e782a6; Gitea main 6ccc327 = merge
+# PR #125 of b9f1a33 + release 9fc38b7; VERSION/pyproject 1.3.15). 1.3.15
+# carries no schema, API or config change vs 1.3.14: in-image /app/api/main.py
+# is byte-identical (8cc0239e…), /app/ui/app.py is 448e5030… (the 1.3.14 /health
+# `details` fix), the Python package set is identical (streamlit 1.69.0,
+# fastapi 0.169.1, pillow 13.0.0, setuptools 84.2.1, starlette 1.11.2) and the
+# support ORDER BY migrations are unchanged (001, 002, 003). What changed is
+# the layer set: no pip, no pip bytecode or dependency test suites, no PGDG
+# build tools, no gcc/libpq-dev toolchain, no apt-created PostgreSQL cluster,
+# no /usr/share/{doc,man,i18n}.
 #
 #   digest (OCI index, what `image:` names)
-#     smiti/verisim-support@sha256:1682406d5b8dbc13f1d577edb0bcc2101fb6caece1c3e44910f60e4f7813e03f
+#     smiti/verisim-support@sha256:5c66c48c072d96a732ca25c463f0a60c9a821d2ec1d24586833d2d1486908123
 #   linux/amd64 manifest
-#     sha256:d9ff725c6fb24c6dd0e37d3970a530048db6b746cc9d9e817a69ea931fa3af52
-#   published tags, all resolving to the index digest above: `1.3.14`, `latest`,
-#     `c71d8e1b59424e672aa1f6a38dd135c8220bfc3f`
-#   source commit: origin/main c71d8e1b59424e672aa1f6a38dd135c8220bfc3f (VERSION 1.3.14;
-#     merge PR #121 of t_5797360b: 9597ff0 base/ui/app.py /health `details` fix +
-#     1aab38f VERSION/pyproject 1.3.13 -> 1.3.14, on top of 1.3.13's a1b9164)
+#     sha256:74bdc90cdb019328077c1a25f4641053a3fc885a6d4ae8d36a42e4a9c9b6dd21
+#   published tags, both resolving to the index digest above: `1.3.15`, `latest`
+#     (OCI labels org.opencontainers.image.version=1.3.15 /
+#      revision=6ccc3277bca3aa9ee2510ddf4db33ff56b0be235; no bare-SHA tag, PR #123)
+#   source commit: origin/main 6ccc3277bca3aa9ee2510ddf4db33ff56b0be235 (VERSION 1.3.15;
+#     merge PR #125 of b9f1a33 + release 9fc38b7, over 2fb0c73)
 #   reviewed record: docs/image-pins.lock (same commit, as its update path requires)
 #
-# Verified for this pin (t_b575d11a, 2026-12-28): `e2e-testing/lib/registry-digest.sh
-# smiti/verisim-support sha256:1682406d…` rc 0; Hub v2 API reads `1.3.14`, `latest`
-# and `c71d8e1b…` all as this one index digest (last updated 2026-12-28T08:16Z);
-# `docker pull` of the digest on prod/109 landed image id 1682406d5b8d…; pip freeze
-# inside the image reads pillow 13.0.0, starlette 1.11.2, fastapi 0.169.1,
-# streamlit 1.69.0, uvicorn 0.34.0, pydantic 2.10.4 (1.3.12 read pillow 11.3.0,
-# starlette 0.41.3, fastapi 0.115.6, streamlit 1.41.1), and /app/ui/app.py carries
-# the /health `details` fix; /app/migrations holds 001, 002, 003. Diff vs 1.3.13
-# is base/ui/app.py + VERSION/pyproject (1.3.13 -> 1.3.14) + tests/docs + one
-# workflow test-dep pin only (verisim-dev measured on the published bytes;
-# data-lab diffed the tree c71d8e1..a1b9164).
-# Published 2026-12-28T08:16Z by a local `docker build --platform linux/amd64` of
-# c71d8e1 + `docker push` (same local channel 1.3.12 used while the GitHub support
-# CI's Docker Hub token is expired, run 52228031337). The image carries the
-# generator-aware HEALTHCHECK (verisim >= 100c2bd, t_14321053) and boots to
-# `mode: realtime` with support's 14 data tables populated.
+# PUBLISHED BY GITHUB ACTIONS, not by hand: the mirror sync push (GitHub main
+# 6ccc327) ran `Verisim Support CI/CD` as run 52444434670, success at
+# 2026-12-29T03:58Z, and its `Push support image to Docker Hub` job pushed the tags.
+# That SUPERSEDED the 22:14 ET local build (index sha256:6002fe08…, amd64
+# 6a0b5c41…, the digest on the release card as probed at 03:40Z); the pre-commit
+# re-probe caught the move and this pin is the CI-published digest. Verified
+# (t_32e782a6): registry-digest.sh rc 0 from VM115; `docker pull` on prod/109
+# landed image id 5c66c48c072d…; fresh-volume boot on prod/109 was healthy ~25 s,
+# /health 200 {"status":"healthy","details":{"support":"healthy"}},
+# /_stcore/health 200, 4/4 supervisord programs RUNNING, /app/api/main.py
+# 8cc0239e…, /app/ui/app.py 448e5030…, /app/generator/main.py 0e2e73c1…,
+# /entrypoint.sh f5a7d326…, migrations 001 72667ab8 / 002 61b1456e / 003 6d9ebd9d,
+# first-boot backfill settled to mode=realtime. The image carries the
+# generator-aware HEALTHCHECK (verisim >= 100c2bd, t_14321053). Rollback 1.3.14
+# = 1682406d5b8d… (source c71d8e1) stays on Hub.
 #
 # The ref carries NO registry-prefix indirection, deliberately: these bytes are
 # recorded from Docker Hub only (docs/image-pins.lock names the Hub ref and
@@ -90,9 +82,9 @@ services:
 
   verisim-support:
     container_name: verisim-support
-    # PINNED BY DIGEST (index), tags `1.3.14`/`latest`/`c71d8e1b…`, source commit c71d8e1.
+    # PINNED BY DIGEST (index), tags `1.3.15`/`latest`, source commit 6ccc327.
     # Do not replace this with a tag: a tag can move with no edit and no diff.
-    image: smiti/verisim-support@sha256:1682406d5b8dbc13f1d577edb0bcc2101fb6caece1c3e44910f60e4f7813e03f
+    image: smiti/verisim-support@sha256:5c66c48c072d96a732ca25c463f0a60c9a821d2ec1d24586833d2d1486908123
     pull_policy: missing
     ports:
       - "${VERISIM_SUPPORT_POSTGRES_PORT:-5501}:5432"
@@ -123,7 +115,7 @@ services:
     # Two consequences of this deletion, both load-bearing:
     #   * the image MUST be built from verisim >= 100c2bd. An older build carries
     #     no probe, and this stack would then read `Up` with no health status at
-    #     all — silence, not health. The pinned image is 1.3.14 (commit c71d8e1),
+    #     all — silence, not health. The pinned image is 1.3.15 (commit 6ccc327),
     #     which is well past that line and carries the probe.
     #   * start.sh runs `scripts/check-health-probe.sh --container verisim-support`
     #     right after this step (t_f335d8ce), exactly as the grocery step does, so

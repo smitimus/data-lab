@@ -284,7 +284,7 @@ decision. Re-run the CVE scan whenever a bump happens — Trivy's database moves
 daily, so a scan result is a dated record, not a standing claim, and the committed
 `docs/cve-scan-*.md` files are that history.
 
-## Current state (CVE re-pin batch 2026-12-28 + verisim 1.3.14 re-pin — newest scan cve-scan-2026-12-28T0819Z.md; decision cve-decision-2026-12-28.md; objectstore RustFS 1.0.7 → 1.1.0 and aws-cli 2.43.5 → 2.44.8; dockhand v1.0.48 → v1.0.62; homepage v2.9.1 → v2.11.0; python:3.12-slim refreshed 3.12.16 build; verisim-grocery 1.3.14 (2026-12-28); verisim-support 1.3.14 (2026-12-28); Marmot catalog images added 2026-12-20)
+## Current state (CVE re-pin batch 2026-12-28 + verisim 1.3.15 image-size re-pin — newest scan cve-scan-2026-12-29T0551Z.md; decision cve-decision-2026-12-28.md; objectstore RustFS 1.0.7 → 1.1.0 and aws-cli 2.43.5 → 2.44.8; dockhand v1.0.48 → v1.0.62; homepage v2.9.1 → v2.11.0; python:3.12-slim refreshed 3.12.16 build; verisim-grocery 1.3.15 (2026-12-29); verisim-support 1.3.15 (2026-12-29); Marmot catalog images added 2026-12-20)
 
 | image | pin | registry | CVE (CRIT/HIGH) |
 |---|---|---|---|
@@ -292,8 +292,8 @@ daily, so a scan result is a dated record, not a standing claim, and the committ
 | `amazon/aws-cli` | `907b541299a1…` (2.44.8) | reachable (Docker Hub) | 0 / 0 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) |
 | `fnsys/dockhand` | `ec63e06a52b4…` (v1.0.62) | reachable (Docker Hub; `latest` == v1.0.62) | 0 / 1 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (was 4 / 54 on v1.0.48: the 4 CRITICAL are gone; 1 fixable HIGH, parse5 8.0.1 → 8.1.1) |
 | `ghcr.io/gethomepage/homepage` | `4a82cc6e2cd6…` (v2.11.0) | reachable (ghcr.io; `latest` == v2.11.0) | 0 / 26 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (was 0 / 36 on v2.9.1; 25 fixable base packages + 1 no-fix promzard) |
-| `docker.io/smiti/verisim-grocery` | `a92f69ad110a…` (1.3.14) | **reachable** (Docker Hub; pinned literally since 261219 — estate registry lane retired; 1.3.10 `341c874b…` stays on Hub as the rollback) | 1 / 118 — [scan 2026-12-28T0819Z](cve-scan-2026-12-28T0819Z.md) (was 6 / 172 on 1.3.10: 5 CRITICAL pillow + 41 HIGH closed; 1 no-fix CRITICAL + 115 no-fix HIGH + 3 fixable vendoring artefacts remain) |
-| `smiti/verisim-support` | `1682406d5b8d…` (1.3.14) | **reachable** (Docker Hub, published 2026-12-28 by local build+push — support CI run 52228031337 failed at Docker login, expired token) | 1 / 118 — [scan 2026-12-28T0819Z](cve-scan-2026-12-28T0819Z.md) (was 6 / 159 on 1.3.12: 5 CRITICAL pillow + 41 of 44 fixable HIGH closed; same residual as grocery) |
+| `docker.io/smiti/verisim-grocery` | `0ca41b4ada80…` (1.3.15) | **reachable** (Docker Hub; pinned literally since 261219 — estate registry lane retired; 1.3.14 `a92f69ad…` stays on Hub as the rollback; 1.3.15 published by local build+push because GitHub grocery CI run 52444434666 failed its unit job) | 1 / 113 — [scan 2026-12-29T0551Z](cve-scan-2026-12-29T0551Z.md) (was 1 / 118 on 1.3.14: image-size cut closed 5 HIGH + 17 MEDIUM incl. the pip-vendored setuptools 70.3.0 HIGH; 1 no-fix CRITICAL + 111 no-fix HIGH + 2 fixable vendoring artefacts remain) |
+| `smiti/verisim-support` | `5c66c48c072d…` (1.3.15) | **reachable** (Docker Hub, published 2026-12-29T03:58Z by GitHub Actions run 52444434670 — support CI success, tags `1.3.15` + `latest` with OCI labels version=1.3.15 / revision=6ccc327; 1.3.14 `1682406d…` stays on Hub as the rollback) | 1 / 113 — [scan 2026-12-29T0551Z](cve-scan-2026-12-29T0551Z.md) (was 1 / 118 on 1.3.14: same image-size drop as grocery; same residual) |
 | `python:3.12-slim` | `df5f432edede…` (3.12.16) | reachable (Docker Hub; refreshed build 2026-12-23) | 0 / 53 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (12 fixable HIGH closed vs the `5e2bdb1b` build; 53 no-fix remain, accept-with-note) |
 | `ghcr.io/marmotdata/marmot` | `4be8ddd2c6d6…` (0.16.3) | reachable (ghcr.io, public) | 0 / 1 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (no-fix go-jose; accept-with-note in [the decision](cve-decision-2026-12-28.md); pin == latest) |
 | `postgres` | `e7642ac3e515…` (16-alpine) | reachable (Docker Hub, public) | 1 / 32 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (gosu CVE-2025-68121 + 32 HIGH; no newer 16-alpine digest to re-pin to; accept-with-note in [the decision](cve-decision-2026-12-28.md); separate from the EDW's `postgres:18` tag) |
@@ -385,6 +385,32 @@ reach — setuptools 70.3.0 (CVE-2025-47273) read out of the venv's
 app runs the venv, whose setuptools 84.2.1 vendors 6.1.0 / 0.46.3). The other seven
 rows read the same as in the 0630Z record because neither the bytes nor the Trivy DB
 moved. A count is a dated record; a re-pin re-scans.
+
+The newest record is now [`cve-scan-2026-12-29T0551Z.md`](cve-scan-2026-12-29T0551Z.md)
+(Trivy 0.77.0 on prod/109, `--host root@192.168.3.9`), the re-scan taken when the two
+verisim pins moved to **1.3.15** (t_32e782a6, the image-size release from verisim card
+t_c649e0ca; Gitea main `6ccc327`, VERSION 1.3.15): all 9 pins scanned, `not-scanned: 0`.
+Both moved rows read **1 CRITICAL / 113 HIGH / 269 MEDIUM** —
+`verisim-grocery@0ca41b4ada80…` and `verisim-support@5c66c48c072d…` (was 1/118/286 on
+1.3.14, [scan 2026-12-28T0819Z](cve-scan-2026-12-28T0819Z.md)): the image-size layer cut
+(curl, gnupg-l10n, /usr/share/{doc,man,i18n}, pip, pip bytecode + dependency test suites,
+the PGDG build tools, the split images' gcc/libpq-dev toolchain) closed 5 HIGH and 17
+MEDIUM — one of the 5 is the setuptools 70.3.0 trivy read out of the venv's
+`pip/_vendor/vendor.txt:15`, gone because pip is removed. The 3 fixable HIGH of 1.3.14 are now 2: jaraco.context 5.3.0
+(CVE-2026-23949) + wheel 0.45.1 (CVE-2026-24049) still vendored inside the base image's
+system setuptools 79.0.1 (`t_4aad7821` residual); the 1 CRITICAL is libxml2 CVE-2026-6653
+(no fix) and 111 HIGH are Debian no-fix, unchanged in class from the 1.3.14 decision
+([`cve-decision-2026-12-28.md`](cve-decision-2026-12-28.md)). **The tag moved between the
+card and the commit:** the release card probed `1.3.15` at 03:40Z carrying a local support
+build (`6002fe08…`, 22:14 ET); the GitHub mirror sync then ran the workflows on `6ccc327`
+at 03:53Z, `Verisim Support CI/CD` succeeded and at 03:58Z published `1.3.15` + `latest`
+as index `5c66c48c…` (OCI labels version=1.3.15 / revision=6ccc327). The re-probe before
+committing caught it and the pin names the CI-published digest; the boot-verified support
+bytes are `5c66c48c…` itself. `Verisim Grocery CI/CD` failed on the same push at
+`Generator unit tests + coverage gate` (the 3 pre-existing `test_vendor_lifecycle`
+failures, t_5110a8ab; its approved PR #120 is not merged) so grocery's `Push to Docker Hub`
+was skipped and grocery's `1.3.15`/`latest` are the hand-built `0ca41b4ada80…` (no OCI
+version/revision labels). A count is a dated record; a re-pin re-scans.
 
 [`cve-scan-2026-10-01.md`](cve-scan-2026-10-01.md) is the earlier record of the same
 minio/mc/dockhand bytes — it reads lower because the Trivy database moves daily:

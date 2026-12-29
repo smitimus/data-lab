@@ -18,11 +18,12 @@ Standalone grocery store mock data generator. Runs the verisim-grocery image as 
 `compose.yaml` interpolates that variable and carries only a fallback, so a clone with no `.env`
 pin still comes up on real, pullable bytes:
 
-    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:a92f69ad110a…}
+    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:0ca41b4ada80…}
 
-The fallback is `sha256:a92f69ad110a…` — release **1.3.14** (2026-12-28), published by verisim's local
-build+push to Docker Hub (the GitHub publish token is still expired) and recorded with its measurements
-in `docs/image-pins.lock`. The registry is
+The fallback is `sha256:0ca41b4ada80…` — release **1.3.15** (2026-12-29), the image-size release,
+published by verisim's local build+push to Docker Hub (the GitHub grocery CI run 52444434666 failed its
+unit job — pre-existing `test_vendor_lifecycle`, `t_5110a8ab` — so the publish job was skipped) and
+recorded with its measurements in `docs/image-pins.lock`. The registry is
 pinned to Docker Hub (`docker.io/smiti`): the estate registry lane was retired 2026-12-19
 (`t_18b938c5`), so no slot can point the pull at another registry. A deployed slot normally pins
 its own digest rather than the fallback; what a slot actually runs is what its `.env` says.
@@ -82,6 +83,11 @@ is per-slot, in `.env`.
   (t_5797360b), on top of 1.3.11's generator fixes and 1.3.12's support indexes; the 2026-12-28
   re-scan (`docs/cve-scan-2026-12-28T0819Z.md`) reads 1 / 118 / 286 against 1.3.10's 6 / 172 /
   348. 1.3.10 (`341c874b…`) stays on Hub for rollback.
+- **2026-12-29** — the fallback moved to **1.3.15** (`0ca41b4ada80…`), the image-size release
+  (no pip/pip bytecode/dependency test suites, no PGDG build tools, no apt-created cluster, no
+  `/usr/share/i18n`; no schema/API/config change — `/app/api/main.py` `c7c13683…` byte-identical);
+  the 2026-12-29 re-scan (`docs/cve-scan-2026-12-29T0551Z.md`) reads 1 / 113 / 269 against 1.3.14's
+  1 / 118 / 286. 1.3.14 (`a92f69ad110a…`) stays on Hub for rollback.
 
 Moving the pin is still deliberate and reviewable — it now edits `.env` through `pin-image.sh` instead
 of a tracked line. `app-layer.sh` step 6b fetches and verifies the pin compose resolves before
@@ -94,7 +100,7 @@ On first start, the generator auto-backfills 30 days of transaction history, the
 
 ## Key Config Files
 - `verisim-grocery/compose.yaml` — its `image:` line interpolates
-  `docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:a92f69ad110a…}`
+  `docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:0ca41b4ada80…}`
   and exposes ports 5499, 8010, 8501. The live pin is `verisim-grocery/.env`, moved with
   `pin-image.sh` (see above) — the default here is only the fallback. The registry is
   pinned to `docker.io/smiti` (estate registry lane retired 2026-12-19, t_18b938c5).
