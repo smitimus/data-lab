@@ -1487,11 +1487,12 @@ with build_dag(
     # load ceiling while they wrote the same local-lvm. Measured on test/107
     # 2026-12-28 23:00-23:49 ET, concurrent (prod/109's two walks ran at the same
     # time): loadavg 17-30 on 12 threads with node cpu only ~0.48; the NVMe was
-    # 85-95% busy at an average queue depth of 50-60, and the walks took 2848 s /
-    # 2943 s against 1195 s / 1377 s the night before. Worker-level concurrency is
-    # NOT the lever — AIRFLOW__CELERY__WORKER_CONCURRENCY=1 in airflow/compose.yaml
-    # would starve grocery_complete_pipeline's blocking monitor (t_7c88f2f9) — so
-    # the cap is per-DAG: one task at a time, the two walks one after the other.
+    # 78-85% busy at an average queue depth of 50-60, and the walks took 2848 s /
+    # 2943 s against 1254 s / 1377 s on 107 the night before. Worker-level
+    # concurrency is NOT the lever — AIRFLOW__CELERY__WORKER_CONCURRENCY=1 in
+    # airflow/compose.yaml would starve grocery_complete_pipeline's blocking
+    # monitor (t_7c88f2f9) — so the cap is per-DAG: one task at a time, the two
+    # walks one after the other.
     # Re-measured after the cap on test/107 alone (manual run 2026-12-28 23:52 —
     # 2026-12-29 00:25 ET, no other support walk on the node): loadavg1 mean
     # 7.35 / max 11.69 (the peak is the 00:00 grocery_retention DAG running on
