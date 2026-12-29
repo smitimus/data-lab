@@ -650,6 +650,23 @@ if [ "$ONLINE" = 1 ]; then
       printf 'ok|%s|%s\n' "$probed_repo" "$dig" >> "$REG_STATE"
     else
       case "$out" in
+        *http-429*)
+          # Docker Hub's unauthenticated pull limit (100 per 3600 s per IP). Measured
+          # 2026-12-29 08:46 EST, prod/109: five Hub-hosted pins were reported "does NOT
+          # resolve in any registry" while the registry was actually answering
+          #   HTTP/2 429   x-ratelimit-remaining: 0;w=3600
+          #   {"errors":[{"code":"TOOMANYREQUESTS","message":"You have reached your
+          #     unauthenticated pull rate limit."}]}
+          # The PROBE was refused, not the digest: the identical tree PASSED (61/61) on
+          # test/107 minutes earlier, which had spent the quota first. That is an
+          # availability fact about this runner's IP. Report it as NOT PROBED — named and
+          # counted, never silent — and never as a missing digest; a retry or an
+          # authenticated probe answers it.
+          NOT_PROBED=$((NOT_PROBED+1))
+          NOT_PROBED_LINES="${NOT_PROBED_LINES}  ${probed_repo}@${dig:7:12}…  (registry rate-limited: HTTP 429)\n"
+          note_always "not probed $probed_repo@${dig:7:12}… : registry rate-limited (HTTP 429 — Docker Hub unauthenticated pull limit; retry or authenticate; NOT a verdict on the pin)"
+          printf 'not-probed|%s|%s\n' "$probed_repo" "$dig" >> "$REG_STATE"
+          ;;
         *UNREACHABLE*)
           # The registry cannot serve these bytes. Two quite different causes, and
           # the message must not conflate them:
@@ -695,6 +712,12 @@ if [ "$ONLINE" = 1 ]; then
     if out="$(bash "$HERE/lib/registry-digest.sh" "$_srepo" "$_sdig" 2>&1)"; then
       ok "slot-local $_srepo@${_sdig:7:12}… still resolves in its registry"
       printf 'ok|%s|%s\n' "$_srepo" "$_sdig" >> "$REG_STATE"
+    elif [[ "$out" == *http-429* ]]; then
+      # Same rate-limit case as the tree pins above: the probe was refused, not the digest.
+      NOT_PROBED=$((NOT_PROBED+1))
+      NOT_PROBED_LINES="${NOT_PROBED_LINES}  $_srepo@${_sdig:7:12}…  (registry rate-limited: HTTP 429)\n"
+      note_always "not probed slot-local $_srepo@${_sdig:7:12}… : registry rate-limited (HTTP 429 — retry or authenticate; NOT a verdict on the pin)"
+      printf 'not-probed|%s|%s\n' "$_srepo" "$_sdig" >> "$REG_STATE"
     else
       bad "slot-local $_srepo@${_sdig:7:12}… does NOT resolve in any registry"
       note "  registry said: $(printf '%s' "$out" | sed -E 's/^(UNREACHABLE|ERROR) [0-9a-z-]+ //')"
@@ -709,7 +732,7 @@ if [ "$ONLINE" = 1 ]; then
   # cannot hide it, and counted in the JSON as "not_probed".
   if [ "$NOT_PROBED" -gt 0 ]; then
     note_always ""
-    note_always "  NOTE: $NOT_PROBED pin(s) NOT PROBED — registry host supplied per slot:"
+    note_always "  NOTE: $NOT_PROBED pin(s) NOT PROBED — registry host supplied per slot, or registry rate-limited (HTTP 429):"
     note_always "$(printf '%b' "$NOT_PROBED_LINES")"
     note_always "        That host is the committed sentinel (a reserved .invalid name), so it"
     note_always "        cannot resolve anywhere. Nothing was checked about these images in this"

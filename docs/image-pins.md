@@ -355,7 +355,14 @@ container), so the `--online --host` run there prints `PASS (60 assertions)`
 brain host shares Docker Hub's anonymous rate limit (100 per rolling hour —
 `x-ratelimit-remaining: 0` seen 2026-12-29T12:58Z), so a Hub-hosted row can answer
 `http-429` on an `--online` run; that is a rate limit, not a pin — re-probe or wait
-for the window. Quote the line the run prints — the count is a function of the pin
+for the window. Since 2026-12-29 08:46 EST the checker reports such a row as
+`not probed … registry rate-limited (HTTP 429 … NOT a verdict on the pin)` and counts
+it in the `N pin(s) not probed` note instead of failing it as `does NOT resolve in any
+registry` — measured on prod/109: five Hub-hosted pins were called missing while the
+registry was answering `TOOMANYREQUESTS`, `x-ratelimit-remaining: 0;w=3600`. The
+assertion count drops by the number of rate-limited pins (61 -> 54 with all seven Hub
+probes refused), so a floor that reads only `PASS (N assertions)` must allow for them.
+Quote the line the run prints — the count is a function of the pin
 set, not a constant.
 
 Editing only the compose file is a silent unaudited redeploy and the checker fails
