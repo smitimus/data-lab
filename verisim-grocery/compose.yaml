@@ -169,11 +169,11 @@
 #          Published 2026-12-28T08:16Z to Docker Hub by a local `docker build
 #          --platform linux/amd64` of c71d8e1: tags `1.3.14` / `latest` /
 #          `c71d8e1b…` all answered index sha256:a92f69ad110a… then (`1.3.14` still
-#          does; `latest` moved on to 1.3.15 — amd64 child d2d1dd93…, plus one
+#          does; `latest` later moved on (1.3.15, now 1.3.17) — amd64 child d2d1dd93…, plus one
 #          unknown/unknown attestation — no arm64). Rollback 1.3.10 = 341c874b… is
 #          still on Hub. The reviewed record and CVE clause are in
 #          docs/image-pins.lock; the dated re-scan is docs/cve-scan-2026-12-28T0819Z.md.
-# 261229 - THE FALLBACK MOVES TO 1.3.15 — THE IMAGE-SIZE RELEASE (t_32e782a6, verisim
+# 261229 - THE FALLBACK MOVED TO 1.3.15 — THE IMAGE-SIZE RELEASE (t_32e782a6, verisim
 #          card t_c649e0ca). 1.3.15 = Gitea main 6ccc327 (merge PR #125 of b9f1a33 +
 #          release 9fc38b7; VERSION/pyproject 1.3.15), the image-size release (verisim
 #          t_1440eff1): no pip bytecode, dependency test suites, pip, PGDG build tools,
@@ -188,7 +188,24 @@
 #          its unit job (pre-existing test_vendor_lifecycle, t_5110a8ab) so its push job
 #          was skipped. Rollback 1.3.14 = a92f69ad110a… is still on Hub. The reviewed
 #          record and CVE clause are in docs/image-pins.lock; the dated re-scan is
-#          docs/cve-scan-2026-12-29T0551Z.md.
+#          docs/cve-scan-2026-12-29T0551Z.md. Superseded by the 1.3.17 fallback below
+#          (261229 (2)).
+# 261229 (2) - THE FALLBACK MOVES TO 1.3.17 — CI-PUBLISHED AGAIN (t_3f34370a; verisim
+#          card t_a22dc38e, PR #120 / t_5110a8ab). 1.3.17 = Gitea main 58d6447 (release
+#          commit over dd47307 = squash of PR #120 over b447cea; VERSION/pyproject 1.3.17);
+#          the vendor-lifecycle tests pin a reference day and advance_vendor_lifecycle takes
+#          an optional today=None anchor (default wall clock — unchanged behaviour). vs the
+#          pinned 1.3.15 bytes: /app/api/main.py ec03a6bf… (was c7c13683…; carries 1.3.16's
+#          keyset cursor) and /app/generator/models/suppliers.py 9880d177… (was 5c167780…);
+#          ui/app.py 448e5030…, generator/main.py d55c31c9…, entrypoint.sh 11093095…,
+#          config.yaml 2b02ecc8…, migrations 001-009 and the package set unchanged. Published
+#          by GitHub Actions `Verisim Grocery CI/CD` run 52521175850 (push 58d6447, success
+#          2026-12-29T12:38Z): tags `1.3.17` / `latest` (OCI labels version=1.3.17 /
+#          revision=58d644702574deef583a561660a23c433cade8af; no bare-SHA tag, PR #123) answer
+#          index sha256:1c0c02da5d15… (amd64 child 39b90e9dc99a…, plus one unknown/unknown
+#          attestation — no arm64). Rollback 1.3.15 = 0ca41b4ada80… (hand-built, still on Hub).
+#          The reviewed record and CVE clause are in docs/image-pins.lock; the dated re-scan
+#          is docs/cve-scan-2026-12-29T1454Z.md.
 
 services:
 
@@ -315,12 +332,14 @@ services:
     # actually run; do not infer it from this file.
     #
     # The default below is the last digest THIS REPO published and verified
-    # (verisim 6ccc327 / release 1.3.15, 2026-12-29 — see the 261229 notes at the top
-    # of this file). 1.3.15 is the image-size release (verisim t_1440eff1): no pip
-    # bytecode, dependency test suites, pip, PGDG build tools, apt-created cluster or
-    # /usr/share/i18n — no schema/API/config change vs 1.3.14 (/app/api/main.py
-    # c7c13683… byte-identical, /app/ui/app.py 448e5030…, packages identical) — every
-    # contract property 1.3.9/1.3.10 introduced is unchanged. It is what a clone
+    # (verisim 58d6447 / release 1.3.17, 2026-12-29 — see the 261229 (2) notes at the
+    # top of this file). 1.3.17 is the CI-published release after the vendor-lifecycle
+    # clock fix (verisim t_a22dc38e, PR #120 / t_5110a8ab; `advance_vendor_lifecycle`
+    # takes an optional today=None anchor, default wall clock): vs the 1.3.15 bytes
+    # /app/api/main.py is ec03a6bf… (carries the 1.3.16 keyset cursor) and
+    # /app/generator/models/suppliers.py 9880d177…; /app/ui/app.py 448e5030…,
+    # /app/migrations 001-009, config and package set unchanged — every contract
+    # property 1.3.9/1.3.10 introduced is unchanged. It is what a clone
     # with no `.env` pin runs, so a fresh slot
     # still comes up on real, pullable bytes instead of failing at `compose config`.
     # It is also what a slot silently falls back to if its `.env` is lost — which is
@@ -335,7 +354,7 @@ services:
     # 41 TABLE_CONFIGS routes, and it carries 160c473 / 5849c64 / 76aae63 — the three
     # fixes that made the site-local override on dev/106 necessary in the first
     # place (t_b3be20ca), so that override has no reason to exist any more.
-    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:0ca41b4ada80fedff55182d43e44e06529387f069946a0c42491642507b1116c}
+    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:1c0c02da5d1555efc0c17e60b870cdf84e85006280e8f1850aef264435d25705}
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
     # on a host that already holds the pinned image. A host that does NOT hold them

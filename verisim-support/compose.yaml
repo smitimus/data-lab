@@ -8,54 +8,49 @@
 #
 # ── PINNED BY DIGEST, SOURCE COMMIT AND TAGS RECORDED (t_f335d8ce;
 #    RE-PINNED to 1.3.12 by t_6b78c995; RE-PINNED to 1.3.14 by t_b575d11a;
-#    RE-PINNED to 1.3.15 by t_32e782a6; RE-PINNED to 1.3.16 by t_89b313db) ──
+#    RE-PINNED to 1.3.15 by t_32e782a6; RE-PINNED to 1.3.16 by t_89b313db;
+#    RE-PINNED to 1.3.17 by t_3f34370a) ──
 # `smiti/verisim-support` was 404 on Docker Hub until verisim-dev published it
 # (t_a77de3ce). The `image:` line below names the published BYTES, not a tag —
 # the same rule grocery follows, and for the same measured reason (a floating
 # `:latest` once had dev and test running different bytes under one tag,
 # t_9f544379/t_6543a6fe).
 #
-# This pin is release 1.3.16 — the keyset-cursor paging release (verisim
-# t_194a7be7; data-lab card t_89b313db; Gitea main b447cea3 = 83b29ed + the
-# release commit over 6ccc327; VERSION/pyproject 1.3.16). 1.3.16 adds the
-# optional keyset cursor to both ticket routes: `created_before` (timestamptz)
-# + `created_before_id` (uuid, the tiebreaker) run the literal two-column row
-# comparison (created_dt, <id>) < ($dt, $id) ORDER BY created_dt DESC, <id>
-# DESC at OFFSET 0 (one Index Scan on idx_tcom_created / idx_tact_created, flat
-# 2-9 ms in-DB at any depth), add next_created_before/_id on cursor pages, and
-# `count=false` skips the per-page COUNT(*) and omits total. The offset SQL and
-# the data,total,limit,offset envelope are unchanged; half-pair, non-UUID id
-# and non-zero offset are 422. No schema or config change: /app/migrations is
-# still 001, 002, 003 and the Python package set is identical (streamlit
-# 1.69.0, fastapi 0.169.1, pillow 13.0.0, setuptools 84.2.1, starlette
-# 1.11.2). In-image /app/api/main.py is fd71f575… (new; was 8cc0239e…).
+# This pin is release 1.3.17 — runtime unchanged from 1.3.16 (verisim card t_a22dc38e,
+# PR #120 / t_5110a8ab; data-lab card t_3f34370a; Gitea main 58d6447 = release commit over
+# dd47307 [squash of PR #120, f369a26] over b447cea; VERSION/pyproject 1.3.17). The
+# release pins the vendor-lifecycle test reference day and adds an optional `today=None`
+# anchor to grocery's advance_vendor_lifecycle (default wall clock — unchanged behaviour);
+# it is grocery-generator only and the standalone support image carries no suppliers.py.
+# Nothing in the support image changed vs 1.3.16: /app/api/main.py fd71f575…,
+# /app/ui/app.py 448e5030…, /app/generator/main.py 0e2e73c1…, /entrypoint.sh f5a7d326…,
+# /app/config.yaml f8f48d8e…, /app/migrations 001 72667ab8 / 002 61b1456e / 003 6d9ebd9d,
+# Python packages identical (streamlit 1.69.0, fastapi 0.169.1, pillow 13.0.0,
+# setuptools 84.2.1, starlette 1.11.2).
 #
 #   digest (OCI index, what `image:` names)
-#     smiti/verisim-support@sha256:7511efd3dace24e574c488559a9e6fe8420a609d57819e0ceb058999aada5327
+#     smiti/verisim-support@sha256:4d5e236fc8e8bb414168f21318a5092099179b16b82d0ad73a1ab8bea96ac29b
 #   linux/amd64 manifest
-#     sha256:309f081c0234f918cd3176d1f69900845921111eab74654e5aed6168e31e99ed
-#   published tags, both resolving to the index digest above: `1.3.16`, `latest`
-#     (OCI labels org.opencontainers.image.version=1.3.16 /
-#      revision=b447cea3c7665d47c816cbd03e1fa672b8b0182f; no bare-SHA tag, PR #123)
-#   source commit: origin/main b447cea3c7665d47c816cbd03e1fa672b8b0182f (VERSION 1.3.16;
-#     83b29ed + release commit over 6ccc327)
+#     sha256:3c028554dc896464a0bc9f5ede3793baf8578b80f95b73fe263d4f2e2270cf00
+#   published tags, both resolving to the index digest above: `1.3.17`, `latest`
+#     (OCI labels org.opencontainers.image.version=1.3.17 /
+#      revision=58d644702574deef583a561660a23c433cade8af; no bare-SHA tag, PR #123)
+#   source commit: origin/main 58d644702574deef583a561660a23c433cade8af (VERSION 1.3.17;
+#     release commit over dd47307 [squash PR #120, f369a26] over b447cea)
 #   reviewed record: docs/image-pins.lock (same commit, as its update path requires)
 #
-# PUBLISHED BY GITHUB ACTIONS: the mirror sync push (GitHub main b447cea) ran
-# `Verisim Support CI/CD` as run 52479045827, success at 2026-12-29T08:14Z, and
-# its `Push support image to Docker Hub` job pushed `1.3.16` + `latest` only
-# (no bare-SHA tag, PR #123 — Hub lists 1.3.8…1.3.16 + latest, 10 tags).
-# Verified (t_89b313db): registry-digest.sh / Hub v2 rc 0 for both tags;
-# `docker pull` on prod/109 landed image id 7511efd3dace…;
-# fresh-volume boot on prod/109 healthy after 20 s, /health 200
-# {"status":"healthy","details":{"support":"healthy"}}, /_stcore/health 200,
-# 4/4 supervisord programs RUNNING, /app/api/main.py fd71f575…,
-# /app/ui/app.py 448e5030…, /app/generator/main.py 0e2e73c1…,
-# /entrypoint.sh f5a7d326…, /app/config.yaml f8f48d8e…, migrations 001 72667ab8
-# / 002 61b1456e / 003 6d9ebd9d, first-boot backfill settled to mode=realtime.
-# The image carries the generator-aware HEALTHCHECK (verisim >= 100c2bd,
-# t_14321053). Rollback 1.3.15 = 5c66c48c072d… (source 6ccc327) stays on Hub;
-# 1.3.14 = 1682406d5b8d… (source c71d8e1) is also still on Hub.
+# PUBLISHED BY GITHUB ACTIONS: the mirror sync push (GitHub main 58d6447) ran
+# `Verisim Support CI/CD` as run 52521175697, success at 2026-12-29T12:35Z, and its
+# `Push support image to Docker Hub` job pushed `1.3.17` + `latest` only (no bare-SHA
+# tag, PR #123 — Hub lists 1.3.8…1.3.17 + latest, 11 tags).
+# Verified (t_3f34370a): registry-digest.sh / Hub v2 rc 0 for both tags; `docker pull`
+# on prod/109 landed image id 4d5e236fc8e8…; fresh-volume boot on prod/109 healthy after
+# 20 s, /health 200 {"status":"healthy","details":{"support":"healthy"}},
+# /_stcore/health 200, 4/4 supervisord programs RUNNING, content shas and migrations as
+# above, first-boot backfill settled to mode=realtime. The image carries the
+# generator-aware HEALTHCHECK (verisim >= 100c2bd, t_14321053).
+# Rollback 1.3.16 = 7511efd3dace… (source b447cea) stays on Hub; 1.3.15 = 5c66c48c072d…
+# (source 6ccc327) is also still on Hub.
 #
 # The ref carries NO registry-prefix indirection, deliberately: these bytes are
 # recorded from Docker Hub only (docs/image-pins.lock names the Hub ref and
@@ -85,9 +80,9 @@ services:
 
   verisim-support:
     container_name: verisim-support
-    # PINNED BY DIGEST (index), tags `1.3.16`/`latest`, source commit b447cea.
+    # PINNED BY DIGEST (index), tags `1.3.17`/`latest`, source commit 58d6447.
     # Do not replace this with a tag: a tag can move with no edit and no diff.
-    image: smiti/verisim-support@sha256:7511efd3dace24e574c488559a9e6fe8420a609d57819e0ceb058999aada5327
+    image: smiti/verisim-support@sha256:4d5e236fc8e8bb414168f21318a5092099179b16b82d0ad73a1ab8bea96ac29b
     pull_policy: missing
     ports:
       - "${VERISIM_SUPPORT_POSTGRES_PORT:-5501}:5432"
@@ -118,7 +113,7 @@ services:
     # Two consequences of this deletion, both load-bearing:
     #   * the image MUST be built from verisim >= 100c2bd. An older build carries
     #     no probe, and this stack would then read `Up` with no health status at
-    #     all — silence, not health. The pinned image is 1.3.15 (commit 6ccc327),
+    #     all — silence, not health. The pinned image is 1.3.17 (commit 58d6447),
     #     which is well past that line and carries the probe.
     #   * start.sh runs `scripts/check-health-probe.sh --container verisim-support`
     #     right after this step (t_f335d8ce), exactly as the grocery step does, so
