@@ -382,6 +382,15 @@ decision. Re-run the CVE scan whenever a bump happens — Trivy's database moves
 daily, so a scan result is a dated record, not a standing claim, and the committed
 `docs/cve-scan-*.md` files are that history.
 
+The scheduled run behind that claim is Hermes cron job `57419f9b4402` ("Image pin
+drift (test/107 + prod/109)", profile `infra-dev`, `45 5 * * *` America/New_York —
+daily 05:45 ET): `infra/scripts/image-pin-drift.sh` resets the brain's
+`~/deploy/data-lab` checkout to `origin/main` and runs this checker with `--online
+--host` against test/107 and prod/109, failing on anything but a per-host `IMAGE PIN
+CHECK: PASS` at or above the 58-assertion floor plus that host's running-container
+section. Failures page ntfy directly and via the job's `failure_deliver`; success is
+silent.
+
 ## Current state (CVE re-pin batch 2026-12-28 + verisim 1.3.15 image-size, 1.3.16 support keyset-cursor and 1.3.17 CI-published re-pins + the slot-local hawser pin — newest scan cve-scan-2026-12-29T1454Z.md; decision cve-decision-2026-12-28.md; objectstore RustFS 1.0.7 → 1.1.0 and aws-cli 2.43.5 → 2.44.8; dockhand v1.0.48 → v1.0.62; homepage v2.9.1 → v2.11.0; python:3.12-slim refreshed 3.12.16 build; verisim-grocery 1.3.17 (2026-12-29); verisim-support 1.3.17 (2026-12-29); Marmot catalog images added 2026-12-20; slot-local hawser added 2026-12-29)
 
 | image | pin | registry | CVE (CRIT/HIGH) |
