@@ -142,6 +142,45 @@ def make_metric(col, agg="SUM", label=None):
     }
 
 
+def make_filter(col, op, val, clause="WHERE"):
+    """An adhoc filter carrying BOTH shapes the two browser render paths read.
+
+    There is no single shape: the dashboard draws a modern viz (table, pie,
+    big_number) through `/api/v1/chart/data`, where the frontend builds the query
+    payload from the stored params, and a legacy viz (line, dist_bar, ...)
+    through `/superset/explore_json/`, where the server converts the filter into
+    a SQL clause. The three other dashboard seeds that filter
+    (`create_data_quality_dashboard.py`, `create_grocery_ops_dashboard.py`,
+    `create_support_ops_dashboard.py`) all carry the same dual shape in their
+    `make_filter` for exactly this reason; this one wrote only the new-API half
+    and broke 4 of 5 tiles (t_cdaf248c):
+
+      * modern `table`/`pie`: the tile renders "Unexpected error" with NO request
+        reaching Superset at all (access log shows no `/api/v1/chart/data` call
+        for slices 121/122; the only js_errors are the legacy 500/400) — the
+        client-side payload builder never gets as far as a fetch;
+      * legacy `dist_bar`: the dashboard POST body carries `extra_filters` (an
+        empty list), `merge_extra_filters` therefore walks the existing filters
+        and reads `existing["expressionType"]` -> `KeyError` -> HTTP 500
+        (`/superset/explore_json/?form_data={"slice_id":124}`);
+      * legacy `line` (with a filter): `split_adhoc_filters_into_base_filters`
+        only emits a WHERE clause for `expressionType == "SIMPLE"` +
+        `clause == "WHERE"`, so a new-API-only filter is silently dropped.
+
+    `clause` defaults to WHERE (the modern key is `op`; the legacy one is
+    `operator` + `clause`).
+    """
+    return {
+        "col": col,
+        "op": op,
+        "comparator": val,
+        "expressionType": "SIMPLE",
+        "subject": col,
+        "operator": op,
+        "clause": clause,
+    }
+
+
 def make_latest_filter(observed_at):
     """Restrict a chart to the most recent observation.
 
@@ -161,10 +200,16 @@ def make_latest_filter(observed_at):
         filters: {0: {op: ['Missing data for required field.']}}   (HTTP 400)
 
     while the chart API itself still answered 201 and every repo gate on
-    datasource_id / query_context stayed green. It has to be the three-field
-    form. The endpoint accepts exactly: ==, !=, >, <, >=, <=, IN, IS NULL, IS
-    NOT NULL (measured — `=` and `IS NOT DISTINCT FROM` are rejected with
-    "Must be one of:").
+    datasource_id / query_context stayed green. It has to be the
+    {col, op, comparator} form for the query_context. The endpoint accepts
+    exactly: ==, !=, >, <, >=, <=, IN, IS NULL, IS NOT NULL (measured — `=` and
+    `IS NOT DISTINCT FROM` are rejected with "Must be one of:").
+
+    AND BOTH SHAPES (`make_filter`): the {col, op, comparator} half is what the
+    query_context schema accepts; the {expressionType, subject, operator, clause}
+    half is what the frontend (modern v1 charts) and `/superset/explore_json/`
+    (legacy charts) actually read. A filter with only the first half renders four
+    "Unexpected error" tiles — measured on CT107 2026-12-29 (t_cdaf248c).
 
     The cost of that is a literal timestamp, so the seed READS max(observed_at)
     from the EDW and re-asserts it on every run. Two consequences, both handled
@@ -179,7 +224,7 @@ def make_latest_filter(observed_at):
     """
     if observed_at is None:
         return []
-    return [{"col": TIME_COLUMN, "op": "==", "comparator": observed_at}]
+    return [make_filter(TIME_COLUMN, "==", observed_at)]
 
 
 # ── Charts ──────────────────────────────────────────────────────────────────
@@ -258,12 +303,21 @@ def build_charts(latest):
         {
             # The history panel: the reason this mart keeps rows over time at
             # all. Deliberately UNFILTERED — it must show every observation.
+            #
+            # `timeseries_limit_metric` must be the METRIC OBJECT, never the bare
+            # string "age_hours" (t_cdaf248c): explore_json resolves a string
+            # entry against the dataset's metric definitions and answers 400
+            # "Metric 'age_hours' does not exist" (the metric's label here is
+            # "Age (hours)"), while the chart API answered 201 and every repo gate
+            # stayed green. The legacy NVD3TimeSeriesViz matches the sort metric
+            # against utils.get_metric_names(metrics) by label, so the same
+            # make_metric dict used in `metrics` resolves.
             "slice_name": "Source Age Over Time",
             "viz_type": "line",
             "params": {
                 "metrics": [make_metric("age_hours", "MAX", label="Age (hours)")],
                 "groupby": ["source_name"],
-                "timeseries_limit_metric": "age_hours",
+                "timeseries_limit_metric": make_metric("age_hours", "MAX", label="Age (hours)"),
                 "row_limit": 1000,
                 "timeseries_limit": 500,
             },

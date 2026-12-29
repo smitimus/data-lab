@@ -113,6 +113,80 @@ for ch in seed.build_charts(OBS):
             ok(f"chart '{ch['slice_name']}': no SQL-expression filter")
 
 print()
+print("== 2b. every adhoc filter carries BOTH render-path shapes (t_cdaf248c) ==")
+# A {col, op, comparator}-only filter satisfies the query_context schema and is
+# ACCEPTED by the chart API — and put 4 of 5 tiles into "Unexpected error" on
+# the browser (test/107, 2026-12-29):
+#   * modern `table`/`pie` (slices 121/122): "Unexpected error", no HTTP request
+#     issued at all;
+#   * legacy `dist_bar` (124): explore_json 500 `KeyError: 'expressionType'` in
+#     merge_extra_filters (the dashboard POST carries `extra_filters: []`, so the
+#     server walks the existing filters and reads that key);
+#   * legacy `line` (123): its own 400 was a bare-string timeseries_limit_metric
+#     (checked in 2c); its filter is fine only because the line chart has none.
+# The three other dashboard seeds that filter (data-quality, grocery-ops,
+# support-ops) build their filters with make_filter() carrying the legacy
+# {expressionType, subject, operator, clause} half as well; this asserts this
+# seed does too, against the same predicate the server reads.
+
+
+def metric_label(m):
+    """utils.get_metric_name() for a SIMPLE adhoc metric or a bare string."""
+    if isinstance(m, str):
+        return m
+    if isinstance(m, dict):
+        return m.get("label") or m.get("column", {}).get("column_name")
+    return None
+
+
+for ch in seed.build_charts(OBS):
+    filters = ch["params"].get("adhoc_filters") or []
+    if not filters:
+        ok(f"chart '{ch['slice_name']}': no adhoc filters")
+        continue
+    for f in filters:
+        missing = [k for k in ("col", "op", "comparator",
+                               "expressionType", "subject", "operator", "clause")
+                   if k not in f]
+        if missing:
+            bad(f"chart '{ch['slice_name']}': filter is missing {missing} — "
+                f"the legacy path reads expressionType/subject/operator/clause "
+                f"(500 KeyError 'expressionType' / dropped WHERE clause)")
+        elif f["expressionType"] != "SIMPLE" or f["clause"] != "WHERE":
+            bad(f"chart '{ch['slice_name']}': legacy filter shape is "
+                f"{f.get('expressionType')}/{f.get('clause')!r}, not SIMPLE/WHERE")
+        elif (f["subject"] != f["col"] or f["operator"] != f["op"]):
+            bad(f"chart '{ch['slice_name']}': the two filter halves disagree "
+                f"(col={f['col']!r} subject={f['subject']!r}, "
+                f"op={f['op']!r} operator={f['operator']!r})")
+        else:
+            ok(f"chart '{ch['slice_name']}': dual-shape filter on {f['col']} "
+               f"{f['op']}")
+
+print()
+print("== 2c. timeseries_limit_metric resolves to a metric label (t_cdaf248c) ==")
+# explore_json answers 400 "Metric 'age_hours' does not exist" when the chart's
+# timeseries_limit_metric is the bare column name and the metric's label is
+# something else ("Age (hours)"). Assert the sort metric is one the chart's own
+# `metrics` list defines (matched the way utils.get_metric_name does it).
+for ch in seed.build_charts(OBS):
+    tlm = ch["params"].get("timeseries_limit_metric")
+    if tlm is None:
+        continue
+    labels = [metric_label(m) for m in ch["params"].get("metrics", [])]
+    tl = metric_label(tlm)
+    if isinstance(tlm, str) and tl not in labels:
+        bad(f"chart '{ch['slice_name']}': timeseries_limit_metric is the bare "
+            f"string {tlm!r}, which is not a metric label here ({labels}) — "
+            f"explore_json 400 'Metric {tlm!r} does not exist'")
+    elif tl not in labels:
+        bad(f"chart '{ch['slice_name']}': timeseries_limit_metric label "
+            f"{tl!r} is not in the chart metrics {labels}")
+    else:
+        ok(f"chart '{ch['slice_name']}': timeseries_limit_metric resolves to "
+           f"metric label {tl!r}")
+
+print()
 print("== 3. table-name groups also carry source_name ==")
 # `orders` is raw_online AND raw_fulfillment; `products` is raw_pos AND raw_inv.
 for ch in seed.build_charts(OBS):
