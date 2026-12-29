@@ -3,9 +3,9 @@
 run_all.py — the one entrypoint for `airflow/dags/tests` (t_bddc7add)
 =====================================================================
 
-38 suites live in this directory. Before this file, TWO of them had a caller
+39 suites live in this directory. Before this file, TWO of them had a caller
 (`.github/workflows/data-lab-ci.yml` runs `test_manifest_vs_docs.py
---packages-only` and `test_semantic_serve_spec.py`) and the other 32 were
+--packages-only` and `test_semantic_serve_spec.py`) and the other 33 were
 documented one command at a time in `airflow/README.md`. Nothing listed them,
 nothing ran them together, and `test_support_ingest_contract.py` sat in the
 docstring-only state the card was filed for: pytest-style, no `__main__`, no
@@ -263,6 +263,10 @@ SUITES = {
     "test_dbt_build_concurrency.py": (
         "static",
         "reads the dbt project on disk + yaml — no dbt, no DB"),
+    "test_dbt_test_coverage.py": (
+        "static",
+        "reads the committed column inventory + coverage/exemptions.json + dbt "
+        "YAML/tests — no dbt, no DB"),
     "test_exec_report_export.py": (
         "static",
         "unittest cases over the exporter with its Superset/EDW clients stubbed"),
@@ -366,6 +370,7 @@ SUITES = {
 # in os.environ wins — a caller pointing a suite at a probe tree keeps control.
 ENV_TEMPLATES = {
     "test_dbt_build_concurrency.py": {"DBT_PROJECT": "{dbt}/grocery"},
+    "test_dbt_test_coverage.py": {"DBT_PROJECT": "{dbt}/grocery"},
     "test_dbt_inventory.py": {"DBT_PROJECT": "{dbt}/grocery"},
     "test_dbt_grocery_test_order.py": {"DBT_PROJECT": "{dbt}/grocery"},
     "test_dbt_layer_test_order.py": {"DBT_PROJECT": "{dbt}/support"},

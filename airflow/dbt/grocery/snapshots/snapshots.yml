@@ -83,6 +83,25 @@ snapshots:
       - name: termination_date
         description: "Termination date, NULL while active. A termination writes a new version rather than closing the last one silently, so 'active as of date X' is a predicate on this column inside the validity window."
 
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: location_id
+      - accepted_values:
+          arguments:
+            column_name: department
+            values: ['bakery', 'deli', 'management', 'meat', 'produce', 'store', 'transport', 'warehouse']
+      - accepted_values:
+          arguments:
+            column_name: status
+            values: ['active', 'terminated', 'on_leave']
+      - not_null:
+          arguments:
+            column_name: hire_date
+      - not_null:
+          arguments:
+            column_name: is_active
+
   - name: snap_pos_coupons
     description: >
       SCD2 history of `pos.coupons`. One row per version of one coupon, so the
@@ -142,6 +161,19 @@ snapshots:
       - name: uses_count
         description: "Redemption count as of this version. Monotone within a coupon's life, so it changes often by nature — tracked deliberately, because 'redemptions up to date X' is an attribution question."
 
+    data_tests:
+      - accepted_values:
+          arguments:
+            column_name: coupon_type
+            values: ['percent_off', 'dollar_off', 'bogo', 'free_item']
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: uses_count
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: is_active
+
   - name: snap_pos_loyalty_members
     description: >
       SCD2 history of `pos.loyalty_members`, tracking TIER ONLY. One row per
@@ -192,3 +224,12 @@ snapshots:
         description: "The member's points balance at the moment this version was written: the balance at which they ENTERED this tier. Frozen for the life of the version, so it is a tier-entry point and NOT a current balance — the current one is `stg_pos_loyalty_members.points_balance`."
       - name: signup_date
         description: "Original signup date. Constant across versions; carried so a version row is self-contained."
+
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: signup_date
+      - accepted_values:
+          arguments:
+            column_name: tier
+            values: ['bronze', 'silver', 'gold', 'platinum']

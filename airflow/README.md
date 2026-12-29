@@ -113,7 +113,7 @@ and a deep link to the run in the UI. Never the webhook URL — only its host.
 
 ## Running the tests in `airflow/dags/tests` (t_bddc7add)
 
-38 suites live in `dags/tests/`. They are plain-asserts scripts — no pytest
+39 suites live in `dags/tests/`. They are plain-asserts scripts — no pytest
 anywhere in this stack (`docker exec airflow-worker python -m pip list | grep -i
 pytest` is empty, and the host checkout has none either) — and they now have ONE
 entrypoint, which classifies each suite by what it needs:
@@ -138,7 +138,7 @@ docker exec -e PYTHONPATH=/opt/airflow/dags airflow-worker \
 
 | tier | suites | needs | where it runs |
 |---|---|---|---|
-| `static` | 13 | stdlib + PyYAML only — no `airflow`, no `psycopg2`, no database, no network, no docker | **blocks CI** (the static job's "dags/tests battery (blocking)" step) and runs on any checkout; also runs in `full-cycle.sh` **phase 8a-vii** on a slot, where `REQUIRE_SOURCE_CONTRACT=1` makes the source-contract skip a failure. **Two of the 13 read the repo tree** (`AGENTS.md`/`docs/`, `superset/setup.py`), which the worker does not mount: they are SKIPPED with the reason there, FAIL if a visible checkout has lost the file, and run from a complete checkout — see below |
+| `static` | 14 | stdlib + PyYAML only — no `airflow`, no `psycopg2`, no database, no network, no docker | **blocks CI** (the static job's "dags/tests battery (blocking)" step) and runs on any checkout; also runs in `full-cycle.sh` **phase 8a-vii** on a slot, where `REQUIRE_SOURCE_CONTRACT=1` makes the source-contract skip a failure. **Two of the 14 read the repo tree** (`AGENTS.md`/`docs/`, `superset/setup.py`), which the worker does not mount: they are SKIPPED with the reason there, FAIL if a visible checkout has lost the file, and run from a complete checkout — see below; `test_dbt_test_coverage.py` (t_e4e8d1ef) reads only the mounted dbt project (`coverage/column_inventory.json` + YAML) and runs on a slot too |
 | `worker` | 20 | the airflow image (`airflow`, `psycopg2`, the dbt tree, the `/opt/airflow/dags` layout) — still hermetic of any warehouse | `full-cycle.sh` **phase 8a-vii** in `airflow-worker` (the cycle's caller), and `--all` by hand; not GitHub CI (a hosted runner has none of it) |
 | `live` | 5 | a live EDW / source API / Airflow metadata DB; two write to a scratch schema | `full-cycle.sh` **phase 8b-iv** in `airflow-worker`, once the raw layer and the source are populated; `--tier live` by hand on a slot |
 
@@ -150,7 +150,7 @@ the tier is reached by every mode (`--verify` included):
 
 | phase | what it runs | where in the cycle | harness grep |
 |---|---|---|---|
-| **8a-vii** | `--tier static --tier worker` (13 + 20 suites; the 2 repo-tree ones skipped) | with the structural checks, before the data gates | `^(TOTAL:\|FAILED \|UNCLASSIFIED\|REGISTRY\|  (FAIL\|SKIP))` |
+| **8a-vii** | `--tier static --tier worker` (14 + 20 suites; the 2 repo-tree ones skipped) | with the structural checks, before the data gates | `^(TOTAL:\|FAILED \|UNCLASSIFIED\|REGISTRY\|  (FAIL\|SKIP))` |
 | **8b-iv** | `--tier live` (5 suites) | after 8b/8b-ii/8b-iii — it needs the raw layer and the source populated | the same |
 
 * **The static tier runs there too, not only the worker one.** Two of the three
@@ -195,7 +195,8 @@ neither `airflow` nor `psycopg2` installed — what CI's static job gets):
 ── static tier ──────────────────────────────────────────────────────
   PASS  test_dag_registry_guard.py             20 passed, 0 failed    1.2s
   PASS  test_dbt_build_concurrency.py          13 passed, 0 failed    0.1s
-  PASS  test_exec_report_export.py             21 passed, 0 failed    0.4s
+  PASS  test_dbt_test_coverage.py             1746 passed, 0 failed    0.6s
+  PASS  test_exec_report_export.py             21 passed, 0 failed    0.3s
   PASS  test_manifest_vs_docs.py               22 passed, 0 failed    0.1s
   PASS  test_retention_registry.py             71 passed, 0 failed    0.4s
   PASS  test_semantic_grain.py                 97 passed, 0 failed    0.1s
@@ -208,20 +209,20 @@ neither `airflow` nor `psycopg2` installed — what CI's static job gets):
   PASS  test_verisim_support_readiness.py      27 passed, 0 failed    0.1s
 
 
-TOTAL: 13 passed, 0 failed, 0 skipped
-checks: 764 passed, 0 failed (from 11 suite(s) that print a tally)
+TOTAL: 14 passed, 0 failed, 0 skipped
+checks: 2510 passed, 0 failed (from 12 suite(s) that print a tally)
 ```
 
 `--hermetic` re-runs that tier with `airflow`, `psycopg2`, `requests` and `boto3`
-made unimportable — the same **13 passed, 0 failed, 764 checks**, which is what
+made unimportable — the same **14 passed, 0 failed, 2510 checks**, which is what
 makes "these are the CI suites" a measurement rather than a claim. A suite that
 needed one of them reddens here and gets `worker` instead.
 
-**What `--all` prints in `airflow-worker`** (38 suites in the registry: 13
+**What `--all` prints in `airflow-worker`** (39 suites in the registry: 14
 `static` + 20 `worker` + 5 `live`). The two repo-tree `static` suites SKIP with
-their reason in the worker, so a slot run covers the other 36. `--hermetic` in the
-worker skips the same two, leaving **11 passed, 0 failed, 2 skipped**: the other
-eleven static suites need nothing.
+their reason in the worker, so a slot run covers the other 37. `--hermetic` in the
+worker skips the same two, leaving **12 passed, 0 failed, 2 skipped**: the other
+twelve static suites need nothing.
 
 **What the cycle's two phases print** (measured on test/107 2026-12-29, tree
 `23e93abe` — `run_all.py` byte-identical to
@@ -257,16 +258,20 @@ re-based on the floor — both arms, because only one is reachable per watermark
 watermark older than the policy window must be read from the floor *and say so*, a
 fresh one must go through untouched and silently.
 
-Adding the two measured phases gives a full battery on that slot of **36 passed,
-0 failed, 2 skipped** — `11 static + 20 worker + 5 live = 36` (13 static − the 2
-repo-tree skips) — and `369 + 544 + 415 = 1328` checks: the watermark suite is
-green, and the two repo-tree suites skip with their reason instead of printing one
-permanent `FAIL` line and one vacuous green (t_4e9ae68c). The two are the only skips.
+Adding the two measured phases gives a full battery on that slot of **37 passed,
+0 failed, 2 skipped** with this registry — `12 static + 20 worker + 5 live = 37`
+(14 static − the 2 repo-tree skips) — and the static half gains
+`test_dbt_test_coverage.py`'s 1,746 checks on top of the 369 recorded above; the
+phase 8a-vii totals quoted above were measured at tree `23e93abe`, before that
+suite existed, so they read `TOTAL: 32 passed, 0 failed, 2 skipped` on a tree that
+carries it. The watermark suite is green, and the two repo-tree suites skip with
+their reason instead of printing one permanent `FAIL` line and one vacuous green
+(t_4e9ae68c). The two are the only skips.
 
 **Two rules the runner enforces, because both are this defect's neighbours:**
 
 * **A `test_*.py` on disk that the runner's registry does not name is a
-  FAILURE**, named, and so is a registry entry whose file is gone. A 39th suite
+  FAILURE**, named, and so is a registry entry whose file is gone. A 40th suite
   therefore cannot be added without someone deciding which tier it runs in.
 * **`rc=0` with no output is a FAILURE.** A suite that prints nothing has
   reported no check — exactly how `test_support_ingest_contract.py` passed for

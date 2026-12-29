@@ -121,6 +121,13 @@ models:
   - dbt_expectations.expect_column_values_to_be_between:
       column_name: total_revenue
       min_value: 0
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [transaction_date, location_id]
+  - accepted_values:
+      arguments:
+        column_name: location_type
+        values: ['store', 'warehouse', 'dc']
 - name: mart_department_performance
   description: >
     Revenue and units sold per POS department, per location, per day — the
@@ -173,6 +180,9 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 10
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [transaction_date, location_id, department_id]
 - name: mart_department_labor
   description: >
     Department-level labor per location per day: scheduled shifts and hours,
@@ -219,6 +229,26 @@ models:
       max_value: 300
       config:
         severity: warn
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [report_date, location_id, department]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: attendance_rate_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: actual_hours
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: scheduled_cost
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: actual_cost
+        min_value: 0
 - name: mart_department_shrinkage
   description: >
     Shrink loss joined against department revenue, so the mart can answer "what
@@ -272,6 +302,23 @@ models:
   - name: total_value_lost
     tests:
     - not_null
+
+  data_tests:
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [report_date, location_id, department_id]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: units_sold
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: shrink_event_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_qty_lost
+        min_value: 0
 - name: mart_employee_cost
   description: >
     Labor cost per employee per day: what the rostered shift was scheduled to
@@ -316,6 +363,31 @@ models:
       figure comparable to a budget.
     tests:
     - not_null
+
+  data_tests:
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [employee_id, scheduled_date]
+  - accepted_values:
+      arguments:
+        column_name: department
+        values: ['bakery', 'deli', 'management', 'meat', 'produce', 'store', 'transport', 'warehouse']
+  - accepted_values:
+      arguments:
+        column_name: status
+        values: ['active', 'terminated', 'on_leave']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: actual_hours_worked
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: actual_labor_cost
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: daily_revenue
+        min_value: 0
 - name: mart_employee_productivity
   description: >
     Employee productivity per employee per day: POS transactions processed and
@@ -351,6 +423,31 @@ models:
       revenue: a cashier processes a whole basket including items others chose.
     tests:
     - not_null
+
+  data_tests:
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [employee_id, sale_date]
+  - accepted_values:
+      arguments:
+        column_name: department
+        values: ['bakery', 'deli', 'management', 'meat', 'produce', 'store', 'transport', 'warehouse']
+  - accepted_values:
+      arguments:
+        column_name: status
+        values: ['active', 'terminated', 'on_leave']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: hours_worked
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: revenue_per_hour
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: estimated_labor_cost
+        min_value: 0
 - name: mart_inventory_summary
   description: >
     Current stock position per product per location, with the last receipt seen
@@ -394,6 +491,36 @@ models:
   - dbt_expectations.expect_column_values_to_be_between:
       column_name: quantity_on_hand
       min_value: 0
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [product_id, location_id]
+  - relationships:
+      arguments:
+        column_name: sku
+        to: ref('stg_inv_products')
+        field: sku
+  - not_null:
+      arguments:
+        column_name: sku
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: quantity_reserved
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: reorder_qty
+        min_value: 0
+  - not_null:
+      arguments:
+        column_name: is_below_reorder
+  - accepted_values:
+      arguments:
+        column_name: stock_status
+        values: ['OK', 'REORDER', 'OUT_OF_STOCK']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_units_received
+        min_value: 0
 - name: mart_labor_efficiency
   description: >
     Labor scheduling versus actuals per department and location: attendance,
@@ -424,6 +551,21 @@ models:
   - name: shifts_scheduled
     tests:
     - not_null
+
+  data_tests:
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [scheduled_date, location_id, department]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: completion_rate_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: no_show_rate_pct
+        min_value: 0
+        max_value: 100
 - name: mart_location_performance
   description: >
     All-time performance rollup, one row per location — the store leaderboard /
@@ -457,6 +599,25 @@ models:
       through.
     tests:
     - not_null
+
+  data_tests:
+  - accepted_values:
+      arguments:
+        column_name: location_type
+        values: ['store', 'warehouse', 'dc']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_pos_revenue
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_loyalty_transactions
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: loyalty_attach_rate_pct
+        min_value: 0
+        max_value: 100
 - name: mart_loyalty_cohort
   description: >
     Loyalty programme membership snapshot: one row per member, with tier,
@@ -571,6 +732,15 @@ models:
   # invariant is asserted in tests/assert_loyalty_marts_reconcile.sql
   # (count == member count, and zero orphan members) instead, which
   # re-derives on growth and cannot go stale.
+
+  data_tests:
+  - not_null:
+      arguments:
+        column_name: signup_date
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: tier_total_members
+        min_value: 0
 - name: mart_product_performance
   description: >
     Product sales performance per product per location per day: units, gross and
@@ -617,6 +787,17 @@ models:
   - dbt_expectations.expect_column_values_to_be_between:
       column_name: units_sold
       min_value: 0
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [transaction_date, location_id, product_id]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: transaction_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_cost
+        min_value: 0
 - name: int_pos_sales_enriched
   description: >
     The single POS source for downstream sales marts: one row per transaction
@@ -677,6 +858,36 @@ models:
   # tests/assert_intermediate_layer_is_not_stale.sql.
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1000
+  - accepted_values:
+      arguments:
+        column_name: location_type
+        values: ['store', 'warehouse', 'dc']
+  - relationships:
+      arguments:
+        column_name: department_id
+        to: ref('stg_pos_departments')
+        field: department_id
+  - not_null:
+      arguments:
+        column_name: department_id
+  - relationships:
+      arguments:
+        column_name: member_id
+        to: ref('stg_pos_loyalty_members')
+        field: member_id
+  - accepted_values:
+      arguments:
+        column_name: member_tier
+        values: ['bronze', 'silver', 'gold', 'platinum']
+  - not_null:
+      arguments:
+        column_name: has_loyalty_member
+  - not_null:
+      arguments:
+        column_name: has_coupon
+  - not_null:
+      arguments:
+        column_name: has_deal
 - name: mart_category_sales_performance
   description: >
     Sales performance sliced by product category rather than department: revenue,
@@ -720,6 +931,13 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 100
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [transaction_date, location_id, category]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: transaction_count
+        min_value: 0
 - name: mart_product_price_elasticity
   description: >
     Per product per calendar month, the OLS slope of log units on log price over
@@ -847,6 +1065,25 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 50
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [product_id, sale_month]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: revenue
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: effective_price
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: reference_price
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: df_units
+        min_value: 0
 - name: mart_promotion_redemption
   description: >
     One row per promotion the source holds. Since t_27c2dcf7 that includes
@@ -884,6 +1121,41 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [promotion_type, promotion_id]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: uses_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: redemption_rate_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: attributed_txn_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: attributed_item_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: attributed_item_total
+        min_value: 0
+  - not_null:
+      arguments:
+        column_name: is_active
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: coupon_txn_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: combo_txn_count
+        min_value: 0
 - name: mart_promotion_effectiveness
   description: >
     Weekly ad effectiveness per (ad week, product, ad-ness). Rebuilt in
@@ -1102,6 +1374,13 @@ models:
   # data: 3,960 rows, 3,960 source grain keys, 0 orphans each way.
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [ad_week_start, ad_week_end, ad_name, product_id, is_ad_item, discount_pct, promoted_price]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: baseline_weekly_units
+        min_value: 0
 - name: mart_shrink_analysis
   description: >
     Shrinkage by product, location and type — the PRODUCT-grain member of the
@@ -1179,6 +1458,25 @@ models:
       - expired
       - spoilage
       - theft
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [event_date, location_id, product_id, shrinkage_type]
+  - relationships:
+      arguments:
+        column_name: sku
+        to: ref('stg_inv_products')
+        field: sku
+  - not_null:
+      arguments:
+        column_name: sku
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: event_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_quantity_lost
+        min_value: 0
 - name: int_inventory_daily_snapshot
   description: >
     Daily inventory position per product, location and date, built from real
@@ -1217,6 +1515,17 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 100
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [product_id, location_id, snapshot_date]
+  - accepted_values:
+      arguments:
+        column_name: location_type
+        values: ['store', 'warehouse', 'dc']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: sales_units
+        min_value: 0
 - name: int_shrinkage_attributed
   description: >
     Shrinkage events with product attributed to department and category — one row
@@ -1277,6 +1586,33 @@ models:
   # because the equality test fails first.
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
+  - relationships:
+      arguments:
+        column_name: sku
+        to: ref('stg_inv_products')
+        field: sku
+  - not_null:
+      arguments:
+        column_name: sku
+  - relationships:
+      arguments:
+        column_name: department_id
+        to: ref('stg_pos_departments')
+        field: department_id
+  - not_null:
+      arguments:
+        column_name: department_id
+  - accepted_values:
+      arguments:
+        column_name: location_type
+        values: ['store', 'warehouse', 'dc']
+  - not_null:
+      arguments:
+        column_name: recorded_at
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: quantity_lost
+        min_value: 0
 - name: mart_inventory_valuation
   description: >
     On-hand inventory valued AT COST, rolled up per location per department.
@@ -1318,6 +1654,28 @@ models:
   - dbt_expectations.expect_column_values_to_be_between:
       column_name: value_on_hand_cost
       min_value: 0
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [location_id, department_id]
+  - accepted_values:
+      arguments:
+        column_name: location_type
+        values: ['store', 'warehouse', 'dc']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: units_on_hand
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: units_available
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: value_available_cost
+        min_value: 0
+  - not_null:
+      arguments:
+        column_name: as_of_date
 - name: mart_shrinkage_analysis
   description: >
     Shrinkage by department / category / cause — the DEPARTMENT-grain member of
@@ -1380,6 +1738,21 @@ models:
       - expired
       - spoilage
       - theft
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [event_date, location_id, department_id, category, shrinkage_type]
+  - accepted_values:
+      arguments:
+        column_name: location_type
+        values: ['store', 'warehouse', 'dc']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: event_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_quantity_lost
+        min_value: 0
 - name: mart_inventory_turnover
   description: >
     Inventory turnover and stock aging per product per location, with cost and
@@ -1459,6 +1832,33 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 100
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [product_id, location_id]
+  - not_null:
+      arguments:
+        column_name: is_below_reorder
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_units_received_60d
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: receipt_count_60d
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: unit_cost
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: unit_price
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: margin_pct
+        min_value: 0
+        max_value: 100
 - name: mart_supply_chain_summary
   description: >
     Order-level supply-chain pipeline detail: store order -> fulfillment ->
@@ -1507,6 +1907,42 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 10
+  - not_null:
+      arguments:
+        column_name: order_dt
+  - relationships:
+      arguments:
+        column_name: warehouse_location_id
+        to: ref('stg_locations')
+        field: location_id
+  - not_null:
+      arguments:
+        column_name: warehouse_location_id
+  - relationships:
+      arguments:
+        column_name: fulfillment_id
+        to: ref('stg_fulfillment_orders')
+        field: fulfillment_id
+  - not_null:
+      arguments:
+        column_name: fulfillment_id
+  - accepted_values:
+      arguments:
+        column_name: fulfillment_status
+        values: ['pending', 'received', 'picked', 'picking', 'packed', 'loaded', 'shipped', 'delivered', 'cancelled']
+  - relationships:
+      arguments:
+        column_name: load_id
+        to: ref('stg_transport_loads')
+        field: load_id
+  - accepted_values:
+      arguments:
+        column_name: load_status
+        values: ['loading', 'in_transit', 'delivered', 'cancelled']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: hours_in_transit
+        min_value: 0
 - name: mart_hourly_sales_pattern
   description: >
     Sales by hour of day and day of week per store — a staffing-planning view
@@ -1559,6 +1995,12 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 24
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [hour_of_day, day_of_week, location_id]
+  - not_null:
+      arguments:
+        column_name: as_of_date
 - name: mart_delivery_performance
   description: >
     Delivery performance aggregated to the WEEK per warehouse: orders delivered,
@@ -1596,6 +2038,22 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [report_week_start, warehouse_location_id]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_fulfillments
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_loads
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: on_time_delivery_pct
+        min_value: 0
+        max_value: 100
 - name: mart_store_weekly_summary
   description: >
     Weekly consolidated store KPI snapshot: revenue, transactions, labor cost,
@@ -1642,6 +2100,29 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [week_start, location_id]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: loyalty_transaction_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: shrink_event_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: shrink_qty_lost
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_labor_hours
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_labor_cost
+        min_value: 0
 - name: mart_transport_load_summary
   description: >
     Per-load transport summary: truck, driver, route, transit time and status.
@@ -1692,6 +2173,46 @@ models:
       - in_transit
       - delivered
       - cancelled
+  - relationships:
+      arguments:
+        column_name: driver_id
+        to: ref('stg_employees')
+        field: employee_id
+  - not_null:
+      arguments:
+        column_name: driver_id
+  - relationships:
+      arguments:
+        column_name: warehouse_location_id
+        to: ref('stg_locations')
+        field: location_id
+  - not_null:
+      arguments:
+        column_name: warehouse_location_id
+  - relationships:
+      arguments:
+        column_name: store_location_id
+        to: ref('stg_locations')
+        field: location_id
+  - not_null:
+      arguments:
+        column_name: store_location_id
+  - not_null:
+      arguments:
+        column_name: departed_at
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: hours_in_transit
+        min_value: 0
+  - not_null:
+      arguments:
+        column_name: has_departed
+  - not_null:
+      arguments:
+        column_name: has_arrived
+  - not_null:
+      arguments:
+        column_name: is_on_time
 - name: mart_fleet_utilization
   description: >
     Fleet utilization per truck: total loads, transit hours, on-time rate and the
@@ -1737,6 +2258,23 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_hours_in_transit
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: on_time_rate_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_estimated_labor_cost
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: hours_per_load
+        min_value: 0
 - name: mart_transport_daily_metrics
   description: >
     Daily transport operations per warehouse: loads run, loads completed and the
@@ -1777,6 +2315,27 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [load_date, warehouse_location_id]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_transit_hours
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_estimated_labor_cost
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: on_time_rate_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: completion_rate_pct
+        min_value: 0
+        max_value: 100
 - name: mart_attendance_summary
   description: >
     Daily attendance per employee, pivoted from the raw timeclock event stream:
@@ -1822,6 +2381,39 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [employee_id, event_date]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_clocked_hours
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_break_hours
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: clock_in_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: clock_out_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: break_start_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: break_end_count
+        min_value: 0
+  - not_null:
+      arguments:
+        column_name: has_complete_pair
+  - not_null:
+      arguments:
+        column_name: has_unpaired_events
 - name: mart_daily_attendance_stats
   description: >
     Store-level rollup of daily attendance: how many employees were present and
@@ -1854,6 +2446,25 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [event_date, location_id]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_clocked_hours
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_break_hours
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: multi_clock_in_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: multi_clock_out_count
+        min_value: 0
 - name: mart_employee_hours_vs_schedule
   description: >
     Hours worked against hours scheduled, per employee per day — the cross-org
@@ -1900,6 +2511,50 @@ models:
         - UNSCHEDULED
         - UNKNOWN
   - name: hours_attainment_pct
+
+  data_tests:
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [employee_id, report_date]
+  - relationships:
+      arguments:
+        column_name: location_id
+        to: ref('stg_locations')
+        field: location_id
+  - not_null:
+      arguments:
+        column_name: location_id
+  - accepted_values:
+      arguments:
+        column_name: department
+        values: ['bakery', 'deli', 'management', 'meat', 'produce', 'store', 'transport', 'warehouse']
+  - not_null:
+      arguments:
+        column_name: is_active
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: scheduled_hours
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: schedule_actual_hours
+        min_value: 0
+  - accepted_values:
+      arguments:
+        column_name: schedule_status
+        values: ['called_out', 'completed', 'no_show', 'scheduled']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_clocked_hours
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_break_hours
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: estimated_labor_cost
+        min_value: 0
 - name: mart_fulfillment_operations
   description: >
     Picker performance and order status per fulfillment: requested versus picked
@@ -1974,6 +2629,21 @@ models:
       column_name: hours_to_fulfill
       min_value: 0
       max_value: 4
+  - not_null:
+      arguments:
+        column_name: order_received_at
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_items
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: avg_fill_rate_pct
+        min_value: 0
+        max_value: 100
+  - not_null:
+      arguments:
+        column_name: has_items
 - name: mart_fulfillment_pick_accuracy
   description: >
     Pick accuracy per order: how often an order is picked exactly as requested
@@ -2012,6 +2682,37 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
+  - accepted_values:
+      arguments:
+        column_name: fulfillment_status
+        values: ['pending', 'received', 'picked', 'picking', 'packed', 'loaded', 'shipped', 'delivered', 'cancelled']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: avg_fill_rate_pct
+        min_value: 0
+        max_value: 100
+  - not_null:
+      arguments:
+        column_name: is_perfect_order
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: avg_shorted_line_fill_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_fill_rate_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: perfect_line_rate_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_qty_shorted
+        min_value: 0
 - name: mart_daily_fulfillment_summary
   description: >
     Daily warehouse fulfillment operations: orders, line items and picked
@@ -2078,6 +2779,32 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [report_date, warehouse_location_id]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_qty_requested
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_qty_picked
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: daily_fill_rate_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: completion_rate_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: short_rate_pct
+        min_value: 0
+        max_value: 100
 - name: mart_order_fulfillment_funnel
   description: >
     End-to-end order lifecycle across store order, fulfillment and delivery, one
@@ -2161,6 +2888,53 @@ models:
       column_name: hours_to_approve
       min_value: 0
       max_value: 6
+  - not_null:
+      arguments:
+        column_name: order_dt
+  - relationships:
+      arguments:
+        column_name: warehouse_location_id
+        to: ref('stg_locations')
+        field: location_id
+  - not_null:
+      arguments:
+        column_name: warehouse_location_id
+  - not_null:
+      arguments:
+        column_name: approved_dt
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_qty_ordered
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_qty_approved
+        min_value: 0
+  - relationships:
+      arguments:
+        column_name: fulfillment_id
+        to: ref('stg_fulfillment_orders')
+        field: fulfillment_id
+  - not_null:
+      arguments:
+        column_name: fulfillment_id
+  - accepted_values:
+      arguments:
+        column_name: fulfillment_status
+        values: ['pending', 'received', 'picked', 'picking', 'packed', 'loaded', 'shipped', 'delivered', 'cancelled']
+  - relationships:
+      arguments:
+        column_name: load_id
+        to: ref('stg_transport_loads')
+        field: load_id
+  - accepted_values:
+      arguments:
+        column_name: load_status
+        values: ['loading', 'in_transit', 'delivered', 'cancelled']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: hours_in_transit
+        min_value: 0
 - name: int_hr_labor_enriched
   description: >
     HR/labor enrichment: schedules joined to timeclock-derived attendance and
@@ -2196,6 +2970,54 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [employee_id, scheduled_date, location_id]
+  - accepted_values:
+      arguments:
+        column_name: department
+        values: ['bakery', 'deli', 'management', 'meat', 'produce', 'store', 'transport', 'warehouse']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: scheduled_hours
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: schedule_actual_hours
+        min_value: 0
+  - accepted_values:
+      arguments:
+        column_name: schedule_status
+        values: ['called_out', 'completed', 'no_show', 'scheduled']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_clocked_hours
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_break_hours
+        min_value: 0
+  - accepted_values:
+      arguments:
+        column_name: location_type
+        values: ['store', 'warehouse', 'dc']
+  - not_null:
+      arguments:
+        column_name: is_late_arrival
+  - not_null:
+      arguments:
+        column_name: is_overtime
+  - not_null:
+      arguments:
+        column_name: is_break_compliant
+  - accepted_values:
+      arguments:
+        column_name: attendance_status
+        values: ['ATTENDED', 'PARTIAL', 'SHORT', 'NO_SHOW', 'UNSCHEDULED', 'UNKNOWN']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: employee_cost
+        min_value: 0
 - name: mart_labor_cost_by_department
   description: >
     Labor cost against a revenue proxy, per department, per store, per day.
@@ -2236,6 +3058,30 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [report_date, location_id, department]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: scheduled_hours
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: actual_hours
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: scheduled_cost
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: attendance_rate_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: revenue_proxy
+        min_value: 0
 - name: mart_attendance_compliance
   description: >
     Attendance and compliance rates per department, store and day, derived from
@@ -2282,6 +3128,19 @@ models:
       column_name: late_arrival_rate_pct
       min_value: 0
       max_value: 100
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [report_date, location_id, department]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: overtime_rate_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: break_compliance_rate_pct
+        min_value: 0
+        max_value: 100
 - name: int_fulfillment_enriched
   description: >
     Fulfillment enrichment: store orders joined to their items, fulfillment, pick
@@ -2381,6 +3240,60 @@ models:
       column_name: days_order_to_fulfill
       min_value: 0
       max_value: 1.5
+  - unique:
+      arguments:
+        column_name: order_id
+  - not_null:
+      arguments:
+        column_name: approved_dt
+  - accepted_values:
+      arguments:
+        column_name: order_status
+        values: ['pending', 'approved', 'picking', 'shipped', 'delivered', 'cancelled']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_qty_ordered
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_qty_approved
+        min_value: 0
+  - relationships:
+      arguments:
+        column_name: fulfillment_id
+        to: ref('stg_fulfillment_orders')
+        field: fulfillment_id
+  - not_null:
+      arguments:
+        column_name: fulfillment_id
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: pick_qty_requested
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: pick_qty_picked
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_shorted_qty
+        min_value: 0
+  - relationships:
+      arguments:
+        column_name: load_id
+        to: ref('stg_transport_loads')
+        field: load_id
+  - accepted_values:
+      arguments:
+        column_name: load_status
+        values: ['loading', 'in_transit', 'delivered', 'cancelled']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: hours_in_transit
+        min_value: 0
+  - not_null:
+      arguments:
+        column_name: on_time
 - name: mart_supply_chain_kpis
   description: >
     Supply-chain rates: fill rate, short rate, on-time rate.
@@ -2448,6 +3361,40 @@ models:
   data_tests:
   - dbt_expectations.expect_table_row_count_to_be_between:
       min_value: 1
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [report_date, warehouse_location_id, store_location_id]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: order_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_qty_requested
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_qty_picked
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_shorted_qty
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: fill_rate_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: short_rate_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: on_time_rate_pct
+        min_value: 0
+        max_value: 100
 - name: mart_order_cycle_time
   description: >
     Order cycle time: order to fulfillment, fulfillment to delivery, and total
@@ -2497,6 +3444,36 @@ models:
 
 # ── int_transport_enriched ────────────────────────────────────────────────
 # Grain: one row per load_id
+  - unique:
+      arguments:
+        column_name: order_id
+  - relationships:
+      arguments:
+        column_name: warehouse_location_id
+        to: ref('stg_locations')
+        field: location_id
+  - not_null:
+      arguments:
+        column_name: warehouse_location_id
+  - accepted_values:
+      arguments:
+        column_name: order_status
+        values: ['pending', 'approved', 'picking', 'shipped', 'delivered', 'cancelled']
+  - accepted_values:
+      arguments:
+        column_name: fulfillment_status
+        values: ['pending', 'received', 'picked', 'picking', 'packed', 'loaded', 'shipped', 'delivered', 'cancelled']
+  - accepted_values:
+      arguments:
+        column_name: load_status
+        values: ['loading', 'in_transit', 'delivered', 'cancelled']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: hours_in_transit
+        min_value: 0
+  - not_null:
+      arguments:
+        column_name: on_time
 
 - name: int_transport_enriched
   description: >
@@ -2548,6 +3525,35 @@ models:
 
 # ── mart_route_efficiency ─────────────────────────────────────────────────
 # Grain: one row per route_key (warehouse_location_id -> destination_location_id)
+  - relationships:
+      arguments:
+        column_name: driver_id
+        to: ref('stg_employees')
+        field: employee_id
+  - not_null:
+      arguments:
+        column_name: driver_id
+  - not_null:
+      arguments:
+        column_name: route_key
+  - not_null:
+      arguments:
+        column_name: departed_at
+  - accepted_values:
+      arguments:
+        column_name: status
+        values: ['loading', 'in_transit', 'delivered', 'cancelled']
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: hours_in_transit
+        min_value: 0
+  - not_null:
+      arguments:
+        column_name: load_date
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: estimated_labor_cost
+        min_value: 0
 
 - name: mart_route_efficiency
   description: >
@@ -2611,6 +3617,22 @@ models:
 
 # ── mart_fleet_cost ───────────────────────────────────────────────────────
 # Grain: one row per (truck_id, driver_id)
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_transit_hours
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: estimated_route_cost_labor
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: completion_rate_pct
+        min_value: 0
+        max_value: 100
+  - not_null:
+      arguments:
+        column_name: as_of_date
 
 - name: mart_fleet_cost
   description: >
@@ -2688,6 +3710,20 @@ models:
 # the business clock. Both events of one business day keep distinct pt_ids, so
 # the grain is unchanged — measured 35,071 rows / 35,071 distinct keys before and
 # after the change on dev/106, 2026-11-16.
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [truck_id, driver_id]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_hours_in_transit
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: estimated_labor_cost
+        min_value: 0
+  - not_null:
+      arguments:
+        column_name: as_of_date
 
 - name: int_loyalty_enriched
   description: >
@@ -2763,6 +3799,37 @@ models:
 
 # ── mart_loyalty_rfm ──────────────────────────────────────────────────────
 # Grain: one row per member_id
+  - accepted_values:
+      arguments:
+        column_name: current_tier
+        values: ['bronze', 'silver', 'gold', 'platinum']
+  - not_null:
+      arguments:
+        column_name: signup_date
+  - not_null:
+      arguments:
+        column_name: pt_id
+  - unique:
+      arguments:
+        column_name: pt_id
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: points_earned
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: points_redeemed
+        min_value: 0
+  - not_null:
+      arguments:
+        column_name: tier_changed
+  - not_null:
+      arguments:
+        column_name: activity_ts
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: transaction_total
+        min_value: 0
 
 - name: mart_loyalty_rfm
   description: >
@@ -2878,6 +3945,15 @@ models:
 # ── mart_loyalty_engagement ───────────────────────────────────────────────
 # Grain: one 'ALL' rollup row + one row per current_tier
 
+  data_tests:
+  - accepted_values:
+      arguments:
+        column_name: tier
+        values: ['bronze', 'silver', 'gold', 'platinum']
+  - not_null:
+      arguments:
+        column_name: signup_date
+
 - name: mart_loyalty_engagement
   description: >
     Programme-wide loyalty engagement: active rate, redemption rate, points
@@ -2963,6 +4039,31 @@ models:
 #
 # Empty on a slot whose source predates t_959cd040: both inputs degrade to empty
 # sets there, so this table being empty is expected and is NOT a red build.
+  - unique:
+      arguments:
+        column_name: current_tier
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: member_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: active_rate_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: redemption_rate_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: points_liability
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: total_members
+        min_value: 0
 
 - name: mart_lost_sales_safety_stock
   description: >
@@ -3076,6 +4177,63 @@ models:
 # NEVER joined to stg_inv_stockout_events — that is what the SHOP could not sell,
 # this is what the VENDOR could not deliver. See the model's header and
 # assert_vendor_and_shop_shortages_stay_separate.sql.
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [location_id, product_id, demand_date]
+  - accepted_values:
+      arguments:
+        column_name: location_type
+        values: ['store', 'warehouse', 'dc']
+  - relationships:
+      arguments:
+        column_name: sku
+        to: ref('stg_inv_products')
+        field: sku
+  - not_null:
+      arguments:
+        column_name: sku
+  - relationships:
+      arguments:
+        column_name: department_id
+        to: ref('stg_pos_departments')
+        field: department_id
+  - not_null:
+      arguments:
+        column_name: department_id
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: unit_cost
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: current_price
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: line_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: short_line_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: walk_away_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: quantity_on_hand
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: reorder_qty
+        min_value: 0
+  - not_null:
+      arguments:
+        column_name: stock_last_updated
+  - not_null:
+      arguments:
+        column_name: short_above_reorder_point
 
 - name: mart_vendor_performance
   description: >
@@ -3215,12 +4373,60 @@ models:
   - name: money_outstanding
     description: "outstanding_amount, surfaced under its own name because it is the number a buyer acts on."
     tests: [not_null]
-  - name: source_relation_available
+  - name: suppliers_source_available
     description: >
       False when stg_inv_suppliers itself came from its degradation branch, i.e.
       this slot's source predates t_57b1a1ab. On such a slot this table holds ZERO
       rows, so this reads as a fact on a populated table rather than a vendor
       judgement.
+
+  data_tests:
+  - not_null:
+      arguments:
+        column_name: is_active
+  - not_null:
+      arguments:
+        column_name: credit_eligible
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: scheduled_store_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: dsd_store_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: units_requested
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: units_picked
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: reason_out_of_stock
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: dsd_units_delivered
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: dsd_missed_drop_units
+        min_value: 0
+  - not_null:
+      arguments:
+        column_name: short_ship_feed_present
+  - not_null:
+      arguments:
+        column_name: credit_memo_feed_present
+  - not_null:
+      arguments:
+        column_name: dsd_feed_present
+  - not_null:
+      arguments:
+        column_name: suppliers_source_available
 
 - name: mart_labor_cost_as_of
   # Grain: one row per (employee_id, scheduled_date) — deliberately IDENTICAL to
@@ -3328,6 +4534,56 @@ models:
     # `tests/assert_mart_labor_cost_as_of_no_fanout.sql` compares this mart's row
     # count against its upstream's, which is the only direction the snapshot join
     # can fail in.
+    - dbt_expectations.expect_compound_columns_to_be_unique:
+        arguments:
+          column_list: [employee_id, scheduled_date]
+    - relationships:
+        arguments:
+          column_name: location_id
+          to: ref('stg_locations')
+          field: location_id
+    - not_null:
+        arguments:
+          column_name: location_id
+    - accepted_values:
+        arguments:
+          column_name: asof_department
+          values: ['bakery', 'deli', 'management', 'meat', 'produce', 'store', 'transport', 'warehouse']
+    - accepted_values:
+        arguments:
+          column_name: asof_status
+          values: ['active', 'terminated', 'on_leave']
+    - dbt_expectations.expect_column_values_to_be_between:
+        arguments:
+          column_name: scheduled_hours
+          min_value: 0
+    - dbt_expectations.expect_column_values_to_be_between:
+        arguments:
+          column_name: actual_hours_worked
+          min_value: 0
+    - dbt_expectations.expect_column_values_to_be_between:
+        arguments:
+          column_name: current_scheduled_labor_cost
+          min_value: 0
+    - dbt_expectations.expect_column_values_to_be_between:
+        arguments:
+          column_name: current_actual_labor_cost
+          min_value: 0
+    - dbt_expectations.expect_column_values_to_be_between:
+        arguments:
+          column_name: asof_scheduled_labor_cost
+          min_value: 0
+    - dbt_expectations.expect_column_values_to_be_between:
+        arguments:
+          column_name: asof_actual_labor_cost
+          min_value: 0
+    - dbt_expectations.expect_column_values_to_be_between:
+        arguments:
+          column_name: daily_revenue
+          min_value: 0
+    - not_null:
+        arguments:
+          column_name: scheduled_after_termination
 
 - name: mart_online_channel_daily
   # Grain: one row per (order_date, location_id, fulfillment_type). `fulfillment_type`
@@ -3504,6 +4760,23 @@ models:
     # an invariant the model cannot break silently. Asserted as a singular test
     # (tests/assert_online_channel_daily_money_partition.sql) because it compares
     # three columns to one another — a schema test cannot express that.
+    - dbt_expectations.expect_compound_columns_to_be_unique:
+        arguments:
+          column_list: [order_date, location_id, fulfillment_type]
+    - accepted_values:
+        arguments:
+          column_name: location_type
+          values: ['store', 'warehouse', 'dc']
+    - dbt_expectations.expect_column_values_to_be_between:
+        arguments:
+          column_name: cancellation_rate_pct
+          min_value: 0
+          max_value: 100
+    - dbt_expectations.expect_column_values_to_be_between:
+        arguments:
+          column_name: no_show_rate_pct
+          min_value: 0
+          max_value: 100
 
 - name: mart_online_fulfillment
   # Grain: one row per (order_date, location_id, fulfillment_type) — deliberately
@@ -3657,6 +4930,13 @@ models:
 # no grain and NO TESTS AT ALL. It is the panel mart_product_price_elasticity
 # regresses on, so it sits directly under the project's most argued-about
 # number — a silent, untested, undocumented input to it.
+    - dbt_expectations.expect_compound_columns_to_be_unique:
+        arguments:
+          column_list: [order_date, location_id, fulfillment_type]
+    - accepted_values:
+        arguments:
+          column_name: location_type
+          values: ['store', 'warehouse', 'dc']
 
 - name: int_price_elasticity_panel
   description: >
@@ -3707,6 +4987,21 @@ models:
 # states the convention this project follows: one flat `models:` block holding the
 # mart_* models AND the int_* intermediates, each for the same reason — its grain
 # is load-bearing and its column list is misleading without the caveats.)
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [product_id, sale_month, sale_date]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: day_units
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: day_revenue
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: day_paid_price
+        min_value: 0
 
 - name: int_customer_household
   description: >

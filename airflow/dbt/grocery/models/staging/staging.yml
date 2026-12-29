@@ -38,6 +38,12 @@ models:
       - dbt_expectations.expect_column_values_to_be_in_set:
           column_name: location_type
           value_set: ['store', 'warehouse']
+      - not_null:
+          arguments:
+            column_name: opened_date
+      - not_null:
+          arguments:
+            column_name: is_active
 
   - name: stg_employees
     description: >
@@ -79,6 +85,12 @@ models:
       - dbt_expectations.expect_column_values_to_be_in_set:
           column_name: status
           value_set: ['active', 'terminated']
+      - not_null:
+          arguments:
+            column_name: hire_date
+      - not_null:
+          arguments:
+            column_name: is_active
 
   - name: stg_hr_schedules
     description: >
@@ -129,6 +141,27 @@ models:
             severity: warn
 
   # ── POS ───────────────────────────────────────────────────────────────────
+      - accepted_values:
+          arguments:
+            column_name: department
+            values: ['bakery', 'deli', 'management', 'meat', 'produce', 'store', 'transport', 'warehouse']
+      - not_null:
+          arguments:
+            column_name: shift_start
+      - not_null:
+          arguments:
+            column_name: shift_end
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: scheduled_hours
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: actual_hours
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: created_at
 
   - name: stg_pos_departments
     description: >
@@ -208,6 +241,30 @@ models:
     data_tests:
       - dbt_expectations.expect_table_row_count_to_be_between:
           min_value: 100
+      - not_null:
+          arguments:
+            column_name: upc
+      - unique:
+          arguments:
+            column_name: upc
+      - accepted_values:
+          arguments:
+            column_name: unit_of_measure
+            values: ['each', 'lb', 'oz', 'kg', 'pack', 'case']
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: margin_pct
+            min_value: 0
+            max_value: 100
+      - not_null:
+          arguments:
+            column_name: is_organic
+      - not_null:
+          arguments:
+            column_name: is_local
+      - not_null:
+          arguments:
+            column_name: is_active
 
   - name: stg_pos_transactions
     description: >
@@ -320,6 +377,18 @@ models:
           or_equal: true
           config:
             severity: warn
+      - not_null:
+          arguments:
+            column_name: transaction_hour
+      - not_null:
+          arguments:
+            column_name: has_loyalty_member
+      - not_null:
+          arguments:
+            column_name: has_coupon
+      - not_null:
+          arguments:
+            column_name: has_deal
 
   - name: stg_pos_transaction_items
     description: >
@@ -611,6 +680,12 @@ models:
           household" (available = true) and "this slot has no customer dimension"
           (available = false) — and nothing else in the row tells them apart.
 
+    data_tests:
+      - accepted_values:
+          arguments:
+            column_name: tier
+            values: ['bronze', 'silver', 'gold', 'platinum']
+
   - name: stg_pos_returns
     description: >
       POS returns: one row per return, with its reason and refund total.
@@ -657,6 +732,24 @@ models:
       - dbt_expectations.expect_column_values_to_be_in_set:
           column_name: refund_method
           value_set: ['original_payment', 'cash', 'store_credit']
+      - relationships:
+          arguments:
+            column_name: member_id
+            to: ref('stg_pos_loyalty_members')
+            field: member_id
+      - not_null:
+          arguments:
+            column_name: return_date
+      - not_null:
+          arguments:
+            column_name: is_restocked
+      # Soft: open upstream generator scenario enum; warn until the source contract pins the scenario set (t_e4e8d1ef).
+      - accepted_values:
+          arguments:
+            column_name: scenario_tag
+            values: ['normal', 'rush_hour', 'memorial_day_weekend', 'memorial_day_weekend+rush_hour', 'independence_day', 'independence_day+rush_hour', 'labor_day_weekend', 'christmas', 'christmas+rush_hour', 'pre_christmas', 'pre_christmas+rush_hour', 'pre_christmas+weather_severe', 'pre_christmas+rush_hour+weather_severe', 'rush_hour+weather_severe', 'thanksgiving_week', 'thanksgiving_week+rush_hour', 'weather_severe']
+          config:
+            severity: warn
 
   - name: stg_pos_return_items
     description: >
@@ -691,6 +784,16 @@ models:
         tests: [not_null]
       - name: refund_amount
         tests: [not_null]
+
+    data_tests:
+      - relationships:
+          arguments:
+            column_name: product_id
+            to: ref('stg_pos_products')
+            field: product_id
+      - not_null:
+          arguments:
+            column_name: product_id
 
   - name: stg_online_orders
     description: >
@@ -752,6 +855,30 @@ models:
       - dbt_expectations.expect_column_values_to_be_in_set:
           column_name: payment_method
           value_set: ['credit', 'debit', 'mobile_pay']
+      - relationships:
+          arguments:
+            column_name: member_id
+            to: ref('stg_pos_loyalty_members')
+            field: member_id
+      - not_null:
+          arguments:
+            column_name: order_date
+      - not_null:
+          arguments:
+            column_name: is_completed
+      - not_null:
+          arguments:
+            column_name: is_cancelled
+      - not_null:
+          arguments:
+            column_name: is_no_show
+      # Soft: open upstream generator scenario enum; warn until the source contract pins the scenario set (t_e4e8d1ef).
+      - accepted_values:
+          arguments:
+            column_name: scenario_tag
+            values: ['normal', 'rush_hour', 'memorial_day_weekend', 'memorial_day_weekend+rush_hour', 'independence_day', 'independence_day+rush_hour', 'labor_day_weekend', 'christmas', 'christmas+rush_hour', 'pre_christmas', 'pre_christmas+rush_hour', 'pre_christmas+weather_severe', 'pre_christmas+rush_hour+weather_severe', 'rush_hour+weather_severe', 'thanksgiving_week', 'thanksgiving_week+rush_hour', 'weather_severe']
+          config:
+            severity: warn
 
   - name: stg_online_order_items
     description: >
@@ -797,6 +924,16 @@ models:
   # without removing that read order first. t_7e427ee6: reading them the other way
   # round failed a fresh seed with 10 events at 20:04:13.717 whose orders the
   # window had already closed over.
+
+    data_tests:
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: unit_price
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: line_total
+            min_value: 0
   - name: stg_online_order_events
     description: >
       Online order status events: one row per state change over an order's life.
@@ -819,6 +956,11 @@ models:
           - relationships:
               to: ref('stg_online_orders')
               field: order_id
+
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: event_dt
 
   - name: stg_pos_loyalty_point_transactions
     description: >
@@ -876,6 +1018,14 @@ models:
         description: "The member's ledger balance after this event."
         tests: [not_null]
 
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: tier_changed
+      - not_null:
+          arguments:
+            column_name: created_at
+
   - name: stg_pos_price_history
     description: >
       Product price history: one row per recorded price change.
@@ -908,6 +1058,22 @@ models:
               to: ref('stg_pos_products')
               field: product_id
 
+    data_tests:
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: old_price
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: new_price
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: changed_at
+      - not_null:
+          arguments:
+            column_name: changed_date
+
   - name: stg_pos_coupons
     description: >
       Every coupon the source holds, retired ones included: the ingest calls the
@@ -932,6 +1098,16 @@ models:
         description: "Source's own retirement flag: `seed_coupons` sets it FALSE once `valid_until` passes and never deletes the row. Deliberately NOT recomputed from `valid_until` — the source does not derive it that way, and the route's own filter reads both (`is_active = TRUE AND valid_until >= CURRENT_DATE`), so a coupon can be flagged inactive ahead of its window ending. Load-bearing since t_8f7268ae: it is what distinguishes a retired coupon from a live one in a full mirror."
         tests:
           - not_null
+
+    data_tests:
+      - accepted_values:
+          arguments:
+            column_name: coupon_type
+            values: ['percent_off', 'dollar_off', 'bogo', 'free_item']
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: uses_count
+            min_value: 0
 
   - name: stg_pos_combo_deals
     description: >-
@@ -967,6 +1143,20 @@ models:
           - not_null
 
   # ── Timeclock ─────────────────────────────────────────────────────────────
+
+    data_tests:
+      - accepted_values:
+          arguments:
+            column_name: deal_type
+            values: ['x_for_price', 'bogo', 'percent_off_second', 'mix_and_match']
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: trigger_qty
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: deal_price
+            min_value: 0
 
   - name: stg_timeclock_events
     description: >
@@ -1020,6 +1210,11 @@ models:
 
   # ── Ordering ──────────────────────────────────────────────────────────────
 
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: event_time
+
   - name: stg_ordering_store_orders
     description: >
       Store orders (the supply chain's inbound order): one row per store order, with
@@ -1059,6 +1254,14 @@ models:
         tests: [not_null]
       - name: status
         tests: [not_null]
+
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: order_date
+      - not_null:
+          arguments:
+            column_name: approved_dt
 
   - name: stg_ordering_store_order_items
     description: >
@@ -1145,6 +1348,13 @@ models:
       - dbt_expectations.expect_column_pair_values_A_to_be_greater_than_B:
           column_A: completed_at
           column_B: started_at
+      - accepted_values:
+          arguments:
+            column_name: status
+            values: ['pending', 'received', 'picked', 'picking', 'packed', 'loaded', 'shipped', 'delivered', 'cancelled']
+      - not_null:
+          arguments:
+            column_name: created_at
 
   - name: stg_fulfillment_items
     description: >
@@ -1189,6 +1399,19 @@ models:
           value_set: ['picked', 'short']
 
   # ── Transport ─────────────────────────────────────────────────────────────
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: quantity_requested
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: quantity_picked
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: fill_rate_pct
+            min_value: 0
+            max_value: 100
 
   - name: stg_transport_trucks
     description: >
@@ -1288,6 +1511,22 @@ models:
           - dbt_expectations.expect_column_values_to_be_between:
               min_value: 1
               max_value: 5000
+
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: departed_at
+      - accepted_values:
+          arguments:
+            column_name: status
+            values: ['loading', 'in_transit', 'delivered', 'cancelled']
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: hours_in_transit
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: load_date
 
   - name: stg_transport_load_items
     description: >
@@ -1392,6 +1631,18 @@ models:
       - name: supplier_id_available
         description: "False when supplier_id came from the degradation branch rather than the source. Not business data; nothing filters on it."
 
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: sku
+      - unique:
+          arguments:
+            column_name: sku
+      - accepted_values:
+          arguments:
+            column_name: unit_of_measure
+            values: ['each', 'lb', 'oz', 'kg', 'pack', 'case']
+
   - name: stg_inv_stock_levels
     description: >
       Current stock on hand: one row per stock record (product per location).
@@ -1426,6 +1677,23 @@ models:
           - relationships:
               to: ref('stg_locations')
               field: location_id
+
+    data_tests:
+      - relationships:
+          arguments:
+            column_name: sku
+            to: ref('stg_inv_products')
+            field: sku
+      - not_null:
+          arguments:
+            column_name: sku
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: reorder_qty
+            min_value: 0
+      - not_null:
+          arguments:
+            column_name: is_below_reorder
 
   - name: stg_inv_receipts
     description: >
@@ -1491,6 +1759,18 @@ models:
   # model that reconciles product_id with inv_product_id. stg_inv_stock_levels
   # already carries supplier_name for the per-product-per-location view.
 
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: received_dt
+      - not_null:
+          arguments:
+            column_name: received_date
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: total_cost
+            min_value: 0
+
   - name: stg_inv_receipt_items
     description: >
       Receipt lines: one row per product on a receipt, with the quantity received.
@@ -1530,6 +1810,20 @@ models:
               field: product_id
               config:
                 severity: warn
+
+    data_tests:
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: quantity
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: unit_cost
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: line_total
+            min_value: 0
 
   - name: stg_inv_shrinkage_events
     description: >
@@ -1594,6 +1888,16 @@ models:
   # REFERENCING_ROUTES declares for these two routes: the FK is only assertable
   # because the parent route is read AFTER the child (test_load_order 1b/1c
   # fails if either side drifts).
+      - not_null:
+          arguments:
+            column_name: event_date
+      - not_null:
+          arguments:
+            column_name: recorded_at
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: quantity_lost
+            min_value: 0
 
   - name: stg_inv_stockout_events
     description: >
@@ -1753,6 +2057,18 @@ models:
       - name: event_dt
         tests: [not_null]
 
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: event_date
+      # Soft: open upstream generator scenario enum; warn until the source contract pins the scenario set (t_e4e8d1ef).
+      - accepted_values:
+          arguments:
+            column_name: scenario_tag
+            values: ['normal', 'rush_hour', 'memorial_day_weekend', 'memorial_day_weekend+rush_hour', 'independence_day', 'independence_day+rush_hour', 'labor_day_weekend', 'christmas', 'christmas+rush_hour', 'pre_christmas', 'pre_christmas+rush_hour', 'pre_christmas+weather_severe', 'pre_christmas+rush_hour+weather_severe', 'rush_hour+weather_severe', 'thanksgiving_week', 'thanksgiving_week+rush_hour', 'weather_severe']
+          config:
+            severity: warn
+
   - name: stg_inv_sku_demand_daily
     description: >
       One row per (location_id, product_id, demand_date): requested, fulfilled
@@ -1902,6 +2218,16 @@ models:
       # no not_null here. A mart needing the real per-vendor product count counts
       # stg_inv_products itself rather than trusting a request-time tally.
 
+    data_tests:
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: product_count
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: short_ship_count
+            min_value: 0
+
   - name: stg_inv_supplier_delivery_schedules
     description: >
       One row per (supplier_id, location_id, delivery_weekday) — when a DSD
@@ -1954,6 +2280,9 @@ models:
               - supplier_id
               - location_id
               - delivery_weekday
+      - not_null:
+          arguments:
+            column_name: is_active
 
   - name: stg_inv_short_ship_events
     description: >
@@ -2072,6 +2401,21 @@ models:
       # a per-column test — a column-level expectation cannot say that three
       # columns are one fact in three places.
 
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: event_date
+      # Soft: open upstream generator scenario enum; warn until the source contract pins the scenario set (t_e4e8d1ef).
+      - accepted_values:
+          arguments:
+            column_name: scenario_tag
+            values: ['normal', 'rush_hour', 'memorial_day_weekend', 'memorial_day_weekend+rush_hour', 'independence_day', 'independence_day+rush_hour', 'labor_day_weekend', 'christmas', 'christmas+rush_hour', 'pre_christmas', 'pre_christmas+rush_hour', 'pre_christmas+weather_severe', 'pre_christmas+rush_hour+weather_severe', 'rush_hour+weather_severe', 'thanksgiving_week', 'thanksgiving_week+rush_hour', 'weather_severe']
+          config:
+            severity: warn
+      - not_null:
+          arguments:
+            column_name: created_at
+
   - name: stg_inv_supplier_credit_memos
     description: >
       ONE ROW PER CLAIM against a vendor. memo_status runs open -> submitted ->
@@ -2150,6 +2494,54 @@ models:
       # assert_credit_memo_timeline_is_coherent.sql because they are RELATIONS
       # between columns, which no per-column expectation can state.
 
+    data_tests:
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: unit_cost
+            min_value: 0
+      # Soft: open upstream generator scenario enum; warn until the source contract pins the scenario set (t_e4e8d1ef).
+      - accepted_values:
+          arguments:
+            column_name: scenario_tag
+            values: ['normal', 'rush_hour', 'memorial_day_weekend', 'memorial_day_weekend+rush_hour', 'independence_day', 'independence_day+rush_hour', 'labor_day_weekend', 'christmas', 'christmas+rush_hour', 'pre_christmas', 'pre_christmas+rush_hour', 'pre_christmas+weather_severe', 'pre_christmas+rush_hour+weather_severe', 'rush_hour+weather_severe', 'thanksgiving_week', 'thanksgiving_week+rush_hour', 'weather_severe']
+          config:
+            severity: warn
+      - not_null:
+          arguments:
+            column_name: created_at
+      - not_null:
+          arguments:
+            column_name: updated_at
+      - not_null:
+          arguments:
+            column_name: submitted_date
+      - not_null:
+          arguments:
+            column_name: claim_created_date
+      - not_null:
+          arguments:
+            column_name: is_resolved
+      - not_null:
+          arguments:
+            column_name: is_paid
+      - not_null:
+          arguments:
+            column_name: is_outstanding
+      - not_null:
+          arguments:
+            column_name: is_rejected
+      - not_null:
+          arguments:
+            column_name: settled_without_payment
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: paid_amount
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: outstanding_amount
+            min_value: 0
+
   - name: stg_inv_dsd_deliveries
     description: >
       One row per Direct Store Delivery drop — the vendor's own truck at our
@@ -2175,6 +2567,9 @@ models:
       - dbt_expectations.expect_compound_columns_to_be_unique:
           arguments:
             column_list: [schedule_id, delivery_date]
+      - not_null:
+          arguments:
+            column_name: scheduled_window
     columns:
       - name: dsd_delivery_id
         tests: [unique, not_null]
@@ -2314,6 +2709,12 @@ models:
 
   # ── Pricing ───────────────────────────────────────────────────────────────
 
+    data_tests:
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: recomputed_line_total
+            min_value: 0
+
   - name: stg_pricing_weekly_ads
     description: >
       Weekly ad headers: one row per ad flight, with its date window.
@@ -2336,6 +2737,11 @@ models:
         tests: [not_null]
       - name: end_date
         tests: [not_null]
+
+    data_tests:
+      - not_null:
+          arguments:
+            column_name: created_at
 
   - name: stg_pricing_ad_items
     description: >

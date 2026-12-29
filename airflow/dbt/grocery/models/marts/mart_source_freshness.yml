@@ -239,3 +239,19 @@ models:
             # half of this — both directions, plus the per-observation grain — is
             # `tests/assert_source_freshness_covers_declared_sources`, which compares
             # against the live graph at run time.
+      - dbt_expectations.expect_compound_columns_to_be_unique:
+          arguments:
+            column_list: [source_name, table_name, observed_at]
+      - accepted_values:
+          arguments:
+            column_name: source_schema
+            values: ['raw_fulfillment', 'raw_hr', 'raw_inv', 'raw_online', 'raw_ordering', 'raw_pos', 'raw_pricing', 'raw_timeclock', 'raw_transport']
+      - not_null:
+          arguments:
+            column_name: is_fresh
+      - not_null:
+          arguments:
+            column_name: is_within_error_threshold
+      - not_null:
+          arguments:
+            column_name: is_error

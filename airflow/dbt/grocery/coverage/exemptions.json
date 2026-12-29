@@ -1,0 +1,5238 @@
+{
+ "version": 1,
+ "generated_at": "2026-12-29",
+ "measured_on": "test/107 (192.168.3.7) EDW grocery, slot tree 9999f2e, 2026-12-29",
+ "policy": "Every relation and every column that can carry an invariant has a dbt test. A column left untested must carry an entry here naming WHY it is not testable; test_dbt_test_coverage.py fails on any untested column without one, on an unknown class, on a reason whose measured basis is absent, and on a stale entry (the column is tested now).",
+ "classes": {
+  "nullable_by_design": "measured NULL rows carry meaning (optional attribute / absent parent / open state); validated against inventory nulls > 0",
+  "free_text_dimension": "open text dimension (names, codes, free text) with no key or enum contract; validated: text-typed column",
+  "derived_no_invariant": "derived/computed value with no bounded domain (ratio/score/span/as-of date); validated: numeric/date/boolean column",
+  "provenance_audit": "loader provenance/branch-flavour column written by the ingest or the model's degraded branch, not a business attribute; validated: known column name"
+ },
+ "exempt": {
+  "intermediate.int_customer_household.active_days": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 33,
+    "min": 0.0,
+    "max": 35.0
+   }
+  },
+  "intermediate.int_customer_household.first_purchase_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 1526 of 8701 rows NULL (17.5%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 1526,
+    "rows": 8701
+   }
+  },
+  "intermediate.int_customer_household.first_signup_date": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 8701
+   }
+  },
+  "intermediate.int_customer_household.last_purchase_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 1526 of 8701 rows NULL (17.5%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 1526,
+    "rows": 8701
+   }
+  },
+  "intermediate.int_customer_household.recency_days": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 1526,
+    "distinct": 18,
+    "min": 0.0,
+    "max": 17.0
+   }
+  },
+  "intermediate.int_fulfillment_enriched.approved_by": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 8
+   }
+  },
+  "intermediate.int_fulfillment_enriched.arrived_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 353 of 5523 rows NULL (6.4%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 353,
+    "rows": 5523
+   }
+  },
+  "intermediate.int_fulfillment_enriched.days_late": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 353,
+    "distinct": 532,
+    "min": 0.0,
+    "max": 1.9993055555555557
+   }
+  },
+  "intermediate.int_fulfillment_enriched.days_order_to_delivery": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 353,
+    "distinct": 14,
+    "min": 0.9,
+    "max": 2.3
+   }
+  },
+  "intermediate.int_fulfillment_enriched.departed_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 19 of 5523 rows NULL (0.3%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 19,
+    "rows": 5523
+   }
+  },
+  "intermediate.int_fulfillment_enriched.driver_name": {
+   "class": "nullable_by_design",
+   "reason": "optional text attribute: 19 of 5523 rows NULL (0.3%) on test/107 \u2014 null carries 'not set'",
+   "measured": {
+    "nulls": 19,
+    "rows": 5523
+   }
+  },
+  "intermediate.int_fulfillment_enriched.fulfillment_completed_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 19 of 5523 rows NULL (0.3%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 19,
+    "rows": 5523
+   }
+  },
+  "intermediate.int_fulfillment_enriched.load_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 19 of 5523 rows NULL (0.3%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 19,
+    "rows": 5523
+   }
+  },
+  "intermediate.int_fulfillment_enriched.order_line_items": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 195,
+    "min": 1.0,
+    "max": 405.0
+   }
+  },
+  "intermediate.int_fulfillment_enriched.picker_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 13
+   }
+  },
+  "intermediate.int_fulfillment_enriched.requested_delivery_dt": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 5523
+   }
+  },
+  "intermediate.int_fulfillment_enriched.store_city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_fulfillment_enriched.store_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_fulfillment_enriched.store_state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_fulfillment_enriched.warehouse_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "intermediate.int_hr_labor_enriched.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_hr_labor_enriched.full_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 125
+   }
+  },
+  "intermediate.int_hr_labor_enriched.has_complete_pair": {
+   "class": "nullable_by_design",
+   "reason": "boolean flag NULL where its governing event is absent: 1097 of 3659 rows NULL (30.0%) on test/107",
+   "measured": {
+    "nulls": 1097,
+    "rows": 3659
+   }
+  },
+  "intermediate.int_hr_labor_enriched.has_unpaired_events": {
+   "class": "nullable_by_design",
+   "reason": "boolean flag NULL where its governing event is absent: 1097 of 3659 rows NULL (30.0%) on test/107",
+   "measured": {
+    "nulls": 1097,
+    "rows": 3659
+   }
+  },
+  "intermediate.int_hr_labor_enriched.hourly_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 118,
+    "min": 12.08,
+    "max": 21.96
+   }
+  },
+  "intermediate.int_hr_labor_enriched.hours_attainment_pct": {
+   "class": "derived_no_invariant",
+   "reason": "derived percentage outside 0..100 by construction/outlier on test/107 (min=87.7, max=133.3); no fixed bound to assert",
+   "measured": {
+    "nulls": 2446,
+    "min": 87.7,
+    "max": 133.3
+   }
+  },
+  "intermediate.int_hr_labor_enriched.job_title": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 20
+   }
+  },
+  "intermediate.int_hr_labor_enriched.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_hr_labor_enriched.shift_end": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 1318 of 3659 rows NULL (36.0%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 1318,
+    "rows": 3659
+   }
+  },
+  "intermediate.int_hr_labor_enriched.shift_start": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 1318 of 3659 rows NULL (36.0%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 1318,
+    "rows": 3659
+   }
+  },
+  "intermediate.int_hr_labor_enriched.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_inventory_daily_snapshot.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_inventory_daily_snapshot.receipts": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1392,
+    "min": 0.0,
+    "max": 8316.0
+   }
+  },
+  "intermediate.int_inventory_daily_snapshot.shrinkage_units": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1937,
+    "min": 0.0,
+    "max": 6242.0
+   }
+  },
+  "intermediate.int_inventory_daily_snapshot.shrinkage_value": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 10961,
+    "min": 0.0,
+    "max": 53018.22
+   }
+  },
+  "intermediate.int_inventory_daily_snapshot.unexplained_variance": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 6967,
+    "min": -7771.0,
+    "max": 9775.326
+   }
+  },
+  "intermediate.int_loyalty_enriched.current_points_balance": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 868,
+    "min": 1.0,
+    "max": 11761.0
+   }
+  },
+  "intermediate.int_pos_sales_enriched.allocated_promo_savings": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1485,
+    "min": 0.0,
+    "max": 36.08
+   }
+  },
+  "intermediate.int_pos_sales_enriched.category": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26
+   }
+  },
+  "intermediate.int_pos_sales_enriched.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_pos_sales_enriched.coupon_savings": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1337,
+    "min": 0.0,
+    "max": 52.94
+   }
+  },
+  "intermediate.int_pos_sales_enriched.deal_savings": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 788,
+    "min": 0.0,
+    "max": 49.07
+   }
+  },
+  "intermediate.int_pos_sales_enriched.discount": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1485,
+    "min": 0.0,
+    "max": 36.08
+   }
+  },
+  "intermediate.int_pos_sales_enriched.line_margin_proxy": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 53443,
+    "min": -12.89,
+    "max": 45.5127
+   }
+  },
+  "intermediate.int_pos_sales_enriched.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_pos_sales_enriched.member_points_balance": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 320224,
+    "distinct": 869,
+    "min": 0.0,
+    "max": 11761.0
+   }
+  },
+  "intermediate.int_pos_sales_enriched.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 493
+   }
+  },
+  "intermediate.int_pos_sales_enriched.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_pos_sales_enriched.subcategory": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 126
+   }
+  },
+  "intermediate.int_shrinkage_attributed.category": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 13
+   }
+  },
+  "intermediate.int_shrinkage_attributed.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_shrinkage_attributed.department_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5
+   }
+  },
+  "intermediate.int_shrinkage_attributed.estimated_value_lost": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 9778,
+    "min": 0.36,
+    "max": 51101.02
+   }
+  },
+  "intermediate.int_shrinkage_attributed.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_shrinkage_attributed.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 223
+   }
+  },
+  "intermediate.int_shrinkage_attributed.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_transport_enriched.arrived_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 308 of 5167 rows NULL (6.0%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 308,
+    "rows": 5167
+   }
+  },
+  "intermediate.int_transport_enriched.capacity_pallets": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2
+   }
+  },
+  "intermediate.int_transport_enriched.driver_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5
+   }
+  },
+  "intermediate.int_transport_enriched.hourly_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5,
+    "min": 17.86,
+    "max": 26.06
+   }
+  },
+  "intermediate.int_transport_enriched.license_plate": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_transport_enriched.make": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "intermediate.int_transport_enriched.model": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2
+   }
+  },
+  "intermediate.int_transport_enriched.store_city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_transport_enriched.store_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_transport_enriched.store_state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "intermediate.int_transport_enriched.truck_is_active": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "intermediate.int_transport_enriched.warehouse_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "mart.mart_attendance_compliance.break_compliant_shifts": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 10,
+    "min": 0.0,
+    "max": 9.0
+   }
+  },
+  "mart.mart_attendance_compliance.late_arrival_shifts": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 9,
+    "min": 0.0,
+    "max": 8.0
+   }
+  },
+  "mart.mart_attendance_compliance.no_show_shifts": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 14,
+    "min": 0.0,
+    "max": 13.0
+   }
+  },
+  "mart.mart_attendance_compliance.overtime_shifts": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3,
+    "min": 0.0,
+    "max": 2.0
+   }
+  },
+  "mart.mart_attendance_compliance.worked_shifts": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 10,
+    "min": 0.0,
+    "max": 9.0
+   }
+  },
+  "mart.mart_attendance_summary.completed_break_pairs": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2,
+    "min": 0.0,
+    "max": 1.0
+   }
+  },
+  "mart.mart_category_sales_performance.avg_basket_size": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1348,
+    "min": 0.69,
+    "max": 73.27
+   }
+  },
+  "mart.mart_daily_attendance_stats.avg_break_hours_per_employee": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 6,
+    "min": 0.4,
+    "max": 0.5
+   }
+  },
+  "mart.mart_daily_attendance_stats.avg_hours_per_employee": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 30,
+    "min": 0.0,
+    "max": 8.2
+   }
+  },
+  "mart.mart_daily_attendance_stats.break_pct_of_clocked": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 1,
+    "distinct": 5,
+    "min": 6.1,
+    "max": 64.6
+   }
+  },
+  "mart.mart_daily_attendance_stats.employees_with_complete_pair": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 19,
+    "min": 0.0,
+    "max": 35.0
+   }
+  },
+  "mart.mart_daily_attendance_stats.employees_with_dept": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 16,
+    "min": 20.0,
+    "max": 35.0
+   }
+  },
+  "mart.mart_daily_attendance_stats.employees_with_unpaired_events": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4,
+    "min": 0.0,
+    "max": 22.0
+   }
+  },
+  "mart.mart_daily_attendance_stats.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_daily_fulfillment_summary.avg_hours_to_fulfill": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 32,
+    "min": 0.5,
+    "max": 3.16
+   }
+  },
+  "mart.mart_daily_fulfillment_summary.fully_picked_lines": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 36,
+    "min": 115.0,
+    "max": 57902.0
+   }
+  },
+  "mart.mart_daily_fulfillment_summary.pickers_active": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 6,
+    "min": 1.0,
+    "max": 13.0
+   }
+  },
+  "mart.mart_daily_fulfillment_summary.shorted_lines": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 34,
+    "min": 16.0,
+    "max": 5469.0
+   }
+  },
+  "mart.mart_daily_fulfillment_summary.warehouse_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "mart.mart_daily_revenue.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_daily_revenue.coupon_savings_total": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 129,
+    "min": 0.0,
+    "max": 900.58
+   }
+  },
+  "mart.mart_daily_revenue.deal_savings_total": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 106,
+    "min": 0.0,
+    "max": 694.16
+   }
+  },
+  "mart.mart_daily_revenue.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_daily_revenue.loyalty_transactions": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 126,
+    "min": 0.0,
+    "max": 1279.0
+   }
+  },
+  "mart.mart_daily_revenue.pos_avg_transaction": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 137,
+    "min": 35.23428571428571,
+    "max": 124.33
+   }
+  },
+  "mart.mart_daily_revenue.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_daily_revenue.total_discount_savings": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 130,
+    "min": 0.0,
+    "max": 1594.74
+   }
+  },
+  "mart.mart_delivery_performance.avg_hours_in_transit": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 1,
+    "distinct": 3,
+    "min": 18.0,
+    "max": 24.5
+   }
+  },
+  "mart.mart_delivery_performance.avg_hours_to_fulfill": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5,
+    "min": 0.8,
+    "max": 3.1
+   }
+  },
+  "mart.mart_delivery_performance.fulfilled_within_24h": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 6,
+    "min": 15.0,
+    "max": 2482.0
+   }
+  },
+  "mart.mart_delivery_performance.store_names": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1,
+    "min": 3.0,
+    "max": 3.0
+   }
+  },
+  "mart.mart_delivery_performance.stores_served": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1,
+    "min": 3.0,
+    "max": 3.0
+   }
+  },
+  "mart.mart_delivery_performance.warehouse_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "mart.mart_department_labor.called_out_shifts": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4,
+    "min": 0.0,
+    "max": 3.0
+   }
+  },
+  "mart.mart_department_labor.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_department_labor.completed_shifts": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 11,
+    "min": 0.0,
+    "max": 10.0
+   }
+  },
+  "mart.mart_department_labor.cost_variance": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 94,
+    "min": -451.6,
+    "max": 0.0
+   }
+  },
+  "mart.mart_department_labor.employees_scheduled": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 12,
+    "min": 1.0,
+    "max": 12.0
+   }
+  },
+  "mart.mart_department_labor.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_department_labor.no_show_shifts": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3,
+    "min": 0.0,
+    "max": 2.0
+   }
+  },
+  "mart.mart_department_labor.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_department_performance.avg_basket_size": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 853,
+    "min": 0.69,
+    "max": 84.86
+   }
+  },
+  "mart.mart_department_performance.department_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 11
+   }
+  },
+  "mart.mart_department_performance.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_department_performance.total_discounts": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 970,
+    "min": 0.0,
+    "max": 610.69
+   }
+  },
+  "mart.mart_department_shrinkage.damaged_value_lost": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 426,
+    "min": 0.0,
+    "max": 95727.45
+   }
+  },
+  "mart.mart_department_shrinkage.department_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 11
+   }
+  },
+  "mart.mart_department_shrinkage.expired_value_lost": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 290,
+    "min": 0.0,
+    "max": 448427.25
+   }
+  },
+  "mart.mart_department_shrinkage.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_department_shrinkage.net_revenue": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1361,
+    "min": 0.0,
+    "max": 24363.39
+   }
+  },
+  "mart.mart_department_shrinkage.shrink_pct_of_revenue": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 985,
+    "distinct": 422,
+    "min": 0.226,
+    "max": 617103.356
+   }
+  },
+  "mart.mart_department_shrinkage.spoilage_value_lost": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 439,
+    "min": 0.0,
+    "max": 389093.82
+   }
+  },
+  "mart.mart_department_shrinkage.theft_value_lost": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 406,
+    "min": 0.0,
+    "max": 31800.77
+   }
+  },
+  "mart.mart_employee_cost.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_employee_cost.cost_variance": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 89,
+    "min": -175.68,
+    "max": 0.0
+   }
+  },
+  "mart.mart_employee_cost.full_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 102
+   }
+  },
+  "mart.mart_employee_cost.hourly_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 98,
+    "min": 12.08,
+    "max": 21.96
+   }
+  },
+  "mart.mart_employee_cost.job_title": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 20
+   }
+  },
+  "mart.mart_employee_cost.labor_pct_of_revenue": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 388,
+    "min": 0.0,
+    "max": 0.838
+   }
+  },
+  "mart.mart_employee_cost.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_employee_cost.shifts_called_out": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2,
+    "min": 0.0,
+    "max": 1.0
+   }
+  },
+  "mart.mart_employee_cost.shifts_completed": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2,
+    "min": 0.0,
+    "max": 1.0
+   }
+  },
+  "mart.mart_employee_cost.shifts_no_show": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2,
+    "min": 0.0,
+    "max": 1.0
+   }
+  },
+  "mart.mart_employee_cost.shifts_scheduled": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1,
+    "min": 1.0,
+    "max": 1.0
+   }
+  },
+  "mart.mart_employee_cost.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_employee_hours_vs_schedule.clock_in_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 1097 of 3659 rows NULL (30.0%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 1097,
+    "rows": 3659
+   }
+  },
+  "mart.mart_employee_hours_vs_schedule.clock_out_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 1159 of 3659 rows NULL (31.7%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 1159,
+    "rows": 3659
+   }
+  },
+  "mart.mart_employee_hours_vs_schedule.has_complete_pair": {
+   "class": "nullable_by_design",
+   "reason": "boolean flag NULL where its governing event is absent: 1097 of 3659 rows NULL (30.0%) on test/107",
+   "measured": {
+    "nulls": 1097,
+    "rows": 3659
+   }
+  },
+  "mart.mart_employee_hours_vs_schedule.has_unpaired_events": {
+   "class": "nullable_by_design",
+   "reason": "boolean flag NULL where its governing event is absent: 1097 of 3659 rows NULL (30.0%) on test/107",
+   "measured": {
+    "nulls": 1097,
+    "rows": 3659
+   }
+  },
+  "mart.mart_employee_hours_vs_schedule.hourly_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 118,
+    "min": 12.08,
+    "max": 21.96
+   }
+  },
+  "mart.mart_employee_hours_vs_schedule.hours_attainment_pct": {
+   "class": "derived_no_invariant",
+   "reason": "derived percentage outside 0..100 by construction/outlier on test/107 (min=87.8, max=133.3); no fixed bound to assert",
+   "measured": {
+    "nulls": 2446,
+    "min": 87.8,
+    "max": 133.3
+   }
+  },
+  "mart.mart_employee_hours_vs_schedule.job_title": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 20
+   }
+  },
+  "mart.mart_employee_hours_vs_schedule.net_hours_worked": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 1159,
+    "distinct": 67,
+    "min": 0.63,
+    "max": 8.0
+   }
+  },
+  "mart.mart_employee_productivity.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_employee_productivity.full_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 127
+   }
+  },
+  "mart.mart_employee_productivity.hourly_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 120,
+    "min": 12.08,
+    "max": 21.96
+   }
+  },
+  "mart.mart_employee_productivity.job_title": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 20
+   }
+  },
+  "mart.mart_employee_productivity.labor_cost_pct_revenue": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1094,
+    "min": 0.0,
+    "max": 226.77
+   }
+  },
+  "mart.mart_employee_productivity.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_employee_productivity.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_employee_productivity.transactions_per_hour": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 1455,
+    "distinct": 835,
+    "min": 0.26,
+    "max": 16.71
+   }
+  },
+  "mart.mart_fleet_cost.avg_hours_per_load": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 12,
+    "min": 18.0,
+    "max": 20.88
+   }
+  },
+  "mart.mart_fleet_cost.capacity_pallets": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2
+   }
+  },
+  "mart.mart_fleet_cost.delivered_loads": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 14,
+    "min": 6.0,
+    "max": 992.0
+   }
+  },
+  "mart.mart_fleet_cost.driver_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5
+   }
+  },
+  "mart.mart_fleet_cost.hourly_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5,
+    "min": 17.86,
+    "max": 26.06
+   }
+  },
+  "mart.mart_fleet_cost.license_plate": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_fleet_cost.make": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "mart.mart_fleet_cost.model": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2
+   }
+  },
+  "mart.mart_fleet_cost.truck_is_active": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "mart.mart_fleet_utilization.avg_driver_hourly_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 1,
+    "distinct": 3,
+    "min": 20.49799663299663,
+    "max": 21.158181818181816
+   }
+  },
+  "mart.mart_fleet_utilization.avg_hours_per_load": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 1,
+    "distinct": 3,
+    "min": 18.03021829983659,
+    "max": 20.126382990335916
+   }
+  },
+  "mart.mart_fleet_utilization.cancelled_loads": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1,
+    "min": 0.0,
+    "max": 0.0
+   }
+  },
+  "mart.mart_fleet_utilization.capacity_pallets": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2
+   }
+  },
+  "mart.mart_fleet_utilization.completed_loads": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4,
+    "min": 0.0,
+    "max": 4265.0
+   }
+  },
+  "mart.mart_fleet_utilization.first_load_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 1 of 4 rows NULL (25.0%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 1,
+    "rows": 4
+   }
+  },
+  "mart.mart_fleet_utilization.is_active": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "mart.mart_fleet_utilization.last_load_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 1 of 4 rows NULL (25.0%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 1,
+    "rows": 4
+   }
+  },
+  "mart.mart_fleet_utilization.make": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "mart.mart_fleet_utilization.model": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_fleet_utilization.year": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "mart.mart_fulfillment_operations.assigned_to": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 13
+   }
+  },
+  "mart.mart_fulfillment_operations.completed_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 19 of 5523 rows NULL (0.3%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 19,
+    "rows": 5523
+   }
+  },
+  "mart.mart_fulfillment_operations.fully_picked_items": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 210,
+    "min": 0.0,
+    "max": 376.0
+   }
+  },
+  "mart.mart_fulfillment_operations.picker_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 13
+   }
+  },
+  "mart.mart_fulfillment_operations.shorted_items": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 40,
+    "min": 0.0,
+    "max": 47.0
+   }
+  },
+  "mart.mart_fulfillment_operations.started_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 17 of 5523 rows NULL (0.3%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 17,
+    "rows": 5523
+   }
+  },
+  "mart.mart_fulfillment_operations.warehouse_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "mart.mart_fulfillment_pick_accuracy.fully_picked_lines": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 210,
+    "min": 0.0,
+    "max": 376.0
+   }
+  },
+  "mart.mart_fulfillment_pick_accuracy.picker_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 13
+   }
+  },
+  "mart.mart_fulfillment_pick_accuracy.shorted_lines": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 40,
+    "min": 0.0,
+    "max": 47.0
+   }
+  },
+  "mart.mart_hourly_sales_pattern.avg_daily_revenue_at_hour": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 503,
+    "min": 3.76,
+    "max": 12628.74
+   }
+  },
+  "mart.mart_hourly_sales_pattern.avg_transaction_value": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 502,
+    "min": 3.76,
+    "max": 218.09
+   }
+  },
+  "mart.mart_hourly_sales_pattern.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_hourly_sales_pattern.days_active": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 7,
+    "min": 1.0,
+    "max": 7.0
+   }
+  },
+  "mart.mart_hourly_sales_pattern.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_hourly_sales_pattern.pct_of_store_revenue": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 168,
+    "min": 0.0,
+    "max": 2.92
+   }
+  },
+  "mart.mart_hourly_sales_pattern.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_inventory_summary.category": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26
+   }
+  },
+  "mart.mart_inventory_summary.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_inventory_summary.last_receipt_dt": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 270 of 1485 rows NULL (18.2%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 270,
+    "rows": 1485
+   }
+  },
+  "mart.mart_inventory_summary.last_updated": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 1485
+   }
+  },
+  "mart.mart_inventory_summary.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_inventory_summary.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 493
+   }
+  },
+  "mart.mart_inventory_summary.reorder_point": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26,
+    "min": 15.0,
+    "max": 40.0
+   }
+  },
+  "mart.mart_inventory_summary.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_inventory_summary.supplier_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5
+   }
+  },
+  "mart.mart_inventory_turnover.category": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26
+   }
+  },
+  "mart.mart_inventory_turnover.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_inventory_turnover.daily_sell_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 502,
+    "min": 3.433333333333333,
+    "max": 21.515133333333335
+   }
+  },
+  "mart.mart_inventory_turnover.days_of_supply": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 412,
+    "distinct": 876,
+    "min": 0.2,
+    "max": 510.1
+   }
+  },
+  "mart.mart_inventory_turnover.days_since_last_receipt": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 270,
+    "distinct": 15,
+    "min": 0.0,
+    "max": 14.0
+   }
+  },
+  "mart.mart_inventory_turnover.days_with_sales_30d": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 24,
+    "min": 8.0,
+    "max": 31.0
+   }
+  },
+  "mart.mart_inventory_turnover.estimated_annual_turnover": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 226,
+    "min": 0.0,
+    "max": 1482.0
+   }
+  },
+  "mart.mart_inventory_turnover.gross_margin_proxy": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1468,
+    "min": 17.762,
+    "max": 7063.654
+   }
+  },
+  "mart.mart_inventory_turnover.last_receipt_dt": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 270 of 1485 rows NULL (18.2%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 270,
+    "rows": 1485
+   }
+  },
+  "mart.mart_inventory_turnover.last_updated": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 1485
+   }
+  },
+  "mart.mart_inventory_turnover.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 493
+   }
+  },
+  "mart.mart_inventory_turnover.reorder_point": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26,
+    "min": 15.0,
+    "max": 40.0
+   }
+  },
+  "mart.mart_inventory_turnover.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_inventory_valuation.department_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 11
+   }
+  },
+  "mart.mart_inventory_valuation.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_labor_cost_as_of.asof_hire_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 747 of 1515 rows NULL (49.3%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 747,
+    "rows": 1515
+   }
+  },
+  "mart.mart_labor_cost_as_of.asof_hourly_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 747,
+    "distinct": 98,
+    "min": 12.08,
+    "max": 21.96
+   }
+  },
+  "mart.mart_labor_cost_as_of.asof_job_title": {
+   "class": "nullable_by_design",
+   "reason": "optional text attribute: 747 of 1515 rows NULL (49.3%) on test/107 \u2014 null carries 'not set'",
+   "measured": {
+    "nulls": 747,
+    "rows": 1515
+   }
+  },
+  "mart.mart_labor_cost_as_of.asof_labor_pct_of_revenue": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 747,
+    "distinct": 274,
+    "min": 0.0,
+    "max": 0.622
+   }
+  },
+  "mart.mart_labor_cost_as_of.asof_termination_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 1485 of 1515 rows NULL (98.0%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 1485,
+    "rows": 1515
+   }
+  },
+  "mart.mart_labor_cost_as_of.asof_valid_from": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 747 of 1515 rows NULL (49.3%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 747,
+    "rows": 1515
+   }
+  },
+  "mart.mart_labor_cost_as_of.asof_valid_to": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 1491 of 1515 rows NULL (98.4%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 1491,
+    "rows": 1515
+   }
+  },
+  "mart.mart_labor_cost_as_of.current_hourly_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 98,
+    "min": 12.08,
+    "max": 21.96
+   }
+  },
+  "mart.mart_labor_cost_as_of.current_to_asof_cost_ratio": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 835,
+    "distinct": 1,
+    "min": 1.0,
+    "max": 1.0
+   }
+  },
+  "mart.mart_labor_cost_as_of.full_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 102
+   }
+  },
+  "mart.mart_labor_cost_as_of.restatement_delta": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 747,
+    "distinct": 1,
+    "min": 0.0,
+    "max": 0.0
+   }
+  },
+  "mart.mart_labor_cost_by_department.cost_variance": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 94,
+    "min": -451.6,
+    "max": 0.0
+   }
+  },
+  "mart.mart_labor_cost_by_department.labor_cost_pct_of_revenue": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 293,
+    "distinct": 172,
+    "min": 0.0,
+    "max": 5593.03
+   }
+  },
+  "mart.mart_labor_cost_by_department.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_labor_efficiency.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_labor_efficiency.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_labor_efficiency.shifts_called_out": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4,
+    "min": 0.0,
+    "max": 3.0
+   }
+  },
+  "mart.mart_labor_efficiency.shifts_completed": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 11,
+    "min": 0.0,
+    "max": 10.0
+   }
+  },
+  "mart.mart_labor_efficiency.shifts_no_show": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3,
+    "min": 0.0,
+    "max": 2.0
+   }
+  },
+  "mart.mart_labor_efficiency.shifts_pending": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1,
+    "min": 0.0,
+    "max": 0.0
+   }
+  },
+  "mart.mart_labor_efficiency.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_location_performance.avg_daily_revenue": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3,
+    "min": 56178.73,
+    "max": 57678.86
+   }
+  },
+  "mart.mart_location_performance.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_location_performance.first_sale_date": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 3
+   }
+  },
+  "mart.mart_location_performance.last_sale_date": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 3
+   }
+  },
+  "mart.mart_location_performance.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_location_performance.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_location_performance.total_coupon_savings": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3,
+    "min": 8868.93,
+    "max": 9517.94
+   }
+  },
+  "mart.mart_location_performance.total_deal_savings": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3,
+    "min": 5992.38,
+    "max": 7174.81
+   }
+  },
+  "mart.mart_lost_sales_safety_stock.category": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26
+   }
+  },
+  "mart.mart_lost_sales_safety_stock.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_lost_sales_safety_stock.days_of_demand_cover": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 14844,
+    "min": 0.0,
+    "max": 6395.0
+   }
+  },
+  "mart.mart_lost_sales_safety_stock.event_lost_value": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 9498,
+    "min": 0.0,
+    "max": 1932.34
+   }
+  },
+  "mart.mart_lost_sales_safety_stock.fill_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1759,
+    "min": 0.0,
+    "max": 1.0
+   }
+  },
+  "mart.mart_lost_sales_safety_stock.lost_margin_estimate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 8505,
+    "min": 0.0,
+    "max": 1032.88
+   }
+  },
+  "mart.mart_lost_sales_safety_stock.lost_unit_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1760,
+    "min": 0.0,
+    "max": 1.0
+   }
+  },
+  "mart.mart_lost_sales_safety_stock.online_short_lines": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 16,
+    "min": 0.0,
+    "max": 15.0
+   }
+  },
+  "mart.mart_lost_sales_safety_stock.pos_short_lines": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 53,
+    "min": 0.0,
+    "max": 54.0
+   }
+  },
+  "mart.mart_lost_sales_safety_stock.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 493
+   }
+  },
+  "mart.mart_lost_sales_safety_stock.reorder_point": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26,
+    "min": 15.0,
+    "max": 40.0
+   }
+  },
+  "mart.mart_lost_sales_safety_stock.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_loyalty_cohort.avg_transaction_value": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 1772,
+    "distinct": 5904,
+    "min": 0.01,
+    "max": 249.03
+   }
+  },
+  "mart.mart_loyalty_cohort.email": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 10499
+   }
+  },
+  "mart.mart_loyalty_cohort.first_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 668
+   }
+  },
+  "mart.mart_loyalty_cohort.first_purchase_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 1772 of 10499 rows NULL (16.9%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 1772,
+    "rows": 10499
+   }
+  },
+  "mart.mart_loyalty_cohort.last_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 992
+   }
+  },
+  "mart.mart_loyalty_cohort.last_purchase_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 1772 of 10499 rows NULL (16.9%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 1772,
+    "rows": 10499
+   }
+  },
+  "mart.mart_loyalty_cohort.tier_avg_spend": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4,
+    "min": 166.91,
+    "max": 5786.97
+   }
+  },
+  "mart.mart_loyalty_engagement.tier_upgrades": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 4,
+    "distinct": 1,
+    "min": 302.0,
+    "max": 302.0
+   }
+  },
+  "mart.mart_loyalty_rfm.active_days": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26,
+    "min": 0.0,
+    "max": 30.0
+   }
+  },
+  "mart.mart_loyalty_rfm.frequency": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 74,
+    "min": 0.0,
+    "max": 159.0
+   }
+  },
+  "mart.mart_loyalty_rfm.frequency_score": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5,
+    "min": 1.0,
+    "max": 5.0
+   }
+  },
+  "mart.mart_loyalty_rfm.lifetime_points_redeemed": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 147,
+    "min": 0.0,
+    "max": 7962.0
+   }
+  },
+  "mart.mart_loyalty_rfm.monetary_score": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5,
+    "min": 1.0,
+    "max": 5.0
+   }
+  },
+  "mart.mart_loyalty_rfm.points_balance": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 869,
+    "min": 0.0,
+    "max": 11761.0
+   }
+  },
+  "mart.mart_loyalty_rfm.recency_score": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2,
+    "min": 1.0,
+    "max": 5.0
+   }
+  },
+  "mart.mart_online_channel_daily.avg_completed_order_value": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 203,
+    "min": 160.29,
+    "max": 404.88
+   }
+  },
+  "mart.mart_online_channel_daily.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_online_channel_daily.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_online_channel_daily.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_online_fulfillment.avg_promise_lead_min": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 84,
+    "min": 0.0,
+    "max": 150.0
+   }
+  },
+  "mart.mart_online_fulfillment.avg_promise_window_min": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 96,
+    "min": 120.0,
+    "max": 357.5
+   }
+  },
+  "mart.mart_online_fulfillment.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_online_fulfillment.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_online_fulfillment.max_hours_to_fulfil": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 61,
+    "min": 1.69,
+    "max": 13.0
+   }
+  },
+  "mart.mart_online_fulfillment.max_minutes_late": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 92,
+    "min": -131.8,
+    "max": 435.0
+   }
+  },
+  "mart.mart_online_fulfillment.p50_hours_to_fulfil": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 79,
+    "min": 1.32,
+    "max": 7.0
+   }
+  },
+  "mart.mart_online_fulfillment.p95_hours_to_fulfil": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 87,
+    "min": 1.66,
+    "max": 11.85
+   }
+  },
+  "mart.mart_online_fulfillment.p95_minutes_late": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 116,
+    "min": -132.6,
+    "max": 310.5
+   }
+  },
+  "mart.mart_online_fulfillment.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_order_cycle_time.days_late": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 353,
+    "distinct": 532,
+    "min": 0.0,
+    "max": 1.9993055555555557
+   }
+  },
+  "mart.mart_order_cycle_time.days_order_to_delivery": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 353,
+    "distinct": 14,
+    "min": 0.9,
+    "max": 2.3
+   }
+  },
+  "mart.mart_order_cycle_time.days_order_to_fulfill": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 19,
+    "distinct": 13,
+    "min": 0.1,
+    "max": 1.3
+   }
+  },
+  "mart.mart_order_cycle_time.fulfill_to_delivery_hours": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 353,
+    "distinct": 10,
+    "min": 18.0,
+    "max": 31.4
+   }
+  },
+  "mart.mart_order_cycle_time.hours_to_approve": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 47,
+    "min": 1.3,
+    "max": 5.9
+   }
+  },
+  "mart.mart_order_cycle_time.hours_to_fulfill": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 19,
+    "distinct": 5503,
+    "min": 0.215488125,
+    "max": 4.0
+   }
+  },
+  "mart.mart_order_cycle_time.order_to_fulfill_hours": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 19,
+    "distinct": 225,
+    "min": 22.8,
+    "max": 49.2
+   }
+  },
+  "mart.mart_order_cycle_time.requested_delivery_dt": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 5523
+   }
+  },
+  "mart.mart_order_cycle_time.store_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_order_cycle_time.total_order_to_delivery_hours": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 353,
+    "distinct": 222,
+    "min": 42.0,
+    "max": 72.0
+   }
+  },
+  "mart.mart_order_cycle_time.warehouse_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.approved_by": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 8
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.arrived_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 353 of 5523 rows NULL (6.4%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 353,
+    "rows": 5523
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.days_late": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 353,
+    "distinct": 532,
+    "min": 0.0,
+    "max": 1.9993055555555557
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.days_order_to_delivery": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 353,
+    "distinct": 14,
+    "min": 0.9,
+    "max": 2.3
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.departed_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 19 of 5523 rows NULL (0.3%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 19,
+    "rows": 5523
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.driver_name": {
+   "class": "nullable_by_design",
+   "reason": "optional text attribute: 19 of 5523 rows NULL (0.3%) on test/107 \u2014 null carries 'not set'",
+   "measured": {
+    "nulls": 19,
+    "rows": 5523
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.fulfillment_completed_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 19 of 5523 rows NULL (0.3%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 19,
+    "rows": 5523
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.hours_to_fulfill": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 19,
+    "distinct": 5503,
+    "min": 0.215488125,
+    "max": 4.0
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.load_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 19 of 5523 rows NULL (0.3%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 19,
+    "rows": 5523
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.on_time": {
+   "class": "nullable_by_design",
+   "reason": "boolean flag NULL where its governing event is absent: 353 of 5523 rows NULL (6.4%) on test/107",
+   "measured": {
+    "nulls": 353,
+    "rows": 5523
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.order_line_items": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 195,
+    "min": 1.0,
+    "max": 405.0
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.picker_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 13
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.requested_delivery_dt": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 5523
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.store_city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.store_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_order_fulfillment_funnel.store_state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_product_performance.category": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26
+   }
+  },
+  "mart.mart_product_performance.department_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 11
+   }
+  },
+  "mart.mart_product_performance.gross_profit": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 33178,
+    "min": -39.18,
+    "max": 954.9129252
+   }
+  },
+  "mart.mart_product_performance.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_product_performance.margin_pct": {
+   "class": "derived_no_invariant",
+   "reason": "derived percentage outside 0..100 by construction/outlier on test/107 (min=-94537.0, max=57.45); no fixed bound to assert",
+   "measured": {
+    "nulls": 0,
+    "min": -94537.0,
+    "max": 57.45
+   }
+  },
+  "mart.mart_product_performance.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 493
+   }
+  },
+  "mart.mart_product_performance.subcategory": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 126
+   }
+  },
+  "mart.mart_product_performance.total_discounts": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1660,
+    "min": 0.0,
+    "max": 91.19
+   }
+  },
+  "mart.mart_product_price_elasticity.avg_price_ratio": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 607,
+    "min": 0.6851,
+    "max": 1.0764
+   }
+  },
+  "mart.mart_product_price_elasticity.category": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26
+   }
+  },
+  "mart.mart_product_price_elasticity.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 493
+   }
+  },
+  "mart.mart_product_price_elasticity.source_price_elasticity": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 148,
+    "min": -0.575,
+    "max": -0.425
+   }
+  },
+  "mart.mart_promotion_effectiveness.avg_shelf_vs_charged": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 276,
+    "min": -1.88,
+    "max": 7.84
+   }
+  },
+  "mart.mart_promotion_effectiveness.avg_unit_price": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1128,
+    "min": 0.44,
+    "max": 27.1
+   }
+  },
+  "mart.mart_promotion_effectiveness.category": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26
+   }
+  },
+  "mart.mart_promotion_effectiveness.days_active": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 7,
+    "min": 1.0,
+    "max": 7.0
+   }
+  },
+  "mart.mart_promotion_effectiveness.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 493
+   }
+  },
+  "mart.mart_promotion_effectiveness.promo_lift_naive_pct": {
+   "class": "derived_no_invariant",
+   "reason": "derived percentage outside 0..100 by construction/outlier on test/107 (min=-99.31, max=232.11); no fixed bound to assert",
+   "measured": {
+    "nulls": 0,
+    "min": -99.31,
+    "max": 232.11
+   }
+  },
+  "mart.mart_promotion_redemption.combo_total_savings": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 8,
+    "distinct": 1,
+    "min": 19965.45,
+    "max": 19965.45
+   }
+  },
+  "mart.mart_promotion_redemption.coupon_total_savings": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 12,
+    "distinct": 1,
+    "min": 27801.63,
+    "max": 27801.63
+   }
+  },
+  "mart.mart_promotion_redemption.department_name": {
+   "class": "nullable_by_design",
+   "reason": "optional text attribute: 4 of 20 rows NULL (20.0%) on test/107 \u2014 null carries 'not set'",
+   "measured": {
+    "nulls": 4,
+    "rows": 20
+   }
+  },
+  "mart.mart_promotion_redemption.description": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 12
+   }
+  },
+  "mart.mart_promotion_redemption.max_uses": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 12,
+    "distinct": 5,
+    "min": 2000.0,
+    "max": 5000.0
+   }
+  },
+  "mart.mart_promotion_redemption.promotion_detail": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "mart.mart_promotion_redemption.promotion_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 12
+   }
+  },
+  "mart.mart_promotion_redemption.valid_from": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 20
+   }
+  },
+  "mart.mart_promotion_redemption.valid_until": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 20
+   }
+  },
+  "mart.mart_route_efficiency.avg_transit_hours": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3,
+    "min": 18.06446827406951,
+    "max": 18.068824727365676
+   }
+  },
+  "mart.mart_route_efficiency.cancelled_loads": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1,
+    "min": 0.0,
+    "max": 0.0
+   }
+  },
+  "mart.mart_route_efficiency.delivered_loads": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3,
+    "min": 1613.0,
+    "max": 1624.0
+   }
+  },
+  "mart.mart_route_efficiency.store_city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_route_efficiency.store_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_route_efficiency.store_state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_route_efficiency.warehouse_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "mart.mart_shrink_analysis.category": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 13
+   }
+  },
+  "mart.mart_shrink_analysis.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_shrink_analysis.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_shrink_analysis.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 223
+   }
+  },
+  "mart.mart_shrink_analysis.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_shrinkage_analysis.department_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5
+   }
+  },
+  "mart.mart_shrinkage_analysis.dept_value_lost": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 461,
+    "min": 8.02,
+    "max": 516622.04
+   }
+  },
+  "mart.mart_shrinkage_analysis.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_shrinkage_analysis.pct_of_dept_value_lost": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1992,
+    "min": 0.0,
+    "max": 100.0
+   }
+  },
+  "mart.mart_store_weekly_summary.avg_transaction_value": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 24,
+    "min": 59.30605237750422,
+    "max": 114.50444444444445
+   }
+  },
+  "mart.mart_store_weekly_summary.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_store_weekly_summary.days_with_sales": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3,
+    "min": 1.0,
+    "max": 7.0
+   }
+  },
+  "mart.mart_store_weekly_summary.labor_cost_pct_of_revenue": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 6,
+    "distinct": 18,
+    "min": 0.69,
+    "max": 4.21
+   }
+  },
+  "mart.mart_store_weekly_summary.orders_delivered": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 11,
+    "min": 0.0,
+    "max": 828.0
+   }
+  },
+  "mart.mart_store_weekly_summary.orders_placed": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 11,
+    "min": 0.0,
+    "max": 828.0
+   }
+  },
+  "mart.mart_store_weekly_summary.shrink_pct_of_revenue": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 19,
+    "min": 0.0,
+    "max": 2040.44
+   }
+  },
+  "mart.mart_store_weekly_summary.shrink_value_lost": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 19,
+    "min": 0.0,
+    "max": 5457130.79
+   }
+  },
+  "mart.mart_store_weekly_summary.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_supply_chain_kpis.on_time_count": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 11,
+    "min": 0.0,
+    "max": 119.0
+   }
+  },
+  "mart.mart_supply_chain_summary.arrived_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 353 of 5523 rows NULL (6.4%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 353,
+    "rows": 5523
+   }
+  },
+  "mart.mart_supply_chain_summary.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_supply_chain_summary.departed_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 19 of 5523 rows NULL (0.3%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 19,
+    "rows": 5523
+   }
+  },
+  "mart.mart_supply_chain_summary.hours_to_fulfill": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 19,
+    "distinct": 5503,
+    "min": 0.215488125,
+    "max": 4.0
+   }
+  },
+  "mart.mart_supply_chain_summary.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_supply_chain_summary.store_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_transport_daily_metrics.active_trucks": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3,
+    "min": 1.0,
+    "max": 3.0
+   }
+  },
+  "mart.mart_transport_daily_metrics.avg_transit_hours": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4,
+    "min": 18.0,
+    "max": 24.48
+   }
+  },
+  "mart.mart_transport_daily_metrics.cancelled_loads": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1,
+    "min": 0.0,
+    "max": 0.0
+   }
+  },
+  "mart.mart_transport_daily_metrics.first_departure": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 35
+   }
+  },
+  "mart.mart_transport_daily_metrics.last_arrival": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 35
+   }
+  },
+  "mart.mart_transport_daily_metrics.on_time_loads": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 18,
+    "min": 0.0,
+    "max": 462.0
+   }
+  },
+  "mart.mart_transport_daily_metrics.pending_loads": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1,
+    "min": 0.0,
+    "max": 0.0
+   }
+  },
+  "mart.mart_transport_daily_metrics.warehouse_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "mart.mart_transport_load_summary._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 5167
+   }
+  },
+  "mart.mart_transport_load_summary.arrived_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 308 of 5167 rows NULL (6.0%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 308,
+    "rows": 5167
+   }
+  },
+  "mart.mart_transport_load_summary.capacity_pallets": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2
+   }
+  },
+  "mart.mart_transport_load_summary.license_plate": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_transport_load_summary.truck_model": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2
+   }
+  },
+  "mart.mart_transport_load_summary.truck_year": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "mart.mart_vendor_performance.active_schedule_rows": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2,
+    "min": 0.0,
+    "max": 21.0
+   }
+  },
+  "mart.mart_vendor_performance.avg_days_to_pay": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 4,
+    "distinct": 3,
+    "min": 5.36,
+    "max": 6.24
+   }
+  },
+  "mart.mart_vendor_performance.avg_days_to_submit": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 4,
+    "distinct": 3,
+    "min": 6.84,
+    "max": 20.18
+   }
+  },
+  "mart.mart_vendor_performance.avg_lead_time_slippage_days": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 2,
+    "distinct": 4,
+    "min": -0.5,
+    "max": 0.01
+   }
+  },
+  "mart.mart_vendor_performance.credit_settle_mean_days": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2,
+    "min": 8.0,
+    "max": 10.0
+   }
+  },
+  "mart.mart_vendor_performance.credit_settle_stddev_days": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2,
+    "min": 3.0,
+    "max": 4.0
+   }
+  },
+  "mart.mart_vendor_performance.credit_window_days": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4,
+    "min": 7.0,
+    "max": 21.0
+   }
+  },
+  "mart.mart_vendor_performance.creditable_lines": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 2,
+    "distinct": 4,
+    "min": 0.0,
+    "max": 4298.0
+   }
+  },
+  "mart.mart_vendor_performance.dsd_deliveries_on_inactive_schedule": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1,
+    "min": 0.0,
+    "max": 0.0
+   }
+  },
+  "mart.mart_vendor_performance.dsd_short_lines": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 2,
+    "distinct": 2,
+    "min": 0.0,
+    "max": 552.0
+   }
+  },
+  "mart.mart_vendor_performance.dsd_value_delivered": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2,
+    "min": 0.0,
+    "max": 1242440.33
+   }
+  },
+  "mart.mart_vendor_performance.first_claim_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 4 of 7 rows NULL (57.1%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 4,
+    "rows": 7
+   }
+  },
+  "mart.mart_vendor_performance.first_short_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 2 of 7 rows NULL (28.6%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 2,
+    "rows": 7
+   }
+  },
+  "mart.mart_vendor_performance.last_claim_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 4 of 7 rows NULL (57.1%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 4,
+    "rows": 7
+   }
+  },
+  "mart.mart_vendor_performance.last_short_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 2 of 7 rows NULL (28.6%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 2,
+    "rows": 7
+   }
+  },
+  "mart.mart_vendor_performance.late_lines": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 2,
+    "distinct": 5,
+    "min": 47.0,
+    "max": 3754.0
+   }
+  },
+  "mart.mart_vendor_performance.lead_time_stddev_days": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 7,
+    "min": 0.3,
+    "max": 1.2
+   }
+  },
+  "mart.mart_vendor_performance.max_lead_time_slippage_days": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 2,
+    "distinct": 2,
+    "min": 2.0,
+    "max": 4.0
+   }
+  },
+  "mart.mart_vendor_performance.memos_expired": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1,
+    "min": 0.0,
+    "max": 0.0
+   }
+  },
+  "mart.mart_vendor_performance.memos_open": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1,
+    "min": 0.0,
+    "max": 0.0
+   }
+  },
+  "mart.mart_vendor_performance.memos_paid": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4,
+    "min": 0.0,
+    "max": 121.0
+   }
+  },
+  "mart.mart_vendor_performance.memos_rejected": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4,
+    "min": 0.0,
+    "max": 31.0
+   }
+  },
+  "mart.mart_vendor_performance.memos_submitted": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4,
+    "min": 0.0,
+    "max": 2818.0
+   }
+  },
+  "mart.mart_vendor_performance.memos_written_off": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1,
+    "min": 0.0,
+    "max": 0.0
+   }
+  },
+  "mart.mart_vendor_performance.min_lead_time_slippage_days": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 2,
+    "distinct": 3,
+    "min": -4.0,
+    "max": -2.0
+   }
+  },
+  "mart.mart_vendor_performance.money_unrecovered": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4,
+    "min": 0.0,
+    "max": 2433.21
+   }
+  },
+  "mart.mart_vendor_performance.on_time_or_early_lines": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 2,
+    "distinct": 5,
+    "min": 505.0,
+    "max": 8199.0
+   }
+  },
+  "mart.mart_vendor_performance.on_time_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 2,
+    "distinct": 5,
+    "min": 0.6859,
+    "max": 0.9149
+   }
+  },
+  "mart.mart_vendor_performance.products_short": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 2,
+    "distinct": 2,
+    "min": 90.0,
+    "max": 135.0
+   }
+  },
+  "mart.mart_vendor_performance.reason_delivery_missed": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4,
+    "min": 0.0,
+    "max": 348.0
+   }
+  },
+  "mart.mart_vendor_performance.reason_quality_reject": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4,
+    "min": 0.0,
+    "max": 219.0
+   }
+  },
+  "mart.mart_vendor_performance.reason_warehouse_shortage": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4,
+    "min": 0.0,
+    "max": 1210.0
+   }
+  },
+  "mart.mart_vendor_performance.reason_weather_carrier_delay": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4,
+    "min": 0.0,
+    "max": 429.0
+   }
+  },
+  "mart.mart_vendor_performance.receiving_short_lines": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 2,
+    "distinct": 5,
+    "min": 0.0,
+    "max": 11953.0
+   }
+  },
+  "mart.mart_vendor_performance.short_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 2,
+    "distinct": 5,
+    "min": 0.0861,
+    "max": 0.5194
+   }
+  },
+  "mart.mart_vendor_performance.supplier_code": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 7
+   }
+  },
+  "mart.mart_vendor_performance.supplier_recorded_at": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "snapshot.snap_employees.full_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 150
+   }
+  },
+  "snapshot.snap_employees.job_title": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 28
+   }
+  },
+  "snapshot.snap_employees.termination_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 150 of 158 rows NULL (94.9%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 150,
+    "rows": 158
+   }
+  },
+  "snapshot.snap_pos_coupons.code": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 8
+   }
+  },
+  "snapshot.snap_pos_coupons.department_name": {
+   "class": "nullable_by_design",
+   "reason": "optional text attribute: 226 of 347 rows NULL (65.1%) on test/107 \u2014 null carries 'not set'",
+   "measured": {
+    "nulls": 226,
+    "rows": 347
+   }
+  },
+  "snapshot.snap_pos_coupons.description": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 8
+   }
+  },
+  "snapshot.snap_pos_coupons.discount_value": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 7,
+    "min": 0.05,
+    "max": 5.0
+   }
+  },
+  "snapshot.snap_pos_coupons.max_uses": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5,
+    "min": 2000.0,
+    "max": 5000.0
+   }
+  },
+  "snapshot.snap_pos_coupons.min_purchase": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 294,
+    "distinct": 1,
+    "min": 50.0,
+    "max": 50.0
+   }
+  },
+  "snapshot.snap_pos_coupons.valid_from": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 347
+   }
+  },
+  "snapshot.snap_pos_coupons.valid_until": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 347
+   }
+  },
+  "snapshot.snap_pos_loyalty_members.full_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 9750
+   }
+  },
+  "snapshot.snap_pos_loyalty_members.points_at_change": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 461,
+    "min": 0.0,
+    "max": 13962.0
+   }
+  },
+  "staging.stg_employees._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 150
+   }
+  },
+  "staging.stg_employees.email": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 150
+   }
+  },
+  "staging.stg_employees.first_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 108
+   }
+  },
+  "staging.stg_employees.full_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 150
+   }
+  },
+  "staging.stg_employees.hourly_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 142,
+    "min": 12.08,
+    "max": 27.78
+   }
+  },
+  "staging.stg_employees.job_title": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 28
+   }
+  },
+  "staging.stg_employees.last_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 114
+   }
+  },
+  "staging.stg_employees.termination_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 142 of 150 rows NULL (94.7%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 142,
+    "rows": 150
+   }
+  },
+  "staging.stg_fulfillment_orders.assigned_to": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 13
+   }
+  },
+  "staging.stg_fulfillment_orders.assigned_to_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 13
+   }
+  },
+  "staging.stg_fulfillment_orders.completed_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 19 of 5523 rows NULL (0.3%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 19,
+    "rows": 5523
+   }
+  },
+  "staging.stg_fulfillment_orders.hours_to_fulfill": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 19,
+    "distinct": 5503,
+    "min": 0.215488125,
+    "max": 4.0
+   }
+  },
+  "staging.stg_fulfillment_orders.started_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 17 of 5523 rows NULL (0.3%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 17,
+    "rows": 5523
+   }
+  },
+  "staging.stg_hr_schedules._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 2341
+   }
+  },
+  "staging.stg_inv_dsd_deliveries._extract_source": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 66
+   }
+  },
+  "staging.stg_inv_dsd_deliveries._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 66
+   }
+  },
+  "staging.stg_inv_dsd_deliveries.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "staging.stg_inv_dsd_deliveries.source_relation_available": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 66
+   }
+  },
+  "staging.stg_inv_dsd_deliveries.supplier_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "staging.stg_inv_dsd_delivery_items._extract_source": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 5370
+   }
+  },
+  "staging.stg_inv_dsd_delivery_items._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 5370
+   }
+  },
+  "staging.stg_inv_dsd_delivery_items.category": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5
+   }
+  },
+  "staging.stg_inv_dsd_delivery_items.line_total_gap": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2,
+    "min": -0.01,
+    "max": 0.0
+   }
+  },
+  "staging.stg_inv_dsd_delivery_items.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "staging.stg_inv_dsd_delivery_items.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 90
+   }
+  },
+  "staging.stg_inv_dsd_delivery_items.source_relation_available": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 5370
+   }
+  },
+  "staging.stg_inv_dsd_delivery_items.supplier_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "staging.stg_inv_products.category": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26
+   }
+  },
+  "staging.stg_inv_products.lead_time_days": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 8
+   }
+  },
+  "staging.stg_inv_products.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 493
+   }
+  },
+  "staging.stg_inv_products.reorder_point": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26
+   }
+  },
+  "staging.stg_inv_products.reorder_qty": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 218
+   }
+  },
+  "staging.stg_inv_receipt_items.category": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 21
+   }
+  },
+  "staging.stg_inv_receipt_items.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 403
+   }
+  },
+  "staging.stg_inv_receipts._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 4826
+   }
+  },
+  "staging.stg_inv_receipts.line_items": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 245,
+    "min": 1.0,
+    "max": 534.0
+   }
+  },
+  "staging.stg_inv_receipts.po_number": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4826
+   }
+  },
+  "staging.stg_inv_receipts.supplier_id": {
+   "class": "nullable_by_design",
+   "reason": "typed NULL by design: the verisim inv.receipts payload carries no supplier_id key (stg_inv_receipts.sql header; retired source probe t_8fd2e8ae) \u2014 vendor resolves via receipt_items -> stg_inv_products.supplier_id",
+   "measured": {
+    "nulls": 4826,
+    "rows": 4826
+   }
+  },
+  "staging.stg_inv_receipts.supplier_name": {
+   "class": "nullable_by_design",
+   "reason": "typed NULL by design: the verisim inv.receipts payload carries no supplier_name key (stg_inv_receipts.sql header; 0 of 4826 non-null on test/107)",
+   "measured": {
+    "nulls": 4826,
+    "rows": 4826
+   }
+  },
+  "staging.stg_inv_short_ship_events._extract_source": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 25262
+   }
+  },
+  "staging.stg_inv_short_ship_events._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 25262
+   }
+  },
+  "staging.stg_inv_short_ship_events.category": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26
+   }
+  },
+  "staging.stg_inv_short_ship_events.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "staging.stg_inv_short_ship_events.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 493
+   }
+  },
+  "staging.stg_inv_short_ship_events.recoverable_value": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3748,
+    "min": 0.0,
+    "max": 823.49
+   }
+  },
+  "staging.stg_inv_short_ship_events.source_relation_available": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 25262
+   }
+  },
+  "staging.stg_inv_short_ship_events.supplier_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5
+   }
+  },
+  "staging.stg_inv_shrinkage_events._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 411946
+   }
+  },
+  "staging.stg_inv_shrinkage_events.estimated_value_lost": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 9778,
+    "min": 0.36,
+    "max": 51101.02
+   }
+  },
+  "staging.stg_inv_sku_demand_daily._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 48919
+   }
+  },
+  "staging.stg_inv_sku_demand_daily.category": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26
+   }
+  },
+  "staging.stg_inv_sku_demand_daily.last_updated": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 48919
+   }
+  },
+  "staging.stg_inv_sku_demand_daily.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "staging.stg_inv_sku_demand_daily.lost_unit_rate": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1760,
+    "min": 0.0,
+    "max": 1.0
+   }
+  },
+  "staging.stg_inv_sku_demand_daily.lost_value_per_requested_unit": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 8619,
+    "min": 0.0,
+    "max": 27.1
+   }
+  },
+  "staging.stg_inv_sku_demand_daily.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 493
+   }
+  },
+  "staging.stg_inv_stock_levels._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 1485
+   }
+  },
+  "staging.stg_inv_stock_levels.category": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26
+   }
+  },
+  "staging.stg_inv_stock_levels.last_updated": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 1485
+   }
+  },
+  "staging.stg_inv_stock_levels.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 493
+   }
+  },
+  "staging.stg_inv_stock_levels.reorder_point": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26,
+    "min": 15.0,
+    "max": 40.0
+   }
+  },
+  "staging.stg_inv_stock_levels.supplier_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5
+   }
+  },
+  "staging.stg_inv_stockout_events._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 206948
+   }
+  },
+  "staging.stg_inv_stockout_events.category": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26
+   }
+  },
+  "staging.stg_inv_stockout_events.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "staging.stg_inv_stockout_events.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 493
+   }
+  },
+  "staging.stg_inv_supplier_credit_memos._extract_source": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 5996
+   }
+  },
+  "staging.stg_inv_supplier_credit_memos._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 5996
+   }
+  },
+  "staging.stg_inv_supplier_credit_memos.category": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 18
+   }
+  },
+  "staging.stg_inv_supplier_credit_memos.credit_window_days": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 31,
+    "min": -10.0,
+    "max": 21.0
+   }
+  },
+  "staging.stg_inv_supplier_credit_memos.days_to_claim_deadline": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 31,
+    "min": -10.0,
+    "max": 21.0
+   }
+  },
+  "staging.stg_inv_supplier_credit_memos.days_to_resolve": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 5648,
+    "distinct": 23,
+    "min": 3.0,
+    "max": 13.02
+   }
+  },
+  "staging.stg_inv_supplier_credit_memos.days_to_submit": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 16,
+    "min": 2.0,
+    "max": 21.0
+   }
+  },
+  "staging.stg_inv_supplier_credit_memos.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "staging.stg_inv_supplier_credit_memos.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 314
+   }
+  },
+  "staging.stg_inv_supplier_credit_memos.recoverable_value": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2738,
+    "min": 0.0,
+    "max": 823.49
+   }
+  },
+  "staging.stg_inv_supplier_credit_memos.resolved_by": {
+   "class": "nullable_by_design",
+   "reason": "optional text attribute: 5648 of 5996 rows NULL (94.2%) on test/107 \u2014 null carries 'not set'",
+   "measured": {
+    "nulls": 5648,
+    "rows": 5996
+   }
+  },
+  "staging.stg_inv_supplier_credit_memos.source_relation_available": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 5996
+   }
+  },
+  "staging.stg_inv_supplier_credit_memos.supplier_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "staging.stg_inv_supplier_credit_memos.unrecovered_amount": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 72,
+    "min": 0.0,
+    "max": 327.72
+   }
+  },
+  "staging.stg_inv_supplier_delivery_schedules._extract_source": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 42
+   }
+  },
+  "staging.stg_inv_supplier_delivery_schedules._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 42
+   }
+  },
+  "staging.stg_inv_supplier_delivery_schedules.location_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "staging.stg_inv_supplier_delivery_schedules.source_relation_available": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 42
+   }
+  },
+  "staging.stg_inv_supplier_delivery_schedules.supplier_code": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2
+   }
+  },
+  "staging.stg_inv_supplier_delivery_schedules.supplier_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2
+   }
+  },
+  "staging.stg_inv_suppliers._extract_source": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 7
+   }
+  },
+  "staging.stg_inv_suppliers._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 7
+   }
+  },
+  "staging.stg_inv_suppliers.credit_settle_mean_days": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2,
+    "min": 8.0,
+    "max": 10.0
+   }
+  },
+  "staging.stg_inv_suppliers.credit_settle_stddev_days": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2,
+    "min": 3.0,
+    "max": 4.0
+   }
+  },
+  "staging.stg_inv_suppliers.source_relation_available": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 7
+   }
+  },
+  "staging.stg_locations._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 4
+   }
+  },
+  "staging.stg_locations.address": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_locations.city": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_locations.num_aisles": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 1,
+    "distinct": 3,
+    "min": 16.0,
+    "max": 24.0
+   }
+  },
+  "staging.stg_locations.phone": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_locations.state": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_locations.store_sqft": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 1,
+    "distinct": 3,
+    "min": 29788.0,
+    "max": 38987.0
+   }
+  },
+  "staging.stg_locations.zip": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_online_order_events._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 43449
+   }
+  },
+  "staging.stg_online_order_events.note": {
+   "class": "nullable_by_design",
+   "reason": "optional text attribute: 14273 of 43449 rows NULL (32.9%) on test/107 \u2014 null carries 'not set'",
+   "measured": {
+    "nulls": 14273,
+    "rows": 43449
+   }
+  },
+  "staging.stg_online_order_items._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 116080
+   }
+  },
+  "staging.stg_online_orders._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 8060
+   }
+  },
+  "staging.stg_online_orders.order_number": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 8060,
+    "min": 3368.0,
+    "max": 11607.0
+   }
+  },
+  "staging.stg_online_orders.pickup_window_end": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 4472 of 8060 rows NULL (55.5%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 4472,
+    "rows": 8060
+   }
+  },
+  "staging.stg_online_orders.pickup_window_start": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 4472 of 8060 rows NULL (55.5%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 4472,
+    "rows": 8060
+   }
+  },
+  "staging.stg_online_orders.promised_delivery_dt": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 3588 of 8060 rows NULL (44.5%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 3588,
+    "rows": 8060
+   }
+  },
+  "staging.stg_ordering_store_order_items.quantity_approved": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 125
+   }
+  },
+  "staging.stg_ordering_store_orders._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 5523
+   }
+  },
+  "staging.stg_ordering_store_orders.approved_by": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 8
+   }
+  },
+  "staging.stg_ordering_store_orders.created_by": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 8
+   }
+  },
+  "staging.stg_ordering_store_orders.notes": {
+   "class": "free_text_dimension",
+   "reason": "optional free-text notes (source allows NULL; 100% NULL on test/107) \u2014 no domain or key invariant",
+   "measured": {
+    "nulls": 5523,
+    "rows": 5523,
+    "distinct": 0
+   }
+  },
+  "staging.stg_ordering_store_orders.requested_delivery_dt": {
+   "class": "derived_no_invariant",
+   "reason": "derived/summary date (first/last/as-of/validity window) whose absence is a real state when no underlying event exists",
+   "measured": {
+    "nulls": 0,
+    "rows": 5523
+   }
+  },
+  "staging.stg_pos_combo_deals.deal_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_pos_combo_deals.description": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_pos_combo_deals.trigger_department_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 6
+   }
+  },
+  "staging.stg_pos_coupons.code": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 8
+   }
+  },
+  "staging.stg_pos_coupons.department_name": {
+   "class": "nullable_by_design",
+   "reason": "optional text attribute: 4 of 8 rows NULL (50.0%) on test/107 \u2014 null carries 'not set'",
+   "measured": {
+    "nulls": 4,
+    "rows": 8
+   }
+  },
+  "staging.stg_pos_coupons.description": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 8
+   }
+  },
+  "staging.stg_pos_coupons.discount_value": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 7,
+    "min": 0.05,
+    "max": 5.0
+   }
+  },
+  "staging.stg_pos_coupons.max_uses": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5,
+    "min": 2000.0,
+    "max": 5000.0
+   }
+  },
+  "staging.stg_pos_coupons.min_purchase": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 7,
+    "distinct": 1,
+    "min": 50.0,
+    "max": 50.0
+   }
+  },
+  "staging.stg_pos_customers._extract_source": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 8701
+   }
+  },
+  "staging.stg_pos_departments.code": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 11
+   }
+  },
+  "staging.stg_pos_departments.is_active": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "staging.stg_pos_loyalty_members.first_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 668
+   }
+  },
+  "staging.stg_pos_loyalty_members.full_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 9750
+   }
+  },
+  "staging.stg_pos_loyalty_members.last_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 992
+   }
+  },
+  "staging.stg_pos_loyalty_members.points_balance": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 869,
+    "min": 0.0,
+    "max": 11761.0
+   }
+  },
+  "staging.stg_pos_loyalty_point_transactions._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 48328
+   }
+  },
+  "staging.stg_pos_loyalty_point_transactions.reason": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  },
+  "staging.stg_pos_price_history.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 493
+   }
+  },
+  "staging.stg_pos_products._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 495
+   }
+  },
+  "staging.stg_pos_products.brand": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 425
+   }
+  },
+  "staging.stg_pos_products.category": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26
+   }
+  },
+  "staging.stg_pos_products.department_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 11
+   }
+  },
+  "staging.stg_pos_products.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 493
+   }
+  },
+  "staging.stg_pos_products.subcategory": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 126
+   }
+  },
+  "staging.stg_pos_products.unit_margin": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 494,
+    "min": 0.1582,
+    "max": 13.9812
+   }
+  },
+  "staging.stg_pos_products.unit_size": {
+   "class": "nullable_by_design",
+   "reason": "optional text attribute: 43 of 495 rows NULL (8.7%) on test/107 \u2014 null carries 'not set'",
+   "measured": {
+    "nulls": 43,
+    "rows": 495
+   }
+  },
+  "staging.stg_pos_return_items._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 110870
+   }
+  },
+  "staging.stg_pos_returns._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 76936
+   }
+  },
+  "staging.stg_pos_transaction_items.category": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 26
+   }
+  },
+  "staging.stg_pos_transaction_items.product_name": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 493
+   }
+  },
+  "staging.stg_pos_transactions._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 120255
+   }
+  },
+  "staging.stg_pos_transactions.day_of_week": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 7,
+    "min": 0.0,
+    "max": 6.0
+   }
+  },
+  "staging.stg_pos_transactions.hour_of_day": {
+   "class": "derived_no_invariant",
+   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
+   "measured": {
+    "nulls": 0,
+    "distinct": 24,
+    "min": 0.0,
+    "max": 23.0
+   }
+  },
+  "staging.stg_pricing_ad_items._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 109
+   }
+  },
+  "staging.stg_pricing_ad_items.created_at": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5
+   }
+  },
+  "staging.stg_pricing_weekly_ads._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 5
+   }
+  },
+  "staging.stg_timeclock_events._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 10162
+   }
+  },
+  "staging.stg_timeclock_events.notes": {
+   "class": "free_text_dimension",
+   "reason": "optional free-text notes (source allows NULL; 100% NULL on test/107) \u2014 no domain or key invariant",
+   "measured": {
+    "nulls": 10162,
+    "rows": 10162,
+    "distinct": 0
+   }
+  },
+  "staging.stg_transport_loads._extracted_at": {
+   "class": "provenance_audit",
+   "reason": "loader provenance / branch-flavour column written by the ingest or the model's degraded-branch switch, not a business attribute",
+   "measured": {
+    "nulls": 0,
+    "rows": 5167
+   }
+  },
+  "staging.stg_transport_loads.arrived_at": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 308 of 5167 rows NULL (6.0%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",
+   "measured": {
+    "nulls": 308,
+    "rows": 5167
+   }
+  },
+  "staging.stg_transport_loads.driver": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 5
+   }
+  },
+  "staging.stg_transport_loads.from_warehouse": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "staging.stg_transport_loads.license_plate": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "staging.stg_transport_loads.to_store": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "staging.stg_transport_trucks.capacity_pallets": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 2
+   }
+  },
+  "staging.stg_transport_trucks.is_active": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "staging.stg_transport_trucks.make": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 1
+   }
+  },
+  "staging.stg_transport_trucks.model": {
+   "class": "free_text_dimension",
+   "reason": "open text dimension/enum without a closed source contract (measured distinct values are a dimension, not a domain)",
+   "measured": {
+    "nulls": 0,
+    "distinct": 3
+   }
+  },
+  "staging.stg_transport_trucks.year": {
+   "class": "free_text_dimension",
+   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
+   "measured": {
+    "nulls": 0,
+    "distinct": 4
+   }
+  }
+ }
+}

@@ -523,7 +523,14 @@ def build(fx: Fixture) -> None:
         end = fx.day(N_DAYS - 1)
         coupons.append({
             "coupon_id": f"CPN{i:03d}", "code": f"SAVE{i:02d}", "description": "d",
-            "coupon_type": "percent", "discount_value": "5", "min_purchase": "10",
+            # Valid source-domain values: verisim 03_grocery_schema.sql checks
+            # pos.coupons.coupon_type IN ('percent_off','dollar_off','bogo','free_item')
+            # and pos.combo_deals.deal_type IN ('x_for_price','bogo',
+            # 'percent_off_second','mix_and_match'). The fixture used to write
+            # 'percent' / 'combo', which are not in either domain — nothing tested
+            # the column, so the drift sat unseen until staging's accepted_values
+            # test for it landed (t_e4e8d1ef).
+            "coupon_type": "percent_off", "discount_value": "5", "min_purchase": "10",
             "department": dep_names[i % len(dep_names)], "uses_count": str(i * 10),
             "max_uses": "1000", "valid_from": start, "valid_until": end,
             "is_active": "true",
@@ -541,7 +548,7 @@ def build(fx: Fixture) -> None:
         d_until_i = d_start_i + 6
         deals.append({
             "deal_id": f"DL{i:03d}", "name": f"Deal {i}", "description": "d",
-            "deal_type": "combo", "trigger_qty": "2",
+            "deal_type": "x_for_price", "trigger_qty": "2",
             "trigger_department": dep_names[i % len(dep_names)],
             "deal_price": f"{round(rng.uniform(1, 10), 2)}",
             "valid_from": fx.day(d_start_i), "valid_until": fx.day(d_until_i),
