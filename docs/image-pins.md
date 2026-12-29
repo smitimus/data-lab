@@ -58,13 +58,43 @@ What each mode proves:
 |---|---|---|
 | default | no floating tag; every pin is a well-formed digest; `pull_policy` present; record matches `image-pins.lock` (each `${VAR:-default}` reduced to its default on both sides) | nothing |
 | `--online` | each pinned digest **still resolves** in its registry — probed at the host the *environment* supplies for an interpolated ref, always at the digest the *tree* pins. A pin whose host is still a reserved `.invalid` sentinel is reported as **not probed** (named and counted, never a failure and never silent). Since 261209 no pinned ref carries a sentinel (MinIO's two did; the objectstore stack is public), so the not-probed path has no live caller — it stays because it is the correct handling of a `.invalid` host, and its unit coverage is cases 11–14 of `test-image-pins.sh` | network |
-| `--host <t>` | the **running** container's image id equals the pin, read from `docker` | ssh + docker on the target |
+| `--host <t>` | the **running** container's image id equals the pin, read from `docker`; for an interpolated digest (`repo@${VAR:-sha256:…}`) the slot's stack `.env` also carries an ACTIVE `<VAR>` equal to the reviewed pin (check G) | ssh + docker on the target |
 | `--require-digest` | version tags fail too (not H6; opt-in) | — |
 
 `--host` is the one that closes the loop. The finding this card exists for is a
 compose file that disagrees with what runs, so the runtime check reads the digest
 back off the container rather than trusting the record. A pin that no longer
 matches a running slot is reported as **divergence**, not silently accepted.
+
+### `--host` also requires the site-local `.env` pin
+
+For a pin whose DIGEST is an interpolation (`verisim-grocery`'s
+`docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:…}`) the slot is
+supposed to override the tree's default from its gitignored `.env`. Check F alone is
+blind to that pin being absent whenever the default equals the reviewed digest: on
+2026-12-29 a re-provision of prod/109 wiped `verisim-grocery/.env`'s
+`VERISIM_IMAGE_DIGEST`, and `--online --host` read `PASS (60 assertions)` through the
+whole unpinned window because the running container matched the fallback (t_61dba14b).
+The next tracked fallback bump would then have moved the slot with no alarm — exactly
+what the site-local pin exists to prevent (t_66647bbd).
+
+Check G reads the slot's stack `.env` over the same ssh — the stack dir comes from
+the running container's `com.docker.compose.project.working_dir` label, and only the
+one named key is read, never the whole file. It fails, naming the slot and the stack,
+when:
+
+- there is **no active `<VAR>`** — `.env` missing, the line commented out, or the
+  assignment empty (compose's `:-` treats empty as unset, so the default is used):
+  `slot <ssh-target> (<stack>): no .env pin …`;
+- the value is **not `sha256:<64 hex>`** (compose cannot resolve a valid image);
+- the value **disagrees with the reviewed tree pin** (the slot would resolve compose
+  to a digest `docs/image-pins.lock` does not name).
+
+An active pin equal to the reviewed tree pin passes and is asserted by name. A
+re-provision starts from a fresh tree and loses `.env` (a normal `deploy.sh` excludes
+`*/.env` and preserves it); restore it with the stack's `pin-image.sh`. Negative
+coverage is cases 21–27 of `e2e-testing/test-image-pins.sh` — including the acceptance
+case where the pin is cleared while the running digest equals the fallback.
 
 ### Interpolated refs are compared by their DEFAULT
 
@@ -348,22 +378,23 @@ bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.9 --ssh-key
 
 As of 2026-12-29 (11 tree pins + 1 slot-local pin in the lock) the run prints
 `PASS (37 assertions)` offline, `PASS (49 assertions)` with `--online`, and
-`PASS (61 assertions)` with `--host` on test/107 (12 pinned refs + 12 read-backs);
-on prod/109 the slot-local line is a note, not a check (that slot does not run the
-container), so the `--online --host` run there prints `PASS (60 assertions)`
-(measured on both slots 2026-12-29 from 5b7bb1c). One caveat on measurement: the
-brain host shares Docker Hub's anonymous rate limit (100 per rolling hour —
-`x-ratelimit-remaining: 0` seen 2026-12-29T12:58Z), so a Hub-hosted row can answer
-`http-429` on an `--online` run; that is a rate limit, not a pin — re-probe or wait
-for the window. Since 2026-12-29 08:46 EST the checker reports such a row as
-`not probed … registry rate-limited (HTTP 429 … NOT a verdict on the pin)` and counts
-it in the `N pin(s) not probed` note instead of failing it as `does NOT resolve in any
-registry` — measured on prod/109: five Hub-hosted pins were called missing while the
-registry was answering `TOOMANYREQUESTS`, `x-ratelimit-remaining: 0;w=3600`. The
-assertion count drops by the number of rate-limited pins (61 -> 54 with all seven Hub
-probes refused), so a floor that reads only `PASS (N assertions)` must allow for them.
-Quote the line the run prints — the count is a function of the pin
-set, not a constant.
+`PASS (62 assertions)` with `--host` on test/107 (12 pinned refs + 12 read-backs +
+check G's 1 site-local `.env`-pin assertion); on prod/109 the slot-local line is a
+note, not a check (that slot does not run the container), so the `--online --host`
+run there prints `PASS (61 assertions)` (61/60 before t_61dba14b added check G;
+measured on both slots 2026-12-29 from 5b7bb1c and again after check G). One caveat
+on measurement: the brain host shares Docker Hub's anonymous rate limit (100 per
+rolling hour — `x-ratelimit-remaining: 0` seen 2026-12-29T12:58Z), so a Hub-hosted
+row can answer `http-429` on an `--online` run; that is a rate limit, not a pin —
+re-probe or wait for the window. Since 2026-12-29 08:46 EST the checker reports such
+a row as `not probed … registry rate-limited (HTTP 429 … NOT a verdict on the pin)`
+and counts it in the `N pin(s) not probed` note instead of failing it as `does NOT
+resolve in registry` — measured on prod/109: five Hub-hosted pins were called
+missing while the registry was answering `TOOMANYREQUESTS`,
+`x-ratelimit-remaining: 0;w=3600`. The assertion count drops by the number of
+rate-limited pins (62 -> 55 with all seven Hub probes refused), so a floor that reads
+only `PASS (N assertions)` must allow for them. Quote the line the run prints — the
+count is a function of the pin set, not a constant.
 
 Editing only the compose file is a silent unaudited redeploy and the checker fails
 on it. That is the intended behaviour, not an obstacle.
@@ -387,7 +418,7 @@ drift (test/107 + prod/109)", profile `infra-dev`, `45 5 * * *` America/New_York
 daily 05:45 ET): `infra/scripts/image-pin-drift.sh` resets the brain's
 `~/deploy/data-lab` checkout to `origin/main` and runs this checker with `--online
 --host` against test/107 and prod/109, failing on anything but a per-host `IMAGE PIN
-CHECK: PASS` at or above the 58-assertion floor plus that host's running-container
+CHECK: PASS` at or above the 60-assertion floor plus that host's running-container
 section. Failures page ntfy directly and via the job's `failure_deliver`; success is
 silent.
 

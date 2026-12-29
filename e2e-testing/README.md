@@ -591,7 +591,10 @@ bash verify-image-pins.sh       # the repo-wide image-pin check (audit H6, t_c7a
                                 # pin whose host is still the .invalid sentinel is
                                 # reported as NOT PROBED and counted, not failed), and
                                 # --host <ssh-target> to compare the pins against the
-                                # images a running slot actually has. Offline and
+                                # images a running slot actually has, and to require the
+                                # slot's stack .env pin for an interpolated digest (a
+                                # cleared pin is invisible while fallback == pin).
+                                # Offline and
                                 # fast by default; exit 1 on any failure.
 
 bash test-image-pins.sh         # the NEGATIVE tests for the checker above: every
@@ -604,9 +607,13 @@ bash test-image-pins.sh         # the NEGATIVE tests for the checker above: ever
                                 # sentinel is skipped not failed, a supplied host is
                                 # probed with the tree's digest, a wrong digest at that
                                 # host still goes red, and a broken host is never
-                                # mistaken for a sentinel. A pin checker that has only
-                                # ever reported PASS is not a checker.
-                                # The last three cases are not about the checker at
+                                # mistaken for a sentinel. Cases 21-27 use a stub ssh
+                                # slot: a cleared/empty/missing .env pin fails with
+                                # "no .env pin", a disagreeing or malformed pin fails,
+                                # and a matching (even quoted) pin passes. A pin
+                                # checker that has only ever reported PASS is not a
+                                # checker.
+                                # Cases 15-17 are not about the checker at
                                 # all: they compare docs/image-pins.md §"Current state"
                                 # to docs/image-pins.lock in both directions, so the
                                 # table cannot drift from the record the way it did for

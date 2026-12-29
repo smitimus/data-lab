@@ -677,6 +677,171 @@ grep -qF "slot-local lock entry $SLOT_REPO digest is not 64 hex chars" /tmp/pino
 rm -rf "$d"
 
 rm -f /tmp/pinout.$$ /tmp/tvl-rows.$$ /tmp/tvl-lock.$$
+
+# --- 21-27. --host: the site-local .env pin must be PRESENT and AGREE ----------
+# t_61dba14b. On 2026-12-29 a re-provision of prod/109 wiped
+# verisim-grocery/.env's VERISIM_IMAGE_DIGEST. Through the whole unpinned window
+# `verify-image-pins.sh --online --host root@192.168.3.9` printed PASS (60
+# assertions) because the compose default equals the reviewed pin: check F read
+# the running container, saw the tree pin, and was satisfied. The site-local pin
+# exists so a tracked fallback bump cannot move the slot; with it absent the next
+# bump would move the slot with no alarm. Check G now asks the slot's `.env` for
+# the variable the interpolated ref names, so the cleared state is red.
+#
+# A stub ssh answers as a slot would: `docker version` succeeds, `{{.Image}}`
+# returns the digest each fixture compose file pins (so checks F pass), and the
+# compose working_dir label points at a throwaway slot tree whose
+# verisim-grocery/.env each case rewrites. The only variable under test is the
+# `.env` pin.
+WORK="$(mktemp -d)"
+STUBBIN="$WORK/bin"; mkdir -p "$STUBBIN"
+SLOTDIR="$WORK/slot"; mkdir -p "$SLOTDIR/verisim-grocery"
+IMGMAP="$WORK/images.map"
+d="$(fresh)"
+
+# Container-name -> pinned-digest map for the fixture copy, derived the way check
+# F derives the container (service block's container_name, else the service key)
+# and reduced the way verify-image-pins.sh reduces the image ref. Every plant is
+# unnecessary here: this is a fixture reader, not a pin edit.
+_digest_map() { # <root> <outfile>
+  : > "$2"
+  local f
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    awk -v OFS=' ' '
+      function reduce(s) {
+        while (match(s, /\$\{[A-Za-z_][A-Za-z0-9_]*(:-|-)[^}]*\}/)) {
+          grp = substr(s, RSTART, RLENGTH)
+          sub(/^\$\{[A-Za-z_][A-Za-z0-9_]*(:-|-)/, "", grp)
+          sub(/\}$/, "", grp)
+          s = substr(s, 1, RSTART - 1) grp substr(s, RSTART + RLENGTH)
+        }
+        return s
+      }
+      {
+        line = $0; sub(/[[:space:]]*#.*$/, "", line)
+        if (line ~ /^  [A-Za-z0-9_.-]+:[[:space:]]*$/) {
+          svc = line; sub(/^  /, "", svc); sub(/:[[:space:]]*$/, "", svc); cname = svc
+        }
+        if (line ~ /^[[:space:]]+container_name:/) {
+          v = line; sub(/^[[:space:]]*container_name:[[:space:]]*/, "", v)
+          gsub(/[[:space:]]/, "", v); cname = v
+        }
+        if (line ~ /^[[:space:]]*image:/) {
+          ref = line; sub(/^[[:space:]]*image:[[:space:]]*/, "", ref)
+          if (ref ~ /@/) {
+            ref = reduce(ref); dig = ref; sub(/.*@/, "", dig)
+            if (dig ~ /^sha256:[0-9a-f]+$/) print cname, dig
+          }
+        }
+      }' "$f"
+  done < <(find "$1" \( -name 'compose.yaml' -o -name 'docker-compose*.yml' \
+                     -o -name 'docker-compose*.yaml' \) -type f \
+                 -not -path '*/.git/*' -not -path '*/logs/*' \
+                 -not -path '*/_backups/*' | sort) >> "$2"
+}
+_digest_map "$d" "$IMGMAP"
+if [ ! -s "$IMGMAP" ]; then
+  FAIL=$((FAIL+1)); printf '  %sBAD%s  could not derive the fixture container/digest map\n' "$RED" "$OFF"
+fi
+
+cat > "$STUBBIN/ssh" <<'SSH'
+#!/usr/bin/env bash
+# Stand-in for ssh to a slot: docker version answers, `{{.Image}}` answers from
+# the fixture map, the working-dir label points at the case's slot tree, and any
+# other remote command (the .env key read) runs locally against that tree.
+cmd="${!#}"
+case "$cmd" in
+  'docker version --format "{{.Server.Version}}"')
+    echo 29.9.3 ; exit 0 ;;
+  "docker inspect --format '{{.Image}}' "*)
+    cn="${cmd##* }"; v=""
+    if [ -s "${STUB_IMAGES:-/dev/null}" ]; then
+      v="$(awk -v c="$cn" '$1 == c {print $2; exit}' "$STUB_IMAGES")"
+    fi
+    printf '%s\n' "$v" ;;
+  "docker inspect --format '{{index .Config.Labels "*)
+    cn="${cmd##* }"
+    printf '%s/%s\n' "${STUB_SLOTDIR:-/nonexistent}" "$cn" ;;
+  *)
+    bash -c "$cmd" ;;
+esac
+SSH
+chmod +x "$STUBBIN/ssh"
+
+run_host() { # [args passed to verify-image-pins.sh after --host]
+  PATH="$STUBBIN:$PATH" STUB_SLOTDIR="$SLOTDIR" STUB_IMAGES="$IMGMAP" \
+    bash "$d/e2e-testing/verify-image-pins.sh" --repo "$d" --host root@stub-slot "$@" \
+    >/tmp/pinout.$$ 2>&1
+  echo $?
+}
+
+# 21. the healthy state: an active .env pin equal to the reviewed tree pin.
+printf 'VERISIM_IMAGE_DIGEST=%s\n' "$VDIGEST" > "$SLOTDIR/verisim-grocery/.env"
+code="$(run_host)"
+expect "--host with an active matching .env pin PASSES" pass "$code"
+grep -qF "slot root@stub-slot (verisim-grocery): site-local .env pin VERISIM_IMAGE_DIGEST=" /tmp/pinout.$$ \
+  && echo "         (asserted the site-local .env pin on the stub slot)" \
+  || echo "         MISSING the site-local .env pin assertion"
+
+# 22. THE ACCEPTANCE CASE: pin cleared (commented out), running digest == the
+#     compose fallback == the tree pin. Check F is satisfied; check G must fail
+#     naming the slot and saying "no .env pin".
+printf '# VERISIM_IMAGE_DIGEST=%s\nOTHER_KEY=x\n' "$VDIGEST" > "$SLOTDIR/verisim-grocery/.env"
+code="$(run_host)"
+expect "--host with a COMMENTED-OUT .env pin (running == fallback) FAILS" fail "$code"
+grep -qF "no .env pin" /tmp/pinout.$$ \
+  && echo "         (said 'no .env pin')" \
+  || echo "         MISSING the no-.env-pin diagnosis"
+grep -qF "slot root@stub-slot (verisim-grocery): no .env pin" /tmp/pinout.$$ \
+  && echo "         (named the slot: host + stack)" \
+  || echo "         MISSING the slot name in the no-.env-pin line"
+
+# 23. an EMPTY assignment is the same as no pin: `${VAR:-default}` treats empty
+#     as unset, so compose silently falls back to the default.
+printf 'VERISIM_IMAGE_DIGEST=\n' > "$SLOTDIR/verisim-grocery/.env"
+code="$(run_host)"
+expect "--host with an EMPTY .env pin FAILS (compose falls back)" fail "$code"
+grep -qF "no .env pin" /tmp/pinout.$$ \
+  && echo "         (empty value reported as no .env pin)" \
+  || echo "         MISSING the no-.env-pin diagnosis"
+
+# 24. no .env at all (the re-provision writes a fresh tree without one).
+rm -f "$SLOTDIR/verisim-grocery/.env"
+code="$(run_host)"
+expect "--host with NO .env file FAILS naming the absent pin" fail "$code"
+grep -qF "no .env pin" /tmp/pinout.$$ \
+  && echo "         (missing file reported as no .env pin)" \
+  || echo "         MISSING the no-.env-pin diagnosis"
+
+# 25. pin present and well-formed but DISAGREEING with the reviewed tree pin.
+#     The running container still matches the tree pin, so only check G can see it.
+printf 'VERISIM_IMAGE_DIGEST=%s\n' "$REPIN" > "$SLOTDIR/verisim-grocery/.env"
+code="$(run_host)"
+expect "--host with a DISAGREEING .env pin FAILS" fail "$code"
+grep -qF "site-local .env pin VERISIM_IMAGE_DIGEST disagrees with the reviewed tree pin" /tmp/pinout.$$ \
+  && echo "         (named the disagreement between .env and the record)" \
+  || echo "         MISSING the disagreement diagnosis"
+grep -qF "RUNS DIFFERENT BYTES" /tmp/pinout.$$ \
+  && echo "         BAD: running container should still match the fallback pin here" \
+  || echo "         (check F still passed — the disagreement is what check G caught)"
+
+# 26. a malformed pin value: compose cannot resolve a valid image.
+printf 'VERISIM_IMAGE_DIGEST=not-a-digest\n' > "$SLOTDIR/verisim-grocery/.env"
+code="$(run_host)"
+expect "--host with a MALFORMED .env pin FAILS" fail "$code"
+grep -qF "is not a sha256:<64 hex> digest" /tmp/pinout.$$ \
+  && echo "         (named the malformed digest)" \
+  || echo "         MISSING the malformed-digest diagnosis"
+
+# 27. a double-quoted value is a valid compose .env spelling and must pass.
+printf 'VERISIM_IMAGE_DIGEST="%s"\n' "$VDIGEST" > "$SLOTDIR/verisim-grocery/.env"
+code="$(run_host)"
+expect "--host with a QUOTED matching .env pin PASSES" pass "$code"
+
+rm -rf "$WORK" "$d"
+
+rm -f /tmp/pinout.$$ /tmp/tvl-rows.$$ /tmp/tvl-lock.$$
 echo
 if [ "$FAIL" = 0 ]; then
   printf 'PIN NEGATIVE TESTS: PASS (%d cases)\n' "$PASS"

@@ -42,6 +42,11 @@
 #      count), never as a failed probe, because such a host cannot resolve by design.
 #   F. with --host: the running container's image id is the pinned digest, read back
 #      from docker, not read out of the compose file
+#   G. with --host: when a pin's DIGEST is an interpolation (`repo@${VAR:-sha256:…}`),
+#      the slot's stack `.env` must carry an ACTIVE `<VAR>` and it must equal the
+#      reviewed tree pin. A cleared `.env` pin is invisible to check F whenever the
+#      tree default equals the reviewed pin (today), so a re-provision that wipes
+#      `.env` reads PASS — see "WHY CHECK G EXISTS" below.
 #
 # WHY D EXISTS — a pin nothing checks is a slower :latest
 # -------------------------------------------------------
@@ -428,8 +433,20 @@ while IFS='|' read -r f ln ref nref; do
         # against the environment (see "WHY CHECK E EXPANDS THE HOST"). It is computed
         # here, once, so every consumer sees the same host — and so the digest in
         # field 4 stays the TREE's, never the environment's.
-        printf '%s|%s|%s|%s|%s\n' "$(dirname "$rel")" "$ln" "$nref" "$dig" \
-          "$(expand_ref "${ref%%@*}")" >> "$PINNED_LIST"
+        #
+        # Field 6 is the env var name when the DIGEST ITSELF is an interpolation
+        # (`repo@${VAR:-sha256:…}`); empty for a literal digest ref. Check G (--host)
+        # asks the slot's stack `.env` for this variable. Derived from the RAW ref,
+        # because `nref` has already had the group reduced to its default.
+        dig_var=""
+        case "${ref#*@}" in
+          '${'*'}'*)
+            dig_var="$(printf '%s' "${ref#*@}" \
+              | sed -nE 's/^\$\{([A-Za-z_][A-Za-z0-9_]*)(:-|-).*/\1/p')"
+            ;;
+        esac
+        printf '%s|%s|%s|%s|%s|%s\n' "$(dirname "$rel")" "$ln" "$nref" "$dig" \
+          "$(expand_ref "${ref%%@*}")" "$dig_var" >> "$PINNED_LIST"
       else
         bad "$rel:$ln digest is not 64 hex chars: $ref"
       fi
@@ -470,7 +487,7 @@ fi
 # a locally-only one, so it is required for all of them.
 say ""
 say "  pull_policy on pinned stacks:"
-while IFS='|' read -r stackdir ln ref dig probed_repo; do
+while IFS='|' read -r stackdir ln ref dig probed_repo dig_var; do
   rel="$stackdir/compose.yaml"
   stack="$(basename "$stackdir")"
   if grep -qE '^[[:space:]]*pull_policy:[[:space:]]*missing[[:space:]]*$' "$ROOT/$rel" 2>/dev/null; then
@@ -571,7 +588,7 @@ else
         ;;
     esac
   done <<< "$LOCK_KEYS"
-  while IFS='|' read -r stackdir ln ref dig probed_repo; do
+  while IFS='|' read -r stackdir ln ref dig probed_repo dig_var; do
     repo="${ref%@sha256:*}"
     key="$repo@$dig"
     if grep -Fxq "$key" <<< "$LOCK_KEYS"; then
@@ -625,7 +642,7 @@ REG_STATE="$(mktemp)"; trap 'rm -f "$COLLECT" "$PINNED_LIST" "$SLOT_LIST" "$REG_
 if [ "$ONLINE" = 1 ]; then
   say ""
   say "  registry re-resolvability (--online):"
-  while IFS='|' read -r stackdir ln ref dig probed_repo; do
+  while IFS='|' read -r stackdir ln ref dig probed_repo dig_var; do
     repo="${ref%%@sha256:*}"
     # NOT PROBED: the host is still a reserved `.invalid` name after expansion, i.e.
     # no slot has told this run where the registry is. Such a host cannot resolve by
@@ -810,7 +827,7 @@ if [ -n "$HOST" ]; then
     # image, so `mc` was checked against the `minio` container and reported a
     # fabricated mismatch. Pair each image with the SERVICE it belongs to instead:
     # the image: line and the container_name: of the same service block.
-    while IFS='|' read -r stackdir rel ref dig probed_repo; do
+    while IFS='|' read -r stackdir rel ref dig probed_repo dig_var; do
       stack="$(basename "$stackdir")"
       cfile="$ROOT/$stackdir/compose.yaml"
       cname="$(service_container_for "$cfile" "$rel")"
@@ -850,6 +867,73 @@ if [ -n "$HOST" ]; then
         note "compose stack, or roll the container back, before trusting either."
       fi
     done < "$SLOT_LIST"
+
+    # --- G: does the slot still carry its site-local .env pin? ----------------
+    # WHY CHECK G EXISTS
+    # ------------------
+    # `verisim-grocery`'s digest lives behind an interpolation:
+    #   image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:…}
+    # Every TREE check reduces that group to its default — which is the reviewed
+    # pin only because a re-pin edits compose.yaml AND docs/image-pins.lock in one
+    # commit (check D). A SLOT is supposed to override the default from its
+    # gitignored `.env` so a tracked fallback bump cannot move it (t_66647bbd).
+    # When a re-provision wipes `.env`, compose falls back to the default, which
+    # today EQUALS the tree pin — so check F (running == tree pin) reads PASS even
+    # though the site-local pin is gone. The next fallback bump would then move the
+    # slot with no alarm: precisely the failure the pin exists to prevent.
+    # Measured 2026-12-29 on prod/109: during the unpinned window `--online --host`
+    # printed PASS (60 assertions). So --host also asks the slot for the variable
+    # the ref interpolates:
+    #   * no active value (missing .env, commented line, or empty — `:-` treats
+    #     empty as unset, so compose uses the default) -> BAD "no .env pin";
+    #   * a value that is not sha256:<64 hex> -> BAD (compose cannot resolve it);
+    #   * a valid value that differs from the reviewed tree pin -> BAD (the slot
+    #     would resolve compose to a digest the record does not name);
+    #   * equal to the reviewed tree pin -> ok.
+    # Only the named key is read off the slot — never the whole `.env`, which
+    # carries credentials.
+    slabelsq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+    while IFS='|' read -r stackdir rel ref dig probed_repo dig_var; do
+      [ -n "${dig_var:-}" ] || continue
+      stack="$(basename "$stackdir")"
+      cfile="$ROOT/$stackdir/compose.yaml"
+      cname="$(service_container_for "$cfile" "$rel")"
+      [ -n "$cname" ] || cname="$stack"
+      # Where the stack lives ON THE SLOT: the compose working-dir label the
+      # running container carries (compose sets it to the project dir, which is
+      # the stack dir when started with -f <stack>/compose.yaml). Fall back to the
+      # estate's documented path when the label cannot be read.
+      slot_dir="$(run_on_host "docker inspect --format '{{index .Config.Labels \"com.docker.compose.project.working_dir\"}}' $cname" | head -1)"
+      if [ -z "$slot_dir" ]; then
+        slot_dir="/opt/data-lab/$stack"
+        note "$stack: could not read the compose working_dir label — reading $slot_dir/.env"
+      fi
+      pin_cmd="sed -nE 's|^[[:space:]]*(export[[:space:]]+)?${dig_var}[[:space:]]*=[[:space:]]*||p' $(slabelsq "$slot_dir/.env") 2>/dev/null | tail -1"
+      pin="$(run_on_host "$pin_cmd" | tr -d '\r')"
+      pin="$(printf '%s' "$pin" | sed -E 's/[[:space:]]+#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//')"
+      SQ="'"
+      case "$pin" in
+        "$SQ"*"$SQ") pin="${pin#"$SQ"}"; pin="${pin%"$SQ"}" ;;
+        '"'*'"')     pin="${pin#\"}"; pin="${pin%\"}" ;;
+      esac
+      if [ -z "$pin" ]; then
+        bad "slot $HOST ($stack): no .env pin — $dig_var is unset or empty in $slot_dir/.env; compose falls back to the tree default ${dig:7:19}…"
+        note "The site-local pin exists so a tracked fallback bump cannot move this slot. A"
+        note "re-provision starts from a fresh tree and wipes .env (deploy.sh excludes */.env,"
+        note "so a normal deploy keeps it); restore it with the stack's pin-image.sh:"
+        note "  bash $slot_dir/pin-image.sh sha256:${dig#sha256:}"
+      elif ! printf '%s' "$pin" | grep -qE '^sha256:[0-9a-f]{64}$'; then
+        bad "slot $HOST ($stack): site-local .env pin $dig_var is not a sha256:<64 hex> digest — compose cannot resolve a valid image"
+        note "Fix the value in $slot_dir/.env (pin-image.sh refuses a malformed digest)."
+      elif [ "$pin" = "$dig" ]; then
+        ok "slot $HOST ($stack): site-local .env pin $dig_var=${dig:7:19}… matches the reviewed tree pin"
+      else
+        bad "slot $HOST ($stack): site-local .env pin $dig_var disagrees with the reviewed tree pin — .env resolves ${pin:7:19}…, record says ${dig:7:19}…"
+        note "With the pin active compose on the slot resolves the .env value, which is not"
+        note "the digest in docs/image-pins.lock. Re-pin BOTH the record and the slot, or"
+        note "clear the .env pin so compose falls back to the reviewed tree default."
+      fi
+    done <<< "$(cat "$PINNED_LIST")"
   fi
 fi
 
