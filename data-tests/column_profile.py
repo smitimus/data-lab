@@ -18,7 +18,8 @@ Validating the rules file alone (no database, no network; what scripts/verify-al
   python3 data-tests/column_profile.py --validate-rules
 
 Exit: 0 clean | 1 findings | 2 bad invocation / unreachable | 3 harness failure.
-For --validate-rules: 0 valid | 1 contract findings | 2 bad invocation.
+For --validate-rules: 0 valid | 1 contract findings | 2 bad invocation (or a
+missing/unreadable/malformed rules file).
 """
 from __future__ import annotations
 
@@ -73,9 +74,10 @@ def validate_rules(rules: dict) -> list[str]:
     `rules.json` says what a finding is allowed to be and which findings must
     never be swallowed by a baseline. Both lists are judgements about a
     specific column, so both carry a `column` glob and a non-empty `why`; a
-    reasonless entry is a finding in itself (README, "Rules"). The numeric
-    knobs must be positive after DEFAULT_RULES is merged. Returns one message
-    per problem; an empty list means the contract holds.
+    reasonless entry is a finding in itself (README, "Rules"). The three
+    sampling/cap knobs must be positive after DEFAULT_RULES is merged and
+    `future_tolerance_ratio` must be non-negative. Returns one message per
+    problem; an empty list means the contract holds.
     """
     errors: list[str] = []
     for section in ("allow", "must_not_regress"):
@@ -327,6 +329,8 @@ def load_json(path: str, default):
             return json.load(fh)
     except FileNotFoundError:
         return default
+    except (OSError, json.JSONDecodeError) as exc:
+        die(2, f"cannot read JSON file {path}: {exc}")
 
 
 def main() -> int:

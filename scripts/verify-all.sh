@@ -6,22 +6,34 @@
 #   bash scripts/verify-all.sh --root <dir>    # judge another checkout
 #   bash scripts/verify-all.sh --list          # names + commands, runs nothing
 #
-# What it is: the offline half of the project's proof. It runs the same checks
-# the CI static job blocks on (.github/workflows/data-lab-ci.yml, "DAG lint +
-# mart contract") plus the docs-counts guard, the data-rules contract and the
-# offline dbt column-coverage meta-check — from a plain checkout, with no
-# database, no container, no network and no mutation of the tree.
+# What it is: the offline half of the project's proof. It runs every check the
+# CI static job (.github/workflows/data-lab-ci.yml) blocks on that needs only
+# bash, python3 + PyYAML and git — the docs gates, the contract/structural
+# guards, the credential/pin/seed guards, the 32 offline e2e-tree guards, the
+# dbt column-coverage meta-check, the docs-counts guard and the data-rules
+# contract — from a plain checkout, with no database, no container, no network
+# and no change to any tracked file.
 #
 # What it needs: bash 4+, python3 with PyYAML (pip install pyyaml), git, and a
 # git checkout of this repo. Nothing else — no docker, no dbt binary, no EDW,
-# no slot, no credentials.
+# no slot, no credentials. It leaves gitignored outputs (`__pycache__/` dirs,
+# `e2e-testing/{logs,logs-reset,stub,stub-reset}/`); `git status --porcelain`
+# stays clean.
 #
-# What it does NOT cover (by design — these need a live slot or a warehouse):
+# What it does NOT cover — three CI static-job blocking steps that need a tool
+# this command does not require, then everything needing a live slot/warehouse:
+#   * `ci/check_manifest_vs_dag_docs.py` and
+#     `airflow/dags/tools/check_manifest_matches_files.py --project
+#     airflow/dbt/grocery` — need a parsed manifest (`dbt-core` on PATH), but
+#     no warehouse
+#   * the shellcheck step (`shellcheck -S warning ci/dbt-build-ci.sh init.sh
+#     scripts/check-conf-drift.sh scripts/verify-all.sh
+#     ci/tests/test_check_conf_drift.sh`) — needs the shellcheck binary
 #   * `bash e2e-testing/full-cycle.sh --verify` — the full slot verification
 #     gate (Airflow, EDW row counts, marts, Superset, DOM scan, 8d controls)
 #   * `dbt build` / `dbt test` against a real or throwaway postgres
-#     (`ci/dbt-build-ci.sh`, GitHub's `dbt build (blocking)` job) and the
-#     warehouse-dependent `ci/check_semantic_columns.py` / manifest-vs-DAG-docs
+#     (`ci/dbt-build-ci.sh`, GitHub's `dbt build (blocking)` job) and
+#     `ci/check_semantic_columns.py` (needs the built marts in a warehouse)
 #   * `data-tests/column_profile.py --host <slot>` — a live EDW profile; the
 #     rules guard (`test-column-profile.sh`) only runs when a throwaway
 #     postgres cluster is available, otherwise it is reported SKIP (on a slot

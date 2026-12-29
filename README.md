@@ -245,18 +245,22 @@ It prints one `PASS` / `FAIL` / `SKIP` line per check, then a totals line and a 
 `VERIFY-ALL: PASS (N passed, 0 failed, N skipped) in Xm Ys` verdict. Exit `0` = nothing
 failed (a `SKIP` is printed and counted, not a failure), `1` = any check failed, `2` = bad
 invocation or missing prerequisite. Per-check logs go to a fresh `$TMPDIR/verify-all.*`
-directory printed in the banner. Nothing is written to the tree or to any data.
+directory printed in the banner. No tracked file is modified and no data is touched;
+gitignored `__pycache__/` dirs and `e2e-testing/{logs,logs-reset,stub,stub-reset}/`
+outputs are left inside the checkout (`git status --porcelain` stays empty).
 `--root` points the same checks at another checkout.
 
 **Needs:** `bash`, `python3` with PyYAML (`pip install pyyaml`), `git`, and a git
 checkout. No docker, no dbt binary, no EDW, no slot and no credentials.
 
-**What it covers** — the offline checks CI's static job blocks on, plus the docs-counts
-guard and the data-rules contract:
+**What it covers** — the CI static-job blocking checks that need nothing but `bash`,
+`python3` + PyYAML and `git`, plus the docs-counts guard and the data-rules contract:
 
 - **Data rules contract** — `data-tests/rules.json`: every `allow` and
-  `must_not_regress` entry carries a `column` and a non-empty `why`, and the numeric
-  knobs are positive (`data-tests/column_profile.py --validate-rules`).
+  `must_not_regress` entry carries a `column` and a non-empty `why`; the three
+  sampling/cap knobs (`sample_above_rows`, `sample_percent`, `constant_min_rows`) are
+  positive and `future_tolerance_ratio` is non-negative
+  (`data-tests/column_profile.py --validate-rules`).
 - **dbt column-test coverage** — the static meta-check over both dbt projects
   (`airflow/dags/tests/test_dbt_test_coverage.py`, inside the `dags-tests-static`
   battery): every testable column is tested or carries a recorded reason. Reports:
@@ -280,14 +284,23 @@ guard and the data-rules contract:
   failed) on a host with neither postgres server binaries nor a working docker; it runs
   in full on a slot (`full-cycle.sh` phase 8d).
 
-**What it does not cover** (these need a live slot or a warehouse):
+**What it does not cover** — three CI static-job blocking steps that need a tool this
+command does not require, then everything that needs a live slot or a warehouse:
 
+- `ci/check_manifest_vs_dag_docs.py` and
+  `airflow/dags/tools/check_manifest_matches_files.py --project airflow/dbt/grocery`
+  (CI steps "Manifest vs DAG docs inventory" and "Manifest describes the model files") —
+  both need a parsed manifest, i.e. `dbt-core` on PATH (`dbt parse`; no warehouse),
+  which this command does not install.
+- the `shellcheck -S warning` step
+  (`shellcheck -S warning ci/dbt-build-ci.sh init.sh scripts/check-conf-drift.sh
+  scripts/verify-all.sh ci/tests/test_check_conf_drift.sh`) — needs the `shellcheck`
+  binary.
 - `bash e2e-testing/full-cycle.sh --verify` — the slot gate: Airflow, EDW row counts,
   marts, Superset seed, DOM scan, the 8d control battery, the 10-surface endpoint sweep.
 - `dbt build` / `dbt test` against a real EDW or throwaway postgres
-  (`ci/dbt-build-ci.sh`, CI's `dbt build (blocking)` job), and the warehouse-dependent
-  `ci/check_semantic_columns.py` and `ci/check_manifest_vs_dag_docs.py` (needs a parsed
-  dbt manifest).
+  (`ci/dbt-build-ci.sh`, CI's `dbt build (blocking)` job) and `ci/check_semantic_columns.py`
+  (CI step in that job — needs the built marts in a warehouse, not just a parsed manifest).
 - `data-tests/column_profile.py --host <slot>` — the live EDW column profile
   (report-only in `full-cycle.sh` phase 8b-iii).
 - `e2e-testing/verify-image-pins.sh --online` — live registry/container digest

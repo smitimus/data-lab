@@ -35,7 +35,8 @@ python3 data-tests/column_profile.py --validate-rules
 Exit codes: **0** clean (or no new findings vs baseline) · **1** findings · **2** bad
 invocation / unreachable slot / invalid rules · **3** harness failure (SQL error, empty
 profile). For `--validate-rules`: **0** valid · **1** contract findings · **2** bad
-invocation or unreadable rules file. `scripts/verify-all.sh` runs `--validate-rules` as
+invocation, or a missing/unreadable/malformed rules file (a corrupt JSON file exits 2,
+not a traceback). `scripts/verify-all.sh` runs `--validate-rules` as
 the `data-rules-contract` check, and the same validation runs before every profile, so a
 reasonless `allow`/`must_not_regress` entry (or a non-object entry) is refused at load
 time rather than silently accepted.
