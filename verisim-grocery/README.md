@@ -85,10 +85,12 @@ is per-slot, in `.env`.
   re-scan (`docs/cve-scan-2026-12-28T0819Z.md`) reads 1 / 118 / 286 against 1.3.10's 6 / 172 /
   348. 1.3.10 (`341c874b…`) stays on Hub for rollback.
 - **2026-12-29** — the fallback moved to **1.3.15** (`0ca41b4ada80…`), the image-size release
-  (no pip/pip bytecode/dependency test suites, no PGDG build tools, no apt-created cluster, no
-  `/usr/share/i18n`; no schema/API/config change — `/app/api/main.py` `c7c13683…` byte-identical);
-  the 2026-12-29 re-scan (`docs/cve-scan-2026-12-29T0551Z.md`) reads 1 / 113 / 269 against 1.3.14's
-  1 / 118 / 286. 1.3.14 (`a92f69ad110a…`) stays on Hub for rollback.
+  (the app venv's pip module + bytecode removed, `pip-26.3.1.dist-info` metadata remains;
+  base-image system pip 24.0 unchanged; no dependency test suites, no PGDG build tools, no
+  apt-created cluster, no `/usr/share/i18n`; no schema/API/config change — `/app/api/main.py`
+  `c7c13683…` byte-identical); the 2026-12-29 re-scan (`docs/cve-scan-2026-12-29T0551Z.md`)
+  reads 1 / 113 / 269 against 1.3.14's 1 / 118 / 286. 1.3.14 (`a92f69ad110a…`) stays on Hub
+  for rollback.
 - **2026-12-29 (2)** — the fallback moved to **1.3.17** (`1c0c02da5d15…`), CI-published again
   after the vendor-lifecycle tests pinned a reference day (PR #120, t_5110a8ab;
   `advance_vendor_lifecycle` gained an optional `today=None` anchor); vs 1.3.15 the API main

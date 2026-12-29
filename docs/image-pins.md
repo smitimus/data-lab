@@ -553,10 +553,13 @@ t_c649e0ca; Gitea main `6ccc327`, VERSION 1.3.15): all 9 pins scanned, `not-scan
 Both moved rows read **1 CRITICAL / 113 HIGH / 269 MEDIUM** —
 `verisim-grocery@0ca41b4ada80…` and `verisim-support@5c66c48c072d…` (was 1/118/286 on
 1.3.14, [scan 2026-12-28T0819Z](cve-scan-2026-12-28T0819Z.md)): the image-size layer cut
-(curl, gnupg-l10n, /usr/share/{doc,man,i18n}, pip, pip bytecode + dependency test suites,
-the PGDG build tools, the split images' gcc/libpq-dev toolchain) closed 5 HIGH and 17
-MEDIUM — one of the 5 is the setuptools 70.3.0 trivy read out of the venv's
-`pip/_vendor/vendor.txt:15`, gone because pip is removed. The 3 fixable HIGH of 1.3.14 are now 2: jaraco.context 5.3.0
+(curl, gnupg-l10n, /usr/share/{doc,man,i18n}, the app venv's pip module + bytecode
+(pip-26.3.1.dist-info metadata remains; the base image's system pip 24.0 is unchanged),
+dependency test suites, the PGDG build tools, the split images' gcc/libpq-dev toolchain)
+closed 5 HIGH and 17 MEDIUM — one of the 5 is the setuptools 70.3.0 trivy read out of the
+venv's `pip/_vendor/vendor.txt:15`, gone because the app venv's pip module is removed
+(the base image's system pip 24.0 is untouched). The 3 fixable HIGH of 1.3.14 are now 2:
+jaraco.context 5.3.0
 (CVE-2026-23949) + wheel 0.45.1 (CVE-2026-24049) still vendored inside the base image's
 system setuptools 79.0.1 (`t_4aad7821` residual); the 1 CRITICAL is libxml2 CVE-2026-6653
 (no fix) and 111 HIGH are Debian no-fix, unchanged in class from the 1.3.14 decision
