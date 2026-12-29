@@ -42,6 +42,7 @@ Plain asserts with a `__main__` runner — there is no pytest in this stack:
 """
 from __future__ import annotations
 
+from collections import Counter
 import logging
 import pathlib
 import sys
@@ -220,14 +221,22 @@ class FakeTicketRoute:
         return self.total_override if self.total_override is not None else len(self.rows)
 
 
-def _seed(n, id_col="comment_id", *, tie_cluster=0):
-    """n rows, newest-first, fixed-width instants; `tie_cluster` rows per instant."""
+def _seed(n, id_col="comment_id", *, tie_cluster=0, tz="+00:00",
+          micros="000000"):
+    """n rows, newest-first, fixed-width instants; `tie_cluster` rows per instant.
+
+    With `tie_cluster=8`, rows i=0..7 share one `created_dt`, i=8..15 the next,
+    and so on (seconds stay 00; the id breaks the tie). Pick a `page_size` that
+    is not a multiple of `tie_cluster` so a page boundary lands inside a cluster.
+    """
     rows = []
     for i in range(n):
         if tie_cluster:
-            ts = f"2026-12-27T10:{i // tie_cluster:02d}:{i:02d}.000000+00:00"
+            group = i // tie_cluster
+            ts = (f"2026-12-27T10:{group // 60:02d}:{group % 60:02d}"
+                  f".{micros}{tz}")
         else:
-            ts = f"2026-12-27T10:{i // 60:02d}:{i % 60:02d}.000000+00:00"
+            ts = f"2026-12-27T10:{i // 60:02d}:{i % 60:02d}.{micros}{tz}"
         rows.append({id_col: f"00000000-0000-0000-0000-{i:012d}",
                      "created_dt": ts, "body": f"row {i}"})
     return rows
@@ -267,6 +276,10 @@ def test_cursor_walk_lands_every_row_exactly_once_on_both_ticket_routes():
                          ("/support/ticket-actions", "action_id")):
         mod = load()
         seed = _seed(53, id_col, tie_cluster=8)   # boundaries fall inside ties
+        counts = Counter(r["created_dt"] for r in seed)
+        assert max(counts.values()) == 8, (
+            f"{path}: fixture must emit 8-row same-instant clusters, got max "
+            f"timestamp multiplicity {max(counts.values())}")
         route = FakeTicketRoute(seed, id_col=id_col)
         mod._request_page = route
         pager = mod._Pager(path, {}, max_page_fetch=7)
@@ -280,6 +293,19 @@ def test_cursor_walk_lands_every_row_exactly_once_on_both_ticket_routes():
         assert set(ids) == {r[id_col] for r in seed}, (
             f"{path}: the keyset walk missed rows: "
             f"{sorted({r[id_col] for r in seed} - set(ids))[:5]}")
+        # page size 7 vs cluster 8: a boundary must split a tie cluster, so the
+        # `(created_dt, id)` tiebreaker (not the timestamp alone) carries the walk
+        same_instant_bounds = [
+            k for k in range(7, len(landed), 7)
+            if landed[k]["created_dt"] == landed[k - 1]["created_dt"]]
+        assert same_instant_bounds, (
+            f"{path}: no page boundary landed inside a same-instant tie cluster "
+            f"— the (created_dt, id) tiebreaker would be untested")
+        # within those clusters the route serves ids descending (the tiebreaker)
+        for k in same_instant_bounds:
+            assert landed[k - 1][id_col] > landed[k][id_col], (
+                f"{path}: tie cluster not id-descending at boundary {k}: "
+                f"{landed[k - 1][id_col]} then {landed[k][id_col]}")
         assert pager.walk_mode == "keyset", pager.walk_mode
         assert pager.advertised_total == 53, pager.advertised_total
         assert pager.rows_served == 53 and pager.pages_served == 8, (
@@ -309,10 +335,10 @@ def test_cursor_values_are_the_previous_page_last_row_verbatim():
     back verbatim rather than reformatting it.
     """
     mod = load()
-    seed = _seed(10, tie_cluster=4)
-    # make the timestamps look like the server's own rendering
-    for i, r in enumerate(seed):
-        r["created_dt"] = f"2026-12-27T10:{i // 4:02d}:{i % 4:02d}.123456-05:00"
+    # 4 rows share an instant, 4-row pages -> page 2 starts inside a tie
+    seed = _seed(10, tie_cluster=4, tz="-05:00", micros="123456")
+    assert max(Counter(r["created_dt"] for r in seed).values()) == 4, (
+        "fixture must emit 4-row same-instant clusters")
     route = FakeTicketRoute(seed)
     mod._request_page = route
     pager = mod._Pager("/support/ticket-comments", {}, max_page_fetch=4)
