@@ -202,7 +202,7 @@ Manual alternative: Superset → Dashboards → ⋮ → Import, then select the 
 
 ## Stack Reference
 
-Each service has its own README with access details, config files, and usage notes:
+Each service has its own README with access details, config files, and usage notes (the ingestion row links the DAG that implements that step):
 
 | Service | README |
 |---------|--------|
@@ -213,10 +213,10 @@ Each service has its own README with access details, config files, and usage not
 | CloudBeaver | [cloudbeaver/README.md](cloudbeaver/README.md) |
 | Marmot | [marmot/README.md](marmot/README.md) — data catalog, universal console login, pipelines |
 | Homepage | [homepage/README.md](homepage/README.md) |
-| dbt Docs | [dbt-docs/compose.yaml](dbt-docs/compose.yaml) |
+| dbt Docs | [dbt-docs/README.md](dbt-docs/README.md) |
 | Dockhand | [dockhand/README.md](dockhand/README.md) |
 | Verisim Grocery | [verisim-grocery/README.md](verisim-grocery/README.md) |
-| Verisim Support | [verisim-support/compose.yaml](verisim-support/compose.yaml) — contact-centre source, pinned by digest; ports 5501/8013/8503 |
+| Verisim Support | [verisim-support/README.md](verisim-support/README.md) — contact-centre source, pinned by digest; ports 5501/8013/8503 |
 
 ---
 
