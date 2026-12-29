@@ -1186,8 +1186,15 @@ namespace for every profile: `take`, `renew`, `release`, `status`, `check <slot>
   `--force` — unless the caller holds the lease. No per-card handoff.
 - **Destroy stays a Chris-approved step.** Capture the result first (`run_id` from
   `/var/lib/data-lab/deploy-state.json` plus this card's own Verify output — a sandbox
-  has no backup), then ask Chris / infra-dev to run
-  `destroy-slot.sh <vmid> --reason "…"`. data-dev does not run the destroy verb.
+  has no backup), then ask Chris / infra-dev on the card. The approval is on the card;
+  `destroy-slot.sh` gates on gate 2 — the caller must BE the lease holder (`check
+  --require-hold`, exit 4 otherwise) — and it releases the lease LAST, so the lease is
+  never free at destroy time. The recipe that actually runs: the approver runs it under
+  the holder's identity
+  (`SLOT_HOLDER=<holder-of-record> bash ~/deploy/infra/scripts/destroy-slot.sh <vmid>
+  --reason "…"`, the gate-2 refusal names the holder), or the holder of record runs it
+  citing the recorded approval. A data-dev card does not run the destroy verb without
+  that approval.
 - **Tie-ins.** `t_6809e77d` is the card that makes `full-cycle.sh` itself require the
   lease (today the harness refuses only a role with `e2e: false`; until it lands, take
   the lease before the cycle and quote the holder in the run header). The sandbox decay
