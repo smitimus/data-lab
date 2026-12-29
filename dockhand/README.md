@@ -18,7 +18,7 @@ plane for the subnet. Resetting `_conf` cannot undo a bind in `compose.yaml`, wh
 `deploy.sh` resets to `origin/main` — that is why the fix lives there. Full record:
 `docs/accepted-docker-sockets.md`; guard: `e2e-testing/test-dockhand-loopback.sh`
 (`--live` checks a slot's listener). The estate's working Dockhand is the central
-instance at `https://dockhand.afastbox.com`.
+instance at `https://<dockhand-host>`.
 
 The `admin` / `admin` pair this README used to print was never a real credential on
 this stack — it is the app's no-auth fallback, and the tile description that

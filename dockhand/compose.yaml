@@ -118,6 +118,6 @@ services:
       ## only, so a `http://${IP}:3000/` tile would be a dead LAN link — and the
       ## old description advertised `admin/admin`, a credential that never
       ## existed on a stack whose auth ships off. The estate's working Dockhand is
-      ## the central one (https://dockhand.afastbox.com); this tile names the slot
+      ## the central one (https://<dockhand-host>); this tile names the slot
       ## copy and says how to reach it.
       - homepage.description=Docker stack manager — loopback only on this slot (ssh -L 3000:127.0.0.1:3000)
