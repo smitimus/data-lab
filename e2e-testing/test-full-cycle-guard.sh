@@ -39,6 +39,9 @@ if [ -z "$MART_MIN" ]; then
 fi
 
 export REAL_DOCKER="$(command -v -p docker)"
+# The 8c endpoint-sweep / Marmot-catalog cases (DEF-06) need a canned HTTP stub;
+# capture the real binary before the stub directory shadows it on PATH.
+export REAL_CURL="$(command -v -p curl)"
 # The stub derives its canned mart counts from the same floor, so a moved bar
 # does not silently turn the partially-built-mart cases into "healthy".
 export FC_MART_MIN="$MART_MIN"
@@ -121,6 +124,97 @@ exec "${REAL_DOCKER:-/usr/bin/docker}" "$@"
 EOS
 chmod +x "$STUB/docker"
 echo "stub installed: $STUB/docker (real docker = $REAL_DOCKER)"
+
+cat > "$STUB/curl" <<'EOS'
+#!/usr/bin/env bash
+# FC_TEST_MODE: endpoint-ok | endpoint-strict404 | endpoint-tolerant404
+#             | marmot-ok | marmot-unhealthy | marmot-login-denied
+#             | marmot-default-pw | marmot-plugins-missing
+#             | marmot-plugins-loading | marmot-no-schedule
+#
+# Canned HTTP for the 8c endpoint sweep and the Marmot catalog gate. Every other
+# mode execs the REAL curl: the pre-existing cases reach a real localhost on
+# purpose and must keep doing so. The stub answers by PORT, so a target pointed
+# at a port outside the published set (a wrong port) gets connection-refused 000
+# — that is what makes the wrong-port mutant red.
+MODE="${FC_TEST_MODE:-atrest}"
+case "$MODE" in
+  endpoint-*|marmot-*) ;;
+  *) exec "${REAL_CURL:-/usr/bin/curl}" "$@" ;;
+esac
+
+# The sweep and the catalog gate ask for -w "%{http_code}" and -o <path|/dev/null>:
+# write the body to the file (unless /dev/null) and print the code, exactly as
+# curl does for those options. A --data-binary @- body is drained so the writer
+# side of the pipe sees no SIGPIPE.
+out="/dev/null"; url=""; prev=""
+for a in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$a"; fi
+  if [ "$prev" = "--data-binary" ] && [ "$a" = "@-" ]; then cat >/dev/null; fi
+  case "$a" in http://*) url="$a" ;; esac
+  prev="$a"
+done
+
+emit() {  # emit <code> <body>
+  if [ "$out" != /dev/null ]; then printf '%s' "$2" > "$out"; fi
+  printf '%s' "$1"
+  exit 0
+}
+
+[ -n "$url" ] || emit 000 ""
+port="${url#http://localhost:}"; port="${port%%/*}"
+rest="${url#http://localhost:$port}"
+[ -n "$rest" ] || rest="/"
+
+case "$port" in
+  80|8080|8088|8082|8010|8501|8978|3000|9000|8980) ;;   # the published ports
+  *) emit 000 "" ;;                                      # anything else: refused
+esac
+
+case "$MODE" in
+  endpoint-strict404)
+    [ "$port" = 9000 ] && emit 404 ""
+    emit 200 "" ;;
+  endpoint-tolerant404)
+    [ "$port" = 8080 ] && emit 404 ""
+    emit 200 "" ;;
+esac
+
+# Marmot (:8980) answers by path; every other published port is a plain 200.
+if [ "$port" != 8980 ]; then
+  emit 200 "ok"
+fi
+
+case "$rest" in
+  /health)
+    case "$MODE" in
+      marmot-unhealthy) emit 503 '{"status":"unhealthy"}' ;;
+      *)                emit 200 '{"status":"healthy"}' ;;
+    esac ;;
+  /api/v1/users/login)
+    case "$MODE" in
+      marmot-login-denied) emit 401 '{"error":"invalid credentials"}' ;;
+      marmot-default-pw)   emit 200 '{"access_token": "t","requires_password_change":true}' ;;
+      *)                   emit 200 '{"access_token": "t","requires_password_change":false}' ;;
+    esac ;;
+  /api/v1/plugins)
+    case "$MODE" in
+      marmot-plugins-loading) emit 200 '{"loading":true,"plugins":[{"id":"postgresql"},{"id":"dbt"},{"id":"airflow"}]}' ;;
+      marmot-plugins-missing) emit 200 '{"loading":false,"plugins":[{"id":"postgresql"},{"id":"dbt"}]}' ;;
+      *)                      emit 200 '{"loading":false,"plugins":[{"id":"postgresql"},{"id":"dbt"},{"id":"airflow"}]}' ;;
+    esac ;;
+  /api/v1/ingestion/schedules)
+    case "$MODE" in
+      marmot-no-schedule)     emit 200 '{"schedules":[{"name":"edw-postgres"},{"name":"dbt-grocery"}]}' ;;
+      marmot-no-dbt-schedule) emit 200 '{"schedules":[{"name":"edw-postgres"},{"name":"airflow-dags"}]}' ;;
+      *)                      emit 200 '{"schedules":[{"name":"edw-postgres"},{"name":"dbt-grocery"},{"name":"airflow-dags"}]}' ;;
+    esac ;;
+  *)
+    emit 404 '{"error":"Not found"}' ;;
+esac
+EOS
+chmod +x "$STUB/curl"
+echo "stub installed: $STUB/curl (real curl = $REAL_CURL)"
 
 FAILS=0
 CHECKS=0
@@ -354,6 +448,142 @@ run_case "marts-partial-set" marts-partial not3 \
 #     relations exist" (or as a count): nothing was measured
 run_case "marts-probe-unreadable" marts-unreadable not3 \
   "the mart probe returned nothing" "no mart relations exist at all"
+
+# =========================================================================
+# 8c endpoint sweep + Marmot catalog gate (DEF-06, t_15900a17)
+#
+# The sweep used to check 5 of the 10 supported web surfaces and the catalog had
+# no live check at all. Both are now GATES in full-cycle.sh phase 8c, and the
+# shipped functions (`endpoint_sweep()`, `marmot_catalog_gate()`) are EXTRACTED
+# from the script under test and driven here against a canned-HTTP stub.
+# Proved both ways: all ten healthy -> 11 PASS lines and rc 0; a wrong port (a
+# throwaway copy with 9000 -> 9009) -> FAIL naming the surface and rc 1; a 404
+# on a strict entry red, on a tolerant one green; the catalog ready green and
+# each bootstrap failure (unhealthy / login denied / password still default /
+# plugins loading or missing / schedule absent / wrong port / no credential)
+# red. Offline: no docker, no network, no slot.
+# =========================================================================
+echo
+echo "=========== 8c: endpoint sweep + marmot catalog gate (DEF-06)"
+EP_DATALAB="$LOGS/endpoint-fixture"
+EP_LOG="$LOGS/endpoint-log"
+rm -rf "$EP_DATALAB" "$EP_LOG"
+mkdir -p "$EP_DATALAB/marmot" "$EP_DATALAB/airflow/dbt/grocery/target" "$EP_LOG"
+printf '%s=%s\n' MARMOT_ADMIN_PASSWORD fixture-pw > "$EP_DATALAB/global.env"
+printf '%s=%s\n' MARMOT_PORT 8980 > "$EP_DATALAB/marmot/.env"
+EP_MANIFEST="$EP_DATALAB/airflow/dbt/grocery/target/manifest.json"
+
+run_extracted() {  # run_extracted <script> <mode> <fn> -> OUT, FN_RC, FN_FAILED
+  local s=$1 mode=$2 fn=$3 out decl epfn marfn
+  decl=$(sed -n '/^ENDPOINT_TARGETS=(/,/^)/p' "$s")
+  epfn=$(sed -n '/^endpoint_sweep() {/,/^}/p' "$s")
+  marfn=$(sed -n '/^marmot_catalog_gate() {/,/^}/p' "$s")
+  if [ -z "$decl" ] || [ -z "$epfn" ] || [ -z "$marfn" ]; then
+    OUT=""; FN_RC=99; FN_FAILED=""
+    return
+  fi
+  out=$(
+    export FC_TEST_MODE="$mode" DATALAB="$EP_DATALAB" LOG_DIR="$EP_LOG" PATH="$STUB:$PATH"
+    unset MARMOT_PORT
+    FAILED=""
+    pass() { echo "PASS  $*"; }
+    fail() { echo "FAIL  $*"; FAILED="$FAILED $1"; }
+    eval "$decl"
+    eval "$epfn"
+    eval "$marfn"
+    "$fn"
+    rc=$?
+    echo "FN_RC=$rc"
+    echo "FN_FAILED=[${FAILED# }]"
+  ) 2>&1
+  OUT="$out"
+  FN_RC=$(sed -n 's/^FN_RC=\([0-9]*\)$/\1/p' <<< "$out" | tail -1)
+  FN_FAILED=$(sed -n 's/^FN_FAILED=\[\(.*\)\]$/\1/p' <<< "$out" | tail -1)
+}
+
+ep_case() {  # ep_case <label> <script> <mode> <fn> <want_rc> <must> [<forbid>]
+  local label=$1 s=$2 mode=$3 fn=$4 want=$5 must=$6 forbid=${7:-}
+  RUN_CASES=$((RUN_CASES + 1))
+  run_extracted "$s" "$mode" "$fn"
+  echo
+  echo "=========== endpoint case: $label (mode=$mode, fn=$fn)"
+  printf '%s\n' "$OUT" | grep -vE '^[[:space:]]*$' | tail -8 | sed 's/^/    | /'
+  echo "  --- FN_RC=$FN_RC FAILED=[$FN_FAILED]"
+  if [ "$FN_RC" = "$want" ]; then check "$label: $fn rc=$want" 0
+  else check "$label: $fn rc=$want (got $FN_RC)" 1; fi
+  if has "$OUT" "$must"; then check "$label: output contains '$must'" 0
+  else check "$label: output contains '$must'" 1; fi
+  if [ -n "$forbid" ]; then
+    if has "$OUT" "$forbid"; then check "$label: output must NOT contain '$forbid'" 1
+    else check "$label: output must NOT contain '$forbid'" 0; fi
+  fi
+}
+
+# 1. control: every supported surface answers -> one PASS per surface + aggregate
+ep_case "endpoints all ten healthy" "$SCRIPT" endpoint-ok endpoint_sweep 0 \
+  "PASS  supported web surfaces (10/10 endpoints answered)" "FAIL "
+N_PASS=$(grep -c '^PASS  ' <<< "$OUT" || true)
+[ "$N_PASS" = 11 ] && check "endpoint sweep prints 10 surface PASS lines + the aggregate (got $N_PASS)" 0 \
+  || check "endpoint sweep prints 10 surface PASS lines + the aggregate (got $N_PASS)" 1
+for line in "PASS  homepage (200)" "PASS  cloudbeaver (200)" "PASS  dockhand (200)" \
+            "PASS  objectstore (200)" "PASS  marmot (200)"; do
+  if has "$OUT" "$line"; then check "endpoint sweep: $line" 0
+  else check "endpoint sweep: $line" 1; fi
+done
+
+# 2. a wrong port must turn the gate red: a throwaway copy with the objectstore
+#    target moved to :9009 (the stub refuses any port outside the published set)
+EP_MUTANT="$LOGS/full-cycle-wrongport.sh"
+sed 's|9000/health|9009/health|' "$SCRIPT" > "$EP_MUTANT"
+ep_case "endpoint wrong port turns red" "$EP_MUTANT" endpoint-ok endpoint_sweep 1 \
+  "FAIL  objectstore (000)" "PASS  supported web surfaces"
+if has "$FN_FAILED" objectstore; then check "wrong port appends objectstore to FAILED" 0
+else check "wrong port appends objectstore to FAILED (got [$FN_FAILED])" 1; fi
+
+# 3. strict vs tolerant 404: a 404 on a health path is a broken route for the
+#    new entries, while the original five keep the semantics they shipped with
+ep_case "strict 404 turns red" "$SCRIPT" endpoint-strict404 endpoint_sweep 1 \
+  "FAIL  objectstore (404)" "PASS  supported web surfaces"
+ep_case "tolerant 404 still passes" "$SCRIPT" endpoint-tolerant404 endpoint_sweep 0 \
+  "PASS  airflow (404)" "FAIL  airflow"
+
+# 4. the Marmot catalog gate: ready green, each bootstrap failure red
+printf '{}\n' > "$EP_MANIFEST"
+ep_case "marmot catalog ready" "$SCRIPT" marmot-ok marmot_catalog_gate 0 \
+  "PASS  marmot catalog ready (health, admin login, plugins loaded, schedules: airflow-dags dbt-grocery edw-postgres)"
+ep_case "marmot catalog unhealthy" "$SCRIPT" marmot-unhealthy marmot_catalog_gate 1 \
+  "FAIL  marmot catalog readiness (/health 503, status=unhealthy)"
+ep_case "marmot admin login denied" "$SCRIPT" marmot-login-denied marmot_catalog_gate 1 \
+  "FAIL  marmot catalog bootstrap"
+ep_case "marmot password still default" "$SCRIPT" marmot-default-pw marmot_catalog_gate 1 \
+  "FAIL  marmot catalog bootstrap"
+ep_case "marmot plugins missing airflow" "$SCRIPT" marmot-plugins-missing marmot_catalog_gate 1 \
+  "FAIL  marmot catalog plugin loader (HTTP 200, missing:airflow)"
+ep_case "marmot plugins still loading" "$SCRIPT" marmot-plugins-loading marmot_catalog_gate 1 \
+  "FAIL  marmot catalog plugin loader (HTTP 200, loading)"
+ep_case "marmot schedule missing" "$SCRIPT" marmot-no-schedule marmot_catalog_gate 1 \
+  "FAIL  marmot catalog schedules (HTTP 200, missing:"
+
+# 4b. bootstrap.py skips dbt-grocery until the dbt target manifest exists, so
+#     the gate requires it only when the manifest is on the host (both ways)
+rm -f "$EP_MANIFEST"
+ep_case "marmot ready without dbt manifest" "$SCRIPT" marmot-no-dbt-schedule marmot_catalog_gate 0 \
+  "PASS  marmot catalog ready"
+printf '{}\n' > "$EP_MANIFEST"
+ep_case "marmot dbt schedule required with manifest" "$SCRIPT" marmot-no-dbt-schedule marmot_catalog_gate 1 \
+  "FAIL  marmot catalog schedules (HTTP 200, missing: dbt-grocery"
+
+# 4c. a wrong catalog port read from the slot's own marmot/.env is red
+printf '%s=%s\n' MARMOT_PORT 18980 > "$EP_DATALAB/marmot/.env"
+ep_case "marmot wrong port in .env turns red" "$SCRIPT" marmot-ok marmot_catalog_gate 1 \
+  "FAIL  marmot catalog readiness (/health 000, status=unreadable)"
+printf '%s=%s\n' MARMOT_PORT 8980 > "$EP_DATALAB/marmot/.env"
+
+# 4d. no credential in global.env -> refusal, never a silent pass
+mv "$EP_DATALAB/global.env" "$EP_DATALAB/global.env.off"
+ep_case "marmot missing credential fails" "$SCRIPT" marmot-ok marmot_catalog_gate 1 \
+  "no MARMOT_ADMIN_PASSWORD in"
+mv "$EP_DATALAB/global.env.off" "$EP_DATALAB/global.env"
 
 echo
 if [ "$FAILS" = 0 ]; then echo "GUARD TESTS: PASS ($RUN_CASES cases, $CHECKS assertions)"; exit 0

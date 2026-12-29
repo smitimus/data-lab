@@ -4,9 +4,10 @@
 `t_ed910a6f`; the stack swap is `t_2c9dfdd8` (2026-12-09), which put
 `rustfs/rustfs@sha256:69bd3c4d…` into `objectstore/compose.yaml` and retired
 `minio/compose.yaml`. What the swap measured on dev/106 is recorded on that card; the
-re-runnable evidence is the battery below (there is no per-cycle automated test of the
-running stack — objectstore is not in `full-cycle.sh`'s 8c endpoint sweep, register
-DEF-06 / `t_15900a17`). **Re-pinned 2026-12-28** by `t_b575d11a` to
+re-runnable evidence is the battery below; phase 8c now carries a live
+`objectstore :9000/health` surface check in `full-cycle.sh --verify` (register
+DEF-06 fixed, `t_15900a17`), while the battery stays the accepted-manual deep
+protocol gate. **Re-pinned 2026-12-28** by `t_b575d11a` to
 `rustfs/rustfs@sha256:2b7ab5b9…` (1.1.0, published 2026-12-18) after the battery
 passed on those bytes first (see *Measured numbers* → 2026-12-28).
 
@@ -71,10 +72,12 @@ this gate needs a disposable container, a Docker Hub pull and boto3 on the host.
 = every `objectstore/` image pin bump, where the battery runs on the new bytes
 BEFORE the pin lands and both `--fault` controls must exit 1 (last: 1.1.0 on
 prod/109 2026-12-28, 15/15 + SIGKILL/restart durability); unblock condition for
-automation = a scheduled/CI host with a docker daemon and boto3. There is no
-per-cycle caller: the 8c endpoint sweep does not probe objectstore (register
-DEF-06, `t_15900a17`), so the battery stays the pre-swap admission test and the
-record of what the chosen image was measured to do.
+automation = a scheduled/CI host with a docker daemon and boto3. The battery
+has no per-cycle caller: phase 8c now probes the running stack's `:9000/health`
+surface on every `--verify` (register DEF-06 fixed, `t_15900a17`), which proves
+only that RustFS is up — so the battery stays the accepted-manual pre-swap
+admission test and pin-bump gate, the record of what the chosen image was
+measured to do.
 
 The two `--fault` modes are the non-vacuity controls:
 

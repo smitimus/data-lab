@@ -1071,6 +1071,159 @@ airflow_csp_control() {
     < "$DATALAB/e2e-testing/test-airflow-csp.py"
 }
 
+# --- 8c: the supported web surfaces (DEF-06, t_15900a17) -------------------
+# The sweep used to check five of the ten supported web surfaces (airflow,
+# superset, dbt-docs, verisim-api, verisim-ui) and nothing else: homepage,
+# cloudbeaver, dockhand, objectstore and marmot could all be down while every
+# phase stayed green. The list below is every surface the stack publishes; a
+# service added to the stack belongs here (and in the README's services table).
+#
+# One line per service: "<port>/<path>|<name>|<accept>".
+#   tolerant  2xx/3xx/404 — the original five keep the exact semantics they
+#             shipped with (the 8c sweep has always accepted 404 on these).
+#   strict    2xx/3xx only — a 404 on a health/catalog path is a wrong path (or
+#             a broken route), never health. The five new entries are strict.
+# Ports are the ones the slot publishes: homepage :80 is csp-homepage (the CSP
+# sidecar in front of the loopback :3000 portal), cloudbeaver :8978 is
+# csp-cloudbeaver, dockhand is loopback-only at :3000, objectstore's RustFS S3
+# API answers /health 200 on :9000, and marmot (its own hash-based CSP, no
+# sidecar) answers /health 200 on :8980.
+ENDPOINT_TARGETS=(
+  "8080/health|airflow|tolerant"
+  "8088/|superset|tolerant"
+  "8082/|dbt-docs|tolerant"
+  "8010/health|verisim-api|tolerant"
+  "8501/|verisim-ui|tolerant"
+  "80/|homepage|strict"
+  "8978/|cloudbeaver|strict"
+  "3000/|dockhand|strict"
+  "9000/health|objectstore|strict"
+  "8980/health|marmot|strict"
+)
+
+endpoint_sweep() {  # 8c: service endpoints — GATE, one PASS/FAIL line per surface
+  local svc portpath name accept url code bad=0 total
+  total=${#ENDPOINT_TARGETS[@]}
+  for svc in "${ENDPOINT_TARGETS[@]}"; do
+    IFS='|' read -r portpath name accept <<<"$svc"
+    url="http://localhost:${portpath}"
+    code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "$url")
+    case "$code" in
+      2*|3*) pass "$name ($code)" ;;
+      404)
+        if [ "$accept" = tolerant ]; then pass "$name ($code)"
+        else fail "$name ($code)"; bad=$((bad + 1)); fi ;;
+      *) fail "$name ($code)"; bad=$((bad + 1)) ;;
+    esac
+  done
+  if [ "$bad" -eq 0 ]; then
+    pass "supported web surfaces ($total/$total endpoints answered)"
+    return 0
+  fi
+  return 1
+}
+
+marmot_catalog_gate() {  # 8c-marmot: live readiness + bootstrap proof (GATE)
+  # An open port on :8980 is not the catalog's contract. start.sh runs
+  # marmot/bootstrap.py, which exchanges the shipped default admin password for
+  # MARMOT_ADMIN_PASSWORD, waits for the plugin loader, and creates the three
+  # ingestion schedules (edw-postgres, dbt-grocery, airflow-dags). Prove that
+  # work is visible through the API, read-only: health -> admin login -> plugin
+  # set -> schedules. The credential is the slot's own, read from global.env
+  # (never the tracked sentinel, never argv).
+  local port base tmp pw body code status tok plugins names need miss s
+  port="${MARMOT_PORT:-}"
+  if [ -z "$port" ]; then
+    port=$(sed -n 's|^MARMOT_PORT=||p' "$DATALAB/marmot/.env" 2>/dev/null | head -1 | sed 's/[[:space:]]*#.*$//')
+  fi
+  port="${port:-8980}"
+  base="http://localhost:$port"
+  tmp="$LOG_DIR/marmot-catalog-probe.json"
+  pw=$(sed -n 's|^MARMOT_ADMIN_PASSWORD=||p' "$DATALAB/global.env" 2>/dev/null | head -1 | sed 's/[[:space:]]*#.*$//')
+  if [ -z "$pw" ]; then
+    fail "marmot catalog (no MARMOT_ADMIN_PASSWORD in $DATALAB/global.env — bootstrap unproven)"
+    return 1
+  fi
+
+  # 1. readiness: /health 200 and status healthy
+  code=$(curl -sS -o "$tmp" -w "%{http_code}" --max-time 10 "$base/health" 2>/dev/null)
+  status=$(python3 -c 'import json,sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    raise SystemExit
+print(d.get("status", ""))
+' "$tmp" 2>/dev/null)
+  if [ "$code" != 200 ] || [ "$status" != healthy ]; then
+    fail "marmot catalog readiness (/health $code, status=${status:-unreadable})"
+    return 1
+  fi
+
+  # 2. bootstrap step 1: the admin password was exchanged off the shipped default
+  body=$(MARMOT_PROBE_PW="$pw" python3 -c 'import json,os; print(json.dumps({"username":"admin","password":os.environ["MARMOT_PROBE_PW"]}))')
+  code=$(printf '%s' "$body" | curl -sS -o "$tmp" -w "%{http_code}" --max-time 10 \
+      -H 'Content-Type: application/json' --data-binary @- \
+      "$base/api/v1/users/login" 2>/dev/null)
+  tok=$(python3 -c 'import json,sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    raise SystemExit
+print("" if d.get("requires_password_change") else d.get("access_token", ""))
+' "$tmp" 2>/dev/null)
+  if [ "$code" != 200 ] || [ -z "$tok" ]; then
+    fail "marmot catalog bootstrap (admin login HTTP $code — password exchange or MARMOT_ADMIN_PASSWORD drift)"
+    return 1
+  fi
+
+  # 3. the plugin loader finished and the three required plugins are present
+  code=$(curl -sS -o "$tmp" -w "%{http_code}" --max-time 10 \
+      -H "Authorization: Bearer $tok" "$base/api/v1/plugins" 2>/dev/null)
+  plugins=$(python3 -c 'import json,sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    print("unreadable"); raise SystemExit
+if d.get("loading"):
+    print("loading"); raise SystemExit
+ids = {p.get("id") for p in (d.get("plugins") or []) if isinstance(p, dict)}
+miss = sorted({"postgresql", "dbt", "airflow"} - ids)
+print("ready" if not miss else "missing:" + ",".join(miss))
+' "$tmp" 2>/dev/null)
+  if [ "$code" != 200 ] || [ "$plugins" != ready ]; then
+    fail "marmot catalog plugin loader (HTTP $code, $plugins)"
+    return 1
+  fi
+
+  # 4. bootstrap step 3: the ingestion schedules exist. dbt-grocery is skipped
+  #    by bootstrap.py until airflow/dbt/grocery/target/manifest.json exists (a
+  #    first dbt run creates it), so it is required only when that manifest is
+  #    on this host; edw-postgres and airflow-dags are unconditional.
+  code=$(curl -sS -o "$tmp" -w "%{http_code}" --max-time 10 \
+      -H "Authorization: Bearer $tok" "$base/api/v1/ingestion/schedules" 2>/dev/null)
+  names=$(python3 -c 'import json,sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    raise SystemExit
+print(" ".join(sorted(s.get("name", "") for s in (d.get("schedules") or []) if isinstance(s, dict))))
+' "$tmp" 2>/dev/null)
+  need="edw-postgres airflow-dags"
+  if [ -f "$DATALAB/airflow/dbt/grocery/target/manifest.json" ]; then
+    need="$need dbt-grocery"
+  fi
+  miss=""
+  for s in $need; do
+    case " $names " in *" $s "*) ;; *) miss="$miss $s" ;; esac
+  done
+  if [ "$code" != 200 ] || [ -n "$miss" ]; then
+    fail "marmot catalog schedules (HTTP $code, missing:${miss:-none} present:${names:-none})"
+    return 1
+  fi
+  pass "marmot catalog ready (health, admin login, plugins loaded, schedules: $names)"
+  return 0
+}
+
 phase_verify() {
   echo "=== Phase 8: VERIFY ==="
   # 8-pre: never emit a data verdict for a platform that is still moving, or one
@@ -1419,13 +1572,14 @@ phase_verify() {
     fail "dags/tests live tier red (run_all.py exit $liv_rc: $liv_total — see verify_seed.out)"
   fi
 
-  # 8c: service endpoints
-  for svc in "8080/health|airflow" "8088/|superset" "8082/|dbt-docs" "8010/health|verisim-api" "8501/|verisim-ui"; do
-    local url name code
-    url="http://localhost:${svc%%|*}"; name="${svc##*|}"
-    code=$(curl -s -o /dev/null -w "%{http_code}" "$url")
-    case "$code" in 2*|3*|404) pass "$name ($code)" ;; *) fail "$name ($code)" ;; esac
-  done
+  # 8c: service endpoints — every supported web surface, one PASS/FAIL line
+  # each, then the Marmot catalog readiness/bootstrap gate (DEF-06,
+  # t_15900a17). Both are GATES: a dead port, a wrong path on the strict
+  # entries, a catalog still on the shipped default password, an unfinished
+  # plugin load or a
+  # missing ingestion schedule all append a FAIL to FAILED.
+  endpoint_sweep
+  marmot_catalog_gate
   # The final gate is scripted now (t_48a6bfb2): e2e-testing/dom-scan.js renders
   # every dashboard in headless Chromium and reads the DOM the user sees, because
   # an API 200 is not proof that a chart renders (39 broken tiles once passed every

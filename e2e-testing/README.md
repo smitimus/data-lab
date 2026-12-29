@@ -133,7 +133,9 @@ python3 e2e-testing/test-verisim-reset-client.py   # WIPE-CHECK TESTS: PASS (30 
 ```
 
 bash test-full-cycle-guard.sh  # offline tests for the at-rest guard, the raw-layer
-                                # recovery window and the mart verdict. `docker` is
+                                # recovery window, the mart verdict and (DEF-06,
+                                # t_15900a17) the 8c endpoint sweep + Marmot catalog
+                                # gate. `docker` is
                                 # stubbed for the guard's metadata reads AND for both
                                 # EDW measurements in every case, so the at-rest control
                                 # states the platform it tests (loaded, every mart
@@ -144,7 +146,15 @@ bash test-full-cycle-guard.sh  # offline tests for the at-rest guard, the raw-la
                                 # REAL EDW is test-mart-probe.sh's job. The mart
                                 # assertions derive the bar from full-cycle.sh's
                                 # MART_RELS_MIN and the counts from the same stub, so
-                                # adding a mart model needs no edit here (t_edf6010d)
+                                # adding a mart model needs no edit here (t_edf6010d).
+                                # The 8c cases extract ENDPOINT_TARGETS,
+                                # endpoint_sweep() and marmot_catalog_gate() from the
+                                # shipped script and drive them against a canned-HTTP
+                                # `curl` stub: all ten surfaces healthy -> 11 PASS lines
+                                # rc 0, a throwaway copy with the objectstore port moved
+                                # to :9009 -> FAIL rc 1, strict vs tolerant 404, and
+                                # every Marmot bootstrap failure red (26 cases, 81
+                                # assertions; no docker, no network, no slot)
 
 bash test-raw-contract-gate.sh    # offline guard for phase 8a-0, the raw landzone
                                 # contract (t_0d0162a3): the comparison cannot run in
@@ -1252,8 +1262,11 @@ the pin-bump gate — **accepted manual, no automated caller** (register DEF-05,
 `t_37ce8964`): owner data-dev, run on the new bytes BEFORE every `objectstore/`
 pin bump with both `--fault` controls exiting 1; unblock condition for automation
 is a scheduled/CI host with a docker daemon and boto3. There is no per-cycle
-caller: the 8c endpoint sweep does not probe objectstore (register DEF-06,
-`t_15900a17`). It stays a standalone command any slot (or workstation) can run:
+caller for the deep battery; the per-cycle SURFACE check is phase 8c's live
+`objectstore :9000/health` probe (register DEF-06 fixed, `t_15900a17` — see
+"Phase 8c — the supported web surfaces and the Marmot catalog gate"), which
+proves the service is up, not the 15 protocol checks. It stays a standalone
+command any slot (or workstation) can run:
 it writes nothing outside a temp dir and one container, and `--keep` leaves both
 for diagnosis. The measured numbers, the `..`/`//`/control-character refusal, and
 the SeaweedFS/VersityGW comparison live in `docs/rustfs.md`.
@@ -1383,6 +1396,63 @@ block verbatim:
 ```bash
 DATALAB=/opt/data-lab bash e2e-testing/lib/drive_phase8d.sh
 ```
+
+## Phase 8c — the supported web surfaces and the Marmot catalog gate (t_15900a17, DEF-06)
+
+The endpoint sweep used to probe five of the ten supported web surfaces, so
+homepage, cloudbeaver, dockhand, objectstore and marmot could all be down while
+every phase stayed green — and Marmot had no live test at all. Phase 8c is now
+`endpoint_sweep()` plus `marmot_catalog_gate()`, both GATES: a failed entry
+prints `FAIL  …` and appends to `FAILED`, so the run ends `OVERALL: FAIL` (exit 1).
+
+`endpoint_sweep()` reads `ENDPOINT_TARGETS` (one `<port>/<path>|<name>|<accept>`
+line per published surface) and prints one `PASS  <name> (<code>)` (or `FAIL`)
+line each:
+
+| surface | target | accept |
+|---|---|---|
+| airflow | `:8080/health` | 2xx/3xx/404 (unchanged) |
+| superset | `:8088/` | 2xx/3xx/404 (unchanged) |
+| dbt-docs | `:8082/` | 2xx/3xx/404 (unchanged) |
+| verisim-api | `:8010/health` | 2xx/3xx/404 (unchanged) |
+| verisim-ui | `:8501/` | 2xx/3xx/404 (unchanged) |
+| homepage | `:80/` (csp-homepage) | 2xx/3xx only — strict |
+| cloudbeaver | `:8978/` (csp-cloudbeaver) | 2xx/3xx only — strict |
+| dockhand | `:3000/` (loopback publish) | 2xx/3xx only — strict |
+| objectstore | `:9000/health` (RustFS) | 2xx/3xx only — strict |
+| marmot | `:8980/health` | 2xx/3xx only — strict |
+
+A clean sweep prints the aggregate verdict
+`PASS  supported web surfaces (10/10 endpoints answered)`. `404` stays tolerated
+on the original five (their shipped semantics); a 404 on a new strict entry is a
+wrong/broken path and FAILs.
+
+`marmot_catalog_gate()` proves the work `start.sh` → `marmot/bootstrap.py` does,
+not merely that the port is open:
+
+1. `GET /health` → 200 with `"status":"healthy"`;
+2. `POST /api/v1/users/login` as `admin` with `MARMOT_ADMIN_PASSWORD` from the
+   slot's `global.env` → 200, `requires_password_change` false, a token (proof
+   the shipped default admin password was exchanged);
+3. `GET /api/v1/plugins` → 200, `loading` false and `{postgresql, dbt, airflow}`
+   all loaded (bootstrap waits on this);
+4. `GET /api/v1/ingestion/schedules` → 200 with `edw-postgres` and
+   `airflow-dags`, plus `dbt-grocery` when
+   `airflow/dbt/grocery/target/manifest.json` exists on the host (bootstrap.py
+   skips that one until the first dbt run).
+
+Its PASS line is `PASS  marmot catalog ready (health, admin login, plugins
+loaded, schedules: …)`. Every call is read-only; the credential never appears
+on a command line (the login body is built in-process and fed on stdin).
+
+Offline guard: `bash e2e-testing/test-full-cycle-guard.sh` drives the shipped
+`ENDPOINT_TARGETS`, `endpoint_sweep()` and `marmot_catalog_gate()` (extracted,
+never retyped) against a canned-HTTP `curl` stub: all ten healthy gives 11 PASS
+lines and rc 0; a throwaway copy with the objectstore port moved to `:9009`
+gives `FAIL  objectstore (000)` and rc 1 (a wrong port is red); a 404 is red on
+a strict entry and green on a tolerant one; and each catalog failure —
+unhealthy `:8980`, login denied, password still default, plugins loading or
+missing, a schedule absent, a wrong port from `.env`, no credential — is red.
 
 ## Test Phases
 

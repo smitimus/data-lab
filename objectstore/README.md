@@ -25,8 +25,9 @@ solidity battery and the dated numbers are in **`docs/rustfs.md`**. The battery 
 `e2e-testing/test-rustfs-battery.sh` — is the pre-swap admission test and remains the
 pin-bump gate; it has no automated caller (accepted-manual, register DEF-05: owner
 data-dev, run on every `objectstore/` pin bump with both `--fault` controls exiting 1).
-There is no per-cycle automated test of this stack yet — objectstore is not in the 8c
-endpoint sweep (register DEF-06, `t_15900a17`).
+The per-cycle surface check is `full-cycle.sh --verify` phase 8c's live
+`objectstore :9000/health` probe (register DEF-06 fixed, `t_15900a17`); the deep
+protocol battery stays accepted-manual as above.
 
 ## The image is PINNED BY DIGEST, from Docker Hub
 

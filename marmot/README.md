@@ -95,6 +95,13 @@ python3 /opt/data-lab/marmot/bootstrap.py      # safe to re-run after any restar
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8980/health
 ```
 
+`full-cycle.sh --verify` gates the catalog live in phase 8c
+(`marmot_catalog_gate()`): `/health` healthy, admin login with
+`MARMOT_ADMIN_PASSWORD`, the three plugin ids loaded, and the ingestion
+schedules present (`edw-postgres`, `airflow-dags`, and `dbt-grocery` once the
+dbt manifest exists). Offline proof: `bash e2e-testing/test-full-cycle-guard.sh`
+(register DEF-06 fixed, `t_15900a17`).
+
 Troubleshooting:
 
 - **Login loop / bootstrap says the admin exchange never settled**: the catalog's
