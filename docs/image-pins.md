@@ -273,10 +273,12 @@ docker compose -f <stack>/compose.yaml config --images | xargs -r -n1 docker pul
 docker compose -f <stack>/compose.yaml up -d --no-deps --force-recreate <service>
 ```
 
-One pull and one recreate per stack whose pin moved. `--no-deps` keeps the neighbours
-up on purpose: airflow, postgres and superset must keep their start times, and
-`objectstore-init` is the one-shot that runs to exit 0. A stack with no moved pin is
-not rolled.
+One pull per stack whose pin moved, then a recreate for each service in that stack
+whose image moved — a stack can carry more than one (the 2026-12-29 roll of test/107
+recreated `homepage` + `csp-homepage` on the python base pin, and `objectstore` then
+`objectstore-init`). `--no-deps` keeps the neighbours up on purpose: airflow, postgres
+and superset must keep their start times, and `objectstore-init` is the one-shot that
+runs to exit 0. A stack with no moved pin is not rolled.
 
 A tree refresh is not needed when the slot's HEAD already pins the digest —
 `docker compose -f <stack>/compose.yaml config --images` on the slot proves it renders
