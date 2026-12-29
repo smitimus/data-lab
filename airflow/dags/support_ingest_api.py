@@ -66,24 +66,40 @@ their payload carries only business time (`created_dt`), which the generator
 backdates, so a watermark on it would strand exactly the rows a backfill writes
 late. They are also almost the whole surface by count — `ticket_comments` 3.34M
 rows and `ticket_actions` 3.29M are 96% of the 14-relation surface (route
-advertised totals at the 2026-12-28 23:00 ET run; 2.93M / 2.88M of 6.04M on
-2026-12-27) — and still cheap enough to re-read that a full mirror costs less
-than the guard a delta would need. Measured on the scheduled nightly runs of
-test/107 — both ticket tasks end `success` on `try_number=1` on 12-27 and 12-28
-23:00 ET: `ticket_comments` 1,377 s then 2,943 s (3,118,861 -> 3,338,882 rows
-advertised), `ticket_actions` 1,254 s then 2,848 s (3,074,993 -> 3,291,219).
-The 12-28 pair ran after a CT107 reboot (booted 19:05 ET that evening) inside
-the 4-walk NVMe window (test/107 was still uncapped that night; prod/109
-remains uncapped, t_5face7f3) that `max_active_tasks=1` (t_994774df) removes on
-the test DAG; with the cap the same two tables landed in 1,000 s / 952 s
-(12-28 23:52 ET manual run, 3,345,438 / 3,299,936 advertised). Worst measured =
-2,943 s = 49m03s of the 60-min `execution_timeout` (1.22x headroom); the capped
-walk 1,000 s (3.6x).
-That cost holds only because of verisim t_1002fa38's order indexes
-(`idx_tcom_created` / `idx_tact_created`): without them every OFFSET page sorted
-the entire table, both tasks were killed at the 60-min bound nightly and
-`retries: 1` walked them from offset 0 a second time (see the timeout comment
-at the DAG).
+advertised totals at the 2026-12-28 23:00 ET run; 3.35M / 3.30M at the 12-28
+23:52 ET run) — and still cheap enough to re-read that a full mirror costs less
+than the guard a delta would need.
+Both ticket walks page by verisim's KEYSET CURSOR since t_194a7be7 (`_Pager`):
+page 1 is the offset=0 page whose `total` is the completeness baseline, pages
+2..N ask for rows strictly older than the last (created_dt, id) pair with
+`count=false` (so `total` is omitted on later pages and nobody reads it there).
+Each cursor page is one Index Scan on t_1002fa38's order indexes
+(`idx_tcom_created` / `idx_tact_created`) — 2-3 ms in-DB at 1.4M and 2.8M depth
+(measured on test/107, 2026-12-27), flat at any table size, and the walk needs
+no page overlap (rows are strictly older than the cursor, so a head insert
+cannot shift the window). The cost left is the client-side work no paging
+scheme removes: ~0.72 s/page of JSON parse + EDW upsert plus ~0.2 s/page of
+cursor HTTP (5,000 rows, 1.47 MB), ~0.9-1.0 s/page. Measured on test/107,
+2026-12-29 manual cursor run (`manual__2026-12-29T08:27:10.607704+00:00`,
+image 1.3.16): `ticket_comments` 676 pages / 665 s (11m05s) and
+`ticket_actions` 667 pages / 547 s (9m07s), both `success` on `try_number=1`,
+each landing exactly its first-page advertised total (3,376,809 / 3,330,370
+rows landed = advertised; no overlap rows, so pages = rows/5,000 + 1 for the
+partial tail). That is FLAT at any table size — the 2026-12-27 2.93M / 2.88M
+surface projected 586 / 578 pages ≈ 9.2 / 8.9 min; today's larger tables are
+just more 5,000-row pages
+Before the cursor the same two walks ran by OFFSET: `success` on
+`try_number=1` on the 12-27 and 12-28 23:00 ET scheduled nightlies at 1,377 s
+then 2,943 s (`ticket_comments`, 3,118,861 -> 3,338,882 rows advertised) and
+1,254 s then 2,848 s (`ticket_actions`, 3,074,993 -> 3,291,219); the 12-28 pair
+ran inside the 4-walk NVMe window after a CT107 reboot, and `max_active_tasks=1`
+(t_994774df) is what removes that contention on the test DAG (capped manual run
+1,000 s / 952 s at 3,345,438 / 3,299,936 rows). Worst OFFSET measured = 2,943 s
+= 49m03s of the 60-min `execution_timeout` (1.22x headroom), and the OFFSET page
+cost grows linearly with offset, so that walk grew quadratically (the 60-min
+bound again at ~8.3M rows). A support image older than 1.3.16 serves no cursor
+params — `_Pager` detects the ignored params (or a 422) on the first cursor page
+and falls back to the OFFSET walk, so the DAG still runs unchanged against it.
 Promoting one is a data change to TABLE_CONFIGS plus the source-side route
 parameter, and `dags/tests/test_support_ingest_contract.py` fails by name if a
 table claims a clock its route does not serve.
@@ -236,6 +252,16 @@ PAGE_OVERLAP_FRACTION = 20   # boundary trip-wire, not the completeness guarante
 MAX_PAGES = 10_000           # infinite-loop guard on a volatile endpoint
 DISTINCT_TRACK_MAX = 1_000_000  # PKs held in memory to prove a load was complete
 _PAGE_LIMIT_CACHE: dict = {}
+
+# Routes that serve verisim's keyset cursor (t_194a7be7) and the row column that
+# breaks ties on `created_dt` — the same column each route orders by. Only these
+# two routes have the cursor parameters; every other route keeps the OFFSET
+# walk, and a route that answers 422 (or ignores the params — an older support
+# image) falls back to it too. See `_Pager`.
+KEYSET_CURSOR_ID_COLS = {
+    "/support/ticket-comments": "comment_id",
+    "/support/ticket-actions": "action_id",
+}
 
 INGEST_LOCK_NAMESPACE = 0x53555070  # 'SUPP' — a different lock class from grocery's
 INGEST_LOCK_WAIT_S = 900             # 'dlit', so the two pipelines never serialise
@@ -756,25 +782,52 @@ class _Pager:
     It is the only baseline immune to a source that keeps writing during the load
     — see verify_raw_vs_source for the measured failure that motivated it.
 
-    `pages()` stops on: an empty page, a short page, or MAX_PAGES (an infinite-loop
-    guard on a volatile endpoint). It deliberately does NOT stop when the offset
-    reaches the FIRST page's `total` (t_f7698f0e, measured on prod/109
-    2026-12-19): these routes page a MOVING list — `ORDER BY created_dt DESC,
-    comment_id DESC` — so a live generator prepends rows while the walk is in
-    progress. On `support.ticket_comments` (2.93M rows, 616 pages at the 5,000-row
-    cap, 824 s on try 1 in a post-index test/107 manual run of 2026-12-27; the
-    scheduled nightly walks measured 1,377 s on 12-27 and 2,943 s on 12-28 at
-    3.12M / 3.34M rows — see the timeout comment at the DAG) the
-    source grew by ~1,000 rows during the walk, and stopping at the first
-    `total=1,315,669` left the TAIL of the now-longer list (its OLDEST rows)
-    beyond the cutoff: raw landed 1,314,999 and `verify_raw_vs_source` failed
-    direction 1. Walking to the list's own end (a short page) reads them; the
-    250-row page overlap absorbs the per-page drift (~4 rows/page), so the union
-    stays gap-free. `advertised_total` is still exposed as the completeness
-    baseline (raw >= total = no lost page); it is just not a stop bound.
-    Consecutive pages deliberately OVERLAP by 1/PAGE_OVERLAP_FRACTION so a row
-    sitting on a page boundary is requested twice; the PK upsert makes the
-    repetition harmless.
+    Two page walks, chosen per route:
+
+      * KEYSET (the two ticket routes, `KEYSET_CURSOR_ID_COLS`, verisim
+        t_194a7be7): page 1 is the plain `limit=<page_size>&offset=0` request
+        (its `total` becomes `advertised_total`); pages 2..N send
+        `created_before` + `created_before_id` from the previous response with
+        `count=false`, so the query is `(created_dt, <id>) < ($dt, $id)` at
+        OFFSET 0 — one Index Scan, flat 2-3 ms in-DB at 1.4M and 2.8M depth
+        (measured on test/107, 2026-12-27) instead of the OFFSET walk's
+        linear-in-offset per-page cost. A keyset walk needs NO page overlap:
+        every page is strictly older than the cursor, so a row prepended while
+        the walk runs cannot shift the window.
+      * OFFSET (every other route, and the fallback when the cursor params are
+        not served — an older support image answers 200 and ignores them, a
+        route that knows them answers 422): `offset += page_size -
+        page_size // PAGE_OVERLAP_FRACTION`, so consecutive pages OVERLAP by
+        250 rows; a row sitting on a page boundary is requested twice, and the
+        PK upsert makes the repetition harmless.
+
+    `count=false` on the keyset pages makes the route skip its per-page
+    `COUNT(*)` and OMIT `total` from the envelope — which is why
+    `advertised_total` is read from the FIRST page only (never off a later
+    page, where on a moving relation it would also be a later instant).
+
+    `pages()` stops on: an empty page, a short page, or MAX_PAGES (an
+    infinite-loop guard on a volatile endpoint). It deliberately does NOT stop
+    when the offset reaches the FIRST page's `total` (t_f7698f0e, measured on
+    prod/109 2026-12-19): these routes page a MOVING list — `ORDER BY created_dt
+    DESC, comment_id DESC` — so a live generator prepends rows while the walk is
+    in progress, and stopping at the first `total` left the TAIL (its OLDEST
+    rows) beyond the cutoff: raw landed fewer rows than advertised and
+    `verify_raw_vs_source` failed direction 1. Walking to the list's own end (a
+    short page) reads them. `advertised_total` is still exposed as the
+    completeness baseline (raw >= total = no lost page); it is just not a stop
+    bound.
+
+    Cost (test/107, 2026-12-29 manual cursor run): the keyset walk is FLAT at
+    any table size — `ticket_comments` 676 pages / 665 s (11m05s) at 3.38M rows
+    and `ticket_actions` 667 pages / 547 s (9m07s) at 3.33M rows, both on try 1,
+    each landing exactly its first-page advertised total with NO overlap rows
+    (pages = rows/5,000). The OFFSET walk of the same tables measured 1,377 s
+    then 2,943 s (comments) and 1,254 s then 2,848 s (actions) on the 12-27 /
+    12-28 23:00 ET scheduled nightlies and grew with the square of the table
+    size (60-min `execution_timeout` again at ~8.3M rows). The remaining
+    ~0.9-1.0 s/page is client parse + EDW upsert (~0.72 s, unchanged by paging)
+    plus ~0.2 s of cursor HTTP for a 5,000-row / 1.47 MB page.
     """
 
     def __init__(self, path: str, params: dict, max_page_fetch: int | None = None):
@@ -785,36 +838,99 @@ class _Pager:
         self.advertised_total: int | None = None
         self.rows_served = 0
         self.pages_served = 0
+        self.walk_mode = "offset"     # becomes "keyset" once a cursor page is served
+        self.cursor_id_col = KEYSET_CURSOR_ID_COLS.get(path)
 
     def pages(self):
         offset = 0
+        cursor = None                 # (created_before, created_before_id)
+        can_cursor = bool(self.cursor_id_col)
         url = f"{SUPPORT_API_URL}{self.path}"
         while True:
-            resp = _request_page(
-                url,
-                {**self.base, "limit": self.page_size, "offset": offset},
-                180, self.path)
+            use_cursor = cursor is not None
+            if use_cursor:
+                # Pages 2..N of a keyset walk: rows strictly older than the last
+                # cursor row. `offset=0` is tolerated beside a cursor (a non-zero
+                # offset is a 422); count=false skips the route's COUNT(*) and
+                # omits `total` — advertised_total is already taken from page 1.
+                req = {**self.base, "limit": self.page_size, "offset": 0,
+                       "count": "false",
+                       "created_before": cursor[0],
+                       "created_before_id": cursor[1]}
+            else:
+                req = {**self.base, "limit": self.page_size, "offset": offset}
+            resp = _request_page(url, req, 180, self.path)
+            if use_cursor and resp.status_code == 422:
+                log.warning("%s: route rejected the keyset cursor params (HTTP 422)"
+                            " — falling back to the OFFSET walk for the rest of "
+                            "this read", self.path)
+                can_cursor = False
+                cursor = None
+                continue
             resp.raise_for_status()
             data = resp.json()
-            rows = data if isinstance(data, list) else data.get("data", [])
-            if self.advertised_total is None and isinstance(data, dict):
-                # From the FIRST response only: a later page's `total` is a later
-                # instant of a moving relation, and using it would silently move
-                # the baseline forward as the load progresses.
-                self.advertised_total = data.get("total")
+            if use_cursor:
+                if not isinstance(data, dict) or "next_created_before" not in data:
+                    # An older support image (before verisim t_194a7be7) declares
+                    # no cursor params and ignores unknown query params: the
+                    # request above came back as an OFFSET page at offset 0 — the
+                    # first page again. Discard it and resume the OFFSET walk.
+                    log.warning("%s: route ignored the keyset cursor params (no "
+                                "next_created_before in the envelope) — falling "
+                                "back to the OFFSET walk for the rest of this read",
+                                self.path)
+                    can_cursor = False
+                    cursor = None
+                    continue
+                rows = data.get("data", [])
+                self.walk_mode = "keyset"
+            else:
+                rows = data if isinstance(data, list) else data.get("data", [])
+                if (self.advertised_total is None and self.pages_served == 0
+                        and isinstance(data, dict)):
+                    # From the FIRST response only: a later page's `total` is a
+                    # later instant of a moving relation, and on a keyset page
+                    # (`count=false`) it is absent altogether.
+                    self.advertised_total = data.get("total")
             if not rows:
                 break
             yield rows
             self.rows_served += len(rows)
             self.pages_served += 1
-            offset += self.page_size - max(1, self.page_size // PAGE_OVERLAP_FRACTION)
             if len(rows) < self.page_size:
                 break
+            if use_cursor:
+                nxt = (data.get("next_created_before"),
+                       data.get("next_created_before_id"))
+                if nxt[0] is None or nxt[1] is None:
+                    break
+                if nxt == cursor:
+                    raise RuntimeError(
+                        f"{self.path}: keyset cursor did not advance ({nxt!r}) — "
+                        f"refusing to re-read the same page")
+                cursor = nxt
+            else:
+                offset += self.page_size - max(
+                    1, self.page_size // PAGE_OVERLAP_FRACTION)
+                if can_cursor:
+                    last = rows[-1]
+                    if (isinstance(last, dict)
+                            and last.get("created_dt") is not None
+                            and last.get(self.cursor_id_col) is not None):
+                        cursor = (last["created_dt"], last[self.cursor_id_col])
+                    else:
+                        can_cursor = False
+                        log.warning("%s: last row carries no created_dt/%s — "
+                                    "staying on the OFFSET walk for the rest of "
+                                    "this read", self.path, self.cursor_id_col)
             if self.pages_served >= MAX_PAGES:
                 raise RuntimeError(
                     f"{self.path}: exceeded MAX_PAGES={MAX_PAGES} — refusing to "
                     f"keep paging")
 
+        log.info("%s: walked %d page(s), %d row(s) (%s walk) against route "
+                 "advertised total %s", self.path, self.pages_served,
+                 self.rows_served, self.walk_mode, self.advertised_total)
         if (self.advertised_total is not None
                 and self.rows_served < self.advertised_total):
             raise RuntimeError(
@@ -1480,9 +1596,9 @@ with build_dag(
         f"source by verify_raw_vs_source."
     ),
     # retries stays 1 and execution_timeout stays 60 min, measured against the
-    # post-index walk (see the comment on execution_timeout below): with both
-    # ticket tasks back inside the bound the retry covers a transient API error,
-    # not a second full walk from offset 0.
+    # keyset walk and its OFFSET fallback (see the comment on execution_timeout
+    # below): with both ticket tasks back inside the bound the retry covers a
+    # transient API error, not a second full walk from offset 0.
     default_args={"retries": 1},
     start_date=datetime(2026, 1, 1),
     schedule=None,
@@ -1544,33 +1660,31 @@ with build_dag(
                         "api_end_param": api_end_param,
                         "cut_from": sorted(cut_from.get(tid, ())),
                     },
-                    # 60 min KEPT, measured on the two post-index scheduled
-                    # nightlies of test/107 (both tasks success on try 1):
-                    # ticket_comments 1,377 s then 2,943 s and ticket_actions
-                    # 1,254 s then 2,848 s on 12-27 / 12-28 23:00 ET
-                    # (3.12M/3.07M then 3.34M/3.29M rows, after a CT107 reboot
-                    # and inside the 4-walk NVMe window on 12-28); with
-                    # max_active_tasks=1 the same tables landed in 1,000 s / 952 s
-                    # (12-28 23:52 ET manual run). Worst measured = 2,943 s =
-                    # 49m03s of this bound (1.22x headroom — NOT the ~4.4x the
-                    # pre-nightly manual run suggested); capped walk 1,000 s
-                    # (3.6x). Before the index both tasks were killed at exactly
-                    # this bound every night (12-24..12-27) and `retries: 1`
-                    # re-walked from offset 0 — ~2 h of full-table sorting.
-                    # Raising the bound is NOT the fix (it would only lengthen a
-                    # walk whose retry still restarts at offset 0); `retries: 1`
-                    # stays for transient API failures, and no resume state was
-                    # added because the durable fix is already queued: keyset
-                    # paging (option (c)) — verisim t_194a7be7 (`created_before`
-                    # + id tiebreaker, optional `count=false`) and loader
-                    # t_bd8b0c03 (`_Pager` switch), both gated on t_cbf61112.
-                    # Residual: the OFFSET walk is O(n^2) in rows — at the
-                    # measured +220k rows/day (3,118,861 -> 3,338,882 comments
-                    # between the 12-27 and 12-28 23:00 ET runs) the capped
-                    # 1,000 s walk reaches 30 min at ~4.5M rows (~5 days) and
-                    # this 60-min bound at ~6.35M rows (~14 days, ~2027-01-12);
-                    # a recurrence of the 4-walk contention (prod/109 uncapped,
-                    # t_5face7f3) hits it sooner.
+                    # 60 min KEPT — now against the KEYSET walk (`_Pager`,
+                    # verisim t_194a7be7), which is FLAT at any table size:
+                    # measured on test/107 in the 2026-12-29 manual cursor run
+                    # (`manual__2026-12-29T08:27:10.607704+00:00`, image 1.3.16),
+                    # ticket_comments 665 s (11m05s, 676 pages, 3,376,809 rows)
+                    # and ticket_actions 547 s (9m07s, 667 pages, 3,330,370),
+                    # both `success` on try 1 with rows landed == page-1
+                    # advertised total (18.5% / 15.2% of this bound). Before the
+                    # cursor the same two walks ran by OFFSET: 1,377 s / 1,254 s
+                    # on the 12-27 23:00 ET nightly and 2,943 s / 2,848 s on
+                    # 12-28 (inside the 4-walk NVMe window after a CT107 reboot;
+                    # `max_active_tasks=1`, t_994774df, is what removes that
+                    # contention) — worst 2,943 s = 49m03s of this bound (1.22x
+                    # headroom), and the OFFSET page cost grows linearly with
+                    # offset so that walk grew quadratically (this bound again at
+                    # ~8.3M rows). The bound stays at 60 min because it still has
+                    # to cover the OFFSET fallback: a support image older than
+                    # 1.3.16 serves no cursor params — page 1 is the offset=0
+                    # page and the next request is answered 200 with the params
+                    # ignored (no next_created_before key) or 422, so `_Pager`
+                    # falls back to the OFFSET walk, which is the old O(n^2) one
+                    # (its walk re-reaches this 60-min bound at ~8.3M rows,
+                    # `retries: 1` stays for transient API failures; no resume
+                    # state was added because the durable fix — the keyset cursor
+                    # (verisim t_194a7be7 + loader t_bd8b0c03) — is now in place.
                     execution_timeout=timedelta(minutes=60),
                 ))
 
