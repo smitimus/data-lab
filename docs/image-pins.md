@@ -257,15 +257,46 @@ the first image only, because the ssh inside the loop ate the loop's own stdin).
 why in the commit message. The lock's per-line comment should carry the version and
 anything the next re-pin needs to know.
 
-**5. Prove it on both slots, reading the digest back off the running containers.**
-Supply the hop variable for the sentinel-referenced pins, or `--online` will report
-them as *not probed* and leave the minio digests unverified:
+**5. Roll both slots onto the new pin, then prove it, reading the digest back off
+the running containers.**
+
+The two live slots are **test/107 = `192.168.3.7`** and **prod/109 = `192.168.3.9`**.
+(dev/106 was retired 2026-12-13 and is not a slot.) **Both slots track data-lab
+main's pins** — neither is allowed to lag main; if a slot is ever ruled exempt, the
+allowance goes here and `verify-image-pins.sh` learns it.
+
+Roll the moved pin's service on each slot, from `/opt/data-lab`:
 
 ```bash
-set -a; . ./global.env; set +a           # MINIO_REGISTRY, from the slot's own record
-bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.6 --ssh-key ~/.ssh/hermes_migration
-bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.7 --ssh-key ~/.ssh/hermes_migration
+cd /opt/data-lab
+docker compose -f <stack>/compose.yaml config --images | xargs -r -n1 docker pull
+docker compose -f <stack>/compose.yaml up -d --no-deps --force-recreate <service>
 ```
+
+One pull and one recreate per stack whose pin moved. `--no-deps` keeps the neighbours
+up on purpose: airflow, postgres and superset must keep their start times, and
+`objectstore-init` is the one-shot that runs to exit 0. A stack with no moved pin is
+not rolled.
+
+A tree refresh is not needed when the slot's HEAD already pins the digest —
+`docker compose -f <stack>/compose.yaml config --images` on the slot proves it renders
+what the tree pins. Never `git reset --hard` (or `git checkout`/`git clean` or
+`refresh-slot-tree`) a slot over a pin: it reverts the pin (t_66647bbd) and wipes that
+slot's deployed WIP — the roll is a pull plus a recreate, not a tree reset.
+
+Then prove it on both slots from a checkout of main, reading the digest back off the
+running containers. `--ssh-key` is passed as `-i` exactly as in step 3, because the
+slots are not on the default identity:
+
+```bash
+bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.7 --ssh-key ~/.ssh/hermes_migration
+bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.9 --ssh-key ~/.ssh/hermes_migration
+```
+
+As of 2026-12-29 (11 digest-pinned refs in the lock) the run prints
+`PASS (36 assertions)` offline, `PASS (47 assertions)` with `--online`, and
+`PASS (58 assertions)` with `--host` (11 pinned refs + 11 running containers). Quote
+the line the run prints — the count is a function of the pin set, not a constant.
 
 Editing only the compose file is a silent unaudited redeploy and the checker fails
 on it. That is the intended behaviour, not an obstacle.
