@@ -192,6 +192,52 @@ A grep cannot tell these apart, which is the whole reason the script exists:
 `--allow-unreachable` downgrades state 2 to a warning. It is off by default because
 the point of surfacing it is that the rebuild path is broken and needs an owner.
 
+## Slot-local pins — a container a slot runs that the deploy tree does not own
+
+The gate walks the `image:` lines it finds in the tree; a stack **outside** `/opt/data-lab`
+has none, so it is the gate's blind spot. Almost everything out there is not data-lab's
+(the infra app layer's `pg-exporter`, `/opt/pg-exporter`), but one container is a real
+estate component that must stay: **`hawser`**, the Dockhand edge agent that carries
+Dockhand env 10 (`test`) — the transport the homelable canvas and the hourly docker-sync
+read test/107 through (re-seated there 2026-12-23 by `t_174f1571`).
+
+It cannot move into the tree: `start.sh` starts every tree stack on **both** slots, and
+prod/109's Dockhand env 8 (`S4N`) is a direct socket — a second hawser there would
+register a **prod** docker socket in the test env. So it is recorded as a **slot-local
+pin**: a normal lock line whose comment opens with the marker
+
+    [slot-local host=<ssh-target> container=<name>]
+
+e.g. `ghcr.io/finsys/hawser@sha256:a4eb7980…  # [slot-local host=root@192.168.3.7 container=hawser] 0.2.54 …`
+(`docs/image-pins.lock`, section "SLOT-LOCAL"). What `verify-image-pins.sh` does with it:
+
+- it is **excluded from the tree-pin comparison in both directions** — a tree `image:`
+  line still needs an ordinary record line, and the reverse arm ("lock entry nothing
+  pins") judges tree keys only, so a slot-local line is never called stale;
+- it is **asserted on its own** offline (64-hex digest, `host=`, `container=` in the marker);
+- `--online` probes its digest in its registry (ghcr.io is public);
+- `--host` reads `docker inspect --format '{{.Image}}' <container>` **off the slot the
+  line names**; on the other slot the line is a note, never a failure (prod/109 does not
+  run it);
+- § Current state below still carries a row for it — the table↔lock check is both-ways,
+  so a lock line with no table row fails `test-image-pins.sh`.
+
+The compose file itself lives on the slot — `/opt/hawser/compose.yaml`, sha256
+`7d6357e2ffa4…` at 2026-12-29 — and is deliberately not in the tree; its token is
+`/root/.hawser.env` (0600 root, one `TOKEN=` line), never in git. **A slot rebuild drops
+both** (`/opt/hawser`, `/root/.hawser.env`): re-seat from that compose plus a fresh
+Dockhand token (`POST /api/hawser/tokens`, env 10), as `slots.md` already notes.
+
+The 107-only inventory after `t_a8d741e7` (2026-12-29): `docker ps -a` on test/107 is
+27 containers — 24 from the 11 tree stacks, 1 the slot-local `hawser`, and 2 the infra
+app layer's `pg-exporter-airflow-1` / `pg-exporter-grocery-1` (`/opt/pg-exporter`,
+deployed by `app-layer.sh`, image `postgres-exporter:v0.17.1` — a tag, outside this repo
+and outside this checker). The two `dbgate-trial` containers that were also here were a
+trial of a CloudBeaver replacement: archived to `/root/backups/dbgate-trial-20261229.tar.gz`
+on test/107 (`.env` excluded — rendered from `global.env`, never archived) and removed
+on `t_a8d741e7`; the CloudBeaver 25.3.5 → 26.3.1 retest (`t_e394592e`) runs in a pr
+sandbox and did not need it.
+
 ## Updating a pin — the sanctioned path
 
 This is card item 4: "bumping these four by hand is the ongoing cost. State it in
@@ -300,10 +346,15 @@ bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.7 --ssh-key
 bash e2e-testing/verify-image-pins.sh --online --host root@192.168.3.9 --ssh-key ~/.ssh/hermes_migration
 ```
 
-As of 2026-12-29 (11 digest-pinned refs in the lock) the run prints
-`PASS (36 assertions)` offline, `PASS (47 assertions)` with `--online`, and
-`PASS (58 assertions)` with `--host` (11 pinned refs + 11 running containers). Quote
-the line the run prints — the count is a function of the pin set, not a constant.
+As of 2026-12-29 (11 tree pins + 1 slot-local pin in the lock) the run prints
+`PASS (37 assertions)` offline, `PASS (49 assertions)` with `--online`, and
+`PASS (61 assertions)` with `--host` on test/107 (12 pinned refs + 12 read-backs).
+On prod/109 the slot-local line is a note, not a check (that slot does not run the
+container), so the `--host` run there asserts one fewer; note the brain host shares
+Docker Hub's anonymous rate limit (100 per rolling hour, `x-ratelimit-remaining: 0`
+seen 2026-12-29T12:58Z) — a Hub-hosted row can answer `http-429` on a `--online` run
+(that is a rate limit, not a pin: re-probe or wait for the window). Quote the line the
+run prints — the count is a function of the pin set, not a constant.
 
 Editing only the compose file is a silent unaudited redeploy and the checker fails
 on it. That is the intended behaviour, not an obstacle.
@@ -322,7 +373,7 @@ decision. Re-run the CVE scan whenever a bump happens — Trivy's database moves
 daily, so a scan result is a dated record, not a standing claim, and the committed
 `docs/cve-scan-*.md` files are that history.
 
-## Current state (CVE re-pin batch 2026-12-28 + verisim 1.3.15 image-size and 1.3.16 support keyset-cursor re-pins — newest scan cve-scan-2026-12-29T0819Z.md; decision cve-decision-2026-12-28.md; objectstore RustFS 1.0.7 → 1.1.0 and aws-cli 2.43.5 → 2.44.8; dockhand v1.0.48 → v1.0.62; homepage v2.9.1 → v2.11.0; python:3.12-slim refreshed 3.12.16 build; verisim-grocery 1.3.15 (2026-12-29); verisim-support 1.3.16 (2026-12-29); Marmot catalog images added 2026-12-20)
+## Current state (CVE re-pin batch 2026-12-28 + verisim 1.3.15 image-size and 1.3.16 support keyset-cursor re-pins + the slot-local hawser pin — newest scan cve-scan-2026-12-29.md; decision cve-decision-2026-12-28.md; objectstore RustFS 1.0.7 → 1.1.0 and aws-cli 2.43.5 → 2.44.8; dockhand v1.0.48 → v1.0.62; homepage v2.9.1 → v2.11.0; python:3.12-slim refreshed 3.12.16 build; verisim-grocery 1.3.15 (2026-12-29); verisim-support 1.3.16 (2026-12-29); Marmot catalog images added 2026-12-20; slot-local hawser added 2026-12-29)
 
 | image | pin | registry | CVE (CRIT/HIGH) |
 |---|---|---|---|
@@ -335,6 +386,7 @@ daily, so a scan result is a dated record, not a standing claim, and the committ
 | `python:3.12-slim` | `df5f432edede…` (3.12.16) | reachable (Docker Hub; refreshed build 2026-12-23) | 0 / 53 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (12 fixable HIGH closed vs the `5e2bdb1b` build; 53 no-fix remain, accept-with-note) |
 | `ghcr.io/marmotdata/marmot` | `4be8ddd2c6d6…` (0.16.3) | reachable (ghcr.io, public) | 0 / 1 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (no-fix go-jose; accept-with-note in [the decision](cve-decision-2026-12-28.md); pin == latest) |
 | `postgres` | `e7642ac3e515…` (16-alpine) | reachable (Docker Hub, public) | 1 / 32 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (gosu CVE-2025-68121 + 32 HIGH; no newer 16-alpine digest to re-pin to; accept-with-note in [the decision](cve-decision-2026-12-28.md); separate from the EDW's `postgres:18` tag) |
+| `ghcr.io/finsys/hawser` | `a4eb798003d5…` (0.2.54; slot-local — test/107 only) | reachable (ghcr.io, public; `latest` == 0.2.54) | 0 / 21 — [scan 2026-12-29](cve-scan-2026-12-29.md) (all 21 fixable upstream: wolfi glibc-2.44 / openssl-4.0 / docker-cli-buildx / docker-compose + Go stdlib 1.27.4 in the binary; pin == latest, no newer digest — accept-with-note until upstream rebuilds) |
 
 Every live row names its registry host literally and publicly: the objectstore images
 and the Docker Hub pins are public, and since 261219 the grocery pin names
@@ -438,6 +490,21 @@ residual is the same 1 no-fix CRITICAL (libxml2 CVE-2026-6653) + 111 Debian no-f
 52479045827 succeeded at 08:14Z on the mirror push of `b447cea` and published `1.3.16` +
 `latest` as index `7511efd3…` (OCI labels version=1.3.16 / revision=b447cea); 1.3.15
 (`5c66c48c…`) stays on Hub as the rollback. A count is a dated record; a re-pin re-scans.
+
+The newest record is [`cve-scan-2026-12-29.md`](cve-scan-2026-12-29.md) (Trivy
+0.77.0 on prod/109, `--host root@192.168.3.9`, 2026-12-29T12:54:07Z), taken when the
+slot-local **hawser** pin entered the lock (`t_a8d741e7`): all 10 entries scanned,
+`not-scanned: 0`. The 9 tree rows read the same counts as
+[`cve-scan-2026-12-29T0819Z.md`](cve-scan-2026-12-29T0819Z.md) (bytes and DB
+unchanged); the new row is `hawser@a4eb798003d5…` **0 CRITICAL / 21 HIGH / 31
+MEDIUM**, `source=registry` — the scan host does not hold the bytes, so `cve-scan.sh`
+now falls back to the full `repo@sha256:…` reference and pulls the public pin instead
+of writing NOT SCANNED (the source column is that fact now: `local-id` when the bytes
+came from the scan host's store, `registry` when they were pulled — it used to be
+guessed from the finding count, which labelled clean-by-id rows `registry`). All 21
+HIGH are fixable upstream (wolfi glibc-2.44 / openssl-4.0 / docker-cli-buildx /
+docker-compose, Go stdlib 1.27.4 in the binary) and `0.2.54` is the newest tag ==
+`latest`: **accept-with-note** until upstream rebuilds; re-scan on the next digest.
 
 The previous record was [`cve-scan-2026-12-29T0551Z.md`](cve-scan-2026-12-29T0551Z.md)
 (Trivy 0.77.0 on prod/109, `--host root@192.168.3.9`), the re-scan taken when the two

@@ -403,7 +403,8 @@ FLOATING_RE='^[^[:space:]]+:(latest|stable|main|master|edge|dev|nightly|rolling)
 #                                      remaining work is visible, not hidden.
 WARN_COUNT=0
 WARNED=""
-PINNED_LIST="$(mktemp)"; trap 'rm -f "$COLLECT" "$PINNED_LIST"' EXIT
+PINNED_LIST="$(mktemp)"; SLOT_LIST="$(mktemp)"
+trap 'rm -f "$COLLECT" "$PINNED_LIST" "$SLOT_LIST"' EXIT
 while IFS='|' read -r f ln ref nref; do
   rel="${f#$ROOT/}"
   # An interpolation with no default cannot be reduced, so nothing below can
@@ -498,7 +499,61 @@ else
   # Each key is reduced the same way a compose ref is (see "WHY THE DEFAULT, NOT THE
   # TEXT" in the header), so the record may carry `${VAR:-default}` exactly as the
   # compose file writes it — and a literal key still matches an interpolated ref.
-  LOCK_KEYS="$(sed -E 's/[[:space:]]*#.*$//; s/[[:space:]]+$//' "$LOCK" | grep -E '@sha256:' || true)"
+  #
+  # SLOT-LOCAL PINS are a second line shape, marked in the comment:
+  #   <repo>@<sha256:…>\t# [slot-local host=<ssh-target> container=<name>] <note>
+  # It records a container a slot runs that the deploy tree does NOT own — the
+  # documented allowance (docs/image-pins.md, "Slot-local pins") for a stack that
+  # cannot live in the tree: start.sh starts every tree stack on BOTH slots, and
+  # prod/109 must not run a test-only agent (the Dockhand edge agent on test/107).
+  # A slot-local line is a reviewed digest like any other, but there is no tree
+  # compose file to compare it against:
+  #   * it is excluded from the tree-pin comparison BOTH ways — a tree `image:`
+  #     line still needs a normal record line, and the reverse arm ("lock entry
+  #     nothing pins") judges tree keys only, so a slot-local line is not stale;
+  #   * it is asserted on its own (a 64-hex digest, a host=, a container=);
+  #   * --online probes its digest, and --host reads the container back off the slot
+  #     the line NAMES — a line for another slot is a note, never a failure.
+  LOCK_KEYS=""
+  while IFS= read -r _raw; do
+    [ -n "$_raw" ] || continue
+    _key="$(printf '%s' "$_raw" | sed -E 's/[[:space:]]*#.*$//; s/[[:space:]]+$//')"
+    case "$_key" in *@sha256:*) ;; *) continue ;; esac
+    _comment="$(printf '%s' "$_raw" | sed -nE 's/^[^#]*#[[:space:]]*(.*)$/\1/p')"
+    case "$_comment" in
+      '[slot-local '*)
+        _meta="${_comment#'[slot-local '}"; _meta="${_meta%%]*}"
+        _host=""; _container=""
+        for _tok in $_meta; do
+          case "$_tok" in
+            host=*) _host="${_tok#host=}" ;;
+            container=*) _container="${_tok#container=}" ;;
+          esac
+        done
+        _repo="${_key%@sha256:*}"; _dig="${_key##*@}"; _hex="${_dig#sha256:}"
+        if [ -z "$_host" ] || [ -z "$_container" ]; then
+          bad "slot-local lock entry $_repo is missing host= or container= in its [slot-local …] marker"
+          note "The marker is [slot-local host=<ssh-target> container=<name>] — the checker"
+          note "needs both to read the pin back off the slot that runs it."
+          continue
+        fi
+        if [ "${#_hex}" != 64 ] || [ "$(printf '%s' "$_hex" | tr -cd '0-9a-f' | wc -c | tr -d ' ')" != 64 ]; then
+          bad "slot-local lock entry $_repo digest is not 64 hex chars: $_dig"
+          continue
+        fi
+        if printf '%s' "$_key" | grep -q '\$'; then
+          bad "slot-local lock entry is not checkable — interpolation with no default ($_key)"
+          continue
+        fi
+        printf '%s|%s|%s|%s|%s\n' "$_host" "$_container" "$_key" "$_dig" "$_repo" >> "$SLOT_LIST"
+        ok "slot-local pin $_repo@${_dig:7:12}… recorded (host=$_host, container=$_container)"
+        ;;
+      *)
+        LOCK_KEYS="${LOCK_KEYS}${_key}"$'\n'
+        ;;
+    esac
+  done < "$LOCK"
+  LOCK_KEYS="${LOCK_KEYS%$'\n'}"
   LOCK_NORM=""
   while IFS= read -r k; do
     [ -n "$k" ] || continue
@@ -566,7 +621,7 @@ fi
 # This is the step a grep cannot do, and the reason "pinned" is not the same as
 # "verified". Registry-backed digests must return a manifest; a digest that no
 # longer resolves is a pin that cannot be honoured by a fresh slot.
-REG_STATE="$(mktemp)"; trap 'rm -f "$COLLECT" "$PINNED_LIST" "$REG_STATE"' EXIT
+REG_STATE="$(mktemp)"; trap 'rm -f "$COLLECT" "$PINNED_LIST" "$SLOT_LIST" "$REG_STATE"' EXIT
 if [ "$ONLINE" = 1 ]; then
   say ""
   say "  registry re-resolvability (--online):"
@@ -632,6 +687,22 @@ if [ "$ONLINE" = 1 ]; then
       esac
     fi
   done < "$PINNED_LIST"
+  # Slot-local pins are probed the same way: the repo is named literally in the
+  # record, so no environment expansion is needed (and none is allowed — the key
+  # may not carry an interpolation, see check D).
+  while IFS='|' read -r _shost _sctr _skey _sdig _srepo; do
+    [ -n "${_srepo:-}" ] || continue
+    if out="$(bash "$HERE/lib/registry-digest.sh" "$_srepo" "$_sdig" 2>&1)"; then
+      ok "slot-local $_srepo@${_sdig:7:12}… still resolves in its registry"
+      printf 'ok|%s|%s\n' "$_srepo" "$_sdig" >> "$REG_STATE"
+    else
+      bad "slot-local $_srepo@${_sdig:7:12}… does NOT resolve in any registry"
+      note "  registry said: $(printf '%s' "$out" | sed -E 's/^(UNREACHABLE|ERROR) [0-9a-z-]+ //')"
+      note "A fresh slot CANNOT rebuild the container that runs it (host=$_shost). Re-pin to"
+      note "a digest the registry serves, or record the retirement on the card that owns it."
+      printf 'unreachable|%s|%s\n' "$_srepo" "$_sdig" >> "$REG_STATE"
+    fi
+  done < "$SLOT_LIST"
   # The third outcome, kept separate from pass and fail on purpose. It must never be
   # silent (a skip nobody sees is a gate that stopped checking) and it must never be a
   # failure (a placeholder is not the image's fault). Printed on stderr so --quiet
@@ -734,6 +805,28 @@ if [ -n "$HOST" ]; then
         note "trusting either — this is the H6 failure mode (a rebuild moved the image)."
       fi
     done <<< "$(cat "$PINNED_LIST")"
+    # Slot-local pins: read back only on the slot the record line names. A line
+    # for another slot is a note — the prod/109 run must not fail over a container
+    # that deliberately does not exist there.
+    while IFS='|' read -r _shost _sctr _skey _sdig _srepo; do
+      [ -n "${_srepo:-}" ] || continue
+      if [ "$_shost" != "$HOST" ]; then
+        note "slot-local $_srepo@${_sdig:7:12}… is recorded for $_shost (container $_sctr) — not checked on $HOST"
+        continue
+      fi
+      got="$(run_on_host "docker inspect --format '{{.Image}}' $_sctr" | head -1)"
+      if [ -z "$got" ]; then
+        bad "slot-local $_srepo: container '$_sctr' is not running on $HOST (pin cannot be confirmed)"
+      elif [ "$got" = "$_sdig" ]; then
+        ok "slot-local $_srepo runs the pinned digest exactly on $HOST ($_sctr, ${got:7:19}…)"
+      else
+        bad "slot-local $_srepo RUNS DIFFERENT BYTES than the pin"
+        note "  record says: $_sdig"
+        note "  $_sctr runs:  $got"
+        note "The record and the slot have diverged — re-pin BOTH the record and the slot's"
+        note "compose stack, or roll the container back, before trusting either."
+      fi
+    done < "$SLOT_LIST"
   fi
 fi
 

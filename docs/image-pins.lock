@@ -54,6 +54,16 @@
 #   <repo>@<sha256:…> <TAB> <TAB # note: version, and anything a re-pin must know>
 # Repo is the registry-qualified path with NO tag and NO digest. One line per image.
 # `#` starts a comment. verify-image-pins.sh parses this file; keep the format.
+#
+# SLOT-LOCAL line (a container a slot runs that the deploy tree does not own — see
+# docs/image-pins.md → "Slot-local pins"): the comment OPENS with the marker
+#   [slot-local host=<ssh-target> container=<name>]
+# Everything else is as above. Such a line is excluded from the tree-pin comparison
+# in BOTH directions (there is no compose.yaml in the tree to compare it to), it is
+# asserted on its own (64-hex digest, host=, container=), `--online` probes its
+# digest, and `--host` reads the container back off the slot the line NAMES — a
+# line for another slot is a note, never a failure. A tree `image:` line is still
+# matched only against a normal record line.
 
 # --- 261228: CVE re-pin batch (card t_b575d11a, from t_4f7ed4e4) --------------
 # Five pins moved in one commit on the 2026-12-28 CVE decision (scan
@@ -630,3 +640,17 @@ python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41
 # 1 CRITICAL / 32 HIGH / 38 MEDIUM); both accept-with-note — docs/cve-decision-2026-12-28.md.
 ghcr.io/marmotdata/marmot@sha256:4be8ddd2c6d64d9e7e4d07e2f3f68ee35f79a764f7dfefa90573546cbbd9c097	# 0.16.3 (released 2026-12-19); one Go binary + plugin autoinstall from ghcr; web UI published directly on :8980 with its own strict hash-based CSP (no csp sidecar); telemetry disabled; encryption key MARMOT_ENCRYPTION_KEY; bootstrap via marmot/bootstrap.py (admin password + pipelines + EDW reader role). CVE 0 CRITICAL / 1 HIGH / 2 MEDIUM — docs/cve-scan-2026-12-28.md; accept-with-note (go-jose in the Go binary; pin == latest) — docs/cve-decision-2026-12-28.md.
 postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93	# 16-alpine: dedicated catalog Postgres for marmot-db (not the shared EDW, which stays postgres:18); data in _conf/marmot/pgdata. CVE 1 CRITICAL / 32 HIGH / 38 MEDIUM — docs/cve-scan-2026-12-28.md; accept-with-note (no newer official 16-alpine digest exists) — docs/cve-decision-2026-12-28.md.
+
+# --- SLOT-LOCAL: a container a slot runs that the deploy tree does NOT own ----------
+# One entry, added 2026-12-29 by t_a8d741e7. The 107-only stacks are the pin gate's
+# blind spot: verify-image-pins.sh checks `image:` lines it finds in the tree, and a
+# stack outside /opt/data-lab has none. Two of the three 107-only containers were a
+# trial (dbgate-trial, /opt/dbgate-trial) and were removed + archived on this card;
+# the third is hawser, the Dockhand edge agent that carries Dockhand env 10 (test) —
+# a real estate component the homelable canvas and the hourly docker-sync read test/107
+# through (t_174f1571 re-seated it 2026-12-23). It CANNOT live in the data-lab tree:
+# start.sh starts every tree stack on BOTH slots, and prod/109's Dockhand env 8 (S4N)
+# is a direct socket — a second hawser there would register a prod docker socket in the
+# test env. So it stays a slot-local pin: marked [slot-local host=… container=…], checked
+# by the same gate on the slot it names (docs/image-pins.md → "Slot-local pins").
+ghcr.io/finsys/hawser@sha256:a4eb798003d50d0247833b7ca67fb8f185723b962c0dfee80b1297bc5574e778	# [slot-local host=root@192.168.3.7 container=hawser] 0.2.54 (image labels org.opencontainers.image.version=0.2.54, revision fc3d00c3071c07497294fb2c530754ea6fd26562, source github.com/Finsys/hawser) — Dockhand edge agent for env 10 test. ghcr.io/finsys/hawser is PUBLIC: registry-digest.sh OK 2026-12-29, and ghcr tag `latest` answers this digest (index). Was a hand-made `docker run` (t_174f1571, 2026-12-23); this card pinned it and gave it a compose stack on the slot: /opt/hawser/compose.yaml (NOT in the tree — sha256:7d6357e2ffa4b6afa196aa0a68f402b951e2ccfa812c9f42dce97dd091269f46), env TOKEN from /root/.hawser.env (0600 root, one TOKEN= line, never in git), health from the image's own HEALTHCHECK, /var/run/docker.sock + /opt/hawser-stacks bind mounts kept. CVE: 0 CRITICAL / 21 HIGH / 31 MEDIUM — docs/cve-scan-2026-12-29.md (trivy 0.77.0 on prod/109 at 2026-12-29T12:54:07Z; row `hawser@a4eb798003d5…`, source=registry — the scan host does not hold the bytes, so cve-scan.sh scanned it by the full ghcr reference; the other 9 rows are local-id, all 10 scanned, not-scanned 0). ALL 21 HIGH are fixable upstream and there is NO newer build to re-pin to (0.2.54 is the newest tag and == `latest`): wolfi glibc-2.44 2.44-r28→r34, openssl-4.0 4.0.3-r8→4.0.4-r0, docker-cli-buildx 0.39.1-r0→r2, docker-compose 5.6.0-r2→5.7.0-r1, and Go stdlib v1.27.4 in /usr/local/bin/hawser→1.27.5. Disposition: ACCEPT-WITH-NOTE until upstream rebuilds (the container's exposure is the Dockhand agent on the test slot only); re-scan and re-pin on the next upstream digest (t_a8d741e7).

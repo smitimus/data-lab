@@ -24,6 +24,17 @@ SRC="${1:-$(cd "$HERE/.." && pwd)}"
 VDIGEST="$(grep -oE 'VERISIM_IMAGE_DIGEST:-sha256:[0-9a-f]{64}' \
   "$SRC/verisim-grocery/compose.yaml" | sed 's/.*:-//')"
 
+# The slot-local pin the tree carries (docs/image-pins.lock marker `[slot-local …]`).
+# Derived, not hardcoded: a re-pin of that line must not turn the cases below into
+# no-ops that still "pass". Empty values fail loudly at the first case that uses them.
+SLOT_LINE="$(grep -n '^[^#].*\[slot-local host=' "$SRC/docs/image-pins.lock" | head -1)"
+SLOT_LINE_NO="${SLOT_LINE%%:*}"
+SLOT_LINE="${SLOT_LINE#*:}"
+SLOT_KEY="$(printf '%s' "$SLOT_LINE" | sed -E 's/[[:space:]]*#.*$//; s/[[:space:]]+$//')"
+SLOT_REPO="${SLOT_KEY%@sha256:*}"
+SLOT_HEX="$(printf '%s' "$SLOT_KEY" | sed 's/.*@sha256://' | cut -c1-12)"
+SLOT_CTR="$(printf '%s' "$SLOT_LINE" | sed -nE 's/.*container=([A-Za-z0-9_.-]+).*/\1/p')"
+
 PASS=0; FAIL=0
 GREEN=$'\033[32m'; RED=$'\033[31m'; OFF=$'\033[0m'
 [ -t 1 ] || { GREEN=""; RED=""; OFF=""; }
@@ -619,6 +630,50 @@ else
   FAIL=$((FAIL+1)); printf '  %sBAD%s  a missing table row was not caught (exit %s)\n' "$RED" "$OFF" "$code"
   printf '%s\n' "$out" | sed 's/^/        /'
 fi
+rm -rf "$d"
+
+# --- 18. a slot-local pin is ASSERTED on its own, not ignored ------------------
+# A line marked `[slot-local host=… container=…]` records a container a slot runs
+# that the deploy tree does not own (docs/image-pins.md → "Slot-local pins"). The
+# checker must assert it (not skip it) and must NOT call it a stale record for
+# having no compose file in the tree — a silent skip is the failure class this
+# whole file exists to prevent.
+d="$(fresh)"; code="$(run "$d")"
+expect "a slot-local lock line passes offline on the unmodified tree" pass "$code"
+if grep -qF "slot-local pin $SLOT_REPO@$SLOT_HEX" /tmp/pinout.$$; then
+  PASS=$((PASS+1)); printf '  %sok%s   the slot-local pin is asserted by name (%s@%s…)\n' \
+    "$GREEN" "$OFF" "$SLOT_REPO" "$SLOT_HEX"
+else
+  FAIL=$((FAIL+1)); printf '  %sBAD%s  no slot-local assertion printed for %s@%s…\n' \
+    "$RED" "$OFF" "$SLOT_REPO" "$SLOT_HEX"
+fi
+if grep -qF "records $SLOT_REPO but no compose file pins it" /tmp/pinout.$$; then
+  FAIL=$((FAIL+1)); printf '  %sBAD%s  the slot-local pin was called a stale record (no compose file)\n' "$RED" "$OFF"
+else
+  PASS=$((PASS+1)); printf '  %sok%s   the slot-local pin is not judged as a stale lock entry\n' "$GREEN" "$OFF"
+fi
+rm -rf "$d"
+
+# --- 19. a slot-local marker missing container= FAILS --------------------------
+# The marker is the checker's only handle on which container to read back off the
+# slot; without container= the pin is recorded but never verifiable.
+d="$(fresh)"
+plant "$d/docs/image-pins.lock" "${SLOT_LINE_NO}s/container=/ctr=/"
+code="$(run "$d")"
+expect "a slot-local line with no container= in its marker fails" fail "$code"
+grep -qF "is missing host= or container= in its [slot-local" /tmp/pinout.$$ \
+  && echo "         (named the malformed marker)" \
+  || echo "         MISSING the malformed-marker diagnosis"
+rm -rf "$d"
+
+# --- 20. a slot-local digest that is not 64 hex chars FAILS ---------------------
+d="$(fresh)"
+plant "$d/docs/image-pins.lock" "${SLOT_LINE_NO}s/@sha256:[0-9a-f]*/@sha256:deadbeef/"
+code="$(run "$d")"
+expect "a slot-local digest that is not 64 hex fails" fail "$code"
+grep -qF "slot-local lock entry $SLOT_REPO digest is not 64 hex chars" /tmp/pinout.$$ \
+  && echo "         (named the bad digest)" \
+  || echo "         MISSING the bad-digest diagnosis"
 rm -rf "$d"
 
 rm -f /tmp/pinout.$$ /tmp/tvl-rows.$$ /tmp/tvl-lock.$$
