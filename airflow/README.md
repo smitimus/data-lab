@@ -138,8 +138,8 @@ docker exec -e PYTHONPATH=/opt/airflow/dags airflow-worker \
 
 | tier | suites | needs | where it runs |
 |---|---|---|---|
-| `static` | 11 | stdlib + PyYAML only — no `airflow`, no `psycopg2`, no database, no network, no docker | **blocks CI** (the static job's "dags/tests battery (blocking)" step) and runs on any checkout; also runs in `full-cycle.sh` **phase 8a-vii** on a slot, where `REQUIRE_SOURCE_CONTRACT=1` makes the source-contract skip a failure. **Two of the 11 read the repo tree** (`AGENTS.md`/`docs/`, `superset/setup.py`), which the worker does not mount: they are SKIPPED with the reason there, FAIL if a visible checkout has lost the file, and run from a complete checkout — see below |
-| `worker` | 19 | the airflow image (`airflow`, `psycopg2`, the dbt tree, the `/opt/airflow/dags` layout) — still hermetic of any warehouse | `full-cycle.sh` **phase 8a-vii** in `airflow-worker` (the cycle's caller), and `--all` by hand; not GitHub CI (a hosted runner has none of it) |
+| `static` | 13 | stdlib + PyYAML only — no `airflow`, no `psycopg2`, no database, no network, no docker | **blocks CI** (the static job's "dags/tests battery (blocking)" step) and runs on any checkout; also runs in `full-cycle.sh` **phase 8a-vii** on a slot, where `REQUIRE_SOURCE_CONTRACT=1` makes the source-contract skip a failure. **Two of the 13 read the repo tree** (`AGENTS.md`/`docs/`, `superset/setup.py`), which the worker does not mount: they are SKIPPED with the reason there, FAIL if a visible checkout has lost the file, and run from a complete checkout — see below |
+| `worker` | 20 | the airflow image (`airflow`, `psycopg2`, the dbt tree, the `/opt/airflow/dags` layout) — still hermetic of any warehouse | `full-cycle.sh` **phase 8a-vii** in `airflow-worker` (the cycle's caller), and `--all` by hand; not GitHub CI (a hosted runner has none of it) |
 | `live` | 5 | a live EDW / source API / Airflow metadata DB; two write to a scratch schema | `full-cycle.sh` **phase 8b-iv** in `airflow-worker`, once the raw layer and the source are populated; `--tier live` by hand on a slot |
 
 **Where the tiers run now, and the phase that is the caller (t_9f0a2072).** The
@@ -150,7 +150,7 @@ the tier is reached by every mode (`--verify` included):
 
 | phase | what it runs | where in the cycle | harness grep |
 |---|---|---|---|
-| **8a-vii** | `--tier static --tier worker` (9 + 19 suites; the 2 repo-tree ones skipped) | with the structural checks, before the data gates | `^(TOTAL:\|FAILED \|UNCLASSIFIED\|REGISTRY\|  (FAIL\|SKIP))` |
+| **8a-vii** | `--tier static --tier worker` (13 + 20 suites; the 2 repo-tree ones skipped) | with the structural checks, before the data gates | `^(TOTAL:\|FAILED \|UNCLASSIFIED\|REGISTRY\|  (FAIL\|SKIP))` |
 | **8b-iv** | `--tier live` (5 suites) | after 8b/8b-ii/8b-iii — it needs the raw layer and the source populated | the same |
 
 * **The static tier runs there too, not only the worker one.** Two of the three
@@ -188,92 +188,85 @@ the tier is reached by every mode (`--verify` included):
   taken back out of the cycle, say so here and in the phase comment: an unrun tier
   must not read as a passing one.
 
-**What it prints from a checkout** (measured 2026-12-07, Python 3.14.9, with
+**What it prints from a checkout** (measured 2026-12-29, Python 3.14.9, with
 neither `airflow` nor `psycopg2` installed — what CI's static job gets):
 
 ```
 ── static tier ──────────────────────────────────────────────────────
-  PASS  test_dag_registry_guard.py             20 passed, 0 failed    0.9s
+  PASS  test_dag_registry_guard.py             20 passed, 0 failed    1.2s
   PASS  test_dbt_build_concurrency.py          13 passed, 0 failed    0.1s
-  PASS  test_exec_report_export.py             21 passed, 0 failed    0.3s
+  PASS  test_exec_report_export.py             21 passed, 0 failed    0.4s
   PASS  test_manifest_vs_docs.py               22 passed, 0 failed    0.1s
-  PASS  test_retention_registry.py             60 passed, 0 failed    0.1s
+  PASS  test_retention_registry.py             71 passed, 0 failed    0.4s
   PASS  test_semantic_grain.py                 97 passed, 0 failed    0.1s
   PASS  test_semantic_product_key.py           31 passed, 0 failed    0.1s
   PASS  test_semantic_serve_spec.py           384 passed, 0 failed    0.3s
-  PASS  test_source_window_contract.py         67 passed, 0 failed    0.1s
+  PASS  test_source_window_contract.py         68 passed, 0 failed    0.1s
   PASS  test_support_ingest_contract.py        10 passed, 0 failed    0.1s
   PASS  test_support_ingest_transition.py                             0.1s
+  PASS  test_support_keyset_pager.py                                  0.1s
+  PASS  test_verisim_support_readiness.py      27 passed, 0 failed    0.1s
 
-TOTAL: 11 passed, 0 failed, 0 skipped
-checks: 725 passed, 0 failed (from 10 suite(s) that print a tally)
+
+TOTAL: 13 passed, 0 failed, 0 skipped
+checks: 764 passed, 0 failed (from 11 suite(s) that print a tally)
 ```
 
 `--hermetic` re-runs that tier with `airflow`, `psycopg2`, `requests` and `boto3`
-made unimportable — the same **11 passed, 0 failed, 725 checks**, which is what
+made unimportable — the same **13 passed, 0 failed, 764 checks**, which is what
 makes "these are the CI suites" a measurement rather than a claim. A suite that
 needed one of them reddens here and gets `worker` instead.
 
-**What `--all` prints in `airflow-worker`** (measured on CT106 2026-12-07, tree at
-main `b2c7ea3`). 32 suites run, and the only two skips are the repo-tree pair,
-each with its reason:
+**What `--all` prints in `airflow-worker`** (38 suites in the registry: 13
+`static` + 20 `worker` + 5 `live`). The two repo-tree `static` suites SKIP with
+their reason in the worker, so a slot run covers the other 36. `--hermetic` in the
+worker skips the same two, leaving **11 passed, 0 failed, 2 skipped**: the other
+eleven static suites need nothing.
 
-```
-dags/tests battery — /opt/airflow/dags/tests
-airflow package: yes | psycopg2: yes
-repo tree: NONE above /opt/airflow/dags/tests — repo-tree suites are skipped
-
-── static tier ──────────────────────────────────────────────────────
-  SKIP  test_manifest_vs_docs.py               needs AGENTS.md from the repo tree (no repo root above /opt/airflow/dags/tests; airflow-worker mounts only dags/ and dbt/) — run it from a checkout: python airflow/dags/tests/test_manifest_vs_docs.py --packages-only
-  SKIP  test_semantic_serve_spec.py            needs superset/setup.py from the repo tree (no repo root above /opt/airflow/dags/tests; airflow-worker mounts only dags/ and dbt/) — run it from a checkout: python airflow/dags/tests/test_semantic_serve_spec.py
-  PASS  test_dag_registry_guard.py             20 passed, 0 failed    0.8s
-  ...
-TOTAL: 32 passed, 0 failed, 2 skipped
-checks: 1246 passed, 0 failed (from 29 suite(s) that print a tally)
-```
-
-`--hermetic` in the worker prints **9 passed, 0 failed, 2 skipped** (319 checks):
-the two repo-tree suites skip, and the other nine need nothing.
-
-**What the cycle's two phases print** (measured on CT106 2026-12-07, tree at main
-`b2c7ea3` — `run_all.py` byte-identical to
-`git show b2c7ea3:airflow/dags/tests/run_all.py`, sha256 `27c2e2ca…`):
+**What the cycle's two phases print** (measured on test/107 2026-12-29, tree
+`23e93abe` — `run_all.py` byte-identical to
+`git show fe50656:airflow/dags/tests/run_all.py`, sha256 `72293206…`):
 
 ```
   --- dags/tests battery: static + worker tiers (run_all.py) ---
     SKIP  test_manifest_vs_docs.py               python airflow/dags/tests/test_manifest_vs_docs.py --packages-only
     SKIP  test_semantic_serve_spec.py            python airflow/dags/tests/test_semantic_serve_spec.py
-  TOTAL: 27 passed, 0 failed, 2 skipped
-PASS  dags/tests battery green (static + worker: 27 passed, 0 failed, 2 skipped)
+  TOTAL: 31 passed, 0 failed, 2 skipped
+PASS  dags/tests battery green (static + worker: 31 passed, 0 failed, 2 skipped)
 
   --- dags/tests battery: live tier (run_all.py) ---
   TOTAL: 5 passed, 0 failed, 0 skipped
 PASS  dags/tests live tier green (5 passed, 0 failed, 0 skipped)
 ```
 
-The worker tier alone is **TOTAL: 18 passed, 0 failed, 0 skipped** (505 checks);
-the live tier **5 passed, 0 failed** (411 checks; `test_incremental_watermarks.py`
-alone is 214). `--all` on the same tree was **33 passed, 1 failed**
-(`checks: 1603 passed, 35 failed`) when this runner landed, and the red one was
-that suite: its "unshifted window start" expectations predated the retention fetch
-floor (`1c77828`, t_dcc91646: the loader now starts at
-`max(watermark − reach, now − retention)`), so it failed on every slot whose clock
-had passed 2026-10-23. Nothing ran it between those two commits, which is the whole
-reason a battery exists. It was carded as **t_ef10217e** and is now re-based on the
-floor — both arms, because only one is reachable per watermark: a watermark older
-than the policy window must be read from the floor *and say so*, a fresh one must
-go through untouched and silently.
+The static + worker run printed `checks: 913 passed, 0 failed (from 27 suite(s)
+that print a tally)` in `verify_seed.out`; the live tier printed `checks: 415
+passed, 0 failed (from 5 suite(s) that print a tally)`. The worker tier alone is
+**TOTAL: 20 passed, 0 failed, 0 skipped** (544 checks); the static half's 369
+checks include `test_source_window_contract.py`'s 79 (the phase sets
+`REQUIRE_SOURCE_CONTRACT=1`, so its published-contract section does not skip),
+against 68 from a bare checkout; the live tier is **5 passed, 0 failed** (415
+checks; `test_incremental_watermarks.py` alone is 214). `--all` on the same tree
+was **33 passed, 1 failed** (`checks: 1603 passed, 35 failed`) when this runner
+landed, and the red one was that suite: its "unshifted window start" expectations
+predated the retention fetch floor (`1c77828`, t_dcc91646: the loader now starts
+at `max(watermark − reach, now − retention)`), so it failed on every slot whose
+clock had passed 2026-10-23. Nothing ran it between those two commits, which is
+the whole reason a battery exists. It was carded as **t_ef10217e** and is now
+re-based on the floor — both arms, because only one is reachable per watermark: a
+watermark older than the policy window must be read from the floor *and say so*, a
+fresh one must go through untouched and silently.
 
-`--all` on the same tree is now **32 passed, 0 failed, 2 skipped**
-(`checks: 1246 passed, 0 failed`): the watermark suite is green, and the two
-repo-tree suites skip with their reason instead of printing one permanent `FAIL`
-line and one vacuous green (t_4e9ae68c). The two are the only skips — the arithmetic
-is `9 static + 18 worker + 5 live = 32`, and `330 + 505 + 411 = 1246` checks.
+Adding the two measured phases gives a full battery on that slot of **36 passed,
+0 failed, 2 skipped** — `11 static + 20 worker + 5 live = 36` (13 static − the 2
+repo-tree skips) — and `369 + 544 + 415 = 1328` checks: the watermark suite is
+green, and the two repo-tree suites skip with their reason instead of printing one
+permanent `FAIL` line and one vacuous green (t_4e9ae68c). The two are the only skips.
 
 **Two rules the runner enforces, because both are this defect's neighbours:**
 
 * **A `test_*.py` on disk that the runner's registry does not name is a
-  FAILURE**, named, and so is a registry entry whose file is gone. A 35th suite
+  FAILURE**, named, and so is a registry entry whose file is gone. A 39th suite
   therefore cannot be added without someone deciding which tier it runs in.
 * **`rc=0` with no output is a FAILURE.** A suite that prints nothing has
   reported no check — exactly how `test_support_ingest_contract.py` passed for
