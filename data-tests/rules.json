@@ -111,6 +111,102 @@
     {
       "column": "mart.mart_vendor_performance.memos_expired",
       "why": "Time-dependent, not structural: the generator expires an OPEN memo only once its claim_deadline has passed (suppliers.advance_credit_memos). Re-measured on the reseeded 9670b5f dir pr-1/140 2026-12-14 (t_e296edbc): 647 memos (paid 331, submitted 205, rejected 86, open 11, written_off 14), 11 open with deadlines 2026-12-17..2027-01-03, 0 past-due open memos — so 0 expired is correct today and stops being 0 when one lapses. Re-check this entry if it is still all-zero after 2027-01-04."
+    },
+    {
+      "column": "ops.edw_volume_history.count_error",
+      "why": "NULL means the relation WAS counted; record_volume_history stores count_error only when count(*) raised (row_count is NULL in the same row). Measured on test/107 2026-12-29: 380 runs / 54,293 relation-rows, 0 non-NULL count_error."
+    },
+    {
+      "column": "ops.edw_volume_daily.uncountable",
+      "why": "count(count_error) over the day's last run in the ops volume view: record_volume_history only sets count_error when a relation's count(*) fails, and 0 of 17 daily snapshots (380 runs / 54,293 rows to 2026-12-29) had a failure — 0 is the clean state, not a missing measurement."
+    },
+    {
+      "column": "ops.retention_runs.detail",
+      "why": "jsonb audit written only for a re-derive row (apply_retention.record writes detail from row['rederive']); all 2,431 EDW-target runs to 2026-12-29 deleted rows with no re-chain, so NULL means no re-derive happened, not a missing payload."
+    },
+    {
+      "column": "ops.retention_runs.layer",
+      "why": "The EDW-side retention applier records layer='raw' on every row it writes (it deletes only the raw layer); the source-target half records its audit in the source database. Measured test/107 2026-12-29: 2,431/2,431 rows layer='raw'."
+    },
+    {
+      "column": "ops.retention_runs.target",
+      "why": "This ops table holds the EDW-target runs (target='edw'); source-target runs audit into the source database, not this table. Measured test/107 2026-12-29: 2,431/2,431 rows target='edw'."
+    },
+    {
+      "column": "ops.edw_database_size_history.datname",
+      "why": "The EDW cluster holds one database ('grocery'), and the recorder writes the database it measured; 380/380 rows datname='grocery' on test/107 2026-12-29."
+    },
+    {
+      "column": "mart.mart_source_freshness.is_*",
+      "why": "State booleans of the freshness snapshot at rest: at 2026-12-29 all 35 exposed source tables are fresh (max source age 2.352 h vs 24 h warn / 48 h error), so is_fresh and is_within_error_threshold are true and is_error false on all 1,505 observations 2026-12-19..29. Computed per observation; flips when a source goes stale — re-check if a source stops loading."
+    },
+    {
+      "column": "mart.mart_source_freshness.*_after_hours",
+      "why": "Declared dbt source-freshness thresholds from sources.yml, uniform 24 h warn / 48 h error on every exposed source — configuration echoed per observation, not a measurement (1,505/1,505 observations 2026-12-29)."
+    },
+    {
+      "column": "mart.mart_source_freshness.has_loaded_data",
+      "why": "true for every exposed source table at rest: all 35 relations hold rows (max_loaded_at non-null) on all 1,505 observations 2026-12-19..29; flips to false if a source relation is emptied or carries no load stamp."
+    },
+    {
+      "column": "mart.mart_source_freshness.relation_available",
+      "why": "true for every exposed source table: all 35 relations exist on the slot (1,505/1,505 observations to 2026-12-29); flips false for an absent source relation."
+    },
+    {
+      "column": "intermediate.int_transport_enriched.make",
+      "why": "Source transport.trucks is a 4-truck fleet seeded with random.choice over 5 makes (verisim grocery transport.py TRUCK_MAKES); test/107's draw is 4/4 Mack (source measured 2026-12-29) — a small-sample draw, not a join defect; a fresh reseed can draw other makes."
+    },
+    {
+      "column": "mart.mart_fulfillment_operations.has_items",
+      "why": "Derived as coalesce(total_qty_picked,0)>0 or coalesce(total_items,0)>0; the source writes an order's items in the same transaction, so measured test/107 2026-12-29: 5,523 orders, 297,945 items, 0 orders with no items — true on all 5,523 rows is the source invariant, not a defect."
+    },
+    {
+      "column": "mart.mart_promotion_effectiveness.ad_pricing_era",
+      "why": "Label from ad_week_start/end against the ad-pricing deploy date 2026-09-30; this 30-day backfill's 5 weekly ads (2026-11-30..2027-01-03, 2,351 product-week rows) all start after it, so every row is post_deploy. Coverage/time-dependent: a history covering the deploy yields pre_deploy/straddles_deploy rows."
+    },
+    {
+      "column": "snapshot.snap_pos_coupons.is_active",
+      "why": "pos.coupons seed_named_coupons writes all 8 named coupons is_active=true and deactivates only on expiry (valid_until ~1 year out); measured test/107 2026-12-29: source 8/8 active, 347/347 SCD2 snapshot versions active."
+    },
+    {
+      "column": "snapshot.snap_pos_coupons.min_purchase",
+      "why": "The named-coupon catalogue sets a minimum purchase on exactly one coupon (SAVE5OFF50, 50.00) and NULL on the other 7; non-null distinct=1 is the source catalogue (measured source 8 coupons / 347 SCD2 versions 2026-12-29), not a model defect."
+    },
+    {
+      "column": "snapshot.snap_pos_coupons.valid_from",
+      "why": "seed_named_coupons derives valid_from from the promo history horizon, so all named coupons share the backfill start date 2026-11-13 (source 8/8 and 347/347 snapshot versions on test/107 2026-12-29)."
+    },
+    {
+      "column": "staging.stg_inv_supplier_credit_memos.settled_without_payment",
+      "why": "= memo_status in ('expired','written_off'): false on all 5,996 memos because the test/107 dir was backfilled 2026-12-13 before the verisim written_off writer (t_92b4e8b9) landed and currently holds 0 open / 0 expired / 0 written_off (paid 277, submitted 5,648, rejected 71 at 2026-12-29). Dir-age/time-dependent; re-check after a reseed on a post-t_92b4e8b9 image."
+    },
+    {
+      "column": "*._extracted_at",
+      "why": "Loader extraction stamp (the support staging models rename _sdc_extracted_at to _extracted_at, and marts that carry it through inherit the same stamp): a full-reload batch stamps every row with one extraction instant, so a single value is bookkeeping, not a business field. Seen on support staging (4 columns) and on grocery staging/marts whose full-reload table was last read in one batch."
+    },
+    {
+      "column": "*.due_dt",
+      "why": "Training due dates are forward-looking by design: verisim support training.py sets due_dt = assigned_dt + TRIGGER_DUE_HOURS (5-7 days), so recent or already-completed assignments legitimately carry a future due date (max 2027-01-04 measured 2026-12-29)."
+    },
+    {
+      "column": "mart.mart_support_snps_trend.surveys_sent_is_estimated",
+      "why": "Computed as surveys_sent > contacts_closed, never hard-coded; the 30-day backfill starts at the first contact day so every day's survey count is within its contact population — 137/137 rows false on test/107 2026-12-29. False is the model's documented value on a complete history."
+    },
+    {
+      "column": "staging.stg_support_chat_sessions.has_ended",
+      "why": "verisim support chat.py inserts every session with ended_dt already set (status completed/abandoned/transferred); the source has no in-progress session state. Measured test/107 2026-12-29: 12,295/12,295 sessions ended, 0 open."
+    },
+    {
+      "column": "mart.mart_support_training_compliance.has_empty_target_list",
+      "why": "Derived as target_departments is null or blank; all 4 mandatory courses declare a non-empty target list (agent / agent,team_lead / agent,management), so the flag is false on every obligation by construction (349/349 at 2026-12-29)."
+    },
+    {
+      "column": "semantic.*.metric_time__*",
+      "why": "MetricFlow semantic tables carry the dbt time spine for the current period, including the remaining future days/weeks/month of the period — the same by-design future calendar as mart.metricflow_time_spine.*; measured max 2026-12-31 (day), 2027-01-04 (week), 2027-01-01 (month) on test/107 2026-12-29."
+    },
+    {
+      "column": "semantic.*.*_growth",
+      "why": "Period-over-period growth is a signed change measure (difference of two periods), negative by definition when the comparison period falls — like delta/variance; both revenue_dod_growth and revenue_wow_growth carry both signs on test/107 2026-12-29."
     }
   ],
   "must_not_regress": [
