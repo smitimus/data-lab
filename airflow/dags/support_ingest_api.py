@@ -73,10 +73,12 @@ test/107 — both ticket tasks end `success` on `try_number=1` on 12-27 and 12-2
 23:00 ET: `ticket_comments` 1,377 s then 2,943 s (3,118,861 -> 3,338,882 rows
 advertised), `ticket_actions` 1,254 s then 2,848 s (3,074,993 -> 3,291,219).
 The 12-28 pair ran after a CT107 reboot (booted 19:05 ET that evening) inside
-the 4-walk NVMe window that `max_active_tasks=1` (t_994774df) removed; with the cap
-the same two tables landed in 1,000 s / 952 s (12-28 23:52 ET manual run,
-3,345,438 / 3,299,936 advertised). Worst measured = 2,943 s = 49m03s of the
-60-min `execution_timeout` (1.22x headroom); the capped walk 1,000 s (3.6x).
+the 4-walk NVMe window (test/107 was still uncapped that night; prod/109
+remains uncapped, t_5face7f3) that `max_active_tasks=1` (t_994774df) removes on
+the test DAG; with the cap the same two tables landed in 1,000 s / 952 s
+(12-28 23:52 ET manual run, 3,345,438 / 3,299,936 advertised). Worst measured =
+2,943 s = 49m03s of the 60-min `execution_timeout` (1.22x headroom); the capped
+walk 1,000 s (3.6x).
 That cost holds only because of verisim t_1002fa38's order indexes
 (`idx_tcom_created` / `idx_tact_created`): without them every OFFSET page sorted
 the entire table, both tasks were killed at the 60-min bound nightly and
@@ -1564,10 +1566,11 @@ with build_dag(
                     # t_bd8b0c03 (`_Pager` switch), both gated on t_cbf61112.
                     # Residual: the OFFSET walk is O(n^2) in rows — at the
                     # measured +220k rows/day (3,118,861 -> 3,338,882 comments
-                    # 12-27 -> 12-29) the capped 1,000 s walk reaches 30 min at
-                    # ~4.5M rows (~5 days) and this 60-min bound at ~6.35M rows
-                    # (~14 days, ~2027-01-12); a recurrence of the 4-walk
-                    # contention (prod/109 uncapped, t_5face7f3) hits it sooner.
+                    # between the 12-27 and 12-28 23:00 ET runs) the capped
+                    # 1,000 s walk reaches 30 min at ~4.5M rows (~5 days) and
+                    # this 60-min bound at ~6.35M rows (~14 days, ~2027-01-12);
+                    # a recurrence of the 4-walk contention (prod/109 uncapped,
+                    # t_5face7f3) hits it sooner.
                     execution_timeout=timedelta(minutes=60),
                 ))
 
