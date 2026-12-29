@@ -34,6 +34,11 @@ fresh-wipe test including this script's data checks. Run it only when
 explicitly requested; see the Hermes skill `e2e-testing` for the run protocol
 and pass-invalidation rules.
 
+**No slot to hand?** For a quick, non-destructive proof of a checkout (no docker,
+no slot, no wipe) run `bash ../scripts/verify-all.sh` from the repo root — it
+composes the offline checks below and the `dags/tests` static battery in one
+command (~5.5 min) and is documented in the root `README.md`, "Verify a Checkout".
+
 ### What `--no-wipe` may and may not touch
 
 `--no-wipe` is the mode an operator picks *because the slot holds live data*, so

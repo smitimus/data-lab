@@ -13,7 +13,12 @@ On the slot itself (what e2e-testing/full-cycle.sh phase 8b-iii does) — no ssh
 
   python3 data-tests/column_profile.py --host "$IP" --psql-cmd 'docker exec -i postgres psql -U postgres -d grocery'
 
+Validating the rules file alone (no database, no network; what scripts/verify-all.sh runs):
+
+  python3 data-tests/column_profile.py --validate-rules
+
 Exit: 0 clean | 1 findings | 2 bad invocation / unreachable | 3 harness failure.
+For --validate-rules: 0 valid | 1 contract findings | 2 bad invocation.
 """
 from __future__ import annotations
 
@@ -60,6 +65,42 @@ DEFAULT_RULES = {
 def die(code: int, msg: str) -> NoReturn:
     print(f"column_profile: {msg}", file=sys.stderr)
     sys.exit(code)
+
+
+def validate_rules(rules: dict) -> list[str]:
+    """The rules file's own contract — offline, no database.
+
+    `rules.json` says what a finding is allowed to be and which findings must
+    never be swallowed by a baseline. Both lists are judgements about a
+    specific column, so both carry a `column` glob and a non-empty `why`; a
+    reasonless entry is a finding in itself (README, "Rules"). The numeric
+    knobs must be positive after DEFAULT_RULES is merged. Returns one message
+    per problem; an empty list means the contract holds.
+    """
+    errors: list[str] = []
+    for section in ("allow", "must_not_regress"):
+        entries = rules.get(section)
+        if not isinstance(entries, list):
+            errors.append(f"{section} must be a list, got {type(entries).__name__}")
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                errors.append(f"{section} entry is not an object: {entry!r}")
+                continue
+            col = entry.get("column")
+            if not isinstance(col, str) or not col.strip() or any(c.isspace() for c in col):
+                errors.append(f"{section} entry has no column pattern: {entry!r}")
+            why = entry.get("why")
+            if not isinstance(why, str) or not why.strip():
+                errors.append(f"{section} entry without a why: {col!r}")
+    for key in ("sample_above_rows", "sample_percent", "constant_min_rows"):
+        val = rules.get(key)
+        if not isinstance(val, (int, float)) or isinstance(val, bool) or val <= 0:
+            errors.append(f"{key} must be a positive number (got {val!r})")
+    val = rules.get("future_tolerance_ratio")
+    if not isinstance(val, (int, float)) or isinstance(val, bool) or val < 0:
+        errors.append(f"future_tolerance_ratio must be a non-negative number (got {val!r})")
+    return errors
 
 
 def psql(host: str, key: str, sql: str, timeout: int = 900) -> str:
@@ -302,7 +343,29 @@ def main() -> int:
     ap.add_argument("--baseline", help="compare against a recorded profile, fail on NEW findings only")
     ap.add_argument("--record-baseline", help="write this profile as the accepted baseline")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--validate-rules", action="store_true",
+                    help="check the rules file's contract only (no database, no network) and exit")
     args = ap.parse_args()
+
+    raw_rules = load_json(args.rules, None)
+    if raw_rules is None:
+        die(2, f"rules file not found or unreadable: {args.rules}")
+    if not isinstance(raw_rules, dict):
+        die(2, f"rules file is not a JSON object: {args.rules}")
+    rules = {**DEFAULT_RULES, **raw_rules}
+    rule_errors = validate_rules(rules)
+    if args.validate_rules:
+        if rule_errors:
+            print(f"DATA RULES CONTRACT: FAIL ({len(rule_errors)} problem(s) in {args.rules})")
+            for e in rule_errors:
+                print(f"  {e}")
+            return 1
+        print(f"DATA RULES CONTRACT: PASS ({len(rules['allow'])} allow, "
+              f"{len(rules['must_not_regress'])} must_not_regress entries — every entry "
+              f"carries a column and a why)")
+        return 0
+    if rule_errors:
+        die(2, "rules.json invalid: " + "; ".join(rule_errors[:5]))
 
     if args.psql_cmd:
         PSQL_ARGV = shlex.split(args.psql_cmd)
@@ -314,20 +377,14 @@ def main() -> int:
         die(2, f"ssh key not found: {args.ssh_key}")
     host = args.host or "local"
 
-    rules = {**DEFAULT_RULES, **load_json(args.rules, {})}
     data, cols = profile(host, args.ssh_key, rules)
     data["types"] = cols
     findings = evaluate(data, rules)
     findings.sort(key=lambda f: (f["rule"], f["table"], f["column"]))
 
     # MUST-NOT-REGRESS: tag before anything is written or filtered, so the JSON,
-    # the recorded baseline and the report all name the same set. An entry with no
-    # why is refused for the same reason an allow entry with no why is: the list
-    # is a judgement about a specific defect, and a bare column name loses it.
-    for entry in rules.get("must_not_regress", []):
-        if not (isinstance(entry, dict) and entry.get("why")):
-            die(2, "rules.json must_not_regress entry without a why: "
-                   f"{entry.get('column') if isinstance(entry, dict) else entry}")
+    # the recorded baseline and the report all name the same set. validate_rules()
+    # above already refused a reasonless entry (for both allow and must_not_regress).
     for f in findings:
         why = must_not_regress(rules, f)
         if why is not None:

@@ -230,6 +230,78 @@ Each service has its own README with access details, config files, and usage not
 
 ---
 
+## Verify a Checkout (fast, non-destructive)
+
+One command proves the checked-out tree is internally consistent without touching any
+database, container or slot:
+
+```bash
+bash scripts/verify-all.sh          # 52 checks, exit 0 = PASS
+bash scripts/verify-all.sh --list   # names + commands only, runs nothing
+bash scripts/verify-all.sh --root /path/to/other/checkout
+```
+
+It prints one `PASS` / `FAIL` / `SKIP` line per check, then a totals line and a final
+`VERIFY-ALL: PASS (N passed, 0 failed, N skipped) in Xm Ys` verdict. Exit `0` = nothing
+failed (a `SKIP` is printed and counted, not a failure), `1` = any check failed, `2` = bad
+invocation or missing prerequisite. Per-check logs go to a fresh `$TMPDIR/verify-all.*`
+directory printed in the banner. Nothing is written to the tree or to any data.
+`--root` points the same checks at another checkout.
+
+**Needs:** `bash`, `python3` with PyYAML (`pip install pyyaml`), `git`, and a git
+checkout. No docker, no dbt binary, no EDW, no slot and no credentials.
+
+**What it covers** — the offline checks CI's static job blocks on, plus the docs-counts
+guard and the data-rules contract:
+
+- **Data rules contract** — `data-tests/rules.json`: every `allow` and
+  `must_not_regress` entry carries a `column` and a non-empty `why`, and the numeric
+  knobs are positive (`data-tests/column_profile.py --validate-rules`).
+- **dbt column-test coverage** — the static meta-check over both dbt projects
+  (`airflow/dags/tests/test_dbt_test_coverage.py`, inside the `dags-tests-static`
+  battery): every testable column is tested or carries a recorded reason. Reports:
+  [docs/dbt-test-coverage.md](docs/dbt-test-coverage.md) and
+  [docs/dbt-test-coverage-support.md](docs/dbt-test-coverage-support.md).
+- **Docs gates** — `e2e-testing/test-docs-gate.sh`; the model-documentation contract
+  (`ci/check_models_documented.py`); the docs-count guard
+  (`airflow/dags/tests/test_manifest_vs_docs.py --project airflow/dbt/grocery`); the dbt
+  package lock/ignore contract (`--packages-only`).
+- **Contract / structural checks** — `ci/lint_dags.py` (DAG compile/import/unique ids);
+  the semantic-serve spec; the `dags/tests` static battery (ingest contracts,
+  load-order/pager, retention registry, source-window contract, semantic grain/product
+  key, exec report); and the CI guards' own self-tests (manifest-vs-DAG docs, stale
+  manifest, raw-column freshness, `_conf` drift).
+- **Offline guards** — credential guards (EDW + Superset admin login), image-pin +
+  doc-table guard, reset-client wipe guard, seed contracts (pipeline-health, support
+  ops, dbt-deps provisioning) and the 32 offline `e2e-testing/test-*.sh` tree guards CI
+  runs as one step.
+- **Data-rules guard** — `e2e-testing/test-column-profile.sh` proves every
+  `column_profile` rule fires against a throwaway postgres cluster. Reported `SKIP` (not
+  failed) on a host with neither postgres server binaries nor a working docker; it runs
+  in full on a slot (`full-cycle.sh` phase 8d).
+
+**What it does not cover** (these need a live slot or a warehouse):
+
+- `bash e2e-testing/full-cycle.sh --verify` — the slot gate: Airflow, EDW row counts,
+  marts, Superset seed, DOM scan, the 8d control battery, the 10-surface endpoint sweep.
+- `dbt build` / `dbt test` against a real EDW or throwaway postgres
+  (`ci/dbt-build-ci.sh`, CI's `dbt build (blocking)` job), and the warehouse-dependent
+  `ci/check_semantic_columns.py` and `ci/check_manifest_vs_dag_docs.py` (needs a parsed
+  dbt manifest).
+- `data-tests/column_profile.py --host <slot>` — the live EDW column profile
+  (report-only in `full-cycle.sh` phase 8b-iii).
+- `e2e-testing/verify-image-pins.sh --online` — live registry/container digest
+  comparison (the offline pin guard IS covered above).
+- destructive cycles: `full-cycle.sh` (wipe+reseed), `--no-wipe`, and
+  `e2e-testing/verisim-reset-cycle.sh`.
+
+Measured runtime (brain host, warm tree, 2026-12-29): **5 m 27 s** for 52 checks — 51
+PASS, 0 FAIL, 1 SKIP (`column-profile-rules-guard`, no postgres/docker on that host); the
+full wipe cycle is ~90 min. The slot harness is documented in
+[e2e-testing/README.md](e2e-testing/README.md); CI in [ci/README.md](ci/README.md).
+
+---
+
 ## Management
 
 ```bash
