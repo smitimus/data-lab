@@ -274,11 +274,16 @@ docker compose -f <stack>/compose.yaml up -d --no-deps --force-recreate <service
 ```
 
 One pull per stack whose pin moved, then a recreate for each service in that stack
-whose image moved — a stack can carry more than one (the 2026-12-29 roll of test/107
-recreated `homepage` + `csp-homepage` on the python base pin, and `objectstore` then
-`objectstore-init`). `--no-deps` keeps the neighbours up on purpose: airflow, postgres
-and superset must keep their start times, and `objectstore-init` is the one-shot that
-runs to exit 0. A stack with no moved pin is not rolled.
+whose image moved — a stack can carry more than one, on different pins: the 2026-12-29
+roll of test/107 recreated `homepage` on its own `ghcr.io/gethomepage/homepage` v2.11.0
+pin and `csp-homepage` on the shared `python:3.12-slim` base pin, and the same base
+pin moved `csp-cloudbeaver` and `csp-dbt-docs`; `objectstore-init` followed
+`objectstore` and is the one-shot that runs to exit 0. `--no-deps` keeps the in-stack
+dependencies up on purpose: the `depends_on` targets declared inside the pinned
+stacks — `homepage`, `cloudbeaver`, `dbt-docs`, `objectstore`, `marmot-db` — are not
+recreated with the service. Other stacks (`airflow`, `postgres`, `superset`) are
+separate compose projects that `-f <stack>/compose.yaml` never reaches. A stack with
+no moved pin is not rolled.
 
 A tree refresh is not needed when the slot's HEAD already pins the digest —
 `docker compose -f <stack>/compose.yaml config --images` on the slot proves it renders
