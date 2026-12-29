@@ -1162,11 +1162,38 @@ role password. `e2e-testing/test-raw-contract-gate.sh` pins the wiring offline
 (extracted function + stub guard); `ci/tests/test_check_raw_columns_fresh.py`
 pins both transports and the drift directions.
 
-## Which slot to run this on
+## Which slot to run this on — the lease, and who may provision
 
-`full-cycle.sh --verify` produces a verdict, so it belongs on the **test** slot
-(CT107, <test-slot>): a verification loop must not share a host with the
-development loop (dev, CT106 / <dev-slot>).
+`full-cycle.sh --verify` produces a verdict, so it belongs on a slot whose role says
+`e2e: true` — the **canary** `test/107` for a verdict on a slot that is already built,
+and a per-job **`pr` sandbox** (`pr-1`/140, `pr-2`/141, `ephemeral: true`,
+`backup: none`) for anything mutable: a dbt change, a full wipe cycle, scheduled-DAG
+behaviour, a source-contract experiment. There is no permanent dev slot (106 was retired
+2026-12-13). The normative runbook is `infra/slots.md` → *The per-job sandbox*.
+
+**The lease is the single-writer control** (`~/deploy/infra/scripts/slot-lease.sh`), one
+namespace for every profile: `take`, `renew`, `release`, `status`, `check <slot>
+--require-hold`. An expired lease is free; taking it says whose stale claim it replaced.
+
+**Who may provision, and who may destroy** (Chris's decision 2026-12-28,
+`idea-datadev-sandbox-lease`, option 1):
+
+- **data-dev takes the lease and provisions a `pr` sandbox itself** — lease-guarded.
+  `slot-lease.sh take 140` (default TTL 30 h from `roles.pr.ttl_hours`, sized for two
+  05:00 ticks 24 h apart plus the run after the second; `--hours N` up to the 72 h cap),
+  then `provision.sh 140` and `deploy.sh 140` (or `deploy.sh 140 --prove`).
+  `provision.sh` refuses ANY provisioning of a leasable slot — fresh clone as much as
+  `--force` — unless the caller holds the lease. No per-card handoff.
+- **Destroy stays a Chris-approved step.** Capture the result first (`run_id` from
+  `/var/lib/data-lab/deploy-state.json` plus this card's own Verify output — a sandbox
+  has no backup), then ask Chris / infra-dev to run
+  `destroy-slot.sh <vmid> --reason "…"`. data-dev does not run the destroy verb.
+- **Tie-ins.** `t_6809e77d` is the card that makes `full-cycle.sh` itself require the
+  lease (today the harness refuses only a role with `e2e: false`; until it lands, take
+  the lease before the cycle and quote the holder in the run header). The sandbox decay
+  guard (`scripts/sandbox-guard.py`) already reads the shared lease namespace plus the
+  pre-fix per-profile directories (`t_8d57f567`), so a lease held by data-dev reads as
+  held to every profile.
 
 - On the test slot it judges a revision that is already committed — confirm the
   checkout is at the revision you mean (`git -C /opt/data-lab log -1`), or the
