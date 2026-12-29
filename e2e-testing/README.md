@@ -118,6 +118,20 @@ Exit codes: `0` clean · `1` a phase failed · `2` bad usage · `3` image not ca
 `test-verisim-reset-cycle.sh` is the offline guard test for the control flow — it
 stubs `docker` and asserts the destructive phases cannot run ungated.
 
+`test-verisim-reset-client.py` is the offline guard for the wipe/reference checks in
+`lib/verisim_reset.py` — the assertions that decide whether the cycle may drop the
+raw layer: `assert_wipe_took` (against the reset route's own `tables_cleared`
+accounting, and against a wipe that touched the seed-only `inv.stock_levels` shelf)
+and `assert_reference_intact` (the four reference tables, the loyalty roster that may
+only grow, and both API envelope shapes — bare array vs `{data,total}`). It stubs
+`requests` when absent, runs in ~0.14 s, and is a blocking step in the CI static job
+(`.github/workflows/data-lab-ci.yml`, "Reset-cycle wipe/reference guard
+(blocking)", t_37ce8964 / DEF-05):
+
+```bash
+python3 e2e-testing/test-verisim-reset-client.py   # WIPE-CHECK TESTS: PASS (30 assertions)
+```
+
 bash test-full-cycle-guard.sh  # offline tests for the at-rest guard, the raw-layer
                                 # recovery window and the mart verdict. `docker` is
                                 # stubbed for the guard's metadata reads AND for both
@@ -1233,13 +1247,16 @@ bash e2e-testing/test-rustfs-battery.sh --fault wrong-secret; echo "exit=$?"  # 
 
 It is **not** a phase of `full-cycle.sh`, deliberately: a cycle runs on a slot
 whose job is the platform's data, while this gate wants a disposable container, a
-pull from Docker Hub and boto3 on the host. It is the pre-swap admission test —
-run it when the pin moves, and after the swap the `objectstore/` stack's own
-smoke test is the caller that keeps the running service honest. It stays a
-standalone command any slot (or workstation) can run: it writes nothing outside a
-temp dir and one container, and `--keep` leaves both for diagnosis. The measured
-numbers, the `..`/`//`/control-character refusal, and the SeaweedFS/VersityGW
-comparison live in `docs/rustfs.md`.
+pull from Docker Hub and boto3 on the host. It is a pre-swap admission test and
+the pin-bump gate — **accepted manual, no automated caller** (register DEF-05,
+`t_37ce8964`): owner data-dev, run on the new bytes BEFORE every `objectstore/`
+pin bump with both `--fault` controls exiting 1; unblock condition for automation
+is a scheduled/CI host with a docker daemon and boto3. There is no per-cycle
+caller: the 8c endpoint sweep does not probe objectstore (register DEF-06,
+`t_15900a17`). It stays a standalone command any slot (or workstation) can run:
+it writes nothing outside a temp dir and one container, and `--keep` leaves both
+for diagnosis. The measured numbers, the `..`/`//`/control-character refusal, and
+the SeaweedFS/VersityGW comparison live in `docs/rustfs.md`.
 
 Requirements: `docker` (the daemon, not just the CLI), `curl`, and a `python3`
 whose `boto3` imports — pass `--python` or `BATTERY_PYTHON` otherwise. Missing
@@ -1308,16 +1325,19 @@ and all five mutants drive their expected case red.
 
 ## The slot-only control battery — `full-cycle.sh` phase **8d** (t_bfa91143)
 
-Seven `test-*.sh` suites are green on a slot and cannot run on a hosted runner:
-they burst HTTP at a live Superset, `docker cp` into the deployed worker, run
-dbt against the real landzone, build a throwaway cluster, or need the slot's
-`_conf/superset/pip-extra`. The CI static job wires the offline half of the
-suite (t_f8f7056d); **8d is the slot-side half**, and until it existed none of
-the seven had any automated caller — this README named them, `full-cycle.sh`
-named them in prose, and nothing invoked them.
+Nine suites are green on a slot and cannot run on a hosted runner: the seven
+`test-*.sh` control suites plus the two CSP Python checks (`test-csp-proxy.py`,
+`test-airflow-csp.py`, added by `t_37ce8964`). They burst HTTP at a live
+Superset, `docker cp` into the deployed worker, run dbt against the real
+landzone, build a throwaway cluster, or need the slot's
+`_conf/superset/pip-extra`, the CSP sidecars, or the live `airflow-apiserver`. The
+CI static job wires the offline half of the suite (t_f8f7056d); **8d is the
+slot-side half**, and until it existed none of them had any automated caller —
+this README named them, `full-cycle.sh` named them in prose, and nothing invoked
+them.
 
 ```
-  --- slot-only control battery: seven suites, every one a GATE ---
+  --- slot-only control battery: nine suites, every one a GATE ---
 ```
 
 | suite | verdict line 8d quotes | why the slot |
@@ -1329,6 +1349,8 @@ named them in prose, and nothing invoked them.
 | `test-loyalty-cohort-fanout.sh` | `LOYALTY FAN-OUT: PASS (N assertions)` | real dbt; the guard must fire on the pinned pre-fix model and pass on the fix |
 | `test-superset-csrf.sh` | `  PASS: the committed config enforces CSRF …` | the slot's `_conf/superset/pip-extra` + its own Superset image |
 | `test-rate-limits.sh` | `RESULT: PASS (5/5 checks)` | bursts real HTTP at the live Superset |
+| `test-csp-proxy.py` | `ALL CHECKS PASSED` | on the slot: each public port (`:80`, `:8978`, `:8082`) carries the sidecar's CSP, its loopback upstream does not, body byte-identical, gzip-labelled, a real subresource survives |
+| `test-airflow-csp.py` | `ALL CHECKS PASSED` | `airflow_csp_control()` copies this tree's `airflow/plugins/csp_middleware.py` into `airflow-apiserver` and pipes the suite in; it drives Airflow's own plugin manager and builds the real FastAPI app |
 
 **Every one is a GATE.** None is report-only: the report-only caller in this
 harness is 8b-iii's field-level column profile — its *findings* are open and
@@ -1343,15 +1365,17 @@ exit **3** (cannot run here) both FAIL the phase — on a slot the prerequisite
 exists, so "I did not run here" means the gate did not run, and a gate that did
 not run is not a pass. There is no `|| true` in the phase.
 
-`CONTROL_BATTERY=0` disables the battery and prints a loud NOTE saying the seven
+`CONTROL_BATTERY=0` disables the battery and prints a loud NOTE saying the nine
 did not run (that is not a pass). It exists for ONE caller: the offline
 control-flow test `test-full-cycle-guard.sh`, which drives `full-cycle.sh
 --verify` under a stubbed docker and must not reach for a live slot.
 
-Cost, measured on CT106 2026-12-07 (warm images, live stack): **1 m 59 s for all
-seven** — `column-profile` ~10 s, `freshness-history-guard` ~14 s,
+Cost, measured on CT106 2026-12-07 (warm images, live stack): **1 m 59 s for the seven
+`test-*.sh` suites** — `column-profile` ~10 s, `freshness-history-guard` ~14 s,
 `staging-view-swap` ~40 s, `loyalty-cohort-fanout` ~44 s, `superset-csrf` ~7 s,
-`mart-probe` ~1 s, `rate-limits` ~2 s.
+`mart-probe` ~1 s, `rate-limits` ~2 s. The two CSP checks added by `t_37ce8964`
+cost **9.2 s on test/107 2026-12-29** (warm `airflow-apiserver`): `test-csp-proxy.py`
+0.37 s, `test-airflow-csp.py` 8.8 s, both `ALL CHECKS PASSED`.
 
 To run only the battery on a slot (no wipe, no pipeline), drive the shipped
 block verbatim:

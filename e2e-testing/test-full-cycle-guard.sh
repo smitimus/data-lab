@@ -147,7 +147,7 @@ run_case() {  # run_case <name> <mode> <want_exit> <expect_substr> <forbid_subst
   RUN_CASES=$((RUN_CASES + 1))
   echo
   echo "=========== case: $name (FC_TEST_MODE=$mode, expecting exit $want)"
-  # CONTROL_BATTERY=0: full-cycle's phase 8d runs seven e2e-testing suites that
+  # CONTROL_BATTERY=0: full-cycle's phase 8d runs nine e2e-testing suites that
   # need a LIVE slot (HTTP, the deployed worker, a probe schema on the real EDW).
   # This file measures the script's CONTROL FLOW under a stubbed docker, so those
   # suites are out of scope here — and calling them would make every case depend

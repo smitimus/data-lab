@@ -1057,6 +1057,20 @@ control_run() {  # control_run <label> <verdict-ERE> <cmd…>
   pass "control $label"
 }
 
+# 8d helper for test-airflow-csp.py (t_37ce8964, DEF-05). That harness must run
+# INSIDE airflow-apiserver — it drives Airflow's own plugin manager and builds
+# the real FastAPI app — and it reads its script from stdin (`python - < file`),
+# which a control_run command substitution cannot carry. Stage the plugin source
+# from THIS tree at the harness's $CSP_PLUGIN default, then pipe the suite in.
+# Prints `ALL CHECKS PASSED` on success; a missing container fails the gate.
+airflow_csp_control() {
+  docker exec airflow-apiserver mkdir -p /tmp/cspcheck &&
+  docker cp "$DATALAB/airflow/plugins/csp_middleware.py" \
+    airflow-apiserver:/tmp/cspcheck/csp_middleware.py >/dev/null &&
+  docker exec -i airflow-apiserver python - \
+    < "$DATALAB/e2e-testing/test-airflow-csp.py"
+}
+
 phase_verify() {
   echo "=== Phase 8: VERIFY ==="
   # 8-pre: never emit a data verdict for a platform that is still moving, or one
@@ -1425,19 +1439,22 @@ phase_verify() {
   echo "        exit 0 clean | 1 error tiles | 2 wrong page | 3 harness failure;"
   echo "        2 and 3 certify NOTHING. See e2e-testing/README.md, skill e2e-testing."
 
-  # --- 8d: the slot-only control battery (t_bfa91143) ------------------------
-  # Seven e2e-testing suites are green ON A SLOT and cannot run on a hosted
-  # runner: they burst HTTP at a live Superset, `docker cp` into the deployed
-  # worker, run dbt against the real landzone, build a throwaway cluster, or need
-  # the slot's `_conf/superset/pip-extra`. The CI static job wires the offline
-  # half of the suite (t_f8f7056d); this is the slot-side half. Until this phase
-  # existed NONE of the seven had an automated caller — `full-cycle.sh` named
-  # them only in prose — and a suite nothing runs rots while reading as coverage.
+  # --- 8d: the slot-only control battery (t_bfa91143; + CSP checks t_37ce8964)
+  # Nine e2e-testing suites — the seven `test-*.sh` control suites plus the two
+  # CSP Python checks (`test-csp-proxy.py`, `test-airflow-csp.py`) — are green
+  # ON A SLOT and cannot run on a hosted runner: they burst HTTP at a live
+  # Superset, `docker cp` into the deployed worker, run dbt against the real
+  # landzone, build a throwaway cluster, or need the slot's
+  # `_conf/superset/pip-extra`, the sidecars, or the live airflow-apiserver.
+  # The CI static job wires the offline half of the suite (t_f8f7056d); this is
+  # the slot-side half. Until this phase existed NONE of them had an automated
+  # caller — `full-cycle.sh` named them only in prose — and a suite nothing runs
+  # rots while reading as coverage.
   #
   # Placement is deliberate:
   #   * inside phase 8, so --verify reaches them: the gate must be reachable in
   #     every mode, or a verify-only PASS claims less than it appears to;
-  #   * after 8c, because all seven need the services up and the endpoint sweep
+  #   * after 8c, because all nine need the services up and the endpoint sweep
   #     above is what proves they are;
   #   * no earlier than phase 4, because test-superset-csrf.sh needs the
   #     `_conf/superset/pip-extra` that phase 3/4 writes.
@@ -1452,7 +1469,7 @@ phase_verify() {
   # prerequisite exists and a gate that did not run is not a pass.
   if [ "${CONTROL_BATTERY:-1}" != 1 ]; then
     echo "  NOTE: slot-only control battery DISABLED (CONTROL_BATTERY=$CONTROL_BATTERY)."
-    echo "        The seven e2e-testing suites did NOT run here, so their verdicts are"
+    echo "        The nine e2e-testing suites did NOT run here, so their verdicts are"
     echo "        absent from this log. That is not a pass — it exists for the offline"
     echo "        control-flow test (test-full-cycle-guard.sh), never for a slot run."
   else
@@ -1470,7 +1487,7 @@ phase_verify() {
     sc_image="${sc_image:-apache/superset:4.1.2}"
     [ -n "$sc_pw" ] || echo "  NOTE: no SUPERSET_ADMIN_PASSWORD in $DATALAB/global.env —" \
                           "test-rate-limits.sh falls back to the pre-rotation default"
-    echo "  --- slot-only control battery: seven suites, every one a GATE ---"
+    echo "  --- slot-only control battery: nine suites, every one a GATE ---"
     control_run "column-profile.sh" '^COLUMN PROFILE TESTS: (PASS|FAIL)' \
       bash "$DATALAB/e2e-testing/test-column-profile.sh"
     control_run "mart-probe.sh" '^MART PROBE TESTS: (PASS|FAIL)' \
@@ -1481,6 +1498,14 @@ phase_verify() {
       bash "$DATALAB/e2e-testing/test-staging-view-swap.sh"
     control_run "loyalty-cohort-fanout.sh" '^LOYALTY FAN-OUT: (PASS|FAIL)' \
       bash "$DATALAB/e2e-testing/test-loyalty-cohort-fanout.sh"
+    # CSP (t_37ce8964, DEF-05): the sidecar check compares every public port with
+    # its loopback upstream (read-only, on this host); the airflow check stages
+    # the tree's plugin into airflow-apiserver and runs there through Airflow's
+    # own plugin manager (airflow_csp_control, above).
+    control_run "test-csp-proxy.py" '^ALL CHECKS PASSED$' \
+      python3 "$DATALAB/e2e-testing/test-csp-proxy.py"
+    control_run "test-airflow-csp.py" '^ALL CHECKS PASSED$' \
+      airflow_csp_control
     control_run "superset-csrf.sh" '^  (PASS|FAIL): ' \
       env PIP_EXTRA="$DATALAB/_conf/superset/pip-extra" SUPERSET_IMAGE="$sc_image" \
       bash "$DATALAB/e2e-testing/test-superset-csrf.sh"

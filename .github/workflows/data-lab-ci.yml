@@ -277,6 +277,14 @@ jobs:
       #    slot) — they belong to the slot release gate
       #    (`e2e-testing/full-cycle.sh` phase 8d / a dags/tests battery tier).
       #  - `test-dbt-deps-provisioning.sh` has its own step below.
+      #  - `test-rustfs-battery.sh`: **accepted manual, not CI** (t_37ce8964,
+      #    DEF-05). It needs a docker daemon + `boto3` + a Docker Hub pull of the
+      #    pinned `rustfs/rustfs@sha256:…` image on a disposable container, so
+      #    neither a hosted runner nor a full-cycle phase can carry it; the owner
+      #    gate is the `objectstore/` pin-bump card (run on the new bytes BEFORE
+      #    the pin lands; both `--fault wrong-secret` and `--fault bad-bucket`
+      #    must exit 1). See `docs/rustfs.md` and `docs/pdd/register.md` DEF-05.
+      #    It has no per-cycle caller: objectstore is not in the 8c sweep.
       # Wave 3 (t_ce4519d2): test-dockhand-loopback.sh — dockhand publishes on
       #   127.0.0.1 only, because its auth lives in a re-creatable _conf DB and
       #   cannot be made durable from the tree (it regressed twice that way).
@@ -318,6 +326,20 @@ jobs:
           bash e2e-testing/test-superset-provisioning.sh
           bash e2e-testing/test-superset-secret-rotation.sh
           bash e2e-testing/test-verisim-reset-cycle.sh
+
+      # BLOCKING. The offline wipe/reference-check guard for the verisim reset
+      # cycle (wired by t_37ce8964, register DEF-05). `lib/verisim_reset.py`
+      # decides whether a reset is certified from the route's own
+      # `tables_cleared` accounting and that the seed-only shelf and reference
+      # rows survived; this suite pins both directions (a skipped relation, a
+      # zero-delete, a cleared shelf, a shrunk reference table, both API envelope
+      # shapes). Pure stdlib — `requests` is stubbed when absent — ~0.14 s on a
+      # bare host, verdict `WIPE-CHECK TESTS: PASS (30 assertions)`. Its own step
+      # rather than the 33rd command in the step above, whose counts are all
+      # `test-*.sh`; the sibling `test-verisim-reset-cycle.sh` was already there
+      # and this suite had no automated caller at all.
+      - name: Reset-cycle wipe/reference guard (blocking)
+        run: python3 e2e-testing/test-verisim-reset-client.py
 
       # BLOCKING. The Pipeline Health seed's own offline contract (t_ff8b1f28,
       # ported to the scripted seed). The seed talks to Superset over HTTP, so

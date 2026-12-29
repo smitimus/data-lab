@@ -330,6 +330,16 @@ header name, env override). The proxy harness asserts, per surface, that the pub
 the policy, that the loopback upstream does not, that the body is byte-identical, and that a real
 subresource still loads. Both print `ALL CHECKS PASSED` and exit non-zero on failure.
 
+**Both are automated gates now** (t_37ce8964, register DEF-05): `e2e-testing/full-cycle.sh`
+phase **8d** calls them on every full cycle and every `--verify` on a slot, through
+`control_run()` (exit code **and** the `ALL CHECKS PASSED` verdict line; a refusal fails the
+phase). The airflow check runs via `airflow_csp_control()`, which copies
+`airflow/plugins/csp_middleware.py` into `airflow-apiserver:/tmp/cspcheck/` and pipes
+`e2e-testing/test-airflow-csp.py` into the container; the proxy check runs `python3` on the
+slot itself. The manual commands above stay for running one while debugging. Measured on
+test/107 2026-12-29: `test-csp-proxy.py` 0.37 s, `test-airflow-csp.py` 8.8 s, both
+`ALL CHECKS PASSED`.
+
 ## Deliberately left without a CSP
 
 None. All six web surfaces (Superset, Airflow, HomePage, CloudBeaver, dbt-docs, Marmot) serve a policy.

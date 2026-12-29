@@ -15,6 +15,9 @@ fail() { echo "FAIL  $*"; FAILED="$FAILED $1"; }
 
 eval "$(sed -n '/^control_run() {/,/^}/p' "$SCRIPT")"
 type control_run >/dev/null 2>&1 || { echo "FATAL: control_run() not found in $SCRIPT"; exit 1; }
+# The CSP helper (t_37ce8964): the 8d block calls it from the battery function.
+eval "$(sed -n '/^airflow_csp_control() {/,/^}/p' "$SCRIPT")"
+type airflow_csp_control >/dev/null 2>&1 || { echo "FATAL: airflow_csp_control() not found in $SCRIPT"; exit 1; }
 {
   echo "battery() {"
   sed -n '/^  # --- 8d: the slot-only control battery/,/^  fi$/p' "$SCRIPT"
@@ -26,6 +29,8 @@ type battery >/dev/null 2>&1 || { echo "FATAL: the 8d block did not extract into
 # before running it — a moved marker must fail the driver, not report a green nothing.
 grep -q 'control_run "column-profile.sh"' "/tmp/battery_fn.$$" \
   || { echo "FATAL: the extracted 8d block is empty — its marker moved in $SCRIPT"; exit 1; }
+grep -q 'control_run "test-csp-proxy.py"' "/tmp/battery_fn.$$" \
+  || { echo "FATAL: the extracted 8d block lacks the CSP checks — its marker moved in $SCRIPT"; exit 1; }
 echo "=== phase 8d, extracted verbatim from $SCRIPT (git $(git -C "$DATALAB" rev-parse --short HEAD)) ==="
 battery
 echo

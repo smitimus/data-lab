@@ -4,8 +4,9 @@
 `t_ed910a6f`; the stack swap is `t_2c9dfdd8` (2026-12-09), which put
 `rustfs/rustfs@sha256:69bd3c4d…` into `objectstore/compose.yaml` and retired
 `minio/compose.yaml`. What the swap measured on dev/106 is recorded on that card; the
-re-runnable evidence is the stack's own smoke test and, for a pin bump, the battery
-below. **Re-pinned 2026-12-28** by `t_b575d11a` to
+re-runnable evidence is the battery below (there is no per-cycle automated test of the
+running stack — objectstore is not in `full-cycle.sh`'s 8c endpoint sweep, register
+DEF-06 / `t_15900a17`). **Re-pinned 2026-12-28** by `t_b575d11a` to
 `rustfs/rustfs@sha256:2b7ab5b9…` (1.1.0, published 2026-12-18) after the battery
 passed on those bytes first (see *Measured numbers* → 2026-12-28).
 
@@ -66,9 +67,14 @@ pin is a loud failure, never a skip.
 which a decision has to be made. It is deliberately not a phase of
 `full-cycle.sh`: a cycle runs on a slot whose job is the platform's data, and
 this gate needs a disposable container, a Docker Hub pull and boto3 on the host.
-After the swap, the `objectstore/` stack's own smoke test is the per-cycle
-caller; this battery stays the pre-swap admission test and the record of what
-the chosen image was measured to do.
+**Accepted-manual gate** (register DEF-05, `t_37ce8964`): owner data-dev; trigger
+= every `objectstore/` image pin bump, where the battery runs on the new bytes
+BEFORE the pin lands and both `--fault` controls must exit 1 (last: 1.1.0 on
+prod/109 2026-12-28, 15/15 + SIGKILL/restart durability); unblock condition for
+automation = a scheduled/CI host with a docker daemon and boto3. There is no
+per-cycle caller: the 8c endpoint sweep does not probe objectstore (register
+DEF-06, `t_15900a17`), so the battery stays the pre-swap admission test and the
+record of what the chosen image was measured to do.
 
 The two `--fault` modes are the non-vacuity controls:
 
