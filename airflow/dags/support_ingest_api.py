@@ -64,17 +64,24 @@ customers, ticket comments/actions, courses) — stays `full`. Nothing on those
 routes projects a clock: `ticket_comments`/`ticket_actions` are append-only but
 their payload carries only business time (`created_dt`), which the generator
 backdates, so a watermark on it would strand exactly the rows a backfill writes
-late. They are also almost the whole surface by count — `ticket_comments` 2.93M
-rows and `ticket_actions` 2.88M are 96% of the 14-relation 6.04M rows (test/107,
+late. They are also almost the whole surface by count — `ticket_comments` 3.34M
+rows and `ticket_actions` 3.29M are 96% of the 14-relation surface (route
+advertised totals at the 2026-12-28 23:00 ET run; 2.93M / 2.88M of 6.04M on
 2026-12-27) — and still cheap enough to re-read that a full mirror costs less
-than the guard a delta would need: measured on test/107 2026-12-27, the two
-whole-table walks finish on try 1 in 824 s (`ticket_comments`, 616 pages at the
-routes' own 5,000-row cap, 2,925,160 rows landed) and 768 s (`ticket_actions`,
-607 pages, 2,882,406 landed), inside the 60-min `execution_timeout`. That cost
-holds only because of verisim t_1002fa38's order indexes (`idx_tcom_created` /
-`idx_tact_created`): without them every OFFSET page sorted the entire table,
-both tasks were killed at the 60-min bound nightly and `retries: 1` walked them
-from offset 0 a second time (see the timeout comment at the DAG).
+than the guard a delta would need. Measured on the scheduled nightly runs of
+test/107 — both ticket tasks end `success` on `try_number=1` on 12-27 and 12-28
+23:00 ET: `ticket_comments` 1,377 s then 2,943 s (3,118,861 -> 3,338,882 rows
+advertised), `ticket_actions` 1,254 s then 2,848 s (3,074,993 -> 3,291,219).
+The 12-28 pair ran after a CT107 reboot (booted 19:05 ET that evening) inside
+the 4-walk NVMe window that `max_active_tasks=1` (t_994774df) removed; with the cap
+the same two tables landed in 1,000 s / 952 s (12-28 23:52 ET manual run,
+3,345,438 / 3,299,936 advertised). Worst measured = 2,943 s = 49m03s of the
+60-min `execution_timeout` (1.22x headroom); the capped walk 1,000 s (3.6x).
+That cost holds only because of verisim t_1002fa38's order indexes
+(`idx_tcom_created` / `idx_tact_created`): without them every OFFSET page sorted
+the entire table, both tasks were killed at the 60-min bound nightly and
+`retries: 1` walked them from offset 0 a second time (see the timeout comment
+at the DAG).
 Promoting one is a data change to TABLE_CONFIGS plus the source-side route
 parameter, and `dags/tests/test_support_ingest_contract.py` fails by name if a
 table claims a clock its route does not serve.
@@ -753,7 +760,9 @@ class _Pager:
     2026-12-19): these routes page a MOVING list — `ORDER BY created_dt DESC,
     comment_id DESC` — so a live generator prepends rows while the walk is in
     progress. On `support.ticket_comments` (2.93M rows, 616 pages at the 5,000-row
-    cap, 824 s on try 1 in the post-index test/107 run of 2026-12-27) the
+    cap, 824 s on try 1 in a post-index test/107 manual run of 2026-12-27; the
+    scheduled nightly walks measured 1,377 s on 12-27 and 2,943 s on 12-28 at
+    3.12M / 3.34M rows — see the timeout comment at the DAG) the
     source grew by ~1,000 rows during the walk, and stopping at the first
     `total=1,315,669` left the TAIL of the now-longer list (its OLDEST rows)
     beyond the cutoff: raw landed 1,314,999 and `verify_raw_vs_source` failed
@@ -1533,22 +1542,32 @@ with build_dag(
                         "api_end_param": api_end_param,
                         "cut_from": sorted(cut_from.get(tid, ())),
                     },
-                    # 60 min KEPT, with ~4.4x headroom: post-index (verisim
-                    # t_1002fa38) the two ticket tasks finish on try 1 in 824 s
-                    # (ticket_comments, 2.93M rows / 616 pages) and 768 s
-                    # (ticket_actions, 2.88M rows / 607 pages), measured on
-                    # test/107 2026-12-27; the whole run took 13m52s. Before the
-                    # index both tasks were killed at exactly this bound every
-                    # night (12-24..12-27) and `retries: 1` re-walked from
-                    # offset 0 — ~2 h of full-table sorting. Raising the bound is
-                    # NOT the fix (it would only lengthen the sort); no resume
-                    # state was added either, because at 824 s a retry cannot be
-                    # a second walk. Residual: the OFFSET walk is O(n^2) in rows,
-                    # so at the measured ~74k rows/day growth the comments walk
-                    # reaches this bound again at ~8.5M rows (~75 days) — the
-                    # durable fix is keyset paging on both routes (option (c):
-                    # `created_before` + id tiebreaker, a verisim route contract
-                    # change not taken in t_cbf61112).
+                    # 60 min KEPT, measured on the two post-index scheduled
+                    # nightlies of test/107 (both tasks success on try 1):
+                    # ticket_comments 1,377 s then 2,943 s and ticket_actions
+                    # 1,254 s then 2,848 s on 12-27 / 12-28 23:00 ET
+                    # (3.12M/3.07M then 3.34M/3.29M rows, after a CT107 reboot
+                    # and inside the 4-walk NVMe window on 12-28); with
+                    # max_active_tasks=1 the same tables landed in 1,000 s / 952 s
+                    # (12-28 23:52 ET manual run). Worst measured = 2,943 s =
+                    # 49m03s of this bound (1.22x headroom — NOT the ~4.4x the
+                    # pre-nightly manual run suggested); capped walk 1,000 s
+                    # (3.6x). Before the index both tasks were killed at exactly
+                    # this bound every night (12-24..12-27) and `retries: 1`
+                    # re-walked from offset 0 — ~2 h of full-table sorting.
+                    # Raising the bound is NOT the fix (it would only lengthen a
+                    # walk whose retry still restarts at offset 0); `retries: 1`
+                    # stays for transient API failures, and no resume state was
+                    # added because the durable fix is already queued: keyset
+                    # paging (option (c)) — verisim t_194a7be7 (`created_before`
+                    # + id tiebreaker, optional `count=false`) and loader
+                    # t_bd8b0c03 (`_Pager` switch), both gated on t_cbf61112.
+                    # Residual: the OFFSET walk is O(n^2) in rows — at the
+                    # measured +220k rows/day (3,118,861 -> 3,338,882 comments
+                    # 12-27 -> 12-29) the capped 1,000 s walk reaches 30 min at
+                    # ~4.5M rows (~5 days) and this 60-min bound at ~6.35M rows
+                    # (~14 days, ~2027-01-12); a recurrence of the 4-walk
+                    # contention (prod/109 uncapped, t_5face7f3) hits it sooner.
                     execution_timeout=timedelta(minutes=60),
                 ))
 
