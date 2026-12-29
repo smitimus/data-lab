@@ -43,9 +43,10 @@
 #
 # PUBLISHED BY GITHUB ACTIONS: the mirror sync push (GitHub main b447cea) ran
 # `Verisim Support CI/CD` as run 52479045827, success at 2026-12-29T08:14Z, and
-# its `Push support image to Docker Hub` job pushed `1.3.16` + `latest` (+ the
-# full-sha tag). Verified (t_89b313db): registry-digest.sh / Hub v2 rc 0 for
-# both tags; `docker pull` on prod/109 landed image id 7511efd3dace…;
+# its `Push support image to Docker Hub` job pushed `1.3.16` + `latest` only
+# (no bare-SHA tag, PR #123 — Hub lists 1.3.8…1.3.16 + latest, 10 tags).
+# Verified (t_89b313db): registry-digest.sh / Hub v2 rc 0 for both tags;
+# `docker pull` on prod/109 landed image id 7511efd3dace…;
 # fresh-volume boot on prod/109 healthy after 20 s, /health 200
 # {"status":"healthy","details":{"support":"healthy"}}, /_stcore/health 200,
 # 4/4 supervisord programs RUNNING, /app/api/main.py fd71f575…,
