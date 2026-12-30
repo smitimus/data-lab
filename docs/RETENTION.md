@@ -850,7 +850,10 @@ hold them instead). The EDW's copy of those families is a day behind — its win
 `pos_header_lines_since` var waits for (`dbt_project.yml`). The **SEMA-35 punch-less
 band** that shares this history has a later clock: its holding returns run to
 `2026-11-17 23:30:00-05`, so it clears on the **2026-12-19** source run and the
-**2026-12-20** `raw_pos` run (the note on SEMA-33/SEMA-35 at the end of §3f).
+**2026-12-20** `raw_pos` run (the note on SEMA-33/SEMA-35 at the end of §3f). The
+dbt side now asserts the punch-stream direction too, under the `punchless_day_since`
+floor (`2026-11-28`), so this band — which is older — is outside its scope
+(§3e-bis).
 
 **The EDW now asserts the header against its lines (t_07b441e4).** The reason this
 defect was found by verisim's `SEMA-33` and not by data-lab is that the dbt project
@@ -1150,7 +1153,8 @@ parent), and the transaction holds its day's items. Measured on **test/107,
 own `SEMA-35` ("a completed day with sales has a punch stream at all") reported them
 above its `SEMA35_FLOOR` (2026-11-06). The EDW's raw layer carried the same band one
 day earlier (`raw_timeclock.events` min 2026-11-28 vs `raw_pos.transactions` min
-2026-11-15); data-lab has no dbt test for this direction. On 11-28 **2,156 of the
+2026-11-15); data-lab asserted nothing on this direction until the dbt mirror below.
+On 11-28 **2,156 of the
 2,257** held transactions were pinned by `pos.loyalty_point_transactions` (chain
 rule), 178 also had a return inside the window — so this is a **rolling** band inside
 the 21-day return horizon, not closed residue: every day the cutoff advances makes
@@ -1200,6 +1204,26 @@ takes the return, the sale and both punches together. `test_retention_registry.p
 check 30 pins the declaration, the mapped source names (`timeclock.events` /
 `pos.transactions`), the SQL shape, both delete orders with a refuse-without-key
 control, and the absent-partner skip.
+
+**The EDW-side assertion (t_c44e95bd).** SEMA-35 had no data-lab mirror when the
+band was found — the EDW stayed green on it, which is why only verisim's harness saw
+it. `tests/assert_raw_trading_day_has_a_punch_stream.sql` (grocery,
+`severity='error'`) now asserts the direction on the raw layer: every completed
+business day (`America/New_York`, explicit `AT TIME ZONE` on the TEXT columns behind
+the same `^[0-9]{4}-[0-9]{2}-[0-9]{2}` regex guard `date_expr` applies) on or after
+the floor var `punchless_day_since` that has ≥1 `raw_pos.transactions` row must have
+≥1 `raw_timeclock.events` row. **Same business day only** — a punch on a neighbouring
+day does not satisfy it, because the prune works day by day and a ±N-day tolerance
+would hide exactly the half day a bad cutoff deletes. The floor (`dbt_project.yml`,
+default **2026-11-28**, the first raw punch day) excludes the closed band above:
+measured on test/107, 2026-12-30, the test returns **0 rows** at the default floor and
+**13** at `1900-01-01` (2026-11-15 … 2026-11-27, the same 8 … 1,611 sale counts, 0
+punches each), and prod/109 returns **0** at any floor. It can go to `1900-01-01`
+after the 2027-01-13 00:00 EDW run — the same clearance clock as the `SEMA35_FLOOR`
+raise, with the test's own verdict as the condition. The test refs no model: it is
+selected by `dbt_test_sources` (`--select source:*`) off its `source()` parents, the
+way the source-level yml tests are, and `test_dbt_grocery_test_order.py` case 3d
+models that edge (`source:*` selects a standalone test whose SQL reads a source).
 
 ### 3f. A relation whose state is DERIVED elsewhere is pruned WITH its re-derive (t_0e8e2bc7 → t_65c17e10)
 
@@ -1440,8 +1464,10 @@ prunable at the source again, on an image that carries the function, and nowhere
 and **SEMA-35** (13 days with sales and no punch stream, 2026-10-24…11-05). Both are
 residue from deletes made before the family (§3c) and day (§3e) rules landed: the
 offenders' own dates are ≥32 days old, but each family is held by a `pos.returns` row
-still inside the window, and the dbt side quarantines the SEMA-33 half of the band
-(`pos_header_lines_since` = 2026-10-30, §3c). They are not repaired by this change and
+still inside the window, and the dbt side quarantines both halves of the band
+(`pos_header_lines_since` = 2026-10-30 for SEMA-33, §3c; `punchless_day_since` =
+2026-11-28 for SEMA-35, `assert_raw_trading_day_has_a_punch_stream`, §3e-bis). They
+are not repaired by this change and
 are carded separately; HARD-40/42/43 are the checks this section is about.
 
 Neither band is a standing population — both are on a clock. Measured on **dev/106,

@@ -63,6 +63,11 @@ Cases:
      nor a `marts` model — is dead unless it carries a tag, and 3b cannot see it
      (t_4f09260b: assert_customer_household_grain_is_honest refs only
      int_customer_household and carried no tag, so no dbt test step ever ran it)
+  3d every source-only singular test (no model refs, reads `source()`) is
+     selected by dbt_test_sources. dbt's eager indirect selection pulls a test
+     in off its SOURCE parents too, so `--select source:*` runs it before any
+     layer is built; the suite models that edge rather than skipping the
+     source step (t_c44e95bd, assert_raw_trading_day_has_a_punch_stream).
 """
 from __future__ import annotations
 
@@ -85,6 +90,12 @@ if DAGS_DIR not in sys.path:
     sys.path.insert(0, DAGS_DIR)
 
 REF_RE = re.compile(r"ref\(\s*['\"]([A-Za-z0-9_]+)['\"]\s*\)")
+# `source('raw_pos', 'transactions')` → 'raw_pos.transactions'. A singular test
+# whose only parents are source nodes is selected by `source:*` through dbt's
+# eager indirect selection (its parent_map lists the source), the same way a
+# yml source test is; the model-ref path below cannot see that edge.
+SOURCE_RE = re.compile(
+    r"source\(\s*['\"]([A-Za-z0-9_]+)['\"]\s*,\s*['\"]([A-Za-z0-9_]+)['\"]\s*\)")
 CONFIG_RE = re.compile(r"config\s*\(([^)]*)\)", re.S)
 TAGS_RE = re.compile(r"tags\s*=\s*\[([^\]]*)\]")
 TAG_TOKEN_RE = re.compile(r"['\"]([A-Za-z0-9_]+)['\"]")
@@ -184,7 +195,8 @@ def entry_refs(entry):
 
 
 def singular_tests():
-    """Singular test name → {'refs': {model…}, 'tags': {tag…}}."""
+    """Singular test name → {'refs': {model…}, 'source_refs': {'schema.table'…},
+    'tags': {tag…}}."""
     out = {}
     if not os.path.isdir(TESTS_DIR):
         return out
@@ -197,7 +209,11 @@ def singular_tests():
         for call in CONFIG_RE.findall(sql):
             for group in TAGS_RE.findall(call):
                 tags |= set(TAG_TOKEN_RE.findall(group))
-        out[fn[:-4]] = {"refs": set(REF_RE.findall(sql)), "tags": tags}
+        out[fn[:-4]] = {
+            "refs": set(REF_RE.findall(sql)),
+            "source_refs": {f"{s}.{t}" for s, t in SOURCE_RE.findall(sql)},
+            "tags": tags,
+        }
     return out
 
 
@@ -287,6 +303,31 @@ def selected(select, exclude, models, singular, yaml_tests):
         elif named is not None:
             wanted_tags.add(named)
 
+    # `source:*` / `source:<schema>` / `source:<schema>.<table>` select the tests
+    # whose parent_map names that source (dbt eager indirect selection), exactly
+    # as they select the `not_null`/`unique` tests declared under a source. A
+    # singular test with a `source()` call and no `ref()` is the same node shape
+    # and is modelled here; the shapes this suite cannot resolve fail closed.
+    source_sels = []
+    for sel in select:
+        if not sel.startswith("source:"):
+            continue
+        pat = sel[len("source:"):]
+        if not pat or "+" in pat or "*" in pat.strip("*"):
+            raise Unresolvable(f"source selector shape this suite cannot resolve: {sel!r}")
+        source_sels.append(pat)
+
+    def source_selected(source_refs):
+        for pat in source_sels:
+            if pat == "*":
+                return True
+            if "." in pat:
+                if pat in source_refs:
+                    return True
+            elif any(ref.startswith(pat + ".") for ref in source_refs):
+                return True
+        return False
+
     model_sels = [sel for sel in select
                   if test_named_by(sel) is None and not sel.startswith("source:")]
     picked = set()
@@ -308,7 +349,10 @@ def selected(select, exclude, models, singular, yaml_tests):
             continue
         nodes.append(("yaml", entry["name"], refs, layer))
     for name, spec in sorted(singular.items()):
-        if not (spec["refs"] & picked or take_all_singular or spec["tags"] & wanted_tags):
+        if not (spec["refs"] & picked
+                or (spec["source_refs"] and source_selected(spec["source_refs"]))
+                or take_all_singular
+                or spec["tags"] & wanted_tags):
             continue
         if spec["tags"] & excluded_tags:
             continue
@@ -370,9 +414,6 @@ def main():
     built_before = {}
     selected_names = {}
     for task_id, (select, exclude) in sorted(test_tasks.items()):
-        if select and all(sel.startswith("source:") for sel in select):
-            selected_names[task_id] = set()
-            continue                      # raw-layer contract gate; no model tests
         try:
             _picked, nodes = selected(select, exclude, models, singular, entries)
         except Unresolvable as exc:
@@ -464,6 +505,14 @@ def main():
           not dead_untagged,
           f"never selected: {dead_untagged} — give it the tag of the deepest "
           f"layer it reads (`post_marts`) so dbt_test_marts selects it")
+
+    source_only = {name for name, spec in singular.items()
+                   if spec["source_refs"] and not spec["refs"]}
+    missing_source = sorted(source_only - selected_names.get("dbt_test_sources", set()))
+    check("3d every source-only singular test is selected by dbt_test_sources",
+          not missing_source,
+          f"not selected by source:*: {missing_source} — `source()` parents are "
+          f"modelled here because dbt's eager indirect selection runs them there")
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:
