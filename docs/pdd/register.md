@@ -167,6 +167,24 @@ coverage OK (7 dashboards / 27 pairs), dataset metadata OK (50 mart datasets mat
 EDW-only marts noted). Reach map re-rendered: `PASS reach-map: 55 sources (47 reach visual, 8 gap); 76 models (24 gap);
 77 datasets, 141 charts; 7 gap cards` rc 0; `t_3927c122` removed from `gap_cards`. No wipe; support stack untouched.
 
+**Update 2026-12-30 — t_7154d311 landed (`e008a71`, base `8acb058`), PDD D2 gap closed (2 of 8).** Decision desk
+option 1 (register one dataset and chart the mart with two inventory tiles). `create_missing_dashboards.py` registers
+dataset `mart.mart_lost_sales_safety_stock` (`main_dttm_col` `demand_date` — grain is
+`(location_id, product_id, demand_date)`) and builds two `bar` tiles on `store_inventory_shrinkage`: "Lost Sales Value
+by Location" (`SUM lost_value` by `location_name`) and "Days of Demand Cover by Category" (`AVG days_of_demand_cover`
+by `category`). Registry `inventory_shrinkage` (now 28 pairs), the `superset_store_inventory_shrinkage` exposure and
+`reporting/DATA_DICTIONARY.md` add the mart; no dbt model or test changed (custom tests stay 59). Seed inventory
+**77→78 datasets / 141→143 charts**. Reach map re-rendered: `PASS reach-map: 55 sources (49 reach visual, 6 gap);
+76 models (23 gap); 78 datasets, 143 charts; 6 gap cards` rc 0; `t_7154d311` removed from `gap_cards`. Live test/107
+(tree refreshed `8ad3b50`→`e008a71`, `global.env` sha256 unchanged `ab53e06f…`; `init.sh --seed-only` resynced the 2
+stale `_conf` files; `dbt parse` refreshed the manifest): mart holds 48,999 rows (3 locations, 26 categories,
+2026-11-28→2026-12-30); `verify_seed.sh` exit 0 — `superset-setup` exit 0 / 0 `✗` lines, chart-data gate **143/143
+charts return rows** (new tiles 3 and 15 rows), docs floor OK (exposures match registry — after the parse; before it
+the stale manifest still showed the old exposure), seeding contract OK, registry coverage OK (7 dashboards / 28
+pairs), dataset metadata OK (51 mart datasets match the EDW column-for-column; 2 EDW-only marts noted);
+`dom-scan.sh 192.168.3.7 store_inventory_shrinkage` → DOM SCAN PASS (8 comps, 0 error tiles). No wipe; support stack
+untouched.
+
 ## 1. Inventory — what exists
 
 | id | Component | Path | Entry point | State (measured 2026-12-29) |
@@ -175,7 +193,7 @@ EDW-only marts noted). Reach map re-rendered: `PASS reach-map: 55 sources (47 re
 | I-02 | Airflow orchestration | `airflow/compose.yaml` | `bash start.sh`; containers `airflow-redis`, `-apiserver`, `-scheduler`, `-dag-processor`, `-worker`, `-triggerer` (+ one-shot `-init`, `-cli`) | Up 17 h (dag-processor 8 h), healthy. 21 DAG modules compile, 19 import clean, 12 unique dag_ids (`python3 ci/lint_dags.py`). Airflow metadata: 12 DAGs, 0 paused; last runs all `success` (`dag_run`, test/107). |
 | I-03 | Verisim Grocery source | `verisim-grocery/compose.yaml` | container `verisim-grocery` (:5499 DB, :8010 API, :8501 UI) | Up 2 h (healthy), image 1.3.17 pinned; `health` 200, UI 200 (8c). Verify parity passed for 4 feeds (pos.transactions 104,620 ≤ 104,998; transaction_items 475,154 ≤ 476,831; timeclock.events 9,603 ≤ 9,754; hr.employees 147 ≤ 150). |
 | I-04 | Verisim Support source | `verisim-support/compose.yaml` | container `verisim-support` (:5501 DB, :8013 API, :8503 UI) | Up 2 h (healthy), image 1.3.17 pinned; 14 source tables for the support pipeline. README added `61728e9` (DEF-04 fixed); non-destructive commands re-checked on 107 2026-12-29 13:54–13:58 EST. |
-| I-05 | Superset BI | `superset/compose.yaml`, seed scripts `superset/*.py` | `superset-setup` one-shot; `bash superset/verify_seed.sh`; UI :8088 | Up 17 h (healthy). Superset DB: 14 dashboards, 141 charts (`slices`), 77 datasets (`tables`: 50 mart + 24 semantic + 3 ops) after the t_3927c122 re-seed 2026-12-30. 8a checks: datasource_id / query_context all set; registry↔dashboard pairs 27. DOM gate 13/14 dashboards clean; `pipeline-health` 4/5 tiles error (DEF-01). |
+| I-05 | Superset BI | `superset/compose.yaml`, seed scripts `superset/*.py` | `superset-setup` one-shot; `bash superset/verify_seed.sh`; UI :8088 | Up 17 h (healthy). Superset DB: 14 dashboards, 143 charts (`slices`), 78 datasets (`tables`: 51 mart + 24 semantic + 3 ops) after the t_7154d311 re-seed 2026-12-30. 8a checks: datasource_id / query_context all set; registry↔dashboard pairs 28. DOM gate 13/14 dashboards clean (`store_inventory_shrinkage` re-measured PASS 8 comps / 0 errs after t_7154d311); `pipeline-health` 4/5 tiles error (DEF-01). |
 | I-06 | CloudBeaver SQL IDE | `cloudbeaver/compose.yaml`, seed `cloudbeaver/seed/` | container `cloudbeaver` :8978 + `csp-cloudbeaver` | `cloudbeaver` Up 14 h; sidecar Up 5 h healthy. Offline seed guard `test-cloudbeaver-seed.sh` PASS. 8c `cloudbeaver :8978/` live check `PASS cloudbeaver (200)` on 107 2026-12-29 14:34 EST (DEF-06 fixed `9999f2e`). |
 | I-07 | Homepage portal | `homepage/compose.yaml` | container `homepage` :80 + `csp-homepage` | Both Up 5 h (healthy). 8c `homepage :80/` live check `PASS homepage (200)` on 107 2026-12-29 14:34 EST (DEF-06 fixed `9999f2e`). |
 | I-08 | dbt Docs | `dbt-docs/compose.yaml` | container `dbt-docs` :8082 + `csp-dbt-docs` | Up 17 h / Up 5 h healthy. README added `61728e9` (DEF-04 fixed); `dbt-docs` itself reports no health status (no healthcheck), `csp-dbt-docs` is the healthy signal. |
@@ -325,28 +343,28 @@ Gate: `scripts/check_reach_map.py` — blocking CI static step "D2 reach map" an
 against the dbt tree (both projects' `sources.yml`, the SQL `ref()`/`source()` graph, the
 MetricFlow semantic-model / metric YAML and `semantic_serve.py` SERVINGS — the manifest
 inputs; `--manifest` additionally cross-checks real dbt manifest(s)) and against the Superset
-seed definitions (all 77 datasets / 141 charts, extracted offline with `requests` stubbed;
-identical to test/107's live Superset meta DB on 2026-12-30 after the t_3927c122 re-seed:
-77 datasets — 50 mart + 24 semantic + 3 ops — and 141 charts, 0 per-dataset count
+seed definitions (all 78 datasets / 143 charts, extracted offline with `requests` stubbed;
+identical to test/107's live Superset meta DB on 2026-12-30 after the t_7154d311 re-seed:
+78 datasets — 51 mart + 24 semantic + 3 ops — and 143 charts, 0 per-dataset count
 differences). A row marked `reaches` names its real charts; a `gap` row
 must carry a gap card id; a missing/renamed seed chart, a stale map reference or a stale
 `reach.md` fails the check.
 
-| Reach state (measured 2026-12-30 at `c675389`) | Count |
+| Reach state (measured 2026-12-30 at `e008a71`) | Count |
 |---|---|
 | Ingested dbt source tables (41 grocery + 14 support) | **55** |
-| → `reaches visual` (names ≥1 Superset chart/tile) | **47** |
-| → `gap` (no Superset dataset with a chart; each has a gap card) | **8** |
+| → `reaches visual` (names ≥1 Superset chart/tile) | **49** |
+| → `gap` (no Superset dataset with a chart; each has a gap card) | **6** |
 | dbt model rows (52 marts = 47 grocery + 5 support; 24 served `semantic.metric_*` tables) | **76** |
-| → `reaches visual` | **52** |
-| → `gap` (4 marts + 20 served metric tables; each has a gap card) | **24** |
-| Superset datasets / chart definitions in the seed inventory | **77 / 141** |
-| Gap cards (all gap rows carry one; no gaps uncarded) | **7** |
+| → `reaches visual` | **53** |
+| → `gap` (3 marts + 20 served metric tables; each has a gap card) | **23** |
+| Superset datasets / chart definitions in the seed inventory | **78 / 143** |
+| Gap cards (all gap rows carry one; no gaps uncarded) | **6** |
 
 | gap card | scope | rows it covers |
 |---|---|---|
 | ~~`t_3927c122`~~ **CLOSED** (`c675389`) | vendor & supplier-management: `mart_vendor_performance` now charted on `store_supply_chain`, `stg_inv_dsd_delivery_items` folded into the mart at the supplier grain | 6 sources + `mart.mart_vendor_performance` now `reaches` (no longer listed) |
-| `t_7154d311` | lost-sales / safety-stock mart has no Superset visual | `raw_inv.sku_demand_daily`, `raw_inv.stockout_events` + `mart.mart_lost_sales_safety_stock` |
+| ~~`t_7154d311`~~ **CLOSED** (`e008a71`) | lost-sales / safety-stock: `mart_lost_sales_safety_stock` now charted on `store_inventory_shrinkage` (2 tiles, `bar`; dataset dated on `demand_date`) | `raw_inv.sku_demand_daily`, `raw_inv.stockout_events` + `mart.mart_lost_sales_safety_stock` now `reaches` (no longer listed) |
 | `t_28a1142a` | returns staged, never marted or charted | `raw_pos.returns`, `raw_pos.return_items` |
 | `t_6dbe206b` | customer-household data: `int_customer_household` unreferenced, no visual | `raw_pos.customers` |
 | `t_94abe5ec` | price history staged, no downstream mart or visual | `raw_pos.price_history` |
@@ -357,9 +375,9 @@ must carry a gap card id; a missing/renamed seed chart, a stale map reference or
 Reconciliation: no open card at filing time covered these scopes (register D2-03/DEF-01 was
 the freshness dashboard, fixed `8418c38`); the eight cards were new, created `blocked` with
 `parents=[t_c92cbb06]` because a dispatched worker cannot park `scheduled` — promote /
-schedule them when Chris scopes them. `t_3927c122` closed at `c675389` (2026-12-30); seven
-gap cards remain. `docs/pdd/reach.md` §1–§3 names every source row's datasets and charts
-(141-chart dataset → chart index) and §4 lists the gap cards.
+schedule them when Chris scopes them. `t_3927c122` closed at `c675389` and `t_7154d311` closed at `e008a71`
+(2026-12-30); six gap cards remain. `docs/pdd/reach.md` §1–§3 names every source row's datasets and charts
+(143-chart dataset → chart index) and §4 lists the gap cards.
 
 ### Component docs
 
@@ -441,10 +459,11 @@ Awaiting Chris's expansion list. Nothing is filed as runnable; no D3 card was cr
     (`AGENTS.md` 58 custom tests vs 59) and is fixed by `8acb058` (`t_3eb43232`): 22 passed, 0 failed.
   - (e) the reach map is complete — every data point reaches a semantic model, dataset, and a chart/graph —
     **NOT MET**: `docs/pdd/reach-map.yml` / `docs/pdd/reach.md` exist and `scripts/check_reach_map.py` passes
-    (`c675389`: 55 sources / 76 model rows / 77 datasets / 141 charts, register §3b), but **8 of 55 ingested
-    source tables and 24 of 76 model rows are `status: gap`** (no chart). All 7 remaining gaps are carded
-    (`t_7154d311`, `t_28a1142a`, `t_6dbe206b`, `t_94abe5ec`, `t_474c3b27`, `t_7ace43a5`, `t_4b92c809`);
-    `t_3927c122` closed at `c675389`; the gate stays open until the remaining seven close.
+    (`e008a71`: 55 sources / 76 model rows / 78 datasets / 143 charts, register §3b), but **6 of 55 ingested
+    source tables and 23 of 76 model rows are `status: gap`** (no chart). All 6 remaining gaps are carded
+    (`t_28a1142a`, `t_6dbe206b`, `t_94abe5ec`, `t_474c3b27`, `t_7ace43a5`, `t_4b92c809`);
+    `t_3927c122` closed at `c675389` and `t_7154d311` closed at `e008a71`; the gate stays open until the
+    remaining six close.
 - **D3 entry: CLOSED** — D1 and D2 exit are not met and no override is recorded on this card.
 
 Next step: DEF-01..DEF-07 are fixed/triaged (`8418c38`, `5c0cb7a`, `b9f0136`, `61728e9`, `3522ad7`, `9999f2e`, `bfc2ae9`) — then re-run the D1 gates
