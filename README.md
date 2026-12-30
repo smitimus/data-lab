@@ -313,12 +313,11 @@ command does not require, then everything that needs a live slot or a warehouse:
 - destructive cycles: `full-cycle.sh` (wipe+reseed), `--no-wipe`, and
   `e2e-testing/verisim-reset-cycle.sh`.
 
-Measured runtime (brain host, warm tree, 2026-12-30): **6 m 34 s** for 54 checks at this
-tree — 52 PASS, 1 FAIL (`docs-counts`, pre-existing on main `4f64521` and owned by
-`t_3eb43232`: `AGENTS.md` says 58 custom tests, the tree has 59), 1 SKIP
-(`column-profile-rules-guard`, no postgres/docker on that host). The `reach-map` check
-itself runs in 0.3 s. The 53-check tree measured 5 m 48 s (52 PASS, 0 FAIL, 1 SKIP)
-earlier the same day; the 52-check tree measured 5 m 27 s on 2026-12-29. The
+Measured runtime (brain host, warm tree, 2026-12-30): **6 m 54 s** for 54 checks at this
+tree — 53 PASS, 0 FAIL, 1 SKIP (`column-profile-rules-guard`, no postgres/docker on that
+host). The `reach-map` check itself runs in 0.5 s. The 53-check tree measured 5 m 48 s
+(52 PASS, 0 FAIL, 1 SKIP) earlier the same day; the 52-check tree measured 5 m 27 s on
+2026-12-29. The
 full wipe cycle is ~90 min. The slot harness is documented in
 [e2e-testing/README.md](e2e-testing/README.md); CI in [ci/README.md](ci/README.md).
 
