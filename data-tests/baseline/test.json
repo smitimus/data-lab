@@ -4,91 +4,91 @@
   {
    "table": "raw_inv.receipt_items",
    "column": "supplier_name",
-   "n": 255829,
+   "n": 266750,
    "rule": "all_null",
    "detail": "100% NULL"
   },
   {
    "table": "raw_inv.receipts",
    "column": "supplier_name",
-   "n": 4826,
+   "n": 5096,
    "rule": "all_null",
    "detail": "100% NULL"
   },
   {
    "table": "raw_inv.shrinkage_events",
    "column": "recorded_by",
-   "n": 411946,
+   "n": 429694,
    "rule": "all_null",
    "detail": "100% NULL"
   },
   {
    "table": "raw_ordering.store_order_items",
    "column": "notes",
-   "n": 297945,
+   "n": 342998,
    "rule": "all_null",
    "detail": "100% NULL"
   },
   {
    "table": "raw_ordering.store_orders",
    "column": "notes",
-   "n": 5523,
+   "n": 5872,
    "rule": "all_null",
    "detail": "100% NULL"
   },
   {
    "table": "raw_timeclock.events",
    "column": "notes",
-   "n": 10162,
+   "n": 10099,
    "rule": "all_null",
    "detail": "100% NULL"
   },
   {
    "table": "staging.stg_inv_receipts",
    "column": "supplier_id",
-   "n": 4826,
+   "n": 5096,
    "rule": "all_null",
    "detail": "100% NULL"
   },
   {
    "table": "staging.stg_inv_receipts",
    "column": "supplier_name",
-   "n": 4826,
+   "n": 5096,
    "rule": "all_null",
    "detail": "100% NULL"
   },
   {
    "table": "staging.stg_ordering_store_orders",
    "column": "notes",
-   "n": 5523,
+   "n": 5872,
    "rule": "all_null",
    "detail": "100% NULL"
   },
   {
    "table": "staging.stg_timeclock_events",
    "column": "notes",
-   "n": 10162,
+   "n": 10099,
    "rule": "all_null",
    "detail": "100% NULL"
   },
   {
    "table": "intermediate.int_fulfillment_enriched",
    "column": "total_shorted_qty",
-   "n": 5523,
+   "n": 5872,
    "rule": "all_zero",
    "detail": "every value is 0"
   },
   {
    "table": "mart.mart_daily_attendance_stats",
    "column": "multi_clock_in_count",
-   "n": 99,
+   "n": 97,
    "rule": "all_zero",
    "detail": "every value is 0"
   },
   {
    "table": "mart.mart_daily_attendance_stats",
    "column": "multi_clock_out_count",
-   "n": 99,
+   "n": 97,
    "rule": "all_zero",
    "detail": "every value is 0"
   },
@@ -123,7 +123,7 @@
   {
    "table": "mart.mart_lost_sales_safety_stock",
    "column": "ledger_vs_event_unit_gap",
-   "n": 48919,
+   "n": 47536,
    "rule": "all_zero",
    "detail": "every value is 0"
   },
@@ -137,35 +137,28 @@
   {
    "table": "mart.mart_supply_chain_kpis",
    "column": "short_rate_pct",
-   "n": 102,
+   "n": 101,
    "rule": "all_zero",
    "detail": "every value is 0"
   },
   {
    "table": "mart.mart_supply_chain_kpis",
    "column": "total_shorted_qty",
-   "n": 102,
+   "n": 101,
    "rule": "all_zero",
    "detail": "every value is 0"
   },
   {
    "table": "mart.mart_support_ticket_sla",
    "column": "tickets_unanswered",
-   "n": 276,
+   "n": 288,
    "rule": "all_zero",
    "detail": "every value is 0"
   },
   {
    "table": "mart.mart_support_training_compliance",
    "column": "days_to_complete",
-   "n": 349,
-   "rule": "all_zero",
-   "detail": "every value is 0"
-  },
-  {
-   "table": "mart.mart_support_voice_service_level",
-   "column": "calls_outbound",
-   "n": 280,
+   "n": 357,
    "rule": "all_zero",
    "detail": "every value is 0"
   },
@@ -185,21 +178,7 @@
   },
   {
    "table": "mart.mart_vendor_performance",
-   "column": "dsd_deliveries_on_inactive_schedule",
-   "n": 7,
-   "rule": "all_zero",
-   "detail": "every value is 0"
-  },
-  {
-   "table": "mart.mart_vendor_performance",
    "column": "memos_open",
-   "n": 7,
-   "rule": "all_zero",
-   "detail": "every value is 0"
-  },
-  {
-   "table": "mart.mart_vendor_performance",
-   "column": "memos_written_off",
    "n": 7,
    "rule": "all_zero",
    "detail": "every value is 0"
@@ -207,7 +186,7 @@
   {
    "table": "staging.stg_inv_short_ship_events",
    "column": "quantity_balance_gap",
-   "n": 25262,
+   "n": 26376,
    "rule": "all_zero",
    "detail": "every value is 0"
   },
@@ -221,128 +200,128 @@
   {
    "table": "intermediate.int_customer_household",
    "column": "dimension_present",
-   "n": 8701,
+   "n": 8730,
    "rule": "constant",
-   "detail": "single value 8701"
+   "detail": "single value 8730"
   },
   {
    "table": "intermediate.int_fulfillment_enriched",
    "column": "total_shorted_qty",
-   "n": 5523,
+   "n": 5872,
    "rule": "constant",
    "detail": "single value '0'"
   },
   {
    "table": "intermediate.int_fulfillment_enriched",
    "column": "warehouse_location_id",
-   "n": 5523,
+   "n": 5872,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
    "table": "intermediate.int_fulfillment_enriched",
    "column": "warehouse_name",
-   "n": 5523,
+   "n": 5872,
    "rule": "constant",
    "detail": "single value 'Mega Lo Mart Distribution Center #1'"
   },
   {
    "table": "intermediate.int_hr_labor_enriched",
    "column": "location_type",
-   "n": 3659,
+   "n": 3600,
    "rule": "constant",
    "detail": "single value 'store'"
   },
   {
    "table": "intermediate.int_inventory_daily_snapshot",
    "column": "location_type",
-   "n": 48343,
+   "n": 48179,
    "rule": "constant",
    "detail": "single value 'store'"
   },
   {
    "table": "intermediate.int_pos_sales_enriched",
    "column": "location_type",
-   "n": 532822,
+   "n": 501980,
    "rule": "constant",
    "detail": "single value 'store'"
   },
   {
    "table": "intermediate.int_shrinkage_attributed",
    "column": "location_type",
-   "n": 411946,
+   "n": 429694,
    "rule": "constant",
    "detail": "single value 'store'"
   },
   {
    "table": "intermediate.int_transport_enriched",
    "column": "truck_is_active",
-   "n": 5167,
+   "n": 5183,
    "rule": "constant",
    "detail": "single value 'true'"
   },
   {
    "table": "intermediate.int_transport_enriched",
    "column": "warehouse_location_id",
-   "n": 5167,
+   "n": 5183,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
    "table": "intermediate.int_transport_enriched",
    "column": "warehouse_name",
-   "n": 5167,
+   "n": 5183,
    "rule": "constant",
    "detail": "single value 'Mega Lo Mart Distribution Center #1'"
   },
   {
    "table": "mart.mart_attendance_compliance",
    "column": "break_compliance_rate_pct",
-   "n": 712,
+   "n": 694,
    "rule": "constant",
    "detail": "single value '100.00'"
   },
   {
    "table": "mart.mart_attendance_summary",
    "column": "clock_in_count",
-   "n": 2562,
+   "n": 2527,
    "rule": "constant",
    "detail": "single value '1'"
   },
   {
    "table": "mart.mart_daily_revenue",
    "column": "location_type",
-   "n": 137,
+   "n": 136,
    "rule": "constant",
    "detail": "single value 'store'"
   },
   {
    "table": "mart.mart_employee_cost",
    "column": "shifts_scheduled",
-   "n": 1515,
+   "n": 1516,
    "rule": "constant",
    "detail": "single value '1'"
   },
   {
    "table": "mart.mart_fulfillment_operations",
    "column": "warehouse_location_id",
-   "n": 5523,
+   "n": 5872,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
    "table": "mart.mart_fulfillment_operations",
    "column": "warehouse_name",
-   "n": 5523,
+   "n": 5872,
    "rule": "constant",
    "detail": "single value 'Mega Lo Mart Distribution Center #1'"
   },
   {
    "table": "mart.mart_hourly_sales_pattern",
    "column": "as_of_date",
-   "n": 503,
+   "n": 502,
    "rule": "constant",
-   "detail": "single value '2026-12-29'"
+   "detail": "single value '2026-12-30'"
   },
   {
    "table": "mart.mart_inventory_summary",
@@ -361,238 +340,224 @@
   {
    "table": "mart.mart_lost_sales_safety_stock",
    "column": "ledger_vs_event_unit_gap",
-   "n": 48919,
+   "n": 47536,
    "rule": "constant",
    "detail": "single value '0.000'"
   },
   {
    "table": "mart.mart_lost_sales_safety_stock",
    "column": "location_type",
-   "n": 48919,
+   "n": 47536,
    "rule": "constant",
    "detail": "single value 'store'"
   },
   {
    "table": "mart.mart_online_channel_daily",
    "column": "location_type",
-   "n": 204,
+   "n": 198,
    "rule": "constant",
    "detail": "single value 'store'"
   },
   {
    "table": "mart.mart_online_fulfillment",
    "column": "location_type",
-   "n": 204,
+   "n": 198,
    "rule": "constant",
    "detail": "single value 'store'"
   },
   {
    "table": "mart.mart_order_cycle_time",
    "column": "warehouse_location_id",
-   "n": 5523,
+   "n": 5872,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
    "table": "mart.mart_order_cycle_time",
    "column": "warehouse_name",
-   "n": 5523,
+   "n": 5872,
    "rule": "constant",
    "detail": "single value 'Mega Lo Mart Distribution Center #1'"
   },
   {
    "table": "mart.mart_order_fulfillment_funnel",
    "column": "warehouse_location_id",
-   "n": 5523,
+   "n": 5872,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
    "table": "mart.mart_shrinkage_analysis",
    "column": "location_type",
-   "n": 3625,
+   "n": 3598,
    "rule": "constant",
    "detail": "single value 'store'"
   },
   {
    "table": "mart.mart_supply_chain_kpis",
    "column": "short_rate_pct",
-   "n": 102,
+   "n": 101,
    "rule": "constant",
    "detail": "single value '0.00'"
   },
   {
    "table": "mart.mart_supply_chain_kpis",
    "column": "total_shorted_qty",
-   "n": 102,
+   "n": 101,
    "rule": "constant",
    "detail": "single value '0'"
   },
   {
    "table": "mart.mart_supply_chain_kpis",
    "column": "warehouse_location_id",
-   "n": 102,
+   "n": 101,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
    "table": "mart.mart_supply_chain_summary",
    "column": "warehouse_location_id",
-   "n": 5523,
+   "n": 5872,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
-   "table": "mart.mart_support_agent_scorecard",
-   "column": "department",
-   "n": 2741,
-   "rule": "constant",
-   "detail": "single value 'agent'"
-  },
-  {
    "table": "mart.mart_support_ticket_sla",
    "column": "tickets_unanswered",
-   "n": 276,
+   "n": 288,
    "rule": "constant",
    "detail": "single value '0'"
   },
   {
    "table": "mart.mart_support_training_compliance",
    "column": "assignment_status",
-   "n": 349,
+   "n": 357,
    "rule": "constant",
    "detail": "single value 'completed'"
   },
   {
    "table": "mart.mart_support_training_compliance",
    "column": "attempts",
-   "n": 349,
+   "n": 357,
    "rule": "constant",
    "detail": "single value '1'"
   },
   {
    "table": "mart.mart_support_training_compliance",
    "column": "completed_late",
-   "n": 349,
+   "n": 357,
    "rule": "constant",
    "detail": "single value 0"
   },
   {
    "table": "mart.mart_support_training_compliance",
    "column": "days_to_complete",
-   "n": 349,
+   "n": 357,
    "rule": "constant",
    "detail": "single value '0'"
   },
   {
    "table": "mart.mart_support_training_compliance",
    "column": "is_compliant",
-   "n": 349,
+   "n": 357,
    "rule": "constant",
-   "detail": "single value 312"
+   "detail": "single value 320"
   },
   {
    "table": "mart.mart_support_training_compliance",
    "column": "is_currently_overdue",
-   "n": 349,
+   "n": 357,
    "rule": "constant",
    "detail": "single value 0"
   },
   {
    "table": "mart.mart_support_training_compliance",
    "column": "passed",
-   "n": 349,
+   "n": 357,
    "rule": "constant",
-   "detail": "single value 312"
+   "detail": "single value 320"
   },
   {
    "table": "mart.mart_support_training_compliance",
    "column": "trigger_reason",
-   "n": 349,
+   "n": 357,
    "rule": "constant",
    "detail": "single value 'onboarding'"
   },
   {
-   "table": "mart.mart_support_voice_service_level",
-   "column": "calls_outbound",
-   "n": 280,
-   "rule": "constant",
-   "detail": "single value '0'"
-  },
-  {
    "table": "mart.mart_transport_load_summary",
    "column": "has_departed",
-   "n": 5167,
+   "n": 5183,
    "rule": "constant",
-   "detail": "single value 5167"
+   "detail": "single value 5183"
   },
   {
    "table": "mart.mart_transport_load_summary",
    "column": "warehouse_location_id",
-   "n": 5167,
+   "n": 5183,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
    "table": "mart.mart_transport_load_summary",
    "column": "warehouse_name",
-   "n": 5167,
+   "n": 5183,
    "rule": "constant",
    "detail": "single value 'Mega Lo Mart Distribution Center #1'"
   },
   {
    "table": "ops.source_freshness_history",
    "column": "error_after_count",
-   "n": 4690,
+   "n": 4830,
    "rule": "constant",
    "detail": "single value '48'"
   },
   {
    "table": "ops.source_freshness_history",
    "column": "error_after_period",
-   "n": 4690,
+   "n": 4830,
    "rule": "constant",
    "detail": "single value 'hour'"
   },
   {
    "table": "ops.source_freshness_history",
    "column": "warn_after_count",
-   "n": 4690,
+   "n": 4830,
    "rule": "constant",
    "detail": "single value '24'"
   },
   {
    "table": "ops.source_freshness_history",
    "column": "warn_after_period",
-   "n": 4690,
+   "n": 4830,
    "rule": "constant",
    "detail": "single value 'hour'"
   },
   {
    "table": "raw_fulfillment.orders",
    "column": "warehouse_location_id",
-   "n": 5523,
+   "n": 5872,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
    "table": "raw_fulfillment.orders",
    "column": "warehouse_name",
-   "n": 5523,
+   "n": 5872,
    "rule": "constant",
    "detail": "single value 'Mega Lo Mart Distribution Center #1'"
   },
   {
    "table": "raw_inv.dsd_delivery_items",
    "column": "supplier_id",
-   "n": 5370,
+   "n": 5311,
    "rule": "constant",
    "detail": "single value '466aee7d-5dc2-4592-b70c-61f7887f6626'"
   },
   {
    "table": "raw_inv.dsd_delivery_items",
    "column": "supplier_name",
-   "n": 5370,
+   "n": 5311,
    "rule": "constant",
    "detail": "single value 'FreshFields Produce'"
   },
@@ -606,21 +571,21 @@
   {
    "table": "raw_inv.supplier_credit_memos",
    "column": "resolved_by",
-   "n": 5996,
+   "n": 6167,
    "rule": "constant",
    "detail": "single value 'vendor'"
   },
   {
    "table": "raw_ordering.store_orders",
    "column": "warehouse_location_id",
-   "n": 5523,
+   "n": 5872,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
    "table": "raw_ordering.store_orders",
    "column": "warehouse_name",
-   "n": 5523,
+   "n": 5872,
    "rule": "constant",
    "detail": "single value 'Mega Lo Mart Distribution Center #1'"
   },
@@ -634,77 +599,70 @@
   {
    "table": "raw_training.assignments",
    "column": "attempts",
-   "n": 1639,
+   "n": 1746,
    "rule": "constant",
    "detail": "single value '1'"
   },
   {
    "table": "raw_training.assignments",
    "column": "status",
-   "n": 1639,
+   "n": 1746,
    "rule": "constant",
    "detail": "single value 'completed'"
   },
   {
    "table": "raw_transport.loads",
    "column": "from_warehouse",
-   "n": 5167,
+   "n": 5183,
    "rule": "constant",
    "detail": "single value 'Mega Lo Mart Distribution Center #1'"
   },
   {
    "table": "raw_transport.loads",
    "column": "warehouse_location_id",
-   "n": 5167,
+   "n": 5183,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
-   "table": "raw_voice.calls",
-   "column": "direction",
-   "n": 37922,
-   "rule": "constant",
-   "detail": "single value 'inbound'"
-  },
-  {
    "table": "staging.stg_fulfillment_orders",
    "column": "warehouse_location_id",
-   "n": 5523,
+   "n": 5872,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
    "table": "staging.stg_inv_dsd_delivery_items",
    "column": "_extract_source",
-   "n": 5370,
+   "n": 5311,
    "rule": "constant",
    "detail": "single value 'inv.dsd_delivery_items'"
   },
   {
    "table": "staging.stg_inv_dsd_delivery_items",
    "column": "is_missed_drop",
-   "n": 5370,
+   "n": 5311,
    "rule": "constant",
    "detail": "single value 0"
   },
   {
    "table": "staging.stg_inv_dsd_delivery_items",
    "column": "source_relation_available",
-   "n": 5370,
+   "n": 5311,
    "rule": "constant",
-   "detail": "single value 5370"
+   "detail": "single value 5311"
   },
   {
    "table": "staging.stg_inv_dsd_delivery_items",
    "column": "supplier_id",
-   "n": 5370,
+   "n": 5311,
    "rule": "constant",
    "detail": "single value '466aee7d-5dc2-4592-b70c-61f7887f6626'"
   },
   {
    "table": "staging.stg_inv_dsd_delivery_items",
    "column": "supplier_name",
-   "n": 5370,
+   "n": 5311,
    "rule": "constant",
    "detail": "single value 'FreshFields Produce'"
   },
@@ -718,23 +676,23 @@
   {
    "table": "staging.stg_inv_short_ship_events",
    "column": "_extract_source",
-   "n": 25262,
+   "n": 26376,
    "rule": "constant",
    "detail": "single value 'inv.short_ship_events'"
   },
   {
    "table": "staging.stg_inv_short_ship_events",
    "column": "quantity_balance_gap",
-   "n": 25262,
+   "n": 26376,
    "rule": "constant",
    "detail": "single value '0.000'"
   },
   {
    "table": "staging.stg_inv_short_ship_events",
    "column": "source_relation_available",
-   "n": 25262,
+   "n": 26376,
    "rule": "constant",
-   "detail": "single value 25262"
+   "detail": "single value 26376"
   },
   {
    "table": "staging.stg_inv_stock_levels",
@@ -746,51 +704,51 @@
   {
    "table": "staging.stg_inv_supplier_credit_memos",
    "column": "_extract_source",
-   "n": 5996,
+   "n": 6167,
    "rule": "constant",
    "detail": "single value 'inv.supplier_credit_memos'"
   },
   {
    "table": "staging.stg_inv_supplier_credit_memos",
    "column": "resolved_by",
-   "n": 5996,
+   "n": 6167,
    "rule": "constant",
    "detail": "single value 'vendor'"
   },
   {
    "table": "staging.stg_inv_supplier_credit_memos",
    "column": "source_relation_available",
-   "n": 5996,
+   "n": 6167,
    "rule": "constant",
-   "detail": "single value 5996"
+   "detail": "single value 6167"
   },
   {
    "table": "staging.stg_ordering_store_orders",
    "column": "warehouse_location_id",
-   "n": 5523,
+   "n": 5872,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
    "table": "staging.stg_pos_customers",
    "column": "_extract_source",
-   "n": 8701,
+   "n": 8730,
    "rule": "constant",
    "detail": "single value 'pos.customers'"
   },
   {
    "table": "staging.stg_pos_customers",
    "column": "source_relation_available",
-   "n": 8701,
+   "n": 8730,
    "rule": "constant",
-   "detail": "single value 8701"
+   "detail": "single value 8730"
   },
   {
    "table": "staging.stg_pos_loyalty_members",
    "column": "customer_id_available",
-   "n": 10499,
+   "n": 10528,
    "rule": "constant",
-   "detail": "single value 10499"
+   "detail": "single value 10528"
   },
   {
    "table": "staging.stg_pos_products",
@@ -802,100 +760,93 @@
   {
    "table": "staging.stg_support_tickets",
    "column": "has_first_response",
-   "n": 19042,
+   "n": 20002,
    "rule": "constant",
-   "detail": "single value 19042"
+   "detail": "single value 20002"
   },
   {
    "table": "staging.stg_support_training_assignments",
    "column": "attempts",
-   "n": 1639,
+   "n": 1746,
    "rule": "constant",
    "detail": "single value '1'"
   },
   {
    "table": "staging.stg_support_training_assignments",
    "column": "has_completed",
-   "n": 1639,
+   "n": 1746,
    "rule": "constant",
-   "detail": "single value 1639"
+   "detail": "single value 1746"
   },
   {
    "table": "staging.stg_support_training_assignments",
    "column": "is_completed",
-   "n": 1639,
+   "n": 1746,
    "rule": "constant",
-   "detail": "single value 1639"
+   "detail": "single value 1746"
   },
   {
    "table": "staging.stg_support_training_assignments",
    "column": "is_open",
-   "n": 1639,
+   "n": 1746,
    "rule": "constant",
    "detail": "single value 0"
   },
   {
    "table": "staging.stg_support_training_assignments",
    "column": "is_overdue",
-   "n": 1639,
+   "n": 1746,
    "rule": "constant",
    "detail": "single value 0"
   },
   {
    "table": "staging.stg_support_training_assignments",
    "column": "status",
-   "n": 1639,
+   "n": 1746,
    "rule": "constant",
    "detail": "single value 'completed'"
   },
   {
    "table": "staging.stg_support_training_assignments",
    "column": "was_overdue",
-   "n": 1639,
+   "n": 1746,
    "rule": "constant",
    "detail": "single value 0"
   },
   {
-   "table": "staging.stg_support_voice_calls",
-   "column": "direction",
-   "n": 37922,
-   "rule": "constant",
-   "detail": "single value 'inbound'"
-  },
-  {
    "table": "staging.stg_transport_loads",
    "column": "from_warehouse",
-   "n": 5167,
+   "n": 5183,
    "rule": "constant",
    "detail": "single value 'Mega Lo Mart Distribution Center #1'"
   },
   {
    "table": "staging.stg_transport_loads",
    "column": "warehouse_location_id",
-   "n": 5167,
+   "n": 5183,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
    "table": "intermediate.int_fulfillment_enriched",
    "column": "requested_delivery_dt",
-   "n": 5523,
+   "n": 5872,
    "rule": "future_dates",
-   "detail": "360/5523 after tomorrow, max=2027-01-01"
+   "detail": "344/5872 after tomorrow, max=2027-01-02"
   },
   {
    "table": "mart.mart_order_cycle_time",
    "column": "requested_delivery_dt",
-   "n": 5523,
+   "n": 5872,
    "rule": "future_dates",
-   "detail": "360/5523 after tomorrow, max=2027-01-01"
+   "detail": "344/5872 after tomorrow, max=2027-01-02"
   },
   {
    "table": "mart.mart_order_fulfillment_funnel",
    "column": "requested_delivery_dt",
-   "n": 5523,
+   "n": 5872,
    "rule": "future_dates",
-   "detail": "360/5523 after tomorrow, max=2027-01-01"
+   "detail": "344/5872 after tomorrow, max=2027-01-02"
   },
   {
    "table": "mart.mart_promotion_effectiveness",
@@ -907,9 +858,9 @@
   {
    "table": "staging.stg_ordering_store_orders",
    "column": "requested_delivery_dt",
-   "n": 5523,
+   "n": 5872,
    "rule": "future_dates",
-   "detail": "360/5523 after tomorrow, max=2027-01-01"
+   "detail": "344/5872 after tomorrow, max=2027-01-02"
   },
   {
    "table": "staging.stg_pricing_weekly_ads",
