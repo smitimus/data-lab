@@ -5,7 +5,7 @@
 different:
 
   * `superset-setup` (compose, stack start) runs it WITHOUT `--require-dashboard`:
-    on a fresh slot the five `mart_support_*` relations do not exist yet, so the
+    on a fresh slot the `mart_support_*` relations do not exist yet, so the
     script DEFERs, creates nothing, and exits 0 — the honest end state;
   * `support_complete_pipeline`'s last task `seed_support_dashboard` runs it AFTER
     `support_dbt` WITH `--require-dashboard`: there a DEFER (or a failed dashboard

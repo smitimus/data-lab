@@ -231,7 +231,7 @@ processes (plus a red control that reproduces the duplicate without it).
   created a "Contact Center Operations" dashboard with zero tiles and exited 0 —
   an empty page that `verify_seed.sh` [4c] then failed ("no charts placed in the
   layout") with no visible cause. It now prints `DEFERRED: no support dataset
-  resolves`, names the five missing `mart_support_*` relations, creates no
+  resolves`, names the missing `mart_support_*` relations, creates no
   dashboard, and still exits 0; a PARTIAL dashboard fails the seed. Same rule in
   `create_missing_dashboards.py`: a section whose dataset was never registered
   aborts the seed rather than dropping a tile in silence. The umbrella's
