@@ -18,13 +18,14 @@ Standalone grocery store mock data generator. Runs the verisim-grocery image as 
 `compose.yaml` interpolates that variable and carries only a fallback, so a clone with no `.env`
 pin still comes up on real, pullable bytes:
 
-    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:1c0c02da5d15…}
+    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:5859e96b9d70…}
 
-The fallback is `sha256:1c0c02da5d15…` — release **1.3.17** (2026-12-29), grocery CI publishing
-again after the vendor-lifecycle clock fix (verisim `t_a22dc38e` / `t_5110a8ab`), published to
-Docker Hub by GitHub Actions `Verisim Grocery CI/CD` run 52521175850 (tags `1.3.17` + `latest`
-with OCI labels version=1.3.17 / revision=58d6447) and recorded with its measurements in
-`docs/image-pins.lock`. The registry is
+The fallback is `sha256:5859e96b9d70…` — release **1.3.22** (2026-12-30), grocery CI publishing
+the vendor-coverage fix (verisim `t_b5339905`: every configured vendor carries a department, no
+schedule-only vendor with zero SKUs), published to Docker Hub by GitHub Actions
+`Verisim Grocery CI/CD` run 52744468955 (tags `1.3.22` + `latest` with OCI labels version=1.3.22 /
+revision=4ae72a1; rollback 1.3.17 = `1c0c02da5d15…`, still on Hub) and recorded with its
+measurements in `docs/image-pins.lock`. The registry is
 pinned to Docker Hub (`docker.io/smiti`): the estate registry lane was retired 2026-12-19
 (`t_18b938c5`), so no slot can point the pull at another registry. A deployed slot normally pins
 its own digest rather than the fallback; what a slot actually runs is what its `.env` says.
@@ -91,6 +92,16 @@ is per-slot, in `.env`.
   `c7c13683…` byte-identical); the 2026-12-29 re-scan (`docs/cve-scan-2026-12-29T0551Z.md`)
   reads 1 / 113 / 269 against 1.3.14's 1 / 118 / 286. 1.3.14 (`a92f69ad110a…`) stays on Hub
   for rollback.
+- **2026-12-30** — the fallback moved to **1.3.22** (`5859e96b9d70…`), CI-published
+  after the grocery vendor-coverage fix (verisim `t_b5339905`: `plan_supplier_assignments`
+  seats every vendor in a pool on at least one department — Deli FRFP -> KEHE, Dairy & Eggs
+  UNFI -> MCLN on the shipped catalogue; existing data dirs repair on next boot, 90 rows);
+  vs 1.3.17 `/app/generator/models/suppliers.py` moved (`77c387ad…`), `/app/config.yaml`
+  comment only (`b750ce05…`), API/UI/generator-main/schema/migrations/packages unchanged.
+  The 2026-12-30T1207Z re-scan (`docs/cve-scan-2026-12-30T1207Z.md`) reads 1 CRITICAL /
+  113 HIGH / 273 MEDIUM, the same package set as 1.3.17 (269 MEDIUM there — the Trivy
+  DB moved). 1.3.17 (`1c0c02da…`)
+  stays on Hub for rollback.
 - **2026-12-29 (2)** — the fallback moved to **1.3.17** (`1c0c02da5d15…`), CI-published again
   after the vendor-lifecycle tests pinned a reference day (PR #120, t_5110a8ab;
   `advance_vendor_lifecycle` gained an optional `today=None` anchor); vs 1.3.15 the API main
@@ -109,7 +120,7 @@ On first start, the generator auto-backfills 30 days of transaction history, the
 
 ## Key Config Files
 - `verisim-grocery/compose.yaml` — its `image:` line interpolates
-  `docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:1c0c02da5d15…}`
+  `docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:5859e96b9d70…}`
   and exposes ports 5499, 8010, 8501. The live pin is `verisim-grocery/.env`, moved with
   `pin-image.sh` (see above) — the default here is only the fallback. The registry is
   pinned to `docker.io/smiti` (estate registry lane retired 2026-12-19, t_18b938c5).

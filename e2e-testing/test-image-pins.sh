@@ -600,7 +600,7 @@ rm -rf "$d"
 # no-op and pass without testing anything).
 d="$(fresh)"
 # shellcheck disable=SC2016  # the sed expression is deliberately single-quoted
-plant "$d/docs/image-pins.md" 's|`1c0c02da5d15|`39f53c449f3b|'
+plant "$d/docs/image-pins.md" 's|`5859e96b9d70|`39f53c449f3b|'
 # `out="$(…)"` on its own line takes table_vs_lock's rc, and a caller running
 # with `set -e` (GitHub Actions runs every `run:` block as `bash -e {0}`) would
 # abort HERE — before the case can count itself, let alone print. The expected

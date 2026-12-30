@@ -422,7 +422,7 @@ CHECK: PASS` at or above the 60-assertion floor plus that host's running-contain
 section. Failures page ntfy directly and via the job's `failure_deliver`; success is
 silent.
 
-## Current state (CVE re-pin batch 2026-12-28 + verisim 1.3.15 image-size, 1.3.16 support keyset-cursor 1.3.17 CI-published, 1.3.18 support voice-outbound, 1.3.19 support team-lead-routing, 1.3.20 support training-lifecycle and 1.3.21 support ticket-first-response re-pins + the slot-local hawser pin — newest scan cve-scan-2026-12-30T1137Z.md; decision cve-decision-2026-12-28.md; objectstore RustFS 1.0.7 → 1.1.0 and aws-cli 2.43.5 → 2.44.8; dockhand v1.0.48 → v1.0.62; homepage v2.9.1 → v2.11.0; python:3.12-slim refreshed 3.12.16 build; verisim-grocery 1.3.17 (2026-12-29); verisim-support 1.3.17 (2026-12-29), verisim-support 1.3.18 (2026-12-30), verisim-support 1.3.19 (2026-12-30), verisim-support 1.3.20 (2026-12-30), verisim-support 1.3.21 (2026-12-30); Marmot catalog images added 2026-12-20; slot-local hawser added 2026-12-29)
+## Current state (CVE re-pin batch 2026-12-28 + verisim 1.3.15 image-size, 1.3.16 support keyset-cursor 1.3.17 CI-published, 1.3.18 support voice-outbound, 1.3.19 support team-lead-routing, 1.3.20 support training-lifecycle, 1.3.21 support ticket-first-response and 1.3.22 grocery vendor-coverage re-pins + the slot-local hawser pin — newest scan cve-scan-2026-12-30T1207Z.md; decision cve-decision-2026-12-28.md; objectstore RustFS 1.0.7 → 1.1.0 and aws-cli 2.43.5 → 2.44.8; dockhand v1.0.48 → v1.0.62; homepage v2.9.1 → v2.11.0; python:3.12-slim refreshed 3.12.16 build; verisim-grocery 1.3.17 (2026-12-29), verisim-grocery 1.3.22 (2026-12-30); verisim-support 1.3.17 (2026-12-29), verisim-support 1.3.18 (2026-12-30), verisim-support 1.3.19 (2026-12-30), verisim-support 1.3.20 (2026-12-30), verisim-support 1.3.21 (2026-12-30); Marmot catalog images added 2026-12-20; slot-local hawser added 2026-12-29)
 
 | image | pin | registry | CVE (CRIT/HIGH) |
 |---|---|---|---|
@@ -430,7 +430,7 @@ silent.
 | `amazon/aws-cli` | `907b541299a1…` (2.44.8) | reachable (Docker Hub) | 0 / 0 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) |
 | `fnsys/dockhand` | `ec63e06a52b4…` (v1.0.62) | reachable (Docker Hub; `latest` == v1.0.62) | 0 / 1 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (was 4 / 54 on v1.0.48: the 4 CRITICAL are gone; 1 fixable HIGH, parse5 8.0.1 → 8.1.1) |
 | `ghcr.io/gethomepage/homepage` | `4a82cc6e2cd6…` (v2.11.0) | reachable (ghcr.io; `latest` == v2.11.0) | 0 / 26 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (was 0 / 36 on v2.9.1; 25 fixable base packages + 1 no-fix promzard) |
-| `docker.io/smiti/verisim-grocery` | `1c0c02da5d15…` (1.3.17) | **reachable** (Docker Hub, published 2026-12-29T12:38Z by GitHub Actions run 52521175850 — grocery CI success after the vendor-lifecycle clock fix, tags `1.3.17` + `latest` with OCI labels version=1.3.17 / revision=58d6447; 1.3.15 `0ca41b4a…` (hand-built) stays on Hub as the rollback; 1.3.16 never published for grocery; pinned literally since 261219 — estate registry lane retired) | 1 / 113 — [scan 2026-12-29T1454Z](cve-scan-2026-12-29T1454Z.md) (same as 1.3.15: same package set; 1 no-fix CRITICAL + 111 no-fix HIGH + 2 fixable vendoring artefacts remain) |
+| `docker.io/smiti/verisim-grocery` | `5859e96b9d70…` (1.3.22) | **reachable** (Docker Hub, published 2026-12-30T12:00Z by GitHub Actions run 52744468955 — grocery CI success after the vendor-coverage fix (every configured vendor carries a department: Deli FRFP→KEHE, Dairy & Eggs UNFI→MCLN), tags `1.3.22` + `latest` with OCI labels version=1.3.22 / revision=4ae72a1; 1.3.17 `1c0c02da…` stays on Hub as the rollback; 1.3.18-1.3.21 were support-only bumps carried in the same repo; pinned literally since 261219 — estate registry lane retired) | 1 / 113 — [scan 2026-12-30T1207Z](cve-scan-2026-12-30T1207Z.md) (273 MEDIUM; same package set as 1.3.17 — 1 no-fix CRITICAL + 111 no-fix HIGH + 2 fixable vendoring artefacts remain) |
 | `smiti/verisim-support` | `a2f9fdfbf6a7…` (1.3.21) | **reachable** (Docker Hub, published 2026-12-30T11:31Z by GitHub Actions run 52740250976 — support CI success, tags `1.3.21` + `latest` with OCI labels version=1.3.21 / revision=9a34c1a; 1.3.20 `a8bfed36…` stays on Hub as the rollback) | 1 / 113 — [scan 2026-12-30T1137Z](cve-scan-2026-12-30T1137Z.md) (273 MEDIUM; same package set as 1.3.20 — 1 no-fix CRITICAL libxml2 CVE-2026-6653 + 111 Debian no-fix HIGH + 2 fixable vendoring artefacts t_4aad7821) |
 | `python:3.12-slim` | `df5f432edede…` (3.12.16) | reachable (Docker Hub; refreshed build 2026-12-23) | 0 / 53 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (12 fixable HIGH closed vs the `5e2bdb1b` build; 53 no-fix remain, accept-with-note) |
 | `ghcr.io/marmotdata/marmot` | `4be8ddd2c6d6…` (0.16.3) | reachable (ghcr.io, public) | 0 / 1 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (no-fix go-jose; accept-with-note in [the decision](cve-decision-2026-12-28.md); pin == latest) |
@@ -540,7 +540,28 @@ residual is the same 1 no-fix CRITICAL (libxml2 CVE-2026-6653) + 111 Debian no-f
 `latest` as index `7511efd3…` (OCI labels version=1.3.16 / revision=b447cea); 1.3.15
 (`5c66c48c…`) stays on Hub as the rollback. A count is a dated record; a re-pin re-scans.
 
-The newest record is [`cve-scan-2026-12-30T1137Z.md`](cve-scan-2026-12-30T1137Z.md)
+The newest record is [`cve-scan-2026-12-30T1207Z.md`](cve-scan-2026-12-30T1207Z.md)
+(Trivy 0.77.0 on prod/109, `--host root@192.168.3.9`, 2026-12-30T12:07:36Z), the re-scan
+taken when the grocery pin moved to **1.3.22** (t_e8b25599; verisim t_b5339905 — the
+grocery generator now gives every configured vendor at least one department, so no
+vendor is left with delivery schedules and zero SKUs; on the shipped catalogue Deli
+moves FreshFields → KeHE and Dairy & Eggs UNFI → McLane; Gitea main `4ae72a1`, VERSION
+1.3.22): all 10 entries scanned, `not-scanned: 0`. The moved row reads **1 CRITICAL /
+113 HIGH / 273 MEDIUM** — `verisim-grocery@5859e96b9d70…` (`source=local-id`: the 1.3.22
+bytes were pulled on prod/109 before the scan; same package set as 1.3.17, [scan
+2026-12-29T1454Z](cve-scan-2026-12-29T1454Z.md) read 269 MEDIUM — the delta is the Trivy
+DB moving; the release changes `suppliers.py` and a config comment only, no new Python
+package, no migration change). `Verisim Grocery CI/CD` run 52744468955 succeeded at
+2026-12-30T12:00Z on the mirror push of `4ae72a1` and published `1.3.22` + `latest` as
+index `5859e96b…` (OCI labels version=1.3.22 / revision=4ae72a1; no bare-SHA tag, PR
+#123 — Hub lists 22 grocery tags); `1.3.17` (`1c0c02da…`) stays on Hub as the rollback.
+The same mirror push also published 1.3.22 for verisim-support (`aa461905…`) and
+verisim-gas-station (`6ed3ba4a…`); neither pin is moved by this card. Residual unchanged
+and accepted in [`cve-decision-2026-12-28.md`](cve-decision-2026-12-28.md): 1 no-fix
+CRITICAL (libxml2 CVE-2026-6653) + 111 Debian no-fix HIGH + 2 fixable vendoring
+artefacts (`t_4aad7821`). A count is a dated record; a re-pin re-scans.
+
+The previous record was [`cve-scan-2026-12-30T1137Z.md`](cve-scan-2026-12-30T1137Z.md)
 (Trivy 0.77.0 on prod/109, `--host root@192.168.3.9`, 2026-12-30T11:35:49Z), the re-scan
 taken when the support pin moved to **1.3.21** (t_3763efac; verisim t_529c17bb — the
 support ticket generator now stamps `first_response_dt` only when an agent actually

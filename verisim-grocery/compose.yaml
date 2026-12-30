@@ -206,7 +206,33 @@
 #          index sha256:1c0c02da5d15… (amd64 child 39b90e9dc99a…, plus one unknown/unknown
 #          attestation — no arm64). Rollback 1.3.15 = 0ca41b4ada80… (hand-built, still on Hub).
 #          The reviewed record and CVE clause are in docs/image-pins.lock; the dated re-scan
-#          is docs/cve-scan-2026-12-29T1454Z.md.
+#          is docs/cve-scan-2026-12-29T1454Z.md. Superseded by the 1.3.22 fallback
+#          below (261230).
+# 261230 - THE FALLBACK MOVES TO 1.3.22 — GROCERY EVERY CONFIGURED VENDOR CARRIES A
+#          DEPARTMENT (t_e8b25599; verisim card t_b5339905). 1.3.22 = Gitea main 4ae72a1
+#          (release commit over 5f5df9d = merge of branch t_b5339905-dsd-vendor-assignment
+#          @ ae113cf over 9a34c1a; VERSION/pyproject 1.3.22). plan_supplier_assignments
+#          resolves departments to pools (pool_key) and then repairs coverage
+#          (_seat_departments): every vendor in a pool gets at least one department
+#          whenever the catalogue holds at least as many departments as vendors in that
+#          pool — incumbent / deterministic draw stays the preference, an empty vendor
+#          takes one department from the vendor holding the most (ties: earliest vendor
+#          code; first department by name); a covered map is untouched. On the shipped
+#          catalogue two departments move: Deli FRFP -> KEHE, Dairy & Eggs UNFI -> MCLN;
+#          fresh install SKUs per vendor CSWG 90 / FRFP 45 / KEHE 45 / MCLN 45 / NASH 90 /
+#          SVAL 90 / UNFI 90 (was 90/90/0/0/90/90/135); an existing data dir repairs on
+#          next boot by moving the 90 surplus inv.products rows (405 already correct).
+#          vs the pinned 1.3.17 bytes: /app/generator/models/suppliers.py 77c387ad…
+#          (was 9880d177…), /app/config.yaml b750ce05… (comment only; was 2b02ecc8…);
+#          api/main.py ec03a6bf…, ui/app.py 448e5030…, generator/main.py d55c31c9…,
+#          entrypoint.sh 11093095…, schema.sql 9350e7aa…, migrations 001-009 and the
+#          package set unchanged. Published by GitHub Actions `Verisim Grocery CI/CD` run
+#          52744468955 (push 4ae72a1, success 2026-12-30T12:00Z): tags `1.3.22` / `latest`
+#          (OCI labels version=1.3.22 / revision=4ae72a13b3c6e1fcd08146a45343d727a895f3fc;
+#          no bare-SHA tag, PR #123) answer index sha256:5859e96b9d70… (amd64 child
+#          9e42c8f305cd…, plus one unknown/unknown attestation — no arm64). Rollback
+#          1.3.17 = 1c0c02da5d15… (still on Hub). The reviewed record and CVE clause are in
+#          docs/image-pins.lock; the dated re-scan is docs/cve-scan-2026-12-30T1207Z.md.
 
 services:
 
@@ -333,14 +359,16 @@ services:
     # actually run; do not infer it from this file.
     #
     # The default below is the last digest THIS REPO published and verified
-    # (verisim 58d6447 / release 1.3.17, 2026-12-29 — see the 261229 (2) notes at the
-    # top of this file). 1.3.17 is the CI-published release after the vendor-lifecycle
-    # clock fix (verisim t_a22dc38e, PR #120 / t_5110a8ab; `advance_vendor_lifecycle`
-    # takes an optional today=None anchor, default wall clock): vs the 1.3.15 bytes
-    # /app/api/main.py is ec03a6bf… (carries the 1.3.16 keyset cursor) and
-    # /app/generator/models/suppliers.py 9880d177…; /app/ui/app.py 448e5030…,
-    # /app/migrations 001-009, config and package set unchanged — every contract
-    # property 1.3.9/1.3.10 introduced is unchanged. It is what a clone
+    # (verisim 4ae72a1 / release 1.3.22, 2026-12-30 — see the 261230 note at the
+    # top of this file). 1.3.22 is the CI-published release where every configured
+    # vendor carries a department (verisim t_b5339905; no schedule-only vendor with
+    # zero SKUs — Deli FRFP -> KEHE, Dairy & Eggs UNFI -> MCLN on the shipped
+    # catalogue): vs the 1.3.17 bytes /app/generator/models/suppliers.py is 77c387ad…
+    # (was 9880d177…) and /app/config.yaml b750ce05… (comment only; was 2b02ecc8…);
+    # /app/api/main.py ec03a6bf…, /app/ui/app.py 448e5030…, /app/generator/main.py
+    # d55c31c9…, /app/generator/schema.sql 9350e7aa…, /app/migrations 001-009 and the
+    # package set unchanged — every contract property 1.3.9/1.3.10 introduced is
+    # unchanged. It is what a clone
     # with no `.env` pin runs, so a fresh slot
     # still comes up on real, pullable bytes instead of failing at `compose config`.
     # It is also what a slot silently falls back to if its `.env` is lost — which is
@@ -355,7 +383,7 @@ services:
     # 41 TABLE_CONFIGS routes, and it carries 160c473 / 5849c64 / 76aae63 — the three
     # fixes that made the site-local override on dev/106 necessary in the first
     # place (t_b3be20ca), so that override has no reason to exist any more.
-    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:1c0c02da5d1555efc0c17e60b870cdf84e85006280e8f1850aef264435d25705}
+    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:5859e96b9d70a1b49bf59fa54ddc0ba0ceec81e354f30c401305a415a4f5b13f}
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
     # on a host that already holds the pinned image. A host that does NOT hold them
