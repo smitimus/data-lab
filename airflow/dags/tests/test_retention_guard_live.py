@@ -1615,6 +1615,226 @@ def check_grain_source(ar, r: Result) -> None:
         src.close()
 
 
+DAYHOLD = "retention_selftest_dayhold"
+DAYHOLD_SRC = "retention_selftest_dayhold_src"
+DAYHOLD_REL = "raw_timeclock.events"
+DAYHOLD_PARTNER = "raw_pos.transactions"
+DAYHOLD_RETURNS = "raw_pos.returns"
+
+
+def _day_hold_entries(ar, schema: str, target: str):
+    """The real timeclock + transactions + returns entries on a scratch schema.
+
+    `day_hold_with` is remapped like `rel`, and the partner's blocker is a REAL
+    registry child (`returns`) carrying a return inside the window, so the graph
+    is closed and `_annotate_and_order` derives returns → transactions → events
+    from a list that gives timeclock FIRST. The fixture's return is the only reason
+    the old sale survives — a synthetic child outside the registry could not be
+    ordered by the same graph.
+    """
+    if target == "source":
+        by_rel = {e["rel"]: e for e in ar.resolve_registry("source")}
+        tc = dict(by_rel[ar.to_source_name(DAYHOLD_REL)])
+        tx = dict(by_rel[ar.to_source_name(DAYHOLD_PARTNER)])
+        ret = dict(by_rel[ar.to_source_name(DAYHOLD_RETURNS)])
+    else:
+        by_rel = {e["rel"]: e for e in ar.RELATION_REGISTRY}
+        tc = dict(by_rel[DAYHOLD_REL])
+        tx = dict(by_rel[DAYHOLD_PARTNER])
+        ret = dict(by_rel[DAYHOLD_RETURNS])
+    tc["rel"] = f"{schema}.events"
+    tx["rel"] = f"{schema}.transactions"
+    ret["rel"] = f"{schema}.returns"
+    tc["blocking_children"] = []
+    ret["blocking_children"] = []
+    tx["blocking_children"] = [
+        {"rel": ret["rel"], "fk_col": "transaction_id", "pk_col": "transaction_id"}]
+    tc["day_hold_with"] = tx["rel"]
+    return tc, tx, ret
+
+
+def check_day_hold(ar, r: Result, target: str) -> None:
+    """A punch day is held while its sales survive, and follows them out (t_f87dd254).
+
+    THE DEFECT. verisim `SEMA-35` on test/107, 2026-12-30: 13 trading days
+    (2026-11-16…11-28) kept 1…2,257 `pos.transactions` rows each and 0 punches.
+    The family (§3c) and chain (§3d) rules hold a slice of an OLD day back — a
+    return inside the window on one sale, and the member's later ledger rows —
+    while `timeclock.events` has no FK edge to `pos.transactions`, so those days
+    lost their punches the day the cutoff passed them. The fix is the DAY-PEER
+    guard: `raw_timeclock.events` declares `day_hold_with: raw_pos.transactions`,
+    the partner is ordered first, and the punch DELETE refuses any row whose
+    business day still has a partner row.
+
+    THE FIXTURE, on one scratch schema (EDW = TEXT dates, source = timestamptz):
+      * 5 days before the cutoff — a sale held by a `returns` row inside the
+        window, plus TWO punches on that same business day (in and out);
+      * 7 days before — a sale that goes, plus two punches that go WITH it;
+      * 9 days before — punches on a day with no sale at all (they must go; the
+        rule is not "keep every punch").
+    `apply()` runs the entries listed timeclock-FIRST, so the derived order
+    (returns → transactions → events) is the dependency doing the work, not the
+    list order. The assertions: the partner is reported first; the held day's sale
+    AND its two punches survive; the free day's sale and its punches go; the
+    sale-less punch day goes; the report says `held=2` by the partner; `verify` is
+    CLEAN (held punches are not "STILL THERE"); and the TEETH control — the same
+    guarded count with `day_hold_with` stripped reports those 2 punches as
+    deletable. Then the return is aged out and ONE more run takes the return, the
+    sale AND both punches together, so the hold is a delay and not a leak.
+    """
+    label = f"{target} ({'typed' if target == 'source' else 'text'})"
+    schema = DAYHOLD_SRC if target == "source" else DAYHOLD
+    typed = target == "source"
+    try:
+        conn = ar.connect(profiles_dir=ar.PROFILES_DIR,
+                          dsn=ar.source_dsn() if typed else None,
+                          profile_name=ar.PROFILE_NAME)
+    except Exception as exc:                              # noqa: BLE001 - diagnostic
+        print(f"  SKIP  day-hold {label} — no connection here "
+              f"({type(exc).__name__})")
+        return
+    conn.autocommit = False
+    days = ar.DEFAULT_SOURCE_DAYS if typed else ar.DEFAULT_RAW_DAYS
+    tc, tx, ret = _day_hold_entries(ar, schema, target)
+    registry = ar._annotate_and_order([tc, tx, ret], f"day-hold {target} test")
+    tcol = "timestamptz" if typed else "text"
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+            cur.execute(f"CREATE SCHEMA {schema}")
+            cur.execute(f"CREATE TABLE {tx['rel']} (transaction_id text PRIMARY KEY, "
+                        f"transaction_dt {tcol})")
+            cur.execute(f"CREATE TABLE {tc['rel']} (event_id text PRIMARY KEY, "
+                        f"employee_id text, event_dt {tcol})")
+            cur.execute(f"CREATE TABLE {ret['rel']} (return_id text PRIMARY KEY, "
+                        f"transaction_id text, return_dt {tcol})")
+            cur.execute(f"SELECT {ar.cutoff_sql(days, ar.GRAIN_DAY)}")
+            day_cutoff = cur.fetchone()[0]
+
+            def ts(days_before: float, hours: float = 12.0):
+                value = (day_cutoff - timedelta(days=days_before)
+                         + timedelta(hours=hours))
+                return value if typed else value.isoformat()
+
+            held_day, free_day, orphan_day = ts(5), ts(7), ts(9)
+            cur.execute(f"INSERT INTO {tx['rel']} VALUES ('t-held', %s), ('t-free', %s)",
+                        [held_day, free_day])
+            cur.execute(f"INSERT INTO {ret['rel']} VALUES ('r-live', 't-held', %s)",
+                        [ts(-1)])
+            cur.execute(
+                f"INSERT INTO {tc['rel']} VALUES "
+                f"('e-held-in', 'E1', %s), ('e-held-out', 'E1', %s), "
+                f"('e-free-in', 'E2', %s), ('e-free-out', 'E2', %s), "
+                f"('e-orphan', 'E3', %s)",
+                [ts(5, 10), ts(5, 14), ts(7, 10), ts(7, 14), ts(9)])
+        conn.commit()
+        print(f"  day-hold {label} — scratch schema {schema}, window {days}d, "
+              f"day cutoff {str(day_cutoff)[:19]}, entries listed timeclock-first")
+
+        rows = ar.apply(conn, registry, days, ar.DEFAULT_MAX_ROWS,
+                        family=registry, log=lambda *_: None)
+        order = [row["relation"] for row in rows]
+        if order != [ret["rel"], tx["rel"], tc["rel"]]:
+            r.fail(f"{label}: the partner is deleted before the held relation",
+                   f"apply order {order} — the list gave timeclock FIRST and the "
+                   f"derived dependency must put returns, then {tx['rel']}, ahead "
+                   "of it")
+        else:
+            r.ok(f"{label}: the partner is deleted before the held relation",
+                 f"{ret['rel']} -> {tx['rel']} -> {tc['rel']} from a "
+                 "timeclock-first list")
+        left_tx = _count(conn, tx["rel"])
+        left_ev = _count(conn, tc["rel"])
+        left_ret = _count(conn, ret["rel"])
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT event_id FROM {tc['rel']} ORDER BY event_id")
+            remaining_events = [x[0] for x in cur.fetchall()]
+        if (remaining_events != ["e-held-in", "e-held-out"] or left_tx != 1
+                or left_ret != 1):
+            r.fail(f"{label}: a held sale keeps its day's punches",
+                   f"events left {remaining_events}, transactions left {left_tx}, "
+                   f"returns left {left_ret} — expected the two punches of the held "
+                   "day, its one sale, and r-live still there (it is inside the "
+                   "window, so it is not a candidate at all)")
+        else:
+            r.ok(f"{label}: a held sale keeps its day's punches",
+                 "e-held-in + e-held-out survive with t-held; r-live stays (inside "
+                 "the window); t-free with its 2 punches and the sale-less "
+                 "e-orphan went")
+        # the free day and the sale-less day really did leave (not a global hold)
+        if any(e in remaining_events for e in ("e-free-in", "e-free-out", "e-orphan")):
+            r.fail(f"{label}: punches leave when their day has no surviving sale",
+                   f"still there: {remaining_events}")
+        else:
+            r.ok(f"{label}: punches leave when their day has no surviving sale",
+                 "e-free-in/out (sale deleted) and e-orphan (no sale at all) gone")
+        tc_row = next(row for row in rows if row["relation"] == tc["rel"])
+        if (tc_row["planned"], tc_row["deleted"], tc_row.get("held")) != (5, 3, 2) \
+                or tc_row.get("held_by") != [tx["rel"]]:
+            r.fail(f"{label}: the report says why the punches were held",
+                   f"planned={tc_row['planned']} deleted={tc_row['deleted']} "
+                   f"held={tc_row.get('held')!r} held_by={tc_row.get('held_by')!r} "
+                   f"— expected 5/3/2 held by {tx['rel']}")
+        else:
+            r.ok(f"{label}: the report says why the punches were held",
+                 f"planned 5, deleted 3, held 2 by {tx['rel']}")
+        # verify must be clean: a held punch is NOT a row 'still older than cutoff'
+        checked = ar.verify(conn, [dict(tc, blocking_children=[])], days,
+                            family=registry)
+        remaining = checked[0]["remaining_older_than_cutoff"] if checked else None
+        if remaining != 0:
+            r.fail(f"{label}: verify treats a held punch as clean",
+                   f"remaining_older_than_cutoff={remaining!r} — held punches read "
+                   "as STILL THERE and red the night's run")
+        else:
+            r.ok(f"{label}: verify treats a held punch as clean",
+                 "0 remaining with the day-hold in the guarded count")
+        # TEETH: the same guarded count with the declaration stripped sees the 2
+        stripped = {k: v for k, v in tc.items() if k != "day_hold_with"}
+        blind = ar.count_sql(stripped, guard=True, registry=registry)
+        with conn.cursor() as cur:
+            cur.execute(blind, {"cutoff": day_cutoff})
+            blind_n = cur.fetchone()[0]
+        if blind_n != 2:
+            r.fail(f"{label}: the day-hold guard has teeth",
+                   f"the guarded count without day_hold_with reports {blind_n} "
+                   "row(s), expected 2 (the held punches) — a guard that cannot "
+                   "be shown to change the answer proves nothing")
+        else:
+            r.ok(f"{label}: the day-hold guard has teeth",
+                 "without day_hold_with the same guarded count reports the 2 held "
+                 "punches as deletable")
+        # PHASE 2: the return ages out -> return, sale AND both punches go together
+        with conn.cursor() as cur:
+            cur.execute(f"UPDATE {ret['rel']} SET return_dt = %s", [ts(days + 3)])
+        conn.commit()
+        rows = ar.apply(conn, registry, days, ar.DEFAULT_MAX_ROWS,
+                        family=registry, log=lambda *_: None)
+        left_tx = _count(conn, tx["rel"])
+        left_ev = _count(conn, tc["rel"])
+        left_ret = _count(conn, ret["rel"])
+        tc_row = next(row for row in rows if row["relation"] == tc["rel"])
+        if left_tx or left_ev or left_ret or tc_row["deleted"] != 2 \
+                or tc_row.get("held"):
+            r.fail(f"{label}: the held day follows its last sale out",
+                   f"left transactions={left_tx} events={left_ev} returns="
+                   f"{left_ret}, tc row planned={tc_row['planned']} "
+                   f"deleted={tc_row['deleted']} held={tc_row.get('held')!r} — "
+                   "expected all three gone in one run, nothing held")
+        else:
+            r.ok(f"{label}: the held day follows its last sale out",
+                 "the return aged out, one run deletes r-live, t-held and its 2 "
+                 "punches (nothing left in any table)")
+    finally:
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+            conn.commit()
+        except Exception as exc:                          # noqa: BLE001 - diagnostic
+            print(f"cleanup: could not drop {schema} ({exc})")
+        conn.close()
+
+
 def main() -> int:
     ar = load_tool()
     try:
@@ -1796,6 +2016,9 @@ def main() -> int:
     # ── 8. a DAY is deleted whole, or not at all (an instant cutoff splits it) ─
     check_grain_edw(ar, r)
     check_grain_source(ar, r)
+    # ── 9. a punch day is HELD WITH its trading day (t_f87dd254; SEMA-35) ─────
+    check_day_hold(ar, r, "edw")
+    check_day_hold(ar, r, "source")
 
     print()
     if r.failures:

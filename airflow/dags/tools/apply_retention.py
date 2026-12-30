@@ -110,6 +110,21 @@ the instant each relation was actually cut at. The price is at most 23 hours of 
 retention per relation and it is the safe direction: the day that is kept is kept
 whole.
 
+…and a PUNCH STREAM is deleted only with its trading day (t_f87dd254; verisim
+SEMA-35). The family (§3c) and chain (§3d) rules hold a slice of an OLD trading day
+back — an old transaction whose return is still inside the window, and by the chain
+rule every later ledger row of that member, which in turn holds their transactions —
+while `timeclock.events` has no FK edge to `pos.transactions` and those days' punches
+were deleted as soon as the cutoff passed them. On test/107 that left **13 punch-less
+trading days 2026-11-16 … 2026-11-28** with 1…2,257 surviving POS rows each, above
+verisim's `SEMA35_FLOOR` and with `prod/109` at 0 (measured 2026-12-30). The trade is
+one relation: `raw_timeclock.events` declares `day_hold_with: raw_pos.transactions`,
+and its delete refuses any row whose business day still has a row in the partner AFTER
+the partner's own delete (`day_hold_guard_sql`) — so the partner is ordered first and
+a day loses its punches only when it has no sales left. It costs the punch rows of
+those days only: 288–316 rows/day, against 1,702–5,794 transactions/day on the same
+slot.
+
 …and a relation whose DERIVED state lives in another table is pruned only together
 with the source-side re-derive that repairs it (t_0e8e2bc7 → t_65c17e10). The three
 rules above make a row's neighbourhood atomic and the chain rule keeps the identity
@@ -334,7 +349,21 @@ RELATION_REGISTRY: tuple[dict, ...] = (
              "ingest reach; a day old enough to be outside it is safe to drop"},
     # --- labour / clock ----------------------------------------------------
     {"rel": "raw_hr.schedules", "date_col": "scheduled_date", "grain": "day"},
-    {"rel": "raw_timeclock.events", "date_col": "event_dt", "grain": "day"},
+    # THE PUNCH STREAM AGES WITH ITS TRADING DAY (t_f87dd254; verisim SEMA-35).
+    # `timeclock.events` has no FK edge to `pos.transactions`, so the family rule
+    # (§3c) cannot see it: an old day whose transactions are held by a return or the
+    # chain rule kept its sales and lost its punches as soon as the cutoff passed.
+    # Measured on test/107 2026-12-30: 13 punch-less trading days 2026-11-16…11-28
+    # (1…2,257 POS rows each, 0 punches; `pos.transactions` min 11-16 vs
+    # `timeclock.events` min 11-29). `day_hold_with` names the partner whose day the
+    # rows may not leave: no punch of day D is deleted while ANY `pos.transactions`
+    # row of day D survives the same run (`day_hold_guard_sql`), and the partner is
+    # ordered first (`_annotate_and_order`). A day with no sales left still leaves
+    # the window on schedule.
+    {"rel": "raw_timeclock.events", "date_col": "event_dt", "grain": "day",
+     "day_hold_with": "raw_pos.transactions",
+     "note": "a day with sales has a punch stream: held while any pos.transactions "
+             "row of that business day survives (SEMA-35, t_f87dd254)"},
     # --- pricing / ads -----------------------------------------------------
     {"rel": "raw_pricing.ad_items", "mode": "parent",
      "parent": "raw_pricing.weekly_ads", "parent_key": "ad_id",
@@ -666,8 +695,16 @@ def _annotate_and_order(registry: list[dict], what: str) -> list[dict]:
         for rel in order:
             if rel in emitted:
                 continue
-            children = {c["rel"] for c in by_rel[rel].get("blocking_children", [])}
-            if children <= set(emitted):
+            deps = {c["rel"] for c in by_rel[rel].get("blocking_children", [])}
+            # A relation that is HELD WITH another relation's day (t_f87dd254) has
+            # to be deleted AFTER it: its guard asks whether the partner still has a
+            # row on the same business day, and that answer is only what the run
+            # leaves behind once the partner's own delete has run. Adding it to the
+            # dependency set (rather than to `blocking_children`) orders the pair
+            # without a column-level FK clause that does not exist.
+            if by_rel[rel].get("day_hold_with") in by_rel:
+                deps.add(by_rel[rel]["day_hold_with"])
+            if deps <= set(emitted):
                 emitted.append(rel)
                 progressed = True
         if not progressed:
@@ -958,6 +995,7 @@ def _statement(item: dict, head: str, guard: bool,
         cond += blocking_children_sql(item, alias)
         cond += family_guard_sql(item, alias, registry)
         cond += chain_guard_sql(item, alias, registry)
+        cond += day_hold_guard_sql(item, alias, registry)
     return f"{body} WHERE {cond}"
 
 
@@ -1276,6 +1314,58 @@ def chain_guard_sql(item: dict, alias: str = "t",
     return "".join(clauses)
 
 
+def day_hold_guard_sql(item: dict, alias: str = "t",
+                       registry: list[dict] | None = None) -> str:
+    """`AND NOT EXISTS (<a partner row on the same BUSINESS day>)` (t_f87dd254).
+
+    The punch stream is the half of verisim's SEMA-35 that the family rule (§3c)
+    cannot hold: `timeclock.events` has no column naming a transaction, so no edge in
+    the FK graph connects it to `pos.transactions`. An old day whose transactions
+    survive (a return inside the window, or the chain rule §3d pinning a member's
+    newer ledger rows) therefore lost its punches as soon as the cutoff passed —
+    measured on test/107 2026-12-30: 13 punch-less trading days 2026-11-16…11-28
+    with 1…2,257 surviving sales rows, `timeclock.events` min 11-29.
+
+    The declaration lives on the entry that must be HELD (`day_hold_with`), and the
+    clause reads the partner's CURRENT rows: the partner is ordered first by
+    `_annotate_and_order`, so by the time this DELETE runs the rows that remain are
+    the ones the run left behind. A whole day is held or released together because
+    every row of day D sees the same partner rows; and a day whose last sale was
+    deleted in this run loses its punches in the same run.
+
+    Both sides are compared as a local DATE in `BUSINESS_TIMEZONE`, never as raw
+    `::date`: the models and `cutoff_sql` group the business day in that zone, and
+    the session's TimeZone is not the authority (a UTC session would put the day
+    boundary at 19:00 local). A NULL/unparseable date casts to NULL on both sides,
+    so `own = other` is NULL, the NOT EXISTS is true, and the row falls through to
+    the date predicate — which `date_expr` has already kept for the same reason.
+
+    Empty when the entry declares no `day_hold_with`, when no graph is supplied, or
+    when the partner is not in the graph — the same fail-open shape `family_guard_sql`
+    uses for a relation it cannot place. An absent partner has no rows to hold with
+    (`without_absent` drops the entry's need for it, and the partner cannot be
+    deleted while the relation it holds is still there in a `--table` run's graph).
+    """
+    partner = item.get("day_hold_with")
+    if not partner or not registry:
+        return ""
+    by_rel = {e["rel"]: e for e in registry}
+    if item["rel"] not in by_rel or partner not in by_rel:
+        return ""
+    p = by_rel[partner]
+    if is_parent_mode(p) or not p.get("date_col"):
+        return ""
+
+    def local_day(col: str, typed: bool) -> str:
+        return (f"({date_expr(col, typed)}"
+                f" AT TIME ZONE '{BUSINESS_TIMEZONE}')::date")
+
+    own = local_day(alias + "." + item["date_col"], bool(item.get("typed_dates")))
+    other = local_day("hp." + p["date_col"], bool(p.get("typed_dates")))
+    return (f" AND NOT EXISTS (SELECT 1 FROM {partner} hp"
+            f" WHERE {other} = {own})")
+
+
 def grain_of(item: dict) -> str:
     """The cutoff grain of one registry entry, or a refusal.
 
@@ -1398,7 +1488,13 @@ def without_absent(registry: list[dict], present: set[str]) -> tuple[list[dict],
         the child passed the presence check, and `plan` died on
         `relation "raw_pos.transactions" does not exist`. Presence is a snapshot
         of a layer that is being BUILT in the same minutes, so it has to be
-        applied to both ends of every entry.
+        applied to both ends of every entry;
+      * its `day_hold_with` partner (t_f87dd254): the guard clause names that
+        relation, so an absent partner is an UndefinedTable on the next DELETE.
+        Skipping the entry is also the safe direction — where the partner has not
+        been created yet there are no partner rows to hold any day with, and
+        deleting the held relation first is the one thing this rule exists to
+        prevent.
 
     An absent child is also dropped from every parent's `blocking_children` — a
     `NOT EXISTS (SELECT 1 FROM <absent>)` is the same crash one level down.
@@ -1412,6 +1508,8 @@ def without_absent(registry: list[dict], present: set[str]) -> tuple[list[dict],
         needed = [entry["rel"]]
         if entry.get("parent"):
             needed.append(entry["parent"])
+        if entry.get("day_hold_with"):
+            needed.append(entry["day_hold_with"])
         missing = [rel for rel in needed if rel not in present]
         for rel in missing:
             if rel not in absent:
@@ -1588,6 +1686,11 @@ def resolve_registry(target: str, only: list[str] | None = None) -> list[dict]:
             entry["rel"] = to_source_name(entry["rel"])
             if is_parent_mode(entry):
                 entry["parent"] = to_source_name(entry["parent"])
+            if entry.get("day_hold_with"):
+                # Same name transform as `parent`: the partner is a registry
+                # relation, so on the source it is `pos.transactions`, not
+                # `raw_pos.transactions` (t_f87dd254).
+                entry["day_hold_with"] = to_source_name(entry["day_hold_with"])
             # A derived-state relation keeps its place in the graph AND its delete:
             # what it gains is the repair that has to run with it. Set AFTER the
             # mapping, because `plan`/`apply` key off `item["rel"]` (source names).
@@ -1811,7 +1914,8 @@ def apply_ledger_prune(cur, item: dict, cutoff, planned: int, descriptor: dict,
     # `planned - deleted` would otherwise be an unexplained shortfall. Recorded in the
     # audit detail (the same fact every other relation reports as `held`/`held_by`).
     held_by = sorted({c["rel"] for c in item.get("blocking_children") or []}
-                     | set(family_roots(item["rel"], family or [])))
+                     | set(family_roots(item["rel"], family or []))
+                     | ({item["day_hold_with"]} if item.get("day_hold_with") else set()))
     return {"relation": item["rel"], "cutoff": cutoff.isoformat(),
             "grain": grain_of(item), "planned": planned, "deleted": deleted,
             "rederive": {"function": descriptor["function"],
@@ -1939,7 +2043,9 @@ def apply(conn, registry: list[dict], days: int, max_rows: int,
                    "grain": grain_of(item),
                    "planned": planned, "deleted": deleted}
             held_by = sorted({c["rel"] for c in item.get("blocking_children") or []}
-                             | set(family_roots(item["rel"], family)))
+                             | set(family_roots(item["rel"], family))
+                             | ({item["day_hold_with"]}
+                                if item.get("day_hold_with") else set()))
             if held_by:
                 # The difference is not a rounding artefact: it is the rows this
                 # policy could not take because a child inside the window still
@@ -2292,6 +2398,9 @@ def main(argv: list[str] | None = None) -> int:
             report["edw_parent_guards"] = {
                 e["rel"]: [c["rel"] for c in e.get("blocking_children") or []]
                 for e in registry if e.get("blocking_children")}
+            report["edw_day_hold_guards"] = {
+                e["rel"]: e["day_hold_with"]
+                for e in registry if e.get("day_hold_with")}
 
 
             if not args.prune_orphans:
@@ -2439,6 +2548,9 @@ def main(argv: list[str] | None = None) -> int:
             report["source_parent_guards"] = {
                 e["rel"]: [c["rel"] for c in e.get("blocking_children") or []]
                 for e in registry if e.get("blocking_children")}
+            report["source_day_hold_guards"] = {
+                e["rel"]: e["day_hold_with"]
+                for e in registry if e.get("day_hold_with")}
 
 
         if args.prune_orphans:

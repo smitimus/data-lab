@@ -1060,7 +1060,8 @@ form is `function timezone(unknown, interval) does not exist`.
 The choice is **per relation**, carried by the registry entry:
 
 ```python
-{"rel": "raw_timeclock.events", "date_col": "event_dt", "grain": "day"},
+{"rel": "raw_timeclock.events", "date_col": "event_dt", "grain": "day",
+ "day_hold_with": "raw_pos.transactions"},
 ```
 
 All 28 entries declare `grain="day"` — every relation here carries a per-day invariant
@@ -1132,6 +1133,73 @@ Measured on the slot, 2026-12-07 01:46:40 EST — an off-schedule instant:
   is what puts the boundary inside the live data (the CLI refuses below 32 by design);
   the code path is `apply()` unchanged, so what differs between the two rows is only
   the grain.
+
+### 3e-bis. A punch stream is deleted only with its trading day (t_f87dd254; verisim SEMA-35)
+
+The day rule above makes one relation's day whole; it does not bind two RELATIONS
+that cover the same trading day. `timeclock.events` has no FK edge to
+`pos.transactions`, so the family rule (§3c) cannot see that a punch day's **sales**
+are still there, and the chain rule (§3d) makes that happen far more often than one
+held return suggests: a member's oldest recent-return sale pins their newer ledger
+rows, those ledger rows hold their transactions (`pos.transactions` is their FK
+parent), and the transaction holds its day's items. Measured on **test/107,
+2026-12-30** (31-day source window, cutoff `2026-11-29 00:00-05`):
+**13 punch-less trading days 2026-11-16…11-28** — `pos_rows` 1, 2, 13, 35, 31, 26,
+68, 125, 273, 795, 501, 1,509, 2,257 against `punch_rows` 0 every day — while
+`timeclock.events` min `event_dt` = `2026-11-29 00:58-05`; **prod/109 = 0**. verisim's
+own `SEMA-35` ("a completed day with sales has a punch stream at all") reported them
+above its `SEMA35_FLOOR` (2026-11-06). The EDW's raw layer carried the same band one
+day earlier (`raw_timeclock.events` min 2026-11-28 vs `raw_pos.transactions` min
+2026-11-15); data-lab has no dbt test for this direction. On 11-28 **2,156 of the
+2,257** held transactions were pinned by `pos.loyalty_point_transactions` (chain
+rule), 178 also had a return inside the window — so this is a **rolling** band inside
+the 21-day return horizon, not closed residue: every day the cutoff advances makes
+it again. A floor cannot legitimately contain a moving band (the check exists to
+catch the head-of-window defect), so the prune is fixed instead.
+
+**The rule.** `raw_timeclock.events` declares `day_hold_with: raw_pos.transactions`;
+
+* `day_hold_guard_sql` adds `AND NOT EXISTS (SELECT 1 FROM <partner> hp WHERE
+  (hp.<date_col> AT TIME ZONE 'America/New_York')::date = (t.event_dt AT TIME ZONE
+  'America/New_York')::date)` to the DELETE and to the GUARDED count `--verify`
+  reads. The unguarded plan count keeps the date predicate alone (plan is "older
+  than the window"; `held` in the audit row is the difference). Both sides compare a
+  local date in `BUSINESS_TIMEZONE`, never the session's `::date`.
+* `_annotate_and_order` treats `day_hold_with` as a second ordering dependency, so
+  the partner is deleted FIRST (raw: `raw_pos.transactions` index 20 <
+  `raw_timeclock.events` 24; source: `pos.transactions` 20 < `timeclock.events` 24)
+  and the guard reads the partner rows this run actually left behind. A day whose
+  last sale is deleted in this run loses its punches in the same run.
+* `without_absent` skips the held relation while its partner is absent (the guard
+  names the partner table), the same "every relation its SQL names is there" rule
+  that covers `parent` mode.
+* `held_by` names the partner, so a held day reports `held=2,
+  held_by=[raw_pos.transactions]` instead of an unexplained shortfall.
+
+**Cost.** Only punch rows: 288–316 rows/day against 1,702–5,794
+`pos.transactions` on the same slot. The band that formed before the fix cannot be
+repaired (no punch row exists to reconstruct); the verisim-side floor is raised to
+**2026-11-29** (verisim card `t_98abc60f`), and that band clears on its own clock:
+the latest `pos.returns` row referencing any 11-16…11-28 transaction is
+**`2026-12-11 23:30-05`** (655 transactions), so the first source run whose cutoff
+(`today - 31`, local midnight) is past it is the **2027-01-12** run, and the
+`raw_pos` (32-day) copy goes on **2027-01-13** — the floor can then return to
+`1900-01-01`.
+
+**Proving it fires.** `test_retention_guard_live.py` §9 builds a scratch schema —
+an old sale held by a `returns` row inside the window with TWO punches on its
+business day, an old sale that goes with two punches, and punches on a day with no
+sale — on TEXT dates (EDW) and `timestamptz` (source), and calls `apply()` on a
+list that gives `timeclock.events` FIRST, so the derived order does the work: the
+order must be returns → transactions → events; the held day's sale and its two
+punches survive; the free day's punches and the sale-less day go; the report reads
+`planned 5 / deleted 3 / held 2, held_by [<transactions>]`; `verify` reports 0
+remaining; the TEETH control (the same guarded count with `day_hold_with` stripped)
+reports the 2 held punches as deletable; and one more run after the return ages out
+takes the return, the sale and both punches together. `test_retention_registry.py`
+check 30 pins the declaration, the mapped source names (`timeclock.events` /
+`pos.transactions`), the SQL shape, both delete orders with a refuse-without-key
+control, and the absent-partner skip.
 
 ### 3f. A relation whose state is DERIVED elsewhere is pruned WITH its re-derive (t_0e8e2bc7 → t_65c17e10)
 

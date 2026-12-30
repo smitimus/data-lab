@@ -1682,6 +1682,183 @@ def main() -> int:
         except Exception as exc:                  # pragma: no cover - defensive
             r.fail("a cyclic registry is refused", f"{type(exc).__name__}: {exc}")
 
+    # ── 30. the punch stream is HELD WITH its trading day (t_f87dd254) ───────
+    #      verisim SEMA-35 ("a completed day with sales has a punch stream at
+    #      all") went red above SEMA35_FLOOR on test/107: 13 punch-less trading
+    #      days 2026-11-16…11-28 (1…2,257 surviving POS rows each) because the
+    #      family (§3c) and chain (§3d) rules hold a slice of an OLD day while
+    #      `timeclock.events` has no FK edge to `pos.transactions` and its days
+    #      were cut as soon as the cutoff passed. The fix is a DAY-PEER guard
+    #      declared on the held relation (`day_hold_with`). It has to be (a)
+    #      declared on the punch relation only, (b) a same-business-day predicate
+    #      in the DELETE and the guarded count, (c) ordered AFTER its partner,
+    #      and (d) skipped with the partner when the partner is absent — a guard
+    #      that names an absent table is the UndefinedTable class the absent rule
+    #      exists for.
+    held_day = {e["rel"]: e["day_hold_with"] for e in reg if e.get("day_hold_with")}
+    want_hold = {"raw_timeclock.events": "raw_pos.transactions"}
+    if held_day != want_hold:
+        r.fail("the punch stream is held with its trading day",
+               f"day_hold_with={held_day} — expected exactly {want_hold} (the "
+               "punch-less band is the one relation the family rule cannot hold)")
+    else:
+        r.ok("the punch stream is held with its trading day",
+             f"{list(want_hold)} day_hold_with={list(want_hold.values())}")
+    # …the partner is a deletable date-mode registry relation, and the held
+    # relation keeps its day grain (the coupling is per DAY, not per instant).
+    hold_problems = []
+    for held_rel, partner in held_day.items():
+        if partner not in names:
+            hold_problems.append(f"{held_rel}: partner {partner} is not a registry entry")
+        elif by_rel[partner].get("mode") == "parent" or not by_rel[partner].get("date_col"):
+            hold_problems.append(f"{held_rel}: partner {partner} carries no business date "
+                                 f"(mode={by_rel[partner].get('mode')!r}, "
+                                 f"date_col={by_rel[partner].get('date_col')!r})")
+        if by_rel[held_rel].get("grain") != ar.GRAIN_DAY:
+            hold_problems.append(f"{held_rel}: grain={by_rel[held_rel].get('grain')!r} "
+                                 "— a day-peered relation must cut by the day")
+    if hold_problems:
+        r.fail("the day-hold partner is a dated registry relation", "; ".join(hold_problems))
+    else:
+        r.ok("the day-hold partner is a dated registry relation",
+             "raw_pos.transactions: date mode, transaction_dt, day grain")
+    # …the SQL: a same-day NOT EXISTS on the partner in the DELETE and in the
+    # GUARDED count, and NOT in the unguarded plan count (the plan is "what is
+    # older than the window"; the report carries the held remainder).
+    tc_entry = by_rel["raw_timeclock.events"]
+    guard = ar.day_hold_guard_sql(tc_entry, "t", graph)
+    delete = ar.delete_sql(tc_entry, graph)
+    guarded = ar.count_sql(tc_entry, guard=True, registry=graph)
+    planned_sql = ar.count_sql(tc_entry, guard=False, registry=graph)
+    sql_problems = []
+    if "NOT EXISTS (SELECT 1 FROM raw_pos.transactions hp" not in guard:
+        sql_problems.append(f"guard does not name the partner: {guard[:120]!r}")
+    if f"AT TIME ZONE '{ar.BUSINESS_TIMEZONE}'" not in guard:
+        sql_problems.append("guard does not compare the business day in the business zone")
+    if "AT TIME ZONE" in guard and "::date" not in guard:
+        sql_problems.append("guard does not compare a DATE")
+    if guard not in delete:
+        sql_problems.append("delete_sql does not carry the day-hold guard")
+    if guard not in guarded:
+        sql_problems.append("the guarded count (verify) does not carry the guard — "
+                            "held punches would read as STILL THERE")
+    if "NOT EXISTS" in planned_sql:
+        sql_problems.append("the unguarded plan count carries the guard, so plan and "
+                            "delete disagree about what is a candidate")
+    if sql_problems:
+        r.fail("the day-hold guard compares partner rows of the same business day",
+               "; ".join(sql_problems))
+    else:
+        r.ok("the day-hold guard compares partner rows of the same business day",
+             f"guard {len(guard)} chars on raw_timeclock.events, in delete_sql and the "
+             f"guarded count, absent from the unguarded plan SQL")
+    # …the SOURCE entry is name-mapped (`pos.transactions`, `timeclock.events`),
+    # not left with the EDW schema.
+    src_entry = src_reg.get(ar.to_source_name("raw_timeclock.events")) or {}
+    src_guard = ar.day_hold_guard_sql(src_entry, "t", ar.resolve_registry("source"))
+    src_problems = []
+    if src_entry.get("day_hold_with") != ar.to_source_name("raw_pos.transactions"):
+        src_problems.append(f"source timeclock.events day_hold_with="
+                            f"{src_entry.get('day_hold_with')!r}, expected "
+                            f"{ar.to_source_name('raw_pos.transactions')!r}")
+    if "NOT EXISTS (SELECT 1 FROM pos.transactions hp" not in src_guard:
+        src_problems.append(f"source guard: {src_guard[:120]!r}")
+    if src_problems:
+        r.fail("the source half carries the day-hold in source names",
+               "; ".join(src_problems))
+    else:
+        r.ok("the source half carries the day-hold in source names",
+             f"timeclock.events day_hold_with=pos.transactions, typed "
+             f"(AT TIME ZONE '{ar.BUSINESS_TIMEZONE}', no text regex cast)")
+    # …ORDER: the partner is deleted BEFORE the held relation, derived (not hand-
+    # listed). Proven on the real raw graph, and on the SOURCE entries annotated
+    # from the mapped edges, and with a control: the held entry FIRST in the input
+    # list must STILL come out after the partner (a hand order would emit it first).
+    src_annotated = []
+    for e in ar.resolve_registry("source"):
+        copy = dict(e)
+        copy["blocking_children"] = []
+        src_annotated.append(copy)
+    src_by_rel = {e["rel"]: e for e in src_annotated}
+    for child, fk, parent, pk in declared:
+        src_parent = ar.to_source_name(parent)
+        src_child = ar.to_source_name(child)
+        if src_parent in src_by_rel and src_child in src_by_rel:
+            src_by_rel[src_parent]["blocking_children"].append(
+                {"rel": src_child, "fk_col": fk, "pk_col": pk})
+    src_order = [e["rel"] for e in ar._annotate_and_order(src_annotated, "day-hold test")]
+    raw_order = [e["rel"] for e in graph]
+    tc_raw, tx_raw = "raw_timeclock.events", "raw_pos.transactions"
+    tc_src, tx_src = ar.to_source_name(tc_raw), ar.to_source_name(tx_raw)
+    order_problems = []
+    if raw_order.index(tc_raw) < raw_order.index(tx_raw):
+        order_problems.append(f"raw: {tc_raw} at {raw_order.index(tc_raw)} before "
+                              f"{tx_raw} at {raw_order.index(tx_raw)}")
+    if src_order.index(tc_src) < src_order.index(tx_src):
+        order_problems.append(f"source: {tc_src} at {src_order.index(tc_src)} before "
+                              f"{tx_src} at {src_order.index(tx_src)}")
+    # the control: held entry FIRST in the input, and WITHOUT day_hold_with, the
+    # order is the input order — so the assertion above is the dependency doing
+    # the work, not luck in registry order.
+    fake_tx = {"rel": "z_partner", "date_col": "d", "grain": "day",
+               "blocking_children": []}
+    fake_tc = {"rel": "a_held", "date_col": "d", "grain": "day",
+               "day_hold_with": "z_partner", "blocking_children": []}
+    with_key = [e["rel"] for e in ar._annotate_and_order(
+        [dict(fake_tc), dict(fake_tx)], "control")]
+    no_key_tc = dict(fake_tc)
+    no_key_tc.pop("day_hold_with")
+    without_key = [e["rel"] for e in ar._annotate_and_order(
+        [no_key_tc, dict(fake_tx)], "control")]
+    if with_key != ["z_partner", "a_held"]:
+        order_problems.append(f"control with day_hold_with: {with_key} "
+                              "(expected the partner to be emitted first)")
+    if without_key != ["a_held", "z_partner"]:
+        order_problems.append(f"control without the key: {without_key} (the input "
+                              "order — the key is what moved it)")
+    if order_problems:
+        r.fail("the day-hold partner is deleted before the held relation",
+               "; ".join(order_problems))
+    else:
+        r.ok("the day-hold partner is deleted before the held relation",
+             f"raw {tx_raw}@{raw_order.index(tx_raw)} < {tc_raw}@"
+             f"{raw_order.index(tc_raw)}; source {tx_src}@"
+             f"{src_order.index(tx_src)} < {tc_src}@{src_order.index(tc_src)}; "
+             "control emits the partner first only with the key")
+    # …ABSENT: when the partner is not on the slot, the held relation is skipped
+    # WITH it (its guard names the partner table) — skipping is the safe direction
+    # and it is the same "every relation its SQL names is there" rule check 20 and
+    # 22 pin for a child's own table and its parent-mode parent.
+    present_no_tx = {e["rel"] for e in graph} - {"raw_pos.transactions"}
+    kept_no_tx, skipped_no_tx = ar.without_absent(graph, present_no_tx)
+    kept_names = {e["rel"] for e in kept_no_tx}
+    if "raw_timeclock.events" in kept_names:
+        r.fail("an absent day-hold partner skips the held relation",
+               "raw_timeclock.events survived without raw_pos.transactions — its "
+               "DELETE would name an absent table")
+    elif "raw_pos.transactions" not in skipped_no_tx:
+        r.fail("an absent day-hold partner skips the held relation",
+               f"skipped={skipped_no_tx} does not name the partner")
+    else:
+        r.ok("an absent day-hold partner skips the held relation",
+             f"raw_timeclock.events dropped with raw_pos.transactions (skipped="
+             f"{skipped_no_tx})")
+    # …and the guard itself is EMPTY when the graph cannot place the partner, the
+    # same fail-open shape family_guard_sql uses (a scratch-suite entry, a
+    # `--table` fixture without the partner in its list): a green check on a
+    # guard that cannot see its partner would prove nothing.
+    no_partner_graph = [e for e in graph if e["rel"] != "raw_pos.transactions"]
+    if ar.day_hold_guard_sql(tc_entry, "t", no_partner_graph):
+        r.fail("the day-hold guard is empty without its partner in the graph",
+               "it still emitted SQL naming the absent partner")
+    elif ar.day_hold_guard_sql({k: v for k, v in tc_entry.items()
+                                if k != "day_hold_with"}, "t", graph):
+        r.fail("the day-hold guard is empty without its partner in the graph",
+               "an entry without day_hold_with still produced a guard")
+    else:
+        r.ok("the day-hold guard is empty without its partner in the graph",
+             "both controls fall open (no partner in graph / no declaration)")
+
     print()
     if r.failures:
         print(f"FAILED ({len(r.failures)} of {r.checks} checks):")
