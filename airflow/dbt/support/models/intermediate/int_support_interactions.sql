@@ -43,12 +43,13 @@
 --                no 'escalated' or 'reassigned' action in its audit trail
 --                (`handoff_count = 0`).
 --                A resolved-without-response ticket (silent close, no agent
---                reply — verisim t_529c17bb) meets that predicate unless it was
---                handed off on the way: it resolved without a reply, but 13 of
---                the 263 unanswered tickets on test/107 (2026-12-30) carried an
---                escalated/reassigned action and read FALSE (the other 249 read
---                TRUE). The mart's blended convention (mart_support_ticket_sla
---                header) counts it as an FCR under the same qualifier.
+--                reply — verisim t_529c17bb) meets that predicate unless it
+--                was reopened or handed off on the way: it resolved without a
+--                reply, but 13 of the 263 unanswered tickets on test/107
+--                (2026-12-30) carried an escalated/reassigned action and 1 was
+--                reopened, so 14 read FALSE and 249 read TRUE. The mart's
+--                blended convention (mart_support_ticket_sla header) counts it
+--                as an FCR under the same qualifier.
 -- Anything else (an open interaction, a voicemail, a pending ticket) is false —
 -- "not yet resolved" is not "resolved", and FCR computed as "everything not
 -- currently open" would report a mature contact centre's backlog as its

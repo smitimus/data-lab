@@ -62,10 +62,10 @@
 --   contact resolution" in one project is how a dashboard and a mart end up
 --   disagreeing with no way to tell which is right. A resolved-without-response
 --   ticket reads TRUE under it unless it was reopened or handed off (an
---   escalated/reassigned action): measured on test/107 2026-12-30, 13 of the
---   263 unanswered tickets carried such an action and read FALSE (the other 249
---   read TRUE). Under that qualifier it follows the same blended convention as
---   the SLA denominator above.
+--   escalated/reassigned action): measured on test/107 2026-12-30, of the 263
+--   unanswered tickets 13 carried such an action and 1 was reopened, so 14 read
+--   FALSE and 249 read TRUE. Under that qualifier it follows the same blended
+--   convention as the SLA denominator above.
 --
 -- * `reopened_tickets` uses reopen_count > 0 AND cross-checks the audit trail.
 --   The two disagree sometimes — the generator increments reopen_count and
