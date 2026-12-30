@@ -60,9 +60,11 @@
 -- * FCR comes from int_support_interactions, which owns the definition (stated
 --   there, once). It is NOT recomputed here: two implementations of "first
 --   contact resolution" in one project is how a dashboard and a mart end up
---   disagreeing with no way to tell which is right. That definition reads TRUE
---   for a resolved-without-response ticket (it resolved on its first pass: no
---   reopen, no escalated/reassigned action) — the same blended convention as
+--   disagreeing with no way to tell which is right. A resolved-without-response
+--   ticket reads TRUE under it unless it was reopened or handed off (an
+--   escalated/reassigned action): measured on test/107 2026-12-30, 13 of the
+--   263 unanswered tickets carried such an action and read FALSE (the other 249
+--   read TRUE). Under that qualifier it follows the same blended convention as
 --   the SLA denominator above.
 --
 -- * `reopened_tickets` uses reopen_count > 0 AND cross-checks the audit trail.
