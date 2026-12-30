@@ -45,7 +45,7 @@ sources:
     staging: [stg_locations]
     marts: [mart_attendance_compliance, mart_category_sales_performance, mart_daily_attendance_stats, mart_daily_fulfillment_summary, mart_daily_revenue, mart_delivery_performance, mart_department_labor, mart_department_performance, mart_department_shrinkage, mart_employee_cost, mart_employee_productivity, mart_fleet_cost, mart_fleet_utilization, mart_fulfillment_operations, mart_hourly_sales_pattern, mart_inventory_summary, mart_inventory_turnover, mart_inventory_valuation, mart_labor_cost_as_of, mart_labor_cost_by_department, mart_labor_efficiency, mart_location_performance, mart_lost_sales_safety_stock, mart_online_channel_daily, mart_online_fulfillment, mart_order_cycle_time, mart_order_fulfillment_funnel, mart_product_performance, mart_product_price_elasticity, mart_route_efficiency, mart_shrink_analysis, mart_shrinkage_analysis, mart_store_weekly_summary, mart_supply_chain_kpis, mart_supply_chain_summary, mart_transport_daily_metrics, mart_transport_load_summary]
     semantic_models: [daily_attendance_stats, daily_fulfillment_summary, daily_revenue, delivery_performance, department_labor, department_performance, department_shrinkage, employee_cost, employee_productivity, fleet_utilization, fulfillment_operations, hourly_sales_pattern, inventory_summary, inventory_turnover, labor_efficiency, location_performance, order_fulfillment_funnel, product_performance, shrink_analysis, store_weekly_summary, supply_chain_summary, transport_daily_metrics, transport_load_summary]
-    datasets: [mart.mart_attendance_compliance, mart.mart_category_sales_performance, mart.mart_daily_attendance_stats, mart.mart_daily_fulfillment_summary, mart.mart_daily_revenue, mart.mart_delivery_performance, mart.mart_department_labor, mart.mart_department_performance, mart.mart_department_shrinkage, mart.mart_employee_cost, mart.mart_employee_productivity, mart.mart_fleet_cost, mart.mart_fleet_utilization, mart.mart_fulfillment_operations, mart.mart_hourly_sales_pattern, mart.mart_inventory_summary, mart.mart_inventory_turnover, mart.mart_inventory_valuation, mart.mart_labor_cost_by_department, mart.mart_labor_efficiency, mart.mart_location_performance, mart.mart_online_channel_daily, mart.mart_online_fulfillment, mart.mart_order_cycle_time, mart.mart_order_fulfillment_funnel, mart.mart_product_performance, mart.mart_product_price_elasticity, mart.mart_route_efficiency, mart.mart_shrink_analysis, mart.mart_shrinkage_analysis, mart.mart_store_weekly_summary, mart.mart_supply_chain_kpis, mart.mart_supply_chain_summary, mart.mart_transport_daily_metrics, mart.mart_transport_load_summary, semantic.metric_attendance_rate_month, semantic.metric_avg_transaction_value_location_month, semantic.metric_avg_transaction_value_month, semantic.metric_discount_rate_pct_month, semantic.metric_fill_rate_month, semantic.metric_fulfillment_completion_rate_month, semantic.metric_gross_margin_pct_location_month, semantic.metric_gross_margin_pct_month, semantic.metric_labor_cost_variance_month, semantic.metric_mtd_revenue_day, semantic.metric_no_show_rate_month, semantic.metric_on_time_delivery_pct_month, semantic.metric_revenue_dod_growth_day, semantic.metric_revenue_wow_growth_week, semantic.metric_transport_completion_rate_month, semantic.metric_ytd_fulfillment_volume_day, semantic.metric_ytd_labor_cost_day, semantic.metric_ytd_revenue_day, semantic.metric_ytd_revenue_location_day, semantic.metric_ytd_shrink_value_day]
+    datasets: [mart.mart_attendance_compliance, mart.mart_category_sales_performance, mart.mart_daily_attendance_stats, mart.mart_daily_fulfillment_summary, mart.mart_daily_revenue, mart.mart_delivery_performance, mart.mart_department_labor, mart.mart_department_performance, mart.mart_department_shrinkage, mart.mart_employee_cost, mart.mart_employee_productivity, mart.mart_fleet_cost, mart.mart_fleet_utilization, mart.mart_fulfillment_operations, mart.mart_hourly_sales_pattern, mart.mart_inventory_summary, mart.mart_inventory_turnover, mart.mart_inventory_valuation, mart.mart_labor_cost_by_department, mart.mart_labor_efficiency, mart.mart_location_performance, mart.mart_lost_sales_safety_stock, mart.mart_online_channel_daily, mart.mart_online_fulfillment, mart.mart_order_cycle_time, mart.mart_order_fulfillment_funnel, mart.mart_product_performance, mart.mart_product_price_elasticity, mart.mart_route_efficiency, mart.mart_shrink_analysis, mart.mart_shrinkage_analysis, mart.mart_store_weekly_summary, mart.mart_supply_chain_kpis, mart.mart_supply_chain_summary, mart.mart_transport_daily_metrics, mart.mart_transport_load_summary, semantic.metric_attendance_rate_month, semantic.metric_avg_transaction_value_location_month, semantic.metric_avg_transaction_value_month, semantic.metric_discount_rate_pct_month, semantic.metric_fill_rate_month, semantic.metric_fulfillment_completion_rate_month, semantic.metric_gross_margin_pct_location_month, semantic.metric_gross_margin_pct_month, semantic.metric_labor_cost_variance_month, semantic.metric_mtd_revenue_day, semantic.metric_no_show_rate_month, semantic.metric_on_time_delivery_pct_month, semantic.metric_revenue_dod_growth_day, semantic.metric_revenue_wow_growth_week, semantic.metric_transport_completion_rate_month, semantic.metric_ytd_fulfillment_volume_day, semantic.metric_ytd_labor_cost_day, semantic.metric_ytd_revenue_day, semantic.metric_ytd_revenue_location_day, semantic.metric_ytd_shrink_value_day]
     status: reaches
     gap_card: null
   raw_hr.schedules:
@@ -73,7 +73,7 @@ sources:
     staging: [stg_inv_products, stg_inv_stock_levels]
     marts: [mart_inventory_summary, mart_inventory_turnover, mart_inventory_valuation, mart_lost_sales_safety_stock, mart_store_weekly_summary, mart_vendor_performance]
     semantic_models: [inventory_summary, inventory_turnover, store_weekly_summary]
-    datasets: [mart.mart_inventory_summary, mart.mart_inventory_turnover, mart.mart_inventory_valuation, mart.mart_store_weekly_summary, mart.mart_vendor_performance]
+    datasets: [mart.mart_inventory_summary, mart.mart_inventory_turnover, mart.mart_inventory_valuation, mart.mart_lost_sales_safety_stock, mart.mart_store_weekly_summary, mart.mart_vendor_performance]
     status: reaches
     gap_card: null
   raw_inv.receipt_items:
@@ -108,23 +108,23 @@ sources:
     staging: [stg_inv_sku_demand_daily]
     marts: [mart_lost_sales_safety_stock]
     semantic_models: []
-    datasets: []
-    status: gap
-    gap_card: t_7154d311
+    datasets: [mart.mart_lost_sales_safety_stock]
+    status: reaches
+    gap_card: null
   raw_inv.stock_levels:
     staging: [stg_inv_stock_levels]
     marts: [mart_inventory_summary, mart_inventory_turnover, mart_inventory_valuation, mart_lost_sales_safety_stock, mart_store_weekly_summary]
     semantic_models: [inventory_summary, inventory_turnover, store_weekly_summary]
-    datasets: [mart.mart_inventory_summary, mart.mart_inventory_turnover, mart.mart_inventory_valuation, mart.mart_store_weekly_summary]
+    datasets: [mart.mart_inventory_summary, mart.mart_inventory_turnover, mart.mart_inventory_valuation, mart.mart_lost_sales_safety_stock, mart.mart_store_weekly_summary]
     status: reaches
     gap_card: null
   raw_inv.stockout_events:
     staging: [stg_inv_stockout_events]
     marts: [mart_lost_sales_safety_stock]
     semantic_models: []
-    datasets: []
-    status: gap
-    gap_card: t_7154d311
+    datasets: [mart.mart_lost_sales_safety_stock]
+    status: reaches
+    gap_card: null
   raw_inv.supplier_credit_memos:
     staging: [stg_inv_supplier_credit_memos]
     marts: [mart_vendor_performance]
@@ -206,7 +206,7 @@ sources:
     staging: [stg_pos_departments, stg_pos_products]
     marts: [mart_category_sales_performance, mart_department_performance, mart_department_shrinkage, mart_inventory_turnover, mart_inventory_valuation, mart_labor_cost_by_department, mart_lost_sales_safety_stock, mart_product_performance, mart_product_price_elasticity, mart_promotion_effectiveness, mart_promotion_redemption, mart_shrink_analysis, mart_shrinkage_analysis]
     semantic_models: [department_performance, department_shrinkage, inventory_turnover, product_performance, promotion_effectiveness, shrink_analysis]
-    datasets: [mart.mart_category_sales_performance, mart.mart_department_performance, mart.mart_department_shrinkage, mart.mart_inventory_turnover, mart.mart_inventory_valuation, mart.mart_labor_cost_by_department, mart.mart_product_performance, mart.mart_product_price_elasticity, mart.mart_promotion_effectiveness, mart.mart_promotion_redemption, mart.mart_shrink_analysis, mart.mart_shrinkage_analysis, semantic.metric_discount_rate_pct_month, semantic.metric_gross_margin_pct_location_month, semantic.metric_gross_margin_pct_month, semantic.metric_ytd_shrink_value_day]
+    datasets: [mart.mart_category_sales_performance, mart.mart_department_performance, mart.mart_department_shrinkage, mart.mart_inventory_turnover, mart.mart_inventory_valuation, mart.mart_labor_cost_by_department, mart.mart_lost_sales_safety_stock, mart.mart_product_performance, mart.mart_product_price_elasticity, mart.mart_promotion_effectiveness, mart.mart_promotion_redemption, mart.mart_shrink_analysis, mart.mart_shrinkage_analysis, semantic.metric_discount_rate_pct_month, semantic.metric_gross_margin_pct_location_month, semantic.metric_gross_margin_pct_month, semantic.metric_ytd_shrink_value_day]
     status: reaches
     gap_card: null
   raw_pos.loyalty_members:
@@ -234,7 +234,7 @@ sources:
     staging: [stg_inv_products, stg_inv_stock_levels, stg_pos_products]
     marts: [mart_category_sales_performance, mart_department_performance, mart_department_shrinkage, mart_inventory_summary, mart_inventory_turnover, mart_inventory_valuation, mart_labor_cost_by_department, mart_lost_sales_safety_stock, mart_product_performance, mart_product_price_elasticity, mart_promotion_effectiveness, mart_promotion_redemption, mart_shrink_analysis, mart_shrinkage_analysis, mart_store_weekly_summary, mart_vendor_performance]
     semantic_models: [department_performance, department_shrinkage, inventory_summary, inventory_turnover, product_performance, promotion_effectiveness, shrink_analysis, store_weekly_summary]
-    datasets: [mart.mart_category_sales_performance, mart.mart_department_performance, mart.mart_department_shrinkage, mart.mart_inventory_summary, mart.mart_inventory_turnover, mart.mart_inventory_valuation, mart.mart_labor_cost_by_department, mart.mart_product_performance, mart.mart_product_price_elasticity, mart.mart_promotion_effectiveness, mart.mart_promotion_redemption, mart.mart_shrink_analysis, mart.mart_shrinkage_analysis, mart.mart_store_weekly_summary, mart.mart_vendor_performance, semantic.metric_discount_rate_pct_month, semantic.metric_gross_margin_pct_location_month, semantic.metric_gross_margin_pct_month, semantic.metric_ytd_shrink_value_day]
+    datasets: [mart.mart_category_sales_performance, mart.mart_department_performance, mart.mart_department_shrinkage, mart.mart_inventory_summary, mart.mart_inventory_turnover, mart.mart_inventory_valuation, mart.mart_labor_cost_by_department, mart.mart_lost_sales_safety_stock, mart.mart_product_performance, mart.mart_product_price_elasticity, mart.mart_promotion_effectiveness, mart.mart_promotion_redemption, mart.mart_shrink_analysis, mart.mart_shrinkage_analysis, mart.mart_store_weekly_summary, mart.mart_vendor_performance, semantic.metric_discount_rate_pct_month, semantic.metric_gross_margin_pct_location_month, semantic.metric_gross_margin_pct_month, semantic.metric_ytd_shrink_value_day]
     status: reaches
     gap_card: null
   raw_pos.return_items:
@@ -546,9 +546,9 @@ models:
   mart.mart_lost_sales_safety_stock:
     kind: mart
     semantic_models: []
-    datasets: []
-    status: gap
-    gap_card: t_7154d311
+    datasets: [mart.mart_lost_sales_safety_stock]
+    status: reaches
+    gap_card: null
   mart.mart_loyalty_cohort:
     kind: mart
     semantic_models: [loyalty_cohort]
@@ -1029,6 +1029,12 @@ datasets:
         dashboards: ["Grocery Overview"]
       - name: "Grocery Total Revenue"
         dashboards: ["Grocery Overview"]
+  mart.mart_lost_sales_safety_stock:
+    charts:
+      - name: "Days of Demand Cover by Category"
+        dashboards: ["Store — Inventory, Stock & Shrinkage"]
+      - name: "Lost Sales Value by Location"
+        dashboards: ["Store — Inventory, Stock & Shrinkage"]
   mart.mart_loyalty_cohort:
     charts:
       - name: "Avg Spend by Tier"
@@ -1325,9 +1331,6 @@ gap_cards:
   t_6dbe206b:
     title: "Customer-household data never reaches a mart or visual (raw_pos.customers)"
     rows: [raw_pos.customers]
-  t_7154d311:
-    title: "Lost-sales / safety-stock mart reaches no Superset visual (mart_lost_sales_safety_stock)"
-    rows: [mart.mart_lost_sales_safety_stock, raw_inv.sku_demand_daily, raw_inv.stockout_events]
   t_7ace43a5:
     title: "Three marts have no Superset visual (fulfillment_operations, inventory_summary, labor_cost_as_of)"
     rows: [mart.mart_fulfillment_operations, mart.mart_inventory_summary, mart.mart_labor_cost_as_of]

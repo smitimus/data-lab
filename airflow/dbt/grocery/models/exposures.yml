@@ -101,10 +101,17 @@ exposures:
       corrected attribution), while `mart_shrink_analysis` is the older
       product-grain rollup. If the two disagree, the corrected one is the
       department/category view to read.
+
+      `mart_lost_sales_safety_stock` was added here in t_7154d311: the per
+      store-SKU-day demand ledger (requested / fulfilled / lost and the priced
+      gap, plus a safety-stock `days_of_demand_cover` computed against REQUESTED
+      units). It was already fed by the lost-sales feed and marted, but reached
+      no visual before this dashboard bound it.
     depends_on:
       - ref('mart_inventory_valuation')
       - ref('mart_shrinkage_analysis')
       - ref('mart_inventory_turnover')
+      - ref('mart_lost_sales_safety_stock')
 
   - name: superset_store_supply_chain
     label: "Store — Supply Chain & Fulfillment"

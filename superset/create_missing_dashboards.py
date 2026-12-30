@@ -463,6 +463,11 @@ def _main():
         "mart_inventory_valuation",
         "mart_shrinkage_analysis",
         "mart_inventory_turnover",
+        # Lost-sales / safety-stock (t_7154d311): the per store-SKU-day demand
+        # ledger charted on the Inventory & Shrinkage dashboard. Registered
+        # up-front like the rest so the sections below never skip on an
+        # unresolved dataset.
+        "mart_lost_sales_safety_stock",
         # data-lab#28: HR & Labor domain
         "mart_labor_cost_by_department",
         "mart_attendance_compliance",
@@ -532,6 +537,12 @@ def _main():
         "mart_inventory_valuation": "as_of_date",
         "mart_shrinkage_analysis": "event_date",
         "mart_inventory_turnover": "last_receipt_dt",
+        # Lost-sales / safety-stock (t_7154d311): the mart's grain is
+        # (location_id, product_id, demand_date), so `demand_date` is its
+        # temporal column. It is set even though the two tiles are `bar` (which
+        # create_chart treats as time-series): resolve_viz_type() reads this
+        # column, and a dateless dataset would silently rewrite `bar` to `pie`.
+        "mart_lost_sales_safety_stock": "demand_date",
         # data-lab#28: HR & Labor domain
         "mart_labor_cost_by_department": "report_date",
         "mart_attendance_compliance": "report_date",
@@ -1349,6 +1360,35 @@ def _main():
                 "metrics": [make_metric("estimated_annual_turnover", "AVG")],
                 "groupby": ["location_name"],
                 "row_limit": 20,
+            },
+        },
+        # ── Lost-sales / safety-stock (t_7154d311) ───────────────────────────
+        # mart_lost_sales_safety_stock is one row per store-SKU-day (demand in,
+        # fulfilled, lost, and the priced gap). Two tiles, one per half of the
+        # mart: `lost_value` is the priced lost sales, `days_of_demand_cover`
+        # divides on-hand by REQUESTED units — the safety-stock read
+        # mart_inventory_turnover.days_of_supply cannot give (it divides by
+        # fulfilled units and reads long for exactly the SKU that cannot fill).
+        # The mart is dated (`demand_date`), so `bar` is kept as a time-series
+        # viz with main_dttm_col set in date_map above.
+        {
+            "key": "mart_lost_sales_safety_stock",
+            "name": "Lost Sales Value by Location",
+            "viz": "bar",
+            "params": {
+                "metrics": [make_metric("lost_value", "SUM")],
+                "groupby": ["location_name"],
+                "row_limit": 15,
+            },
+        },
+        {
+            "key": "mart_lost_sales_safety_stock",
+            "name": "Days of Demand Cover by Category",
+            "viz": "bar",
+            "params": {
+                "metrics": [make_metric("days_of_demand_cover", "AVG")],
+                "groupby": ["category"],
+                "row_limit": 15,
             },
         },
     ]

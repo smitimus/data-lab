@@ -19,6 +19,7 @@ questions those marts answer. All marts live in the `mart` schema of the
 | `mart_inventory_valuation` | On-hand value at cost by store/department |
 | `mart_shrinkage_analysis` | Shrink $ and % by dept/category/cause |
 | `mart_inventory_turnover` | Turnover + margin context per product |
+| `mart_lost_sales_safety_stock` | Lost sales ($/units) and demand-based days of cover per store-SKU-day |
 
 ## HR & Labor (`store_hr_labor`)
 | Mart | Answers |

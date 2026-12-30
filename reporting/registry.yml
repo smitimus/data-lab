@@ -69,6 +69,9 @@ dashboards:
   - mart_inventory_valuation
   - mart_shrinkage_analysis
   - mart_inventory_turnover
+  # t_7154d311: lost-sales / safety-stock view on the Inventory dashboard
+  # (store-SKU-day lost value by location; demand-based days of cover by category).
+  - mart_lost_sales_safety_stock
   refresh_cadence: daily (grocery_dbt DAG)
 - domain: fulfillment_supply_chain
   dashboard_slug: store_supply_chain
