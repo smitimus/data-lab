@@ -37,10 +37,10 @@ ingest, it silently reads a *different* instance's dataset (t_05b48b69).
 ## Image pin
 Pinned **by digest in `compose.yaml`** (tracked, not slot-local):
 
-    smiti/verisim-support@sha256:a8bfed3696194b588e3b02d8a69a45edf10c417697940df0fe9b92fbe6443f59
+    smiti/verisim-support@sha256:a2f9fdfbf6a7c9f404c0f29229d850b2e4f79e8f65a60479a4f8e6815618df1b
 
-That is release **1.3.20** (source commit `ac668ea`), published to Docker Hub by
-GitHub Actions run 52736537441. The reviewed record is `docs/image-pins.lock` (same
+That is release **1.3.21** (source commit `9a34c1a`), published to Docker Hub by
+GitHub Actions run 52740250976. The reviewed record is `docs/image-pins.lock` (same
 digest, plus CVE scans). Docker Hub only — no registry-prefix indirection.
 
 A re-pin is **two files in one commit**: the `image:` line in
