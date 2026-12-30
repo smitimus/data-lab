@@ -4,14 +4,14 @@
   {
    "table": "raw_inv.receipt_items",
    "column": "supplier_name",
-   "n": 268607,
+   "n": 268636,
    "rule": "all_null",
    "detail": "100% NULL"
   },
   {
    "table": "raw_inv.receipts",
    "column": "supplier_name",
-   "n": 5135,
+   "n": 5136,
    "rule": "all_null",
    "detail": "100% NULL"
   },
@@ -39,21 +39,21 @@
   {
    "table": "raw_timeclock.events",
    "column": "notes",
-   "n": 10177,
+   "n": 10212,
    "rule": "all_null",
    "detail": "100% NULL"
   },
   {
    "table": "staging.stg_inv_receipts",
    "column": "supplier_id",
-   "n": 5135,
+   "n": 5136,
    "rule": "all_null",
    "detail": "100% NULL"
   },
   {
    "table": "staging.stg_inv_receipts",
    "column": "supplier_name",
-   "n": 5135,
+   "n": 5136,
    "rule": "all_null",
    "detail": "100% NULL"
   },
@@ -67,7 +67,7 @@
   {
    "table": "staging.stg_timeclock_events",
    "column": "notes",
-   "n": 10177,
+   "n": 10212,
    "rule": "all_null",
    "detail": "100% NULL"
   },
@@ -165,7 +165,7 @@
   {
    "table": "staging.stg_inv_short_ship_events",
    "column": "quantity_balance_gap",
-   "n": 26560,
+   "n": 26562,
    "rule": "all_zero",
    "detail": "every value is 0"
   },
@@ -179,9 +179,9 @@
   {
    "table": "intermediate.int_customer_household",
    "column": "dimension_present",
-   "n": 8731,
+   "n": 8764,
    "rule": "constant",
-   "detail": "single value 8731"
+   "detail": "single value 8764"
   },
   {
    "table": "intermediate.int_fulfillment_enriched",
@@ -207,21 +207,21 @@
   {
    "table": "intermediate.int_hr_labor_enriched",
    "column": "location_type",
-   "n": 3611,
+   "n": 3636,
    "rule": "constant",
    "detail": "single value 'store'"
   },
   {
    "table": "intermediate.int_inventory_daily_snapshot",
    "column": "location_type",
-   "n": 48232,
+   "n": 48473,
    "rule": "constant",
    "detail": "single value 'store'"
   },
   {
    "table": "intermediate.int_pos_sales_enriched",
    "column": "location_type",
-   "n": 502176,
+   "n": 504506,
    "rule": "constant",
    "detail": "single value 'store'"
   },
@@ -235,21 +235,21 @@
   {
    "table": "intermediate.int_transport_enriched",
    "column": "truck_is_active",
-   "n": 5394,
+   "n": 5478,
    "rule": "constant",
    "detail": "single value 'true'"
   },
   {
    "table": "intermediate.int_transport_enriched",
    "column": "warehouse_location_id",
-   "n": 5394,
+   "n": 5478,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
    "table": "intermediate.int_transport_enriched",
    "column": "warehouse_name",
-   "n": 5394,
+   "n": 5478,
    "rule": "constant",
    "detail": "single value 'Mega Lo Mart Distribution Center #1'"
   },
@@ -263,7 +263,7 @@
   {
    "table": "mart.mart_attendance_summary",
    "column": "clock_in_count",
-   "n": 2551,
+   "n": 2594,
    "rule": "constant",
    "detail": "single value '1'"
   },
@@ -319,21 +319,21 @@
   {
    "table": "mart.mart_lost_sales_safety_stock",
    "column": "location_type",
-   "n": 47830,
+   "n": 48894,
    "rule": "constant",
    "detail": "single value 'store'"
   },
   {
    "table": "mart.mart_online_channel_daily",
    "column": "location_type",
-   "n": 201,
+   "n": 204,
    "rule": "constant",
    "detail": "single value 'store'"
   },
   {
    "table": "mart.mart_online_fulfillment",
    "column": "location_type",
-   "n": 201,
+   "n": 204,
    "rule": "constant",
    "detail": "single value 'store'"
   },
@@ -396,49 +396,49 @@
   {
    "table": "mart.mart_transport_load_summary",
    "column": "has_departed",
-   "n": 5394,
+   "n": 5478,
    "rule": "constant",
-   "detail": "single value 5394"
+   "detail": "single value 5478"
   },
   {
    "table": "mart.mart_transport_load_summary",
    "column": "warehouse_location_id",
-   "n": 5394,
+   "n": 5478,
    "rule": "constant",
    "detail": "single value '1d6a7909-2386-4d27-b8db-90368e0ee148'"
   },
   {
    "table": "mart.mart_transport_load_summary",
    "column": "warehouse_name",
-   "n": 5394,
+   "n": 5478,
    "rule": "constant",
    "detail": "single value 'Mega Lo Mart Distribution Center #1'"
   },
   {
    "table": "ops.source_freshness_history",
    "column": "error_after_count",
-   "n": 4900,
+   "n": 4935,
    "rule": "constant",
    "detail": "single value '48'"
   },
   {
    "table": "ops.source_freshness_history",
    "column": "error_after_period",
-   "n": 4900,
+   "n": 4935,
    "rule": "constant",
    "detail": "single value 'hour'"
   },
   {
    "table": "ops.source_freshness_history",
    "column": "warn_after_count",
-   "n": 4900,
+   "n": 4935,
    "rule": "constant",
    "detail": "single value '24'"
   },
   {
    "table": "ops.source_freshness_history",
    "column": "warn_after_period",
-   "n": 4900,
+   "n": 4935,
    "rule": "constant",
    "detail": "single value 'hour'"
   },
@@ -563,6 +563,13 @@
   },
   {
    "table": "staging.stg_inv_products",
+   "column": "supplier_assigned_at_available",
+   "n": 495,
+   "rule": "constant",
+   "detail": "single value 495"
+  },
+  {
+   "table": "staging.stg_inv_products",
    "column": "supplier_id_available",
    "n": 495,
    "rule": "constant",
@@ -571,23 +578,23 @@
   {
    "table": "staging.stg_inv_short_ship_events",
    "column": "_extract_source",
-   "n": 26560,
+   "n": 26562,
    "rule": "constant",
    "detail": "single value 'inv.short_ship_events'"
   },
   {
    "table": "staging.stg_inv_short_ship_events",
    "column": "quantity_balance_gap",
-   "n": 26560,
+   "n": 26562,
    "rule": "constant",
    "detail": "single value '0.000'"
   },
   {
    "table": "staging.stg_inv_short_ship_events",
    "column": "source_relation_available",
-   "n": 26560,
+   "n": 26562,
    "rule": "constant",
-   "detail": "single value 26560"
+   "detail": "single value 26562"
   },
   {
    "table": "staging.stg_inv_stock_levels",
@@ -627,23 +634,23 @@
   {
    "table": "staging.stg_pos_customers",
    "column": "_extract_source",
-   "n": 8750,
+   "n": 8764,
    "rule": "constant",
    "detail": "single value 'pos.customers'"
   },
   {
    "table": "staging.stg_pos_customers",
    "column": "source_relation_available",
-   "n": 8750,
+   "n": 8764,
    "rule": "constant",
-   "detail": "single value 8750"
+   "detail": "single value 8764"
   },
   {
    "table": "staging.stg_pos_loyalty_members",
    "column": "customer_id_available",
-   "n": 10548,
+   "n": 10562,
    "rule": "constant",
-   "detail": "single value 10548"
+   "detail": "single value 10562"
   },
   {
    "table": "staging.stg_pos_products",

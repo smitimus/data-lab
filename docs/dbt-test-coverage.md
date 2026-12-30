@@ -2,15 +2,15 @@
 
 Generated from `airflow/dbt/grocery/coverage/column_inventory.json` + `airflow/dbt/grocery/coverage/exemptions.json` and the project's YAML/singular tests by `airflow/dags/tests/test_dbt_test_coverage.py --write-report`.
 
-Measured: 2026-12-29 against test/107 (192.168.3.7) EDW (slot tree `9999f2e`; no airflow/dbt changes between 9999f2e and c3a1a1e (`git diff --stat 9999f2e..c3a1a1e -- airflow/dbt` empty)).
+Measured: 2026-12-30 against test/107 (192.168.3.7) EDW (slot tree `2ee346c`; refreshed from the slot tree at 2ee346c (t_8f8f69c1); the only airflow/dbt change since 9999f2e is stg_inv_products (+supplier_assigned_at, +supplier_assigned_at_available) and stg_ordering_store_orders (+created_at)).
 
 ## Totals
 
 | metric | value |
 |---|---|
 | relations (models + snapshots) | 101 |
-| columns | 1645 |
-| tested | 1052 (64.0%) |
+| columns | 1648 |
+| tested | 1055 (64.0%) |
 | untested, with recorded reason | 593 (36.0%) |
 | &nbsp;&nbsp;reason `derived_no_invariant` | 258 |
 | &nbsp;&nbsp;reason `free_text_dimension` | 236 |
@@ -96,7 +96,7 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 | `staging.stg_hr_schedules` | 12 | 11 | 92% |
 | `staging.stg_inv_dsd_deliveries` | 18 | 13 | 72% |
 | `staging.stg_inv_dsd_delivery_items` | 19 | 11 | 58% |
-| `staging.stg_inv_products` | 12 | 7 | 58% |
+| `staging.stg_inv_products` | 14 | 9 | 64% |
 | `staging.stg_inv_receipt_items` | 8 | 6 | 75% |
 | `staging.stg_inv_receipts` | 10 | 5 | 50% |
 | `staging.stg_inv_short_ship_events` | 29 | 21 | 72% |
@@ -112,7 +112,7 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 | `staging.stg_online_order_items` | 7 | 6 | 86% |
 | `staging.stg_online_orders` | 22 | 17 | 77% |
 | `staging.stg_ordering_store_order_items` | 6 | 5 | 83% |
-| `staging.stg_ordering_store_orders` | 12 | 7 | 58% |
+| `staging.stg_ordering_store_orders` | 13 | 8 | 62% |
 | `staging.stg_pos_combo_deals` | 10 | 7 | 70% |
 | `staging.stg_pos_coupons` | 12 | 6 | 50% |
 | `staging.stg_pos_customers` | 10 | 9 | 90% |
