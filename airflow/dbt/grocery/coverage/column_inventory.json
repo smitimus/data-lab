@@ -3,9 +3,9 @@
  "generated_at": "2026-12-30",
  "source": {
   "slot": "test/107 (192.168.3.7)",
-  "slot_tree": "2ee346c",
-  "dbt_tree_vs_repo_main": "refreshed from the slot tree at 2ee346c (t_8f8f69c1); the only airflow/dbt change since 9999f2e is stg_inv_products (+supplier_assigned_at, +supplier_assigned_at_available) and stg_ordering_store_orders (+created_at); t_3927c122 folded stg_inv_dsd_delivery_items into mart_vendor_performance (+6 columns, positions 75-80), mart rebuilt on test/107 and measured 2026-12-30 14:56 EST; t_28a1142a built two returns marts (mart_returns_analysis 15 columns, mart_department_returns 13 columns), measured on test/107 2026-12-30 15:36 EST",
-  "stats_measured": "2026-12-30, test_dbt_test_coverage.py --refresh --host 192.168.3.7 (read-only) against the EDW on test/107 after the 2ee346c staging build",
+  "slot_tree": "30ada01",
+  "dbt_tree_vs_repo_main": "refreshed from the slot tree at 30ada01 (t_6dbe206b): two customer-household marts added over int_customer_household (mart_customer_segment_penetration 13 columns, mart_customer_household_size_profile 12 columns) and a new singular test assert_customer_household_marts_reconcile.sql; both marts built on test/107 and every relation re-measured 2026-12-30 21:02 EST (this also supersedes the t_28a1142a refresh at 2ee346c, whose 2 marts are unchanged)",
+  "stats_measured": "2026-12-30, test_dbt_test_coverage.py --refresh --host 192.168.3.7 (read-only) against the EDW on test/107 after the 30ada01 mart build",
   "what_it_is": "model -> column -> type + measured nullfraction/distinct/min/max; the policy gate compares this against every dbt test"
  },
  "relations": {
@@ -14,7 +14,7 @@
    "schema": "intermediate",
    "resource": "model",
    "path": "models/intermediate/int_customer_household.sql",
-   "rows": 8764,
+   "rows": 8812,
    "columns": [
     {
      "name": "customer_id",
@@ -22,7 +22,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 8764,
+     "distinct": 8812,
      "min": "000407d7-b00f-539f-82a4-b00195a76d09",
      "max": "fffd76be-3c5d-5d18-8c12-ba79eba42755"
     },
@@ -81,7 +81,7 @@
      "type": "date",
      "nullable": true,
      "position": 7,
-     "nulls": 1538,
+     "nulls": 1535,
      "distinct": 30,
      "min": "2026-11-15",
      "max": "2026-12-30"
@@ -91,7 +91,7 @@
      "type": "date",
      "nullable": true,
      "position": 8,
-     "nulls": 1538,
+     "nulls": 1535,
      "distinct": 19,
      "min": "2026-12-12",
      "max": "2026-12-30"
@@ -102,9 +102,9 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 133,
+     "distinct": 132,
      "min": "0",
-     "max": "369"
+     "max": "370"
     },
     {
      "name": "active_days",
@@ -121,18 +121,18 @@
      "type": "numeric",
      "nullable": true,
      "position": 11,
-     "nulls": 1538,
-     "distinct": 6686,
+     "nulls": 1535,
+     "distinct": 6731,
      "min": "0.01",
-     "max": "23602.97"
+     "max": "23641.67"
     },
     {
      "name": "avg_transaction_value",
      "type": "numeric",
      "nullable": true,
      "position": 12,
-     "nulls": 1538,
-     "distinct": 5089,
+     "nulls": 1535,
+     "distinct": 5105,
      "min": "0.01",
      "max": "249.03"
     },
@@ -149,7 +149,7 @@
      "type": "integer",
      "nullable": true,
      "position": 14,
-     "nulls": 1538,
+     "nulls": 1535,
      "distinct": 19,
      "min": "0",
      "max": "18"
@@ -346,8 +346,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 18,
-     "nulls": 36,
-     "distinct": 5835,
+     "nulls": 35,
+     "distinct": 5836,
      "min": "0.21548812500000000000",
      "max": "4.0000000000000000"
     },
@@ -356,10 +356,10 @@
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 19,
-     "nulls": 36,
-     "distinct": 5810,
+     "nulls": 35,
+     "distinct": 5811,
      "min": "2026-11-25 22:59:00-05",
-     "max": "2026-12-30 09:10:12.251024-05"
+     "max": "2026-12-30 12:42:04.693107-05"
     },
     {
      "name": "picker_name",
@@ -406,8 +406,8 @@
      "type": "text",
      "nullable": true,
      "position": 24,
-     "nulls": 36,
-     "distinct": 5478,
+     "nulls": 35,
+     "distinct": 5479,
      "min": "000ea93a-f877-47d9-bfa9-c7de2f45e49b",
      "max": "fffa65ff-f8f5-4f65-b5e0-de22856573c4"
     },
@@ -416,7 +416,7 @@
      "type": "text",
      "nullable": true,
      "position": 25,
-     "nulls": 36,
+     "nulls": 35,
      "distinct": 2,
      "min": "delivered",
      "max": "in_transit"
@@ -426,28 +426,28 @@
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 26,
-     "nulls": 36,
-     "distinct": 4807,
+     "nulls": 35,
+     "distinct": 4808,
      "min": "2026-11-25 23:30:00-05",
-     "max": "2026-12-30 09:10:13.394539-05"
+     "max": "2026-12-30 12:42:20.202556-05"
     },
     {
      "name": "arrived_at",
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 27,
-     "nulls": 366,
-     "distinct": 4518,
+     "nulls": 361,
+     "distinct": 4523,
      "min": "2026-11-26 23:59:00-05",
-     "max": "2026-12-30 09:55:42.016965-05"
+     "max": "2026-12-30 12:50:21.576324-05"
     },
     {
      "name": "hours_in_transit",
      "type": "numeric",
      "nullable": true,
      "position": 28,
-     "nulls": 366,
-     "distinct": 4518,
+     "nulls": 361,
+     "distinct": 4523,
      "min": "18.0000015675000000",
      "max": "24.4833333333333333"
     },
@@ -456,7 +456,7 @@
      "type": "text",
      "nullable": true,
      "position": 29,
-     "nulls": 36,
+     "nulls": 35,
      "distinct": 5,
      "min": "Andrea Diaz",
      "max": "Michael Hill"
@@ -466,7 +466,7 @@
      "type": "date",
      "nullable": true,
      "position": 30,
-     "nulls": 36,
+     "nulls": 35,
      "distinct": 35,
      "min": "2026-11-26",
      "max": "2026-12-30"
@@ -476,7 +476,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 31,
-     "nulls": 36,
+     "nulls": 35,
      "distinct": 13,
      "min": "0.1",
      "max": "1.3"
@@ -486,7 +486,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 32,
-     "nulls": 366,
+     "nulls": 361,
      "distinct": 14,
      "min": "0.9",
      "max": "2.3"
@@ -514,8 +514,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 35,
-     "nulls": 366,
-     "distinct": 565,
+     "nulls": 361,
+     "distinct": 567,
      "min": "0",
      "max": "1.9993055555555556"
     }
@@ -526,7 +526,7 @@
    "schema": "intermediate",
    "resource": "model",
    "path": "models/intermediate/int_hr_labor_enriched.sql",
-   "rows": 3636,
+   "rows": 3637,
    "columns": [
     {
      "name": "employee_id",
@@ -603,7 +603,7 @@
      "type": "time without time zone",
      "nullable": true,
      "position": 8,
-     "nulls": 1348,
+     "nulls": 1349,
      "distinct": 10
     },
     {
@@ -611,7 +611,7 @@
      "type": "time without time zone",
      "nullable": true,
      "position": 9,
-     "nulls": 1348,
+     "nulls": 1349,
      "distinct": 9
     },
     {
@@ -619,7 +619,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 10,
-     "nulls": 1348,
+     "nulls": 1349,
      "distinct": 2,
      "min": "6.00",
      "max": "8.00"
@@ -629,7 +629,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 11,
-     "nulls": 1348,
+     "nulls": 1349,
      "distinct": 3,
      "min": "0.00",
      "max": "8.00"
@@ -639,7 +639,7 @@
      "type": "text",
      "nullable": true,
      "position": 12,
-     "nulls": 1348,
+     "nulls": 1349,
      "distinct": 4,
      "min": "called_out",
      "max": "scheduled"
@@ -649,10 +649,10 @@
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 13,
-     "nulls": 1042,
-     "distinct": 2397,
+     "nulls": 1041,
+     "distinct": 2398,
      "min": "2026-11-28 00:07:00-05",
-     "max": "2026-12-30 09:59:00-05"
+     "max": "2026-12-30 13:00:00-05"
     },
     {
      "name": "clock_out_at",
@@ -660,9 +660,9 @@
      "nullable": true,
      "position": 14,
      "nulls": 1108,
-     "distinct": 2249,
+     "distinct": 2250,
      "min": "2026-11-28 07:55:00-05",
-     "max": "2026-12-30 09:48:00-05"
+     "max": "2026-12-30 12:39:00-05"
     },
     {
      "name": "total_clocked_hours",
@@ -679,7 +679,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 16,
-     "nulls": 1042,
+     "nulls": 1041,
      "distinct": 2,
      "min": "0",
      "max": "0.50000000000000000000"
@@ -699,7 +699,7 @@
      "type": "boolean",
      "nullable": true,
      "position": 18,
-     "nulls": 1042,
+     "nulls": 1041,
      "distinct": 2
     },
     {
@@ -707,7 +707,7 @@
      "type": "boolean",
      "nullable": true,
      "position": 19,
-     "nulls": 1042,
+     "nulls": 1041,
      "distinct": 2
     },
     {
@@ -799,7 +799,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 29,
-     "nulls": 2420,
+     "nulls": 2421,
      "distinct": 101,
      "min": "87.7",
      "max": "133.3"
@@ -811,7 +811,7 @@
    "schema": "intermediate",
    "resource": "model",
    "path": "models/intermediate/int_inventory_daily_snapshot.sql",
-   "rows": 48473,
+   "rows": 48493,
    "columns": [
     {
      "name": "product_id",
@@ -869,9 +869,9 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 943,
+     "distinct": 936,
      "min": "0",
-     "max": "7768"
+     "max": "7762"
     },
     {
      "name": "receipts",
@@ -879,7 +879,7 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 1408,
+     "distinct": 1410,
      "min": "0",
      "max": "8316"
     },
@@ -909,7 +909,7 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 3034,
+     "distinct": 3035,
      "min": "0",
      "max": "87.524"
     },
@@ -919,8 +919,8 @@
      "nullable": true,
      "position": 11,
      "nulls": 0,
-     "distinct": 6991,
-     "min": "-7772.0",
+     "distinct": 6984,
+     "min": "-7769.0",
      "max": "9775.326"
     }
    ]
@@ -930,7 +930,7 @@
    "schema": "intermediate",
    "resource": "model",
    "path": "models/intermediate/int_loyalty_enriched.sql",
-   "rows": 46701,
+   "rows": 46997,
    "columns": [
     {
      "name": "member_id",
@@ -938,7 +938,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 8771,
+     "distinct": 8829,
      "min": "0007c6fc-79a0-42eb-aa41-0c00752bca6f",
      "max": "fff80849-fdad-4c04-8588-2b40853bece8"
     },
@@ -958,7 +958,7 @@
      "nullable": true,
      "position": 3,
      "nulls": 0,
-     "distinct": 871,
+     "distinct": 873,
      "min": "1",
      "max": "11761"
     },
@@ -978,7 +978,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 46701,
+     "distinct": 46997,
      "min": "00005ee1-2f8e-41a7-bc5f-82d900000000",
      "max": "ffff3db8-5c90-4301-ac3f-1b0200000000"
     },
@@ -988,7 +988,7 @@
      "nullable": true,
      "position": 6,
      "nulls": 299,
-     "distinct": 45504,
+     "distinct": 45795,
      "min": "00036766-e876-4742-a25c-2146aec4214b",
      "max": "fffecf04-9fd0-4736-b1cc-73d114005d80"
     },
@@ -1046,9 +1046,9 @@
      "nullable": true,
      "position": 12,
      "nulls": 0,
-     "distinct": 16775,
+     "distinct": 16990,
      "min": "2026-12-13 17:54:09.610269-05",
-     "max": "2026-12-30 10:22:17.293813-05"
+     "max": "2026-12-30 13:00:24.224968-05"
     },
     {
      "name": "transaction_date",
@@ -1066,7 +1066,7 @@
      "nullable": true,
      "position": 14,
      "nulls": 299,
-     "distinct": 14199,
+     "distinct": 14214,
      "min": "1.0",
      "max": "334.3"
     },
@@ -1087,7 +1087,7 @@
    "schema": "intermediate",
    "resource": "model",
    "path": "models/intermediate/int_pos_sales_enriched.sql",
-   "rows": 504506,
+   "rows": 507687,
    "columns": [
     {
      "name": "item_id",
@@ -1095,9 +1095,9 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 504506,
+     "distinct": 507687,
      "min": "000035ac-3942-4f00-a2d0-2d1008e3f525",
-     "max": "ffffe454-5237-4769-b8a2-f1cb53b5b47c"
+     "max": "ffffe681-0b82-44e7-8135-8056ddb10d12"
     },
     {
      "name": "transaction_id",
@@ -1105,7 +1105,7 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 110887,
+     "distinct": 111640,
      "min": "00004cd8-2bb1-4d7f-ab5e-68b2b709f589",
      "max": "ffff31c6-d6f7-40ad-8bc7-1ed653390ab5"
     },
@@ -1224,8 +1224,8 @@
      "type": "text",
      "nullable": true,
      "position": 14,
-     "nulls": 303155,
-     "distinct": 8786,
+     "nulls": 305165,
+     "distinct": 8844,
      "min": "0007c6fc-79a0-42eb-aa41-0c00752bca6f",
      "max": "fff80849-fdad-4c04-8588-2b40853bece8"
     },
@@ -1234,7 +1234,7 @@
      "type": "text",
      "nullable": true,
      "position": 15,
-     "nulls": 303155,
+     "nulls": 305165,
      "distinct": 4,
      "min": "bronze",
      "max": "silver"
@@ -1244,8 +1244,8 @@
      "type": "integer",
      "nullable": true,
      "position": 16,
-     "nulls": 303155,
-     "distinct": 872,
+     "nulls": 305165,
+     "distinct": 874,
      "min": "0",
      "max": "11761"
     },
@@ -1279,7 +1279,7 @@
      "nullable": true,
      "position": 20,
      "nulls": 0,
-     "distinct": 1307,
+     "distinct": 1309,
      "min": "0.0",
      "max": "52.94"
     },
@@ -1289,7 +1289,7 @@
      "nullable": true,
      "position": 21,
      "nulls": 0,
-     "distinct": 763,
+     "distinct": 773,
      "min": "0.0",
      "max": "49.07"
     },
@@ -1309,7 +1309,7 @@
      "nullable": true,
      "position": 23,
      "nulls": 0,
-     "distinct": 1257,
+     "distinct": 1259,
      "min": "0.44",
      "max": "27.1"
     },
@@ -1319,7 +1319,7 @@
      "nullable": true,
      "position": 24,
      "nulls": 0,
-     "distinct": 1448,
+     "distinct": 1455,
      "min": "0.0",
      "max": "36.08"
     },
@@ -1329,7 +1329,7 @@
      "nullable": true,
      "position": 25,
      "nulls": 0,
-     "distinct": 36363,
+     "distinct": 36416,
      "min": "0.000",
      "max": "81.30"
     },
@@ -1339,7 +1339,7 @@
      "nullable": true,
      "position": 26,
      "nulls": 0,
-     "distinct": 50318,
+     "distinct": 50459,
      "min": "-12.8900",
      "max": "45.51270"
     },
@@ -1349,7 +1349,7 @@
      "nullable": true,
      "position": 27,
      "nulls": 0,
-     "distinct": 1448,
+     "distinct": 1455,
      "min": "0",
      "max": "36.08"
     }
@@ -1360,7 +1360,7 @@
    "schema": "intermediate",
    "resource": "model",
    "path": "models/intermediate/int_price_elasticity_panel.sql",
-   "rows": 16416,
+   "rows": 16421,
    "columns": [
     {
      "name": "product_id",
@@ -1408,7 +1408,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 14547,
+     "distinct": 14568,
      "min": "0.010",
      "max": "4178.35939"
     },
@@ -1418,7 +1418,7 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 1729,
+     "distinct": 1732,
      "min": "0.4400",
      "max": "27.1000"
     },
@@ -1428,8 +1428,8 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 16416,
-     "min": "-4.2188067612458189",
+     "distinct": 16421,
+     "min": "-4.1941750039412502",
      "max": "1.89408844445621152259"
     },
     {
@@ -1438,7 +1438,7 @@
      "nullable": true,
      "position": 8,
      "nulls": 0,
-     "distinct": 13458,
+     "distinct": 13461,
      "min": "-0.41008562468031722247",
      "max": "0.35528510134473656345"
     }
@@ -1628,7 +1628,7 @@
    "schema": "intermediate",
    "resource": "model",
    "path": "models/intermediate/int_transport_enriched.sql",
-   "rows": 5478,
+   "rows": 5479,
    "columns": [
     {
      "name": "load_id",
@@ -1636,7 +1636,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 5478,
+     "distinct": 5479,
      "min": "000ea93a-f877-47d9-bfa9-c7de2f45e49b",
      "max": "fffa65ff-f8f5-4f65-b5e0-de22856573c4"
     },
@@ -1806,19 +1806,19 @@
      "nullable": true,
      "position": 18,
      "nulls": 0,
-     "distinct": 4807,
+     "distinct": 4808,
      "min": "2026-11-25 23:30:00-05",
-     "max": "2026-12-30 09:10:13.394539-05"
+     "max": "2026-12-30 12:42:20.202556-05"
     },
     {
      "name": "arrived_at",
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 19,
-     "nulls": 309,
-     "distinct": 4518,
+     "nulls": 305,
+     "distinct": 4523,
      "min": "2026-11-26 23:59:00-05",
-     "max": "2026-12-30 09:55:42.016965-05"
+     "max": "2026-12-30 12:50:21.576324-05"
     },
     {
      "name": "status",
@@ -1835,8 +1835,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 21,
-     "nulls": 309,
-     "distinct": 4518,
+     "nulls": 305,
+     "distinct": 4523,
      "min": "18.0000015675000000",
      "max": "24.4833333333333333"
     },
@@ -1865,8 +1865,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 24,
-     "nulls": 309,
-     "distinct": 4980,
+     "nulls": 305,
+     "distinct": 4985,
      "min": "321.480194291994444246",
      "max": "638.035666666666665798"
     },
@@ -2026,7 +2026,7 @@
    "schema": "mart",
    "resource": "model",
    "path": "models/marts/mart_attendance_summary.sql",
-   "rows": 2594,
+   "rows": 2596,
    "columns": [
     {
      "name": "employee_id",
@@ -2064,19 +2064,19 @@
      "nullable": true,
      "position": 4,
      "nulls": 0,
-     "distinct": 2397,
+     "distinct": 2398,
      "min": "2026-11-28 00:07:00-05",
-     "max": "2026-12-30 09:59:00-05"
+     "max": "2026-12-30 13:00:00-05"
     },
     {
      "name": "clock_out_at",
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 5,
-     "nulls": 66,
-     "distinct": 2249,
+     "nulls": 67,
+     "distinct": 2250,
      "min": "2026-11-28 07:55:00-05",
-     "max": "2026-12-30 09:48:00-05"
+     "max": "2026-12-30 12:39:00-05"
     },
     {
      "name": "total_clocked_hours",
@@ -2103,7 +2103,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 8,
-     "nulls": 66,
+     "nulls": 67,
      "distinct": 67,
      "min": "0.63",
      "max": "8.00"
@@ -2229,7 +2229,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 1247,
+     "distinct": 1245,
      "min": "0.379",
      "max": "1087.0"
     },
@@ -2249,9 +2249,277 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 1328,
+     "distinct": 1329,
      "min": "0.58",
      "max": "73.27"
+    }
+   ]
+  },
+  "mart.mart_customer_household_size_profile": {
+   "model": "mart_customer_household_size_profile",
+   "schema": "mart",
+   "resource": "model",
+   "path": "models/marts/mart_customer_household_size_profile.sql",
+   "rows": 6,
+   "columns": [
+    {
+     "name": "household_size",
+     "type": "integer",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "1",
+     "max": "6"
+    },
+    {
+     "name": "household_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "304",
+     "max": "2864"
+    },
+    {
+     "name": "household_share_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "3.4",
+     "max": "32.5"
+    },
+    {
+     "name": "active_household_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "256",
+     "max": "2401"
+    },
+    {
+     "name": "active_household_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 5,
+     "min": "79.0",
+     "max": "84.7"
+    },
+    {
+     "name": "transaction_count",
+     "type": "numeric",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "2397",
+     "max": "16504"
+    },
+    {
+     "name": "lifetime_spend",
+     "type": "numeric",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "155150.59",
+     "max": "1057702.01"
+    },
+    {
+     "name": "avg_household_spend",
+     "type": "numeric",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "249.38",
+     "max": "510.36"
+    },
+    {
+     "name": "avg_basket_value",
+     "type": "numeric",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "64.01",
+     "max": "65.67"
+    },
+    {
+     "name": "avg_transactions_per_household",
+     "type": "numeric",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "3.83",
+     "max": "7.88"
+    },
+    {
+     "name": "avg_loyalty_cards",
+     "type": "numeric",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "1.00",
+     "max": "1.36"
+    },
+    {
+     "name": "unprogrammed_people",
+     "type": "numeric",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "0",
+     "max": "2956"
+    }
+   ]
+  },
+  "mart.mart_customer_segment_penetration": {
+   "model": "mart_customer_segment_penetration",
+   "schema": "mart",
+   "resource": "model",
+   "path": "models/marts/mart_customer_segment_penetration.sql",
+   "rows": 6,
+   "columns": [
+    {
+     "name": "segment",
+     "type": "text",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "budget_constrained",
+     "max": "value_seeker"
+    },
+    {
+     "name": "household_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "844",
+     "max": "1932"
+    },
+    {
+     "name": "household_share_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "9.6",
+     "max": "21.9"
+    },
+    {
+     "name": "active_household_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "692",
+     "max": "1595"
+    },
+    {
+     "name": "active_household_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 5,
+     "min": "81.0",
+     "max": "83.6"
+    },
+    {
+     "name": "transaction_count",
+     "type": "numeric",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "5180",
+     "max": "10850"
+    },
+    {
+     "name": "lifetime_spend",
+     "type": "numeric",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "340290.32",
+     "max": "701773.77"
+    },
+    {
+     "name": "spend_share_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "11.0",
+     "max": "22.7"
+    },
+    {
+     "name": "avg_household_spend",
+     "type": "numeric",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "300.31",
+     "max": "403.19"
+    },
+    {
+     "name": "avg_basket_value",
+     "type": "numeric",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "63.54",
+     "max": "65.69"
+    },
+    {
+     "name": "avg_transactions_per_household",
+     "type": "numeric",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "4.65",
+     "max": "6.14"
+    },
+    {
+     "name": "avg_household_size",
+     "type": "numeric",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "2.02",
+     "max": "3.60"
+    },
+    {
+     "name": "avg_loyalty_cards",
+     "type": "numeric",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 4,
+     "min": "1.19",
+     "max": "1.23"
     }
    ]
   },
@@ -2298,8 +2566,8 @@
      "nullable": true,
      "position": 4,
      "nulls": 0,
-     "distinct": 17,
-     "min": "19",
+     "distinct": 16,
+     "min": "20",
      "max": "35"
     },
     {
@@ -2308,7 +2576,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 18,
+     "distinct": 19,
      "min": "0",
      "max": "35"
     },
@@ -2328,8 +2596,8 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 17,
-     "min": "19",
+     "distinct": 16,
+     "min": "20",
      "max": "35"
     },
     {
@@ -2338,7 +2606,7 @@
      "nullable": true,
      "position": 8,
      "nulls": 0,
-     "distinct": 98,
+     "distinct": 99,
      "min": "0.00",
      "max": "284.54"
     },
@@ -2348,8 +2616,8 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 19,
-     "min": "2.50",
+     "distinct": 17,
+     "min": "8.00",
      "max": "17.50"
     },
     {
@@ -2358,7 +2626,7 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 98,
+     "distinct": 99,
      "min": "0.00",
      "max": "267.04"
     },
@@ -2368,7 +2636,7 @@
      "nullable": true,
      "position": 11,
      "nulls": 0,
-     "distinct": 29,
+     "distinct": 30,
      "min": "0.00",
      "max": "8.20"
     },
@@ -2399,7 +2667,7 @@
      "position": 14,
      "nulls": 0,
      "distinct": 6,
-     "min": "0.12",
+     "min": "0.38",
      "max": "0.50"
     },
     {
@@ -2407,10 +2675,10 @@
      "type": "numeric",
      "nullable": true,
      "position": 15,
-     "nulls": 2,
-     "distinct": 4,
+     "nulls": 1,
+     "distinct": 5,
      "min": "6.1",
-     "max": "21.6"
+     "max": "94.9"
     }
    ]
   },
@@ -2489,7 +2757,7 @@
      "nulls": 0,
      "distinct": 3,
      "min": "0",
-     "max": "21"
+     "max": "20"
     },
     {
      "name": "pickers_active",
@@ -2578,7 +2846,7 @@
      "position": 16,
      "nulls": 0,
      "distinct": 3,
-     "min": "93.8",
+     "min": "94.1",
      "max": "100.0"
     },
     {
@@ -2866,7 +3134,7 @@
      "position": 12,
      "nulls": 0,
      "distinct": 2,
-     "min": "49.5",
+     "min": "50.2",
      "max": "100.0"
     },
     {
@@ -3143,7 +3411,7 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 552,
+     "distinct": 553,
      "min": "1",
      "max": "1151"
     },
@@ -3173,7 +3441,7 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 980,
+     "distinct": 978,
      "min": "0.0",
      "max": "610.69"
     },
@@ -3193,7 +3461,7 @@
      "nullable": true,
      "position": 11,
      "nulls": 0,
-     "distinct": 835,
+     "distinct": 833,
      "min": "0.69",
      "max": "84.86"
     }
@@ -3731,7 +3999,7 @@
    "schema": "mart",
    "resource": "model",
    "path": "models/marts/mart_employee_hours_vs_schedule.sql",
-   "rows": 3636,
+   "rows": 3637,
    "columns": [
     {
      "name": "report_date",
@@ -3816,7 +4084,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 9,
-     "nulls": 1348,
+     "nulls": 1349,
      "distinct": 2,
      "min": "6.00",
      "max": "8.00"
@@ -3826,7 +4094,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 10,
-     "nulls": 1348,
+     "nulls": 1349,
      "distinct": 3,
      "min": "0.00",
      "max": "8.00"
@@ -3836,7 +4104,7 @@
      "type": "text",
      "nullable": true,
      "position": 11,
-     "nulls": 1348,
+     "nulls": 1349,
      "distinct": 4,
      "min": "called_out",
      "max": "scheduled"
@@ -3846,7 +4114,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 12,
-     "nulls": 1042,
+     "nulls": 1041,
      "distinct": 68,
      "min": "0.00",
      "max": "8.50"
@@ -3866,7 +4134,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 14,
-     "nulls": 1042,
+     "nulls": 1041,
      "distinct": 2,
      "min": "0.00",
      "max": "0.50"
@@ -3876,10 +4144,10 @@
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 15,
-     "nulls": 1042,
-     "distinct": 2397,
+     "nulls": 1041,
+     "distinct": 2398,
      "min": "2026-11-28 00:07:00-05",
-     "max": "2026-12-30 09:59:00-05"
+     "max": "2026-12-30 13:00:00-05"
     },
     {
      "name": "clock_out_at",
@@ -3887,16 +4155,16 @@
      "nullable": true,
      "position": 16,
      "nulls": 1108,
-     "distinct": 2249,
+     "distinct": 2250,
      "min": "2026-11-28 07:55:00-05",
-     "max": "2026-12-30 09:48:00-05"
+     "max": "2026-12-30 12:39:00-05"
     },
     {
      "name": "has_complete_pair",
      "type": "boolean",
      "nullable": true,
      "position": 17,
-     "nulls": 1042,
+     "nulls": 1041,
      "distinct": 2
     },
     {
@@ -3904,7 +4172,7 @@
      "type": "boolean",
      "nullable": true,
      "position": 18,
-     "nulls": 1042,
+     "nulls": 1041,
      "distinct": 2
     },
     {
@@ -3922,7 +4190,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 20,
-     "nulls": 2420,
+     "nulls": 2421,
      "distinct": 101,
      "min": "87.8",
      "max": "133.3"
@@ -4072,7 +4340,7 @@
      "nullable": true,
      "position": 13,
      "nulls": 0,
-     "distinct": 3925,
+     "distinct": 3923,
      "min": "0.48",
      "max": "9348.37"
     },
@@ -4081,7 +4349,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 14,
-     "nulls": 1417,
+     "nulls": 1416,
      "distinct": 65,
      "min": "0.68",
      "max": "8.00"
@@ -4091,8 +4359,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 15,
-     "nulls": 1417,
-     "distinct": 2461,
+     "nulls": 1416,
+     "distinct": 2462,
      "min": "5.72",
      "max": "1038.02"
     },
@@ -4101,8 +4369,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 16,
-     "nulls": 1417,
-     "distinct": 815,
+     "nulls": 1416,
+     "distinct": 816,
      "min": "0.27",
      "max": "16.55"
     },
@@ -4122,7 +4390,7 @@
      "nullable": true,
      "position": 18,
      "nulls": 0,
-     "distinct": 1171,
+     "distinct": 1172,
      "min": "0.00",
      "max": "226.77"
     }
@@ -4243,7 +4511,7 @@
      "nulls": 0,
      "distinct": 14,
      "min": "6",
-     "max": "1046"
+     "max": "1047"
     },
     {
      "name": "total_hours_in_transit",
@@ -4253,7 +4521,7 @@
      "nulls": 0,
      "distinct": 15,
      "min": "121.4983804513888888",
-     "max": "18878.3396314875000012"
+     "max": "18896.3398110794444456"
     },
     {
      "name": "estimated_labor_cost",
@@ -4263,7 +4531,7 @@
      "nulls": 0,
      "distinct": 15,
      "min": "2169.961074861805553968",
-     "max": "491969.530796564250031272"
+     "max": "492438.615476730322252336"
     },
     {
      "name": "total_distance_miles",
@@ -4392,7 +4660,7 @@
      "nulls": 0,
      "distinct": 4,
      "min": "0",
-     "max": "4806"
+     "max": "4807"
     },
     {
      "name": "completed_loads",
@@ -4402,7 +4670,7 @@
      "nulls": 0,
      "distinct": 4,
      "min": "0",
-     "max": "4534"
+     "max": "4539"
     },
     {
      "name": "cancelled_loads",
@@ -4422,7 +4690,7 @@
      "nulls": 1,
      "distinct": 3,
      "min": "834.4748339377777772",
-     "max": "81735.9006186766666690"
+     "max": "81825.9169567186111134"
     },
     {
      "name": "avg_hours_per_load",
@@ -4431,7 +4699,7 @@
      "position": 12,
      "nulls": 1,
      "distinct": 3,
-     "min": "18.0273270001492428",
+     "min": "18.0273004971840959",
      "max": "19.8684484270899471"
     },
     {
@@ -4442,7 +4710,7 @@
      "nulls": 1,
      "distinct": 3,
      "min": "65.2",
-     "max": "94.0"
+     "max": "94.1"
     },
     {
      "name": "first_load_date",
@@ -4472,7 +4740,7 @@
      "nulls": 1,
      "distinct": 3,
      "min": "17653.385619113674987839",
-     "max": "1702231.397769851905611965"
+     "max": "1704010.811301912608388592"
     },
     {
      "name": "avg_driver_hourly_rate",
@@ -4491,7 +4759,7 @@
      "position": 18,
      "nulls": 1,
      "distinct": 3,
-     "min": "17.01",
+     "min": "17.02",
      "max": "18.14"
     },
     {
@@ -4588,28 +4856,28 @@
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 8,
-     "nulls": 35,
-     "distinct": 5837,
+     "nulls": 32,
+     "distinct": 5840,
      "min": "2026-11-25 22:09:11.079642-05",
-     "max": "2026-12-30 10:14:04.572773-05"
+     "max": "2026-12-30 12:10:39.363476-05"
     },
     {
      "name": "completed_at",
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 9,
-     "nulls": 36,
-     "distinct": 5810,
+     "nulls": 35,
+     "distinct": 5811,
      "min": "2026-11-25 22:59:00-05",
-     "max": "2026-12-30 09:10:12.251024-05"
+     "max": "2026-12-30 12:42:04.693107-05"
     },
     {
      "name": "hours_to_fulfill",
      "type": "numeric",
      "nullable": true,
      "position": 10,
-     "nulls": 36,
-     "distinct": 5835,
+     "nulls": 35,
+     "distinct": 5836,
      "min": "0.21548812500000000000",
      "max": "4.0000000000000000"
     },
@@ -4688,8 +4956,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 18,
-     "nulls": 35,
-     "distinct": 1001,
+     "nulls": 32,
+     "distinct": 1004,
      "min": "0.24",
      "max": "21.99"
     },
@@ -4698,7 +4966,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 19,
-     "nulls": 36,
+     "nulls": 35,
      "distinct": 337,
      "min": "0.22",
      "max": "4.00"
@@ -4993,9 +5261,9 @@
      "nullable": true,
      "position": 13,
      "nulls": 0,
-     "distinct": 169,
+     "distinct": 173,
      "min": "0.00",
-     "max": "3.04"
+     "max": "3.02"
     },
     {
      "name": "revenue_rank",
@@ -5122,9 +5390,9 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 943,
+     "distinct": 936,
      "min": "0",
-     "max": "7768"
+     "max": "7762"
     },
     {
      "name": "quantity_reserved",
@@ -5142,9 +5410,9 @@
      "nullable": true,
      "position": 12,
      "nulls": 0,
-     "distinct": 943,
+     "distinct": 936,
      "min": "0",
-     "max": "7768"
+     "max": "7762"
     },
     {
      "name": "reorder_point",
@@ -5200,9 +5468,9 @@
      "nullable": true,
      "position": 18,
      "nulls": 270,
-     "distinct": 111,
+     "distinct": 109,
      "min": "2026-12-15 02:13:48.058969-05",
-     "max": "2026-12-30 09:55:42.016965-05"
+     "max": "2026-12-30 12:50:21.576324-05"
     },
     {
      "name": "total_units_received",
@@ -5212,7 +5480,7 @@
      "nulls": 270,
      "distinct": 1135,
      "min": "521",
-     "max": "31302"
+     "max": "31380"
     },
     {
      "name": "last_updated",
@@ -5220,9 +5488,9 @@
      "nullable": true,
      "position": 20,
      "nulls": 0,
-     "distinct": 323,
-     "min": "2026-12-29 17:22:03.693306-05",
-     "max": "2026-12-30 10:23:17.487744-05"
+     "distinct": 298,
+     "min": "2026-12-29 19:11:27.066362-05",
+     "max": "2026-12-30 13:00:54.443149-05"
     }
    ]
   },
@@ -5309,9 +5577,9 @@
      "nullable": true,
      "position": 8,
      "nulls": 0,
-     "distinct": 943,
+     "distinct": 936,
      "min": "0",
-     "max": "7768"
+     "max": "7762"
     },
     {
      "name": "quantity_available",
@@ -5319,9 +5587,9 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 943,
+     "distinct": 936,
      "min": "0",
-     "max": "7768"
+     "max": "7762"
     },
     {
      "name": "reorder_point",
@@ -5347,9 +5615,9 @@
      "nullable": true,
      "position": 12,
      "nulls": 270,
-     "distinct": 111,
+     "distinct": 109,
      "min": "2026-12-15 02:13:48.058969-05",
-     "max": "2026-12-30 09:55:42.016965-05"
+     "max": "2026-12-30 12:50:21.576324-05"
     },
     {
      "name": "days_since_last_receipt",
@@ -5367,9 +5635,9 @@
      "nullable": true,
      "position": 14,
      "nulls": 0,
-     "distinct": 489,
+     "distinct": 485,
      "min": "87.0",
-     "max": "615.494"
+     "max": "620.045"
     },
     {
      "name": "days_with_sales_30d",
@@ -5389,7 +5657,7 @@
      "nulls": 0,
      "distinct": 1136,
      "min": "0",
-     "max": "31302"
+     "max": "31380"
     },
     {
      "name": "receipt_count_60d",
@@ -5397,7 +5665,7 @@
      "nullable": true,
      "position": 17,
      "nulls": 0,
-     "distinct": 271,
+     "distinct": 273,
      "min": "0",
      "max": "595"
     },
@@ -5427,7 +5695,7 @@
      "nullable": true,
      "position": 20,
      "nulls": 0,
-     "distinct": 465,
+     "distinct": 466,
      "min": "16.85",
      "max": "57.45"
     },
@@ -5437,7 +5705,7 @@
      "nullable": true,
      "position": 21,
      "nulls": 0,
-     "distinct": 1473,
+     "distinct": 1475,
      "min": "19.1580",
      "max": "6976.47870"
     },
@@ -5447,9 +5715,9 @@
      "nullable": true,
      "position": 22,
      "nulls": 0,
-     "distinct": 489,
+     "distinct": 485,
      "min": "2.9000000000000000",
-     "max": "20.5164666666666667"
+     "max": "20.6681666666666667"
     },
     {
      "name": "days_of_supply",
@@ -5457,9 +5725,9 @@
      "nullable": true,
      "position": 23,
      "nulls": 398,
-     "distinct": 887,
-     "min": "0.4",
-     "max": "526.0"
+     "distinct": 860,
+     "min": "0.3",
+     "max": "522.1"
     },
     {
      "name": "estimated_annual_turnover",
@@ -5467,9 +5735,9 @@
      "nullable": true,
      "position": 24,
      "nulls": 0,
-     "distinct": 201,
+     "distinct": 199,
      "min": "0",
-     "max": "950.4"
+     "max": "1191.0"
     },
     {
      "name": "stock_aging_category",
@@ -5487,9 +5755,9 @@
      "nullable": true,
      "position": 26,
      "nulls": 0,
-     "distinct": 323,
-     "min": "2026-12-29 17:22:03.693306-05",
-     "max": "2026-12-30 10:23:17.487744-05"
+     "distinct": 298,
+     "min": "2026-12-29 19:11:27.066362-05",
+     "max": "2026-12-30 13:00:54.443149-05"
     }
    ]
   },
@@ -5558,7 +5826,7 @@
      "nulls": 0,
      "distinct": 28,
      "min": "0",
-     "max": "122704"
+     "max": "122453"
     },
     {
      "name": "units_available",
@@ -5568,7 +5836,7 @@
      "nulls": 0,
      "distinct": 28,
      "min": "0",
-     "max": "122704"
+     "max": "122453"
     },
     {
      "name": "value_on_hand_cost",
@@ -5578,7 +5846,7 @@
      "nulls": 0,
      "distinct": 28,
      "min": "0.00",
-     "max": "795476.87"
+     "max": "794003.20"
     },
     {
      "name": "value_available_cost",
@@ -5588,7 +5856,7 @@
      "nulls": 0,
      "distinct": 28,
      "min": "0.00",
-     "max": "795476.87"
+     "max": "794003.20"
     },
     {
      "name": "as_of_date",
@@ -6229,8 +6497,8 @@
      "position": 9,
      "nulls": 0,
      "distinct": 3,
-     "min": "37842",
-     "max": "38349"
+     "min": "38106",
+     "max": "38578"
     },
     {
      "name": "total_pos_revenue",
@@ -6239,8 +6507,8 @@
      "position": 10,
      "nulls": 0,
      "distinct": 3,
-     "min": "2471978.41",
-     "max": "2515848.07"
+     "min": "2487813.75",
+     "max": "2529842.99"
     },
     {
      "name": "total_loyalty_transactions",
@@ -6249,8 +6517,8 @@
      "position": 11,
      "nulls": 0,
      "distinct": 3,
-     "min": "15788",
-     "max": "16072"
+     "min": "15884",
+     "max": "16164"
     },
     {
      "name": "total_revenue",
@@ -6259,8 +6527,8 @@
      "position": 12,
      "nulls": 0,
      "distinct": 3,
-     "min": "2471978.41",
-     "max": "2515848.07"
+     "min": "2487813.75",
+     "max": "2529842.99"
     },
     {
      "name": "avg_daily_revenue",
@@ -6269,8 +6537,8 @@
      "position": 13,
      "nulls": 0,
      "distinct": 3,
-     "min": "53738.66",
-     "max": "55208.51"
+     "min": "54082.91",
+     "max": "55541.11"
     },
     {
      "name": "loyalty_attach_rate_pct",
@@ -6289,8 +6557,8 @@
      "position": 15,
      "nulls": 0,
      "distinct": 3,
-     "min": "8569.86",
-     "max": "9093.93"
+     "min": "8622.47",
+     "max": "9151.88"
     },
     {
      "name": "total_deal_savings",
@@ -6299,8 +6567,8 @@
      "position": 16,
      "nulls": 0,
      "distinct": 3,
-     "min": "5789.38",
-     "max": "6895.92"
+     "min": "5846.68",
+     "max": "6966.82"
     }
    ]
   },
@@ -6309,7 +6577,7 @@
    "schema": "mart",
    "resource": "model",
    "path": "models/marts/mart_lost_sales_safety_stock.sql",
-   "rows": 48894,
+   "rows": 48999,
    "columns": [
     {
      "name": "location_id",
@@ -6447,8 +6715,8 @@
      "nullable": true,
      "position": 14,
      "nulls": 0,
-     "distinct": 4707,
-     "min": "0.272",
+     "distinct": 4706,
+     "min": "0.849",
      "max": "110.0"
     },
     {
@@ -6457,7 +6725,7 @@
      "nullable": true,
      "position": 15,
      "nulls": 0,
-     "distinct": 2929,
+     "distinct": 2932,
      "min": "0.0",
      "max": "93.75"
     },
@@ -6467,7 +6735,7 @@
      "nullable": true,
      "position": 16,
      "nulls": 0,
-     "distinct": 2640,
+     "distinct": 2649,
      "min": "0.0",
      "max": "103.758"
     },
@@ -6477,7 +6745,7 @@
      "nullable": true,
      "position": 17,
      "nulls": 0,
-     "distinct": 9051,
+     "distinct": 9056,
      "min": "0.00",
      "max": "1932.34"
     },
@@ -6507,9 +6775,9 @@
      "nullable": true,
      "position": 20,
      "nulls": 0,
-     "distinct": 6923,
+     "distinct": 6972,
      "min": "2026-12-13 17:57:41.817003-05",
-     "max": "2026-12-30 10:23:47.645782-05"
+     "max": "2026-12-30 13:01:24.567795-05"
     },
     {
      "name": "short_line_count",
@@ -6556,10 +6824,10 @@
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 25,
-     "nulls": 34945,
-     "distinct": 4110,
+     "nulls": 35031,
+     "distinct": 4151,
      "min": "2026-11-28 18:00:00-05",
-     "max": "2026-12-30 10:22:17.276059-05"
+     "max": "2026-12-30 13:00:24.194419-05"
     },
     {
      "name": "event_lost_units",
@@ -6567,7 +6835,7 @@
      "nullable": true,
      "position": 26,
      "nulls": 0,
-     "distinct": 2639,
+     "distinct": 2649,
      "min": "0",
      "max": "103.758"
     },
@@ -6577,7 +6845,7 @@
      "nullable": true,
      "position": 27,
      "nulls": 0,
-     "distinct": 9052,
+     "distinct": 9061,
      "min": "0",
      "max": "1932.34"
     },
@@ -6587,8 +6855,8 @@
      "nullable": true,
      "position": 28,
      "nulls": 0,
-     "distinct": 6,
-     "min": "-3.217",
+     "distinct": 3,
+     "min": "-3.000",
      "max": "0.000"
     },
     {
@@ -6597,9 +6865,9 @@
      "nullable": true,
      "position": 29,
      "nulls": 0,
-     "distinct": 943,
+     "distinct": 936,
      "min": "0",
-     "max": "7768"
+     "max": "7762"
     },
     {
      "name": "reorder_point",
@@ -6627,9 +6895,9 @@
      "nullable": true,
      "position": 32,
      "nulls": 0,
-     "distinct": 323,
-     "min": "2026-12-29 17:22:03.693306-05",
-     "max": "2026-12-30 10:23:17.487744-05"
+     "distinct": 298,
+     "min": "2026-12-29 19:11:27.066362-05",
+     "max": "2026-12-30 13:00:54.443149-05"
     },
     {
      "name": "fill_rate",
@@ -6657,9 +6925,9 @@
      "nullable": true,
      "position": 35,
      "nulls": 0,
-     "distinct": 15101,
+     "distinct": 14892,
      "min": "0.00",
-     "max": "11599.26"
+     "max": "5190.00"
     },
     {
      "name": "short_above_reorder_point",
@@ -6675,7 +6943,7 @@
      "nullable": true,
      "position": 37,
      "nulls": 0,
-     "distinct": 8061,
+     "distinct": 8060,
      "min": "0.00",
      "max": "977.42"
     }
@@ -6686,7 +6954,7 @@
    "schema": "mart",
    "resource": "model",
    "path": "models/marts/mart_loyalty_cohort.sql",
-   "rows": 10562,
+   "rows": 10611,
    "columns": [
     {
      "name": "member_id",
@@ -6694,7 +6962,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 10562,
+     "distinct": 10611,
      "min": "0007c6fc-79a0-42eb-aa41-0c00752bca6f",
      "max": "fffb26e6-7398-408b-b222-84f9b46fbbba"
     },
@@ -6724,7 +6992,7 @@
      "nullable": true,
      "position": 4,
      "nulls": 0,
-     "distinct": 10562,
+     "distinct": 10611,
      "min": "aaron.berry5726@email.com",
      "max": "zoe.williams4050@email.com"
     },
@@ -6744,7 +7012,7 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 872,
+     "distinct": 874,
      "min": "0",
      "max": "11761"
     },
@@ -6773,8 +7041,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 9,
-     "nulls": 1776,
-     "distinct": 7876,
+     "nulls": 1767,
+     "distinct": 7931,
      "min": "0.01",
      "max": "8675.20"
     },
@@ -6783,8 +7051,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 10,
-     "nulls": 1776,
-     "distinct": 5925,
+     "nulls": 1767,
+     "distinct": 5920,
      "min": "0.01",
      "max": "249.03"
     },
@@ -6793,7 +7061,7 @@
      "type": "date",
      "nullable": true,
      "position": 11,
-     "nulls": 1776,
+     "nulls": 1767,
      "distinct": 30,
      "min": "2026-11-15",
      "max": "2026-12-30"
@@ -6803,7 +7071,7 @@
      "type": "date",
      "nullable": true,
      "position": 12,
-     "nulls": 1776,
+     "nulls": 1767,
      "distinct": 19,
      "min": "2026-12-12",
      "max": "2026-12-30"
@@ -6813,7 +7081,7 @@
      "type": "bigint",
      "nullable": true,
      "position": 13,
-     "nulls": 1791,
+     "nulls": 1782,
      "distinct": 884,
      "min": "1",
      "max": "13661"
@@ -6836,7 +7104,7 @@
      "nulls": 0,
      "distinct": 4,
      "min": "52",
-     "max": "10122"
+     "max": "10168"
     },
     {
      "name": "tier_avg_spend",
@@ -6845,8 +7113,8 @@
      "position": 16,
      "nulls": 0,
      "distinct": 4,
-     "min": "168.51",
-     "max": "5341.77"
+     "min": "169.09",
+     "max": "5342.49"
     }
    ]
   },
@@ -6875,7 +7143,7 @@
      "nulls": 1,
      "distinct": 4,
      "min": "52",
-     "max": "10122"
+     "max": "10168"
     },
     {
      "name": "active_rate_pct",
@@ -6884,8 +7152,8 @@
      "position": 3,
      "nulls": 4,
      "distinct": 1,
-     "min": "83.0",
-     "max": "83.0"
+     "min": "83.2",
+     "max": "83.2"
     },
     {
      "name": "redemption_rate_pct",
@@ -6894,8 +7162,8 @@
      "position": 4,
      "nulls": 4,
      "distinct": 1,
-     "min": "20.2",
-     "max": "20.2"
+     "min": "20.1",
+     "max": "20.1"
     },
     {
      "name": "points_liability",
@@ -6904,8 +7172,8 @@
      "position": 5,
      "nulls": 0,
      "distinct": 5,
-     "min": "79370",
-     "max": "2621073"
+     "min": "81191",
+     "max": "2636755"
     },
     {
      "name": "tier_upgrades",
@@ -6914,8 +7182,8 @@
      "position": 6,
      "nulls": 4,
      "distinct": 1,
-     "min": "294",
-     "max": "294"
+     "min": "297",
+     "max": "297"
     },
     {
      "name": "total_members",
@@ -6924,8 +7192,8 @@
      "position": 7,
      "nulls": 4,
      "distinct": 1,
-     "min": "10562",
-     "max": "10562"
+     "min": "10611",
+     "max": "10611"
     }
    ]
   },
@@ -6934,7 +7202,7 @@
    "schema": "mart",
    "resource": "model",
    "path": "models/marts/mart_loyalty_rfm.sql",
-   "rows": 10562,
+   "rows": 10611,
    "columns": [
     {
      "name": "member_id",
@@ -6942,7 +7210,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 10562,
+     "distinct": 10611,
      "min": "0007c6fc-79a0-42eb-aa41-0c00752bca6f",
      "max": "fffb26e6-7398-408b-b222-84f9b46fbbba"
     },
@@ -6962,7 +7230,7 @@
      "nullable": true,
      "position": 3,
      "nulls": 0,
-     "distinct": 872,
+     "distinct": 874,
      "min": "0",
      "max": "11761"
     },
@@ -6981,7 +7249,7 @@
      "type": "date",
      "nullable": true,
      "position": 5,
-     "nulls": 1791,
+     "nulls": 1782,
      "distinct": 18,
      "min": "2026-12-13",
      "max": "2026-12-30"
@@ -7001,7 +7269,7 @@
      "type": "integer",
      "nullable": true,
      "position": 7,
-     "nulls": 1791,
+     "nulls": 1782,
      "distinct": 18,
      "min": "0",
      "max": "17"
@@ -7032,7 +7300,7 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 7877,
+     "distinct": 7932,
      "min": "0.00",
      "max": "8675.20"
     },
@@ -7181,8 +7449,8 @@
      "nullable": true,
      "position": 8,
      "nulls": 0,
-     "distinct": 65,
-     "min": "3",
+     "distinct": 63,
+     "min": "7",
      "max": "128"
     },
     {
@@ -7192,7 +7460,7 @@
      "position": 9,
      "nulls": 0,
      "distinct": 63,
-     "min": "0",
+     "min": "1",
      "max": "120"
     },
     {
@@ -7223,7 +7491,7 @@
      "nulls": 0,
      "distinct": 6,
      "min": "0",
-     "max": "10"
+     "max": "18"
     },
     {
      "name": "completion_rate_pct",
@@ -7231,8 +7499,8 @@
      "nullable": true,
      "position": 13,
      "nulls": 0,
-     "distinct": 111,
-     "min": "0.00",
+     "distinct": 112,
+     "min": "5.26",
      "max": "100.00"
     },
     {
@@ -7243,7 +7511,7 @@
      "nulls": 0,
      "distinct": 93,
      "min": "0.00",
-     "max": "33.33"
+     "max": "20.00"
     },
     {
      "name": "no_show_rate_pct",
@@ -7261,8 +7529,8 @@
      "nullable": true,
      "position": 16,
      "nulls": 0,
-     "distinct": 65,
-     "min": "2",
+     "distinct": 61,
+     "min": "7",
      "max": "120"
     },
     {
@@ -7272,7 +7540,7 @@
      "position": 17,
      "nulls": 0,
      "distinct": 63,
-     "min": "1",
+     "min": "7",
      "max": "120"
     },
     {
@@ -7281,7 +7549,7 @@
      "nullable": true,
      "position": 18,
      "nulls": 0,
-     "distinct": 43,
+     "distinct": 44,
      "min": "0",
      "max": "88"
     },
@@ -7291,7 +7559,7 @@
      "nullable": true,
      "position": 19,
      "nulls": 0,
-     "distinct": 51,
+     "distinct": 50,
      "min": "0",
      "max": "120"
     },
@@ -7301,7 +7569,7 @@
      "nullable": true,
      "position": 20,
      "nulls": 0,
-     "distinct": 51,
+     "distinct": 50,
      "min": "0",
      "max": "120"
     },
@@ -7321,7 +7589,7 @@
      "nullable": true,
      "position": 22,
      "nulls": 0,
-     "distinct": 50,
+     "distinct": 51,
      "min": "0",
      "max": "120"
     },
@@ -7341,8 +7609,8 @@
      "nullable": true,
      "position": 24,
      "nulls": 0,
-     "distinct": 203,
-     "min": "0",
+     "distinct": 204,
+     "min": "183.51",
      "max": "26428.07"
     },
     {
@@ -7351,7 +7619,7 @@
      "nullable": true,
      "position": 25,
      "nulls": 0,
-     "distinct": 153,
+     "distinct": 154,
      "min": "0",
      "max": "1970.19"
     },
@@ -7373,7 +7641,7 @@
      "nulls": 0,
      "distinct": 7,
      "min": "0",
-     "max": "2102.80"
+     "max": "3942.42"
     },
     {
      "name": "completed_subtotal",
@@ -7381,8 +7649,8 @@
      "nullable": true,
      "position": 28,
      "nulls": 0,
-     "distinct": 203,
-     "min": "0",
+     "distinct": 204,
+     "min": "171.51",
      "max": "24122.53"
     },
     {
@@ -7391,7 +7659,7 @@
      "nullable": true,
      "position": 29,
      "nulls": 0,
-     "distinct": 50,
+     "distinct": 51,
      "min": "0.00",
      "max": "718.80"
     },
@@ -7401,8 +7669,8 @@
      "nullable": true,
      "position": 30,
      "nulls": 0,
-     "distinct": 202,
-     "min": "0",
+     "distinct": 203,
+     "min": "12.00",
      "max": "1688.57"
     },
     {
@@ -7410,8 +7678,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 31,
-     "nulls": 2,
-     "distinct": 201,
+     "nulls": 0,
+     "distinct": 203,
      "min": "36.70",
      "max": "354.60"
     },
@@ -7421,8 +7689,8 @@
      "nullable": true,
      "position": 32,
      "nulls": 0,
-     "distinct": 203,
-     "min": "0",
+     "distinct": 204,
+     "min": "14.0",
      "max": "2316.687"
     },
     {
@@ -7431,8 +7699,8 @@
      "nullable": true,
      "position": 33,
      "nulls": 0,
-     "distinct": 176,
-     "min": "0",
+     "distinct": 178,
+     "min": "8",
      "max": "1416"
     },
     {
@@ -7451,7 +7719,7 @@
      "nullable": true,
      "position": 35,
      "nulls": 0,
-     "distinct": 45,
+     "distinct": 47,
      "min": "0",
      "max": "65"
     }
@@ -7540,8 +7808,8 @@
      "nullable": true,
      "position": 8,
      "nulls": 0,
-     "distinct": 65,
-     "min": "3",
+     "distinct": 63,
+     "min": "7",
      "max": "128"
     },
     {
@@ -7551,7 +7819,7 @@
      "position": 9,
      "nulls": 0,
      "distinct": 63,
-     "min": "0",
+     "min": "1",
      "max": "120"
     },
     {
@@ -7569,8 +7837,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 11,
-     "nulls": 2,
-     "distinct": 122,
+     "nulls": 0,
+     "distinct": 121,
      "min": "1.50",
      "max": "7.36"
     },
@@ -7579,8 +7847,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 12,
-     "nulls": 2,
-     "distinct": 82,
+     "nulls": 0,
+     "distinct": 81,
      "min": "1.40",
      "max": "7.00"
     },
@@ -7589,9 +7857,9 @@
      "type": "numeric",
      "nullable": true,
      "position": 13,
-     "nulls": 2,
-     "distinct": 86,
-     "min": "2.05",
+     "nulls": 0,
+     "distinct": 88,
+     "min": "2.07",
      "max": "11.85"
     },
     {
@@ -7599,9 +7867,9 @@
      "type": "numeric",
      "nullable": true,
      "position": 14,
-     "nulls": 2,
-     "distinct": 62,
-     "min": "2.08",
+     "nulls": 0,
+     "distinct": 64,
+     "min": "2.09",
      "max": "13.00"
     },
     {
@@ -7611,7 +7879,7 @@
      "position": 15,
      "nulls": 0,
      "distinct": 63,
-     "min": "0",
+     "min": "1",
      "max": "120"
     },
     {
@@ -7620,8 +7888,8 @@
      "nullable": true,
      "position": 16,
      "nulls": 0,
-     "distinct": 62,
-     "min": "0",
+     "distinct": 61,
+     "min": "1",
      "max": "81"
     },
     {
@@ -7629,7 +7897,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 17,
-     "nulls": 2,
+     "nulls": 0,
      "distinct": 76,
      "min": "14.29",
      "max": "100.00"
@@ -7639,9 +7907,9 @@
      "type": "numeric",
      "nullable": true,
      "position": 18,
-     "nulls": 2,
+     "nulls": 0,
      "distinct": 119,
-     "min": "-134.7",
+     "min": "-134.1",
      "max": "68.6"
     },
     {
@@ -7649,9 +7917,9 @@
      "type": "numeric",
      "nullable": true,
      "position": 19,
-     "nulls": 2,
-     "distinct": 113,
-     "min": "-134.7",
+     "nulls": 0,
+     "distinct": 114,
+     "min": "-132.6",
      "max": "310.5"
     },
     {
@@ -7659,9 +7927,9 @@
      "type": "numeric",
      "nullable": true,
      "position": 20,
-     "nulls": 2,
-     "distinct": 90,
-     "min": "-134.7",
+     "nulls": 0,
+     "distinct": 91,
+     "min": "-131.8",
      "max": "435.0"
     },
     {
@@ -7778,7 +8046,7 @@
      "type": "text",
      "nullable": true,
      "position": 9,
-     "nulls": 36,
+     "nulls": 35,
      "distinct": 2,
      "min": "delivered",
      "max": "in_transit"
@@ -7788,7 +8056,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 10,
-     "nulls": 36,
+     "nulls": 35,
      "distinct": 13,
      "min": "0.1",
      "max": "1.3"
@@ -7798,7 +8066,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 11,
-     "nulls": 366,
+     "nulls": 361,
      "distinct": 14,
      "min": "0.9",
      "max": "2.3"
@@ -7818,8 +8086,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 13,
-     "nulls": 36,
-     "distinct": 5835,
+     "nulls": 35,
+     "distinct": 5836,
      "min": "0.21548812500000000000",
      "max": "4.0000000000000000"
     },
@@ -7828,8 +8096,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 14,
-     "nulls": 366,
-     "distinct": 4518,
+     "nulls": 361,
+     "distinct": 4523,
      "min": "18.0000015675000000",
      "max": "24.4833333333333333"
     },
@@ -7838,8 +8106,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 15,
-     "nulls": 36,
-     "distinct": 225,
+     "nulls": 35,
+     "distinct": 226,
      "min": "22.8",
      "max": "49.2"
     },
@@ -7848,7 +8116,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 16,
-     "nulls": 366,
+     "nulls": 361,
      "distinct": 10,
      "min": "18.0",
      "max": "31.4"
@@ -7858,7 +8126,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 17,
-     "nulls": 366,
+     "nulls": 361,
      "distinct": 224,
      "min": "42.0",
      "max": "72.0"
@@ -7876,8 +8144,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 19,
-     "nulls": 366,
-     "distinct": 565,
+     "nulls": 361,
+     "distinct": 567,
      "min": "0",
      "max": "1.9993055555555556"
     },
@@ -8075,8 +8343,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 18,
-     "nulls": 36,
-     "distinct": 5835,
+     "nulls": 35,
+     "distinct": 5836,
      "min": "0.21548812500000000000",
      "max": "4.0000000000000000"
     },
@@ -8085,10 +8353,10 @@
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 19,
-     "nulls": 36,
-     "distinct": 5810,
+     "nulls": 35,
+     "distinct": 5811,
      "min": "2026-11-25 22:59:00-05",
-     "max": "2026-12-30 09:10:12.251024-05"
+     "max": "2026-12-30 12:42:04.693107-05"
     },
     {
      "name": "picker_name",
@@ -8105,8 +8373,8 @@
      "type": "text",
      "nullable": true,
      "position": 21,
-     "nulls": 36,
-     "distinct": 5478,
+     "nulls": 35,
+     "distinct": 5479,
      "min": "000ea93a-f877-47d9-bfa9-c7de2f45e49b",
      "max": "fffa65ff-f8f5-4f65-b5e0-de22856573c4"
     },
@@ -8115,7 +8383,7 @@
      "type": "text",
      "nullable": true,
      "position": 22,
-     "nulls": 36,
+     "nulls": 35,
      "distinct": 2,
      "min": "delivered",
      "max": "in_transit"
@@ -8125,28 +8393,28 @@
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 23,
-     "nulls": 36,
-     "distinct": 4807,
+     "nulls": 35,
+     "distinct": 4808,
      "min": "2026-11-25 23:30:00-05",
-     "max": "2026-12-30 09:10:13.394539-05"
+     "max": "2026-12-30 12:42:20.202556-05"
     },
     {
      "name": "arrived_at",
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 24,
-     "nulls": 366,
-     "distinct": 4518,
+     "nulls": 361,
+     "distinct": 4523,
      "min": "2026-11-26 23:59:00-05",
-     "max": "2026-12-30 09:55:42.016965-05"
+     "max": "2026-12-30 12:50:21.576324-05"
     },
     {
      "name": "hours_in_transit",
      "type": "numeric",
      "nullable": true,
      "position": 25,
-     "nulls": 366,
-     "distinct": 4518,
+     "nulls": 361,
+     "distinct": 4523,
      "min": "18.0000015675000000",
      "max": "24.4833333333333333"
     },
@@ -8155,7 +8423,7 @@
      "type": "text",
      "nullable": true,
      "position": 26,
-     "nulls": 36,
+     "nulls": 35,
      "distinct": 5,
      "min": "Andrea Diaz",
      "max": "Michael Hill"
@@ -8165,7 +8433,7 @@
      "type": "date",
      "nullable": true,
      "position": 27,
-     "nulls": 36,
+     "nulls": 35,
      "distinct": 35,
      "min": "2026-11-26",
      "max": "2026-12-30"
@@ -8175,7 +8443,7 @@
      "type": "boolean",
      "nullable": true,
      "position": 28,
-     "nulls": 366,
+     "nulls": 361,
      "distinct": 2
     },
     {
@@ -8183,8 +8451,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 29,
-     "nulls": 366,
-     "distinct": 565,
+     "nulls": 361,
+     "distinct": 567,
      "min": "0",
      "max": "1.9993055555555556"
     },
@@ -8193,7 +8461,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 30,
-     "nulls": 36,
+     "nulls": 35,
      "distinct": 13,
      "min": "0.1",
      "max": "1.3"
@@ -8203,7 +8471,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 31,
-     "nulls": 366,
+     "nulls": 361,
      "distinct": 14,
      "min": "0.9",
      "max": "2.3"
@@ -8235,7 +8503,7 @@
    "schema": "mart",
    "resource": "model",
    "path": "models/marts/mart_product_performance.sql",
-   "rows": 42269,
+   "rows": 42394,
    "columns": [
     {
      "name": "transaction_date",
@@ -8323,7 +8591,7 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 3033,
+     "distinct": 3034,
      "min": "0.213",
      "max": "87.524"
     },
@@ -8333,7 +8601,7 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 17219,
+     "distinct": 17240,
      "min": "0.3528",
      "max": "1875.63932"
     },
@@ -8343,7 +8611,7 @@
      "nullable": true,
      "position": 11,
      "nulls": 0,
-     "distinct": 1618,
+     "distinct": 1626,
      "min": "0.0",
      "max": "91.19"
     },
@@ -8353,7 +8621,7 @@
      "nullable": true,
      "position": 12,
      "nulls": 0,
-     "distinct": 22794,
+     "distinct": 22863,
      "min": "0.000",
      "max": "1867.14932"
     },
@@ -8383,7 +8651,7 @@
      "nullable": true,
      "position": 15,
      "nulls": 0,
-     "distinct": 32671,
+     "distinct": 32826,
      "min": "-39.1800",
      "max": "954.9129252"
     },
@@ -8392,8 +8660,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 16,
-     "nulls": 2,
-     "distinct": 4105,
+     "nulls": 1,
+     "distinct": 4109,
      "min": "-94537.00",
      "max": "57.45"
     }
@@ -8462,9 +8730,9 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 573,
+     "distinct": 570,
      "min": "77.0",
-     "max": "1692.543"
+     "max": "1697.288"
     },
     {
      "name": "revenue",
@@ -8472,9 +8740,9 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 990,
+     "distinct": 989,
      "min": "94.68",
-     "max": "33813.13"
+     "max": "34116.87"
     },
     {
      "name": "effective_price",
@@ -8512,7 +8780,7 @@
      "nullable": true,
      "position": 11,
      "nulls": 0,
-     "distinct": 610,
+     "distinct": 617,
      "min": "0.6926",
      "max": "1.0786"
     },
@@ -8521,30 +8789,30 @@
      "type": "numeric",
      "nullable": true,
      "position": 12,
-     "nulls": 686,
-     "distinct": 303,
-     "min": "-53.8508",
-     "max": "34.4117"
+     "nulls": 684,
+     "distinct": 306,
+     "min": "-53.3425",
+     "max": "34.5804"
     },
     {
      "name": "price_elasticity_se",
      "type": "numeric",
      "nullable": true,
      "position": 13,
-     "nulls": 686,
-     "distinct": 303,
-     "min": "0.2112",
-     "max": "16.8104"
+     "nulls": 684,
+     "distinct": 305,
+     "min": "0.1943",
+     "max": "16.7930"
     },
     {
      "name": "price_elasticity_t",
      "type": "numeric",
      "nullable": true,
      "position": 14,
-     "nulls": 686,
-     "distinct": 304,
-     "min": "-6.5971",
-     "max": "3.2156"
+     "nulls": 684,
+     "distinct": 305,
+     "min": "-6.3327",
+     "max": "3.2619"
     },
     {
      "name": "price_variation_sxx",
@@ -8552,9 +8820,9 @@
      "nullable": true,
      "position": 15,
      "nulls": 0,
-     "distinct": 852,
+     "distinct": 851,
      "min": "0.0001472553835149556286357423643426401045",
-     "max": "1.2508741006755793529669599808386958144734"
+     "max": "1.2521902792936463416128763579412023811017"
     },
     {
      "name": "price_variation_max_day_share",
@@ -8562,8 +8830,8 @@
      "nullable": true,
      "position": 16,
      "nulls": 0,
-     "distinct": 782,
-     "min": "0.0570",
+     "distinct": 768,
+     "min": "0.0569",
      "max": "0.9876"
     },
     {
@@ -8707,7 +8975,7 @@
      "nullable": true,
      "position": 12,
      "nulls": 0,
-     "distinct": 676,
+     "distinct": 680,
      "min": "1.0",
      "max": "612.652"
     },
@@ -8727,7 +8995,7 @@
      "nullable": true,
      "position": 14,
      "nulls": 0,
-     "distinct": 1126,
+     "distinct": 1134,
      "min": "0.44",
      "max": "27.10"
     },
@@ -8747,7 +9015,7 @@
      "nullable": true,
      "position": 16,
      "nulls": 0,
-     "distinct": 275,
+     "distinct": 276,
      "min": "-1.88",
      "max": "7.84"
     },
@@ -8777,9 +9045,9 @@
      "nullable": true,
      "position": 19,
      "nulls": 0,
-     "distinct": 399,
+     "distinct": 392,
      "min": "18.4000000000000000",
-     "max": "61.5812272727272727"
+     "max": "61.7460909090909091"
     },
     {
      "name": "baseline_weekly_units",
@@ -8787,7 +9055,7 @@
      "nullable": true,
      "position": 20,
      "nulls": 0,
-     "distinct": 386,
+     "distinct": 382,
      "min": "61.3333333333333333",
      "max": "373.6330000000000000"
     },
@@ -8817,9 +9085,9 @@
      "nullable": true,
      "position": 23,
      "nulls": 1918,
-     "distinct": 89,
-     "min": "-81.22",
-     "max": "66.61"
+     "distinct": 90,
+     "min": "-80.76",
+     "max": "65.87"
     },
     {
      "name": "promo_lift_se",
@@ -8828,8 +9096,8 @@
      "position": 24,
      "nulls": 1918,
      "distinct": 90,
-     "min": "0.061212",
-     "max": "0.651341"
+     "min": "0.056921",
+     "max": "0.657213"
     },
     {
      "name": "promo_lift_t",
@@ -8838,8 +9106,8 @@
      "position": 25,
      "nulls": 1918,
      "distinct": 90,
-     "min": "-2.6260",
-     "max": "3.1711"
+     "min": "-2.5726",
+     "max": "3.2293"
     },
     {
      "name": "promo_lift_naive_pct",
@@ -8847,9 +9115,9 @@
      "nullable": true,
      "position": 26,
      "nulls": 0,
-     "distinct": 2119,
+     "distinct": 2135,
      "min": "-99.31",
-     "max": "221.58"
+     "max": "217.19"
     },
     {
      "name": "is_reliable",
@@ -8936,7 +9204,7 @@
      "nulls": 12,
      "distinct": 8,
      "min": "127",
-     "max": "1032"
+     "max": "1038"
     },
     {
      "name": "max_uses",
@@ -8956,7 +9224,7 @@
      "nulls": 12,
      "distinct": 8,
      "min": "4.57",
-     "max": "39.64"
+     "max": "40.00"
     },
     {
      "name": "attributed_txn_count",
@@ -8964,9 +9232,9 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 20,
+     "distinct": 19,
      "min": "0",
-     "max": "1122"
+     "max": "1129"
     },
     {
      "name": "attributed_item_count",
@@ -8974,9 +9242,9 @@
      "nullable": true,
      "position": 11,
      "nulls": 0,
-     "distinct": 17,
+     "distinct": 20,
      "min": "0",
-     "max": "5122"
+     "max": "5147"
     },
     {
      "name": "attributed_item_total",
@@ -8986,7 +9254,7 @@
      "nulls": 0,
      "distinct": 20,
      "min": "0",
-     "max": "63340.06760"
+     "max": "63684.51455"
     },
     {
      "name": "valid_from",
@@ -9023,8 +9291,8 @@
      "position": 16,
      "nulls": 12,
      "distinct": 1,
-     "min": "5601",
-     "max": "5601"
+     "min": "5637",
+     "max": "5637"
     },
     {
      "name": "coupon_total_savings",
@@ -9033,8 +9301,8 @@
      "position": 17,
      "nulls": 12,
      "distinct": 1,
-     "min": "26740.65",
-     "max": "26740.65"
+     "min": "26893.30",
+     "max": "26893.30"
     },
     {
      "name": "combo_txn_count",
@@ -9043,8 +9311,8 @@
      "position": 18,
      "nulls": 8,
      "distinct": 1,
-     "min": "934",
-     "max": "934"
+     "min": "947",
+     "max": "947"
     },
     {
      "name": "combo_total_savings",
@@ -9053,8 +9321,8 @@
      "position": 19,
      "nulls": 8,
      "distinct": 1,
-     "min": "19205.32",
-     "max": "19205.32"
+     "min": "19405.41",
+     "max": "19405.41"
     }
    ]
   },
@@ -9301,7 +9569,7 @@
      "position": 8,
      "nulls": 0,
      "distinct": 3,
-     "min": "1818",
+     "min": "1819",
      "max": "1831"
     },
     {
@@ -9312,7 +9580,7 @@
      "nulls": 0,
      "distinct": 3,
      "min": "1715",
-     "max": "1732"
+     "max": "1734"
     },
     {
      "name": "cancelled_loads",
@@ -9331,7 +9599,7 @@
      "position": 11,
      "nulls": 0,
      "distinct": 3,
-     "min": "18.0570419198569412",
+     "min": "18.0569810469061579",
      "max": "18.0612942733187561"
     },
     {
@@ -9342,7 +9610,7 @@
      "nulls": 0,
      "distinct": 3,
      "min": "30975.1196787416666673",
-     "max": "31274.7966051922222235"
+     "max": "31310.8051353352777790"
     },
     {
      "name": "estimated_route_cost_labor",
@@ -9352,7 +9620,7 @@
      "nulls": 0,
      "distinct": 3,
      "min": "641780.729526549441680737",
-     "max": "652752.127139530952783645"
+     "max": "653740.826850582738894962"
     },
     {
      "name": "total_distance_miles",
@@ -9362,7 +9630,7 @@
      "nulls": 0,
      "distinct": 3,
      "min": "537178.78",
-     "max": "1072838.16"
+     "max": "1073428.28"
     },
     {
      "name": "total_route_cost",
@@ -9372,7 +9640,7 @@
      "nulls": 0,
      "distinct": 3,
      "min": "993775.25",
-     "max": "1984746.96"
+     "max": "1985838.68"
     },
     {
      "name": "avg_cost_per_mile",
@@ -9390,9 +9658,9 @@
      "nullable": true,
      "position": 17,
      "nulls": 0,
-     "distinct": 3,
-     "min": "93.4",
-     "max": "93.8"
+     "distinct": 2,
+     "min": "93.5",
+     "max": "93.9"
     },
     {
      "name": "completion_rate_pct",
@@ -9400,9 +9668,9 @@
      "nullable": true,
      "position": 18,
      "nulls": 0,
-     "distinct": 3,
-     "min": "94.1",
-     "max": "94.6"
+     "distinct": 2,
+     "min": "94.3",
+     "max": "94.7"
     },
     {
      "name": "as_of_date",
@@ -9699,7 +9967,7 @@
    "schema": "mart",
    "resource": "model",
    "path": "models/marts/mart_source_freshness.sql",
-   "rows": 1680,
+   "rows": 1715,
    "columns": [
     {
      "name": "observation_key",
@@ -9707,9 +9975,9 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 1680,
+     "distinct": 1715,
      "min": "raw_fulfillment.items@2026-12-19 14:21:12",
-     "max": "raw_transport.trucks@2026-12-30 16:19:07"
+     "max": "raw_transport.trucks@2026-12-30 18:03:24"
     },
     {
      "name": "observed_at",
@@ -9717,9 +9985,9 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 48,
+     "distinct": 49,
      "min": "2026-12-19 14:21:12.479286",
-     "max": "2026-12-30 16:19:07.110637"
+     "max": "2026-12-30 18:03:23.63286"
     },
     {
      "name": "source_name",
@@ -9757,9 +10025,9 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 1645,
+     "distinct": 1680,
      "min": "2026-12-19 12:00:04.854598",
-     "max": "2026-12-30 15:23:54.034471"
+     "max": "2026-12-30 18:01:43.566246"
     },
     {
      "name": "relation_available",
@@ -9837,9 +10105,9 @@
      "nullable": true,
      "position": 15,
      "nulls": 0,
-     "distinct": 48,
+     "distinct": 49,
      "min": "2026-12-19 09:21:18.40429",
-     "max": "2026-12-30 11:19:09.200621"
+     "max": "2026-12-30 13:03:36.257734"
     }
    ]
   },
@@ -9988,7 +10256,7 @@
      "nulls": 0,
      "distinct": 4,
      "min": "0",
-     "max": "158"
+     "max": "159"
     },
     {
      "name": "out_of_stock_count",
@@ -10016,7 +10284,7 @@
      "nullable": true,
      "position": 17,
      "nulls": 0,
-     "distinct": 13,
+     "distinct": 11,
      "min": "0",
      "max": "828"
     },
@@ -10048,7 +10316,7 @@
      "nulls": 6,
      "distinct": 18,
      "min": "0.41",
-     "max": "6.21"
+     "max": "5.30"
     },
     {
      "name": "shrink_pct_of_revenue",
@@ -10058,7 +10326,7 @@
      "nulls": 0,
      "distinct": 19,
      "min": "0.00",
-     "max": "2111.89"
+     "max": "1819.15"
     }
    ]
   },
@@ -10115,7 +10383,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 11,
+     "distinct": 12,
      "min": "1",
      "max": "119"
     },
@@ -10125,7 +10393,7 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 11,
+     "distinct": 9,
      "min": "0",
      "max": "119"
     },
@@ -10135,7 +10403,7 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 11,
+     "distinct": 9,
      "min": "0",
      "max": "119"
     },
@@ -10323,8 +10591,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 12,
-     "nulls": 36,
-     "distinct": 5835,
+     "nulls": 35,
+     "distinct": 5836,
      "min": "0.21548812500000000000",
      "max": "4.0000000000000000"
     },
@@ -10333,8 +10601,8 @@
      "type": "text",
      "nullable": true,
      "position": 13,
-     "nulls": 36,
-     "distinct": 5478,
+     "nulls": 35,
+     "distinct": 5479,
      "min": "000ea93a-f877-47d9-bfa9-c7de2f45e49b",
      "max": "fffa65ff-f8f5-4f65-b5e0-de22856573c4"
     },
@@ -10343,7 +10611,7 @@
      "type": "text",
      "nullable": true,
      "position": 14,
-     "nulls": 36,
+     "nulls": 35,
      "distinct": 2,
      "min": "delivered",
      "max": "in_transit"
@@ -10353,28 +10621,28 @@
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 15,
-     "nulls": 36,
-     "distinct": 4807,
+     "nulls": 35,
+     "distinct": 4808,
      "min": "2026-11-25 23:30:00-05",
-     "max": "2026-12-30 09:10:13.394539-05"
+     "max": "2026-12-30 12:42:20.202556-05"
     },
     {
      "name": "arrived_at",
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 16,
-     "nulls": 366,
-     "distinct": 4518,
+     "nulls": 361,
+     "distinct": 4523,
      "min": "2026-11-26 23:59:00-05",
-     "max": "2026-12-30 09:55:42.016965-05"
+     "max": "2026-12-30 12:50:21.576324-05"
     },
     {
      "name": "hours_in_transit",
      "type": "numeric",
      "nullable": true,
      "position": 17,
-     "nulls": 366,
-     "distinct": 4518,
+     "nulls": 361,
+     "distinct": 4523,
      "min": "18.0000015675000000",
      "max": "24.4833333333333333"
     }
@@ -10505,7 +10773,7 @@
      "nulls": 0,
      "distinct": 35,
      "min": "2026-11-26 23:59:00-05",
-     "max": "2026-12-30 09:55:42.016965-05"
+     "max": "2026-12-30 12:50:21.576324-05"
     },
     {
      "name": "active_trucks",
@@ -10544,7 +10812,7 @@
      "position": 16,
      "nulls": 0,
      "distinct": 3,
-     "min": "23.3",
+     "min": "24.2",
      "max": "100.0"
     }
    ]
@@ -10554,7 +10822,7 @@
    "schema": "mart",
    "resource": "model",
    "path": "models/marts/mart_transport_load_summary.sql",
-   "rows": 5478,
+   "rows": 5479,
    "columns": [
     {
      "name": "load_id",
@@ -10562,7 +10830,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 5478,
+     "distinct": 5479,
      "min": "000ea93a-f877-47d9-bfa9-c7de2f45e49b",
      "max": "fffa65ff-f8f5-4f65-b5e0-de22856573c4"
     },
@@ -10682,27 +10950,27 @@
      "nullable": true,
      "position": 13,
      "nulls": 0,
-     "distinct": 4807,
+     "distinct": 4808,
      "min": "2026-11-25 23:30:00-05",
-     "max": "2026-12-30 09:10:13.394539-05"
+     "max": "2026-12-30 12:42:20.202556-05"
     },
     {
      "name": "arrived_at",
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 14,
-     "nulls": 309,
-     "distinct": 4518,
+     "nulls": 305,
+     "distinct": 4523,
      "min": "2026-11-26 23:59:00-05",
-     "max": "2026-12-30 09:55:42.016965-05"
+     "max": "2026-12-30 12:50:21.576324-05"
     },
     {
      "name": "hours_in_transit",
      "type": "numeric",
      "nullable": true,
      "position": 15,
-     "nulls": 309,
-     "distinct": 4518,
+     "nulls": 305,
+     "distinct": 4523,
      "min": "18.0000015675000000",
      "max": "24.4833333333333333"
     },
@@ -10757,8 +11025,8 @@
      "position": 21,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30T15:23:36.074204+00:00",
-     "max": "2026-12-30T15:23:36.074204+00:00"
+     "min": "2026-12-30T18:01:25.180608+00:00",
+     "max": "2026-12-30T18:01:25.180608+00:00"
     }
    ]
   },
@@ -10824,8 +11092,8 @@
      "position": 6,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30T15:23:52.012060+00:00",
-     "max": "2026-12-30T15:23:52.012060+00:00"
+     "min": "2026-12-30T18:01:41.980897+00:00",
+     "max": "2026-12-30T18:01:41.980897+00:00"
     },
     {
      "name": "promised_lead_time_days",
@@ -10940,8 +11208,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 18,
-     "nulls": 2,
-     "distinct": 5,
+     "nulls": 1,
+     "distinct": 6,
      "min": "0.4828",
      "max": "0.9127"
     },
@@ -10950,8 +11218,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 19,
-     "nulls": 2,
-     "distinct": 5,
+     "nulls": 1,
+     "distinct": 6,
      "min": "0.0873",
      "max": "0.5172"
     },
@@ -10960,49 +11228,49 @@
      "type": "bigint",
      "nullable": true,
      "position": 20,
-     "nulls": 2,
-     "distinct": 5,
-     "min": "547",
-     "max": "12997"
+     "nulls": 1,
+     "distinct": 6,
+     "min": "4",
+     "max": "13008"
     },
     {
      "name": "units_requested",
      "type": "numeric",
      "nullable": true,
      "position": 21,
-     "nulls": 2,
-     "distinct": 5,
-     "min": "22110.0",
-     "max": "370011.0"
+     "nulls": 1,
+     "distinct": 6,
+     "min": "81.0",
+     "max": "370253.0"
     },
     {
      "name": "units_picked",
      "type": "numeric",
      "nullable": true,
      "position": 22,
-     "nulls": 2,
-     "distinct": 5,
-     "min": "10674.0",
-     "max": "331096.0"
+     "nulls": 1,
+     "distinct": 6,
+     "min": "72.0",
+     "max": "331308.0"
     },
     {
      "name": "units_short",
      "type": "numeric",
      "nullable": true,
      "position": 23,
-     "nulls": 2,
-     "distinct": 5,
-     "min": "11436.0",
-     "max": "38915.0"
+     "nulls": 1,
+     "distinct": 6,
+     "min": "9.0",
+     "max": "38945.0"
     },
     {
      "name": "products_short",
      "type": "bigint",
      "nullable": true,
      "position": 24,
-     "nulls": 2,
-     "distinct": 2,
-     "min": "90",
+     "nulls": 1,
+     "distinct": 3,
+     "min": "4",
      "max": "135"
     },
     {
@@ -11010,8 +11278,8 @@
      "type": "bigint",
      "nullable": true,
      "position": 25,
-     "nulls": 2,
-     "distinct": 4,
+     "nulls": 1,
+     "distinct": 5,
      "min": "0",
      "max": "4376"
     },
@@ -11020,7 +11288,7 @@
      "type": "bigint",
      "nullable": true,
      "position": 26,
-     "nulls": 2,
+     "nulls": 1,
      "distinct": 2,
      "min": "0",
      "max": "547"
@@ -11030,19 +11298,19 @@
      "type": "bigint",
      "nullable": true,
      "position": 27,
-     "nulls": 2,
-     "distinct": 5,
+     "nulls": 1,
+     "distinct": 6,
      "min": "0",
-     "max": "12997"
+     "max": "13008"
     },
     {
      "name": "on_time_rate",
      "type": "numeric",
      "nullable": true,
      "position": 28,
-     "nulls": 2,
-     "distinct": 5,
-     "min": "0.6842",
+     "nulls": 1,
+     "distinct": 6,
+     "min": "0.5000",
      "max": "0.9141"
     },
     {
@@ -11050,19 +11318,19 @@
      "type": "numeric",
      "nullable": true,
      "position": 29,
-     "nulls": 2,
-     "distinct": 4,
+     "nulls": 1,
+     "distinct": 5,
      "min": "-0.50",
-     "max": "0.01"
+     "max": "0.50"
     },
     {
      "name": "max_lead_time_slippage_days",
      "type": "integer",
      "nullable": true,
      "position": 30,
-     "nulls": 2,
-     "distinct": 2,
-     "min": "2",
+     "nulls": 1,
+     "distinct": 3,
+     "min": "1",
      "max": "4"
     },
     {
@@ -11070,47 +11338,47 @@
      "type": "integer",
      "nullable": true,
      "position": 31,
-     "nulls": 2,
-     "distinct": 3,
+     "nulls": 1,
+     "distinct": 4,
      "min": "-4",
-     "max": "-2"
+     "max": "0"
     },
     {
      "name": "late_lines",
      "type": "bigint",
      "nullable": true,
      "position": 32,
-     "nulls": 2,
-     "distinct": 5,
-     "min": "47",
-     "max": "4104"
+     "nulls": 1,
+     "distinct": 6,
+     "min": "2",
+     "max": "4105"
     },
     {
      "name": "on_time_or_early_lines",
      "type": "bigint",
      "nullable": true,
      "position": 33,
-     "nulls": 2,
-     "distinct": 5,
-     "min": "500",
-     "max": "8893"
+     "nulls": 1,
+     "distinct": 6,
+     "min": "2",
+     "max": "8903"
     },
     {
      "name": "first_short_date",
      "type": "date",
      "nullable": true,
      "position": 34,
-     "nulls": 2,
-     "distinct": 1,
+     "nulls": 1,
+     "distinct": 2,
      "min": "2026-11-26",
-     "max": "2026-11-26"
+     "max": "2026-12-30"
     },
     {
      "name": "last_short_date",
      "type": "date",
      "nullable": true,
      "position": 35,
-     "nulls": 2,
+     "nulls": 1,
      "distinct": 3,
      "min": "2026-12-28",
      "max": "2026-12-30"
@@ -11121,9 +11389,9 @@
      "nullable": true,
      "position": 36,
      "nulls": 0,
-     "distinct": 6,
+     "distinct": 7,
      "min": "0",
-     "max": "199387.21"
+     "max": "199516.87"
     },
     {
      "name": "recoverable_value_from_shorts",
@@ -11131,7 +11399,7 @@
      "nullable": true,
      "position": 37,
      "nulls": 0,
-     "distinct": 4,
+     "distinct": 5,
      "min": "0",
      "max": "66615.85"
     },
@@ -11440,9 +11708,9 @@
      "type": "numeric",
      "nullable": true,
      "position": 68,
-     "nulls": 4,
-     "distinct": 3,
-     "min": "0.0190",
+     "nulls": 3,
+     "distinct": 4,
+     "min": "0.0000",
      "max": "0.1540"
     },
     {
@@ -11728,7 +11996,7 @@
    "schema": "snapshot",
    "resource": "snapshot",
    "path": "snapshots/snap_pos_coupons.sql",
-   "rows": 366,
+   "rows": 371,
    "columns": [
     {
      "name": "coupon_id",
@@ -11785,7 +12053,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 6,
-     "nulls": 310,
+     "nulls": 314,
      "distinct": 1,
      "min": "50.0",
      "max": "50.0"
@@ -11795,7 +12063,7 @@
      "type": "text",
      "nullable": true,
      "position": 7,
-     "nulls": 239,
+     "nulls": 243,
      "distinct": 3,
      "min": "Bakery",
      "max": "Produce"
@@ -11816,7 +12084,7 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 218,
+     "distinct": 222,
      "min": "127",
      "max": "1221"
     },
@@ -11854,7 +12122,7 @@
      "nullable": true,
      "position": 13,
      "nulls": 0,
-     "distinct": 366,
+     "distinct": 371,
      "min": "000d88940ba8c160caca432fe9b348f8",
      "max": "ffeaafd7903f57ac7817ea190f27c2ef"
     },
@@ -11864,9 +12132,9 @@
      "nullable": true,
      "position": 14,
      "nulls": 0,
-     "distinct": 69,
+     "distinct": 70,
      "min": "2026-12-13 18:10:48.522168",
-     "max": "2026-12-30 10:25:42.898601"
+     "max": "2026-12-30 13:03:16.811754"
     },
     {
      "name": "dbt_valid_from",
@@ -11874,9 +12142,9 @@
      "nullable": true,
      "position": 15,
      "nulls": 0,
-     "distinct": 69,
+     "distinct": 70,
      "min": "2026-12-13 18:10:48.522168",
-     "max": "2026-12-30 10:25:42.898601"
+     "max": "2026-12-30 13:03:16.811754"
     },
     {
      "name": "dbt_valid_to",
@@ -11884,9 +12152,9 @@
      "nullable": true,
      "position": 16,
      "nulls": 8,
-     "distinct": 68,
+     "distinct": 69,
      "min": "2026-12-13 18:17:36.162553",
-     "max": "2026-12-30 10:25:42.898601"
+     "max": "2026-12-30 13:03:16.811754"
     }
    ]
   },
@@ -11895,7 +12163,7 @@
    "schema": "snapshot",
    "resource": "snapshot",
    "path": "snapshots/snap_pos_loyalty_members.sql",
-   "rows": 10704,
+   "rows": 10756,
    "columns": [
     {
      "name": "member_id",
@@ -11903,7 +12171,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 10562,
+     "distinct": 10611,
      "min": "0007c6fc-79a0-42eb-aa41-0c00752bca6f",
      "max": "fffb26e6-7398-408b-b222-84f9b46fbbba"
     },
@@ -11913,7 +12181,7 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 9805,
+     "distinct": 9849,
      "min": "Aaron Berry",
      "max": "Zoe Williams"
     },
@@ -11953,7 +12221,7 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 10704,
+     "distinct": 10756,
      "min": "000280ee931c9ea97ff78e0fa6009424",
      "max": "ffffea3f3db06e335b246fa0e628c8de"
     },
@@ -11963,9 +12231,9 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 70,
+     "distinct": 71,
      "min": "2026-12-13 18:10:48.522031",
-     "max": "2026-12-30 10:25:42.905931"
+     "max": "2026-12-30 13:03:16.786486"
     },
     {
      "name": "dbt_valid_from",
@@ -11973,19 +12241,19 @@
      "nullable": true,
      "position": 8,
      "nulls": 0,
-     "distinct": 70,
+     "distinct": 71,
      "min": "2026-12-13 18:10:48.522031",
-     "max": "2026-12-30 10:25:42.905931"
+     "max": "2026-12-30 13:03:16.786486"
     },
     {
      "name": "dbt_valid_to",
      "type": "timestamp without time zone",
      "nullable": true,
      "position": 9,
-     "nulls": 10562,
-     "distinct": 31,
+     "nulls": 10611,
+     "distinct": 32,
      "min": "2026-12-18 01:02:25.50471",
-     "max": "2026-12-30 10:25:42.905931"
+     "max": "2026-12-30 13:03:16.786486"
     }
    ]
   },
@@ -12131,8 +12399,8 @@
      "position": 14,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30T15:23:48.059795+00:00",
-     "max": "2026-12-30T15:23:48.059795+00:00"
+     "min": "2026-12-30T18:01:35.862537+00:00",
+     "max": "2026-12-30T18:01:35.862537+00:00"
     }
    ]
   },
@@ -12287,28 +12555,28 @@
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 7,
-     "nulls": 35,
-     "distinct": 5837,
+     "nulls": 32,
+     "distinct": 5840,
      "min": "2026-11-25 22:09:11.079642-05",
-     "max": "2026-12-30 10:14:04.572773-05"
+     "max": "2026-12-30 12:10:39.363476-05"
     },
     {
      "name": "completed_at",
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 8,
-     "nulls": 36,
-     "distinct": 5810,
+     "nulls": 35,
+     "distinct": 5811,
      "min": "2026-11-25 22:59:00-05",
-     "max": "2026-12-30 09:10:12.251024-05"
+     "max": "2026-12-30 12:42:04.693107-05"
     },
     {
      "name": "hours_to_fulfill",
      "type": "numeric",
      "nullable": true,
      "position": 9,
-     "nulls": 36,
-     "distinct": 5835,
+     "nulls": 35,
+     "distinct": 5836,
      "min": "0.21548812500000000000",
      "max": "4.0000000000000000"
     },
@@ -12444,8 +12712,8 @@
      "position": 12,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30T15:23:41.993759+00:00",
-     "max": "2026-12-30T15:23:41.993759+00:00"
+     "min": "2026-12-30T18:01:33.286557+00:00",
+     "max": "2026-12-30T18:01:33.286557+00:00"
     }
    ]
   },
@@ -12610,7 +12878,7 @@
      "nulls": 0,
      "distinct": 18,
      "min": "2026-12-13T23:07:38.743000+00:00",
-     "max": "2026-12-30T15:23:38.829248+00:00"
+     "max": "2026-12-30T18:01:24.445535+00:00"
     },
     {
      "name": "source_relation_available",
@@ -12805,7 +13073,7 @@
      "nulls": 0,
      "distinct": 18,
      "min": "2026-12-13T23:06:24.610346+00:00",
-     "max": "2026-12-30T15:22:47.214517+00:00"
+     "max": "2026-12-30T18:00:25.845967+00:00"
     },
     {
      "name": "source_relation_available",
@@ -12977,7 +13245,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_inv_receipt_items.sql",
-   "rows": 268636,
+   "rows": 268823,
    "columns": [
     {
      "name": "receipt_item_id",
@@ -12985,7 +13253,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 268636,
+     "distinct": 268823,
      "min": "0000454f-5634-43bb-83a5-a379821c9cfc",
      "max": "ffff6eb9-67f7-408f-9eee-92c21de5ca78"
     },
@@ -12995,7 +13263,7 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 5136,
+     "distinct": 5141,
      "min": "000681a9-9701-42ec-8a80-ab96c6e14d9f",
      "max": "ffdbce1e-6282-492c-bcfd-16b77714d1d2"
     },
@@ -13045,7 +13313,7 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 90340,
+     "distinct": 90359,
      "min": "0.25",
      "max": "9.9999"
     },
@@ -13055,7 +13323,7 @@
      "nullable": true,
      "position": 8,
      "nulls": 0,
-     "distinct": 44381,
+     "distinct": 44383,
      "min": "1.28",
      "max": "1191.17"
     }
@@ -13066,7 +13334,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_inv_receipts.sql",
-   "rows": 5136,
+   "rows": 5141,
    "columns": [
     {
      "name": "receipt_id",
@@ -13074,7 +13342,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 5136,
+     "distinct": 5141,
      "min": "000681a9-9701-42ec-8a80-ab96c6e14d9f",
      "max": "ffdbce1e-6282-492c-bcfd-16b77714d1d2"
     },
@@ -13094,9 +13362,9 @@
      "nullable": true,
      "position": 3,
      "nulls": 0,
-     "distinct": 4488,
+     "distinct": 4493,
      "min": "2026-11-28 23:59:00-05",
-     "max": "2026-12-30 09:55:42.016965-05"
+     "max": "2026-12-30 12:50:21.576324-05"
     },
     {
      "name": "received_date",
@@ -13113,7 +13381,7 @@
      "type": "text",
      "nullable": true,
      "position": 5,
-     "nulls": 5136,
+     "nulls": 5141,
      "distinct": 0,
      "min": null,
      "max": null
@@ -13123,7 +13391,7 @@
      "type": "text",
      "nullable": true,
      "position": 6,
-     "nulls": 5136,
+     "nulls": 5141,
      "distinct": 0,
      "min": null,
      "max": null
@@ -13134,7 +13402,7 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 5136,
+     "distinct": 5141,
      "min": "RCV-00010882",
      "max": "RCV-99995043"
     },
@@ -13144,7 +13412,7 @@
      "nullable": true,
      "position": 8,
      "nulls": 0,
-     "distinct": 5125,
+     "distinct": 5130,
      "min": "11.3",
      "max": "145375.13"
     },
@@ -13164,9 +13432,9 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 67,
+     "distinct": 68,
      "min": "2026-12-13T23:06:54.877958+00:00",
-     "max": "2026-12-30T15:23:35.100220+00:00"
+     "max": "2026-12-30T18:00:37.199677+00:00"
     }
    ]
   },
@@ -13175,7 +13443,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_inv_short_ship_events.sql",
-   "rows": 26562,
+   "rows": 26580,
    "columns": [
     {
      "name": "short_ship_id",
@@ -13183,7 +13451,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 26562,
+     "distinct": 26580,
      "min": "0001a265-f145-4af7-8f7a-b78488efb9bf",
      "max": "fff8a470-97ef-41f2-9b79-d53705ed3d3e"
     },
@@ -13193,8 +13461,8 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 5,
-     "min": "466aee7d-5dc2-4592-b70c-61f7887f6626",
+     "distinct": 6,
+     "min": "0c6ef689-f873-4401-9777-4a50c46641d1",
      "max": "a5eb62c7-cd2f-43dd-8bb9-df9886537231"
     },
     {
@@ -13223,7 +13491,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 547,
-     "distinct": 4834,
+     "distinct": 4839,
      "min": "00053063-2140-406f-989c-74777ca266ce",
      "max": "fffa47fa-a9e9-429c-bced-75d8f37ba59e"
     },
@@ -13233,7 +13501,7 @@
      "nullable": true,
      "position": 6,
      "nulls": 547,
-     "distinct": 26015,
+     "distinct": 26033,
      "min": "000b8dc1-6e01-4426-a22b-4ed0aabf344b",
      "max": "fffdd77c-a5ae-48aa-ab7c-6862f8099739"
     },
@@ -13243,7 +13511,7 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 5,
+     "distinct": 6,
      "min": "C&S Wholesale Grocers",
      "max": "UNFI"
     },
@@ -13323,7 +13591,7 @@
      "nullable": true,
      "position": 15,
      "nulls": 0,
-     "distinct": 22859,
+     "distinct": 22873,
      "min": "0.2500",
      "max": "11.5955"
     },
@@ -13381,9 +13649,9 @@
      "nullable": true,
      "position": 21,
      "nulls": 0,
-     "distinct": 4050,
+     "distinct": 4055,
      "min": "2026-11-26 09:00:00-05",
-     "max": "2026-12-30 09:55:42.016965-05"
+     "max": "2026-12-30 12:50:21.576324-05"
     },
     {
      "name": "event_date",
@@ -13411,9 +13679,9 @@
      "nullable": true,
      "position": 24,
      "nulls": 0,
-     "distinct": 5089,
+     "distinct": 5094,
      "min": "2026-12-13 17:57:09.91152-05",
-     "max": "2026-12-30 09:55:42.0596-05"
+     "max": "2026-12-30 12:50:21.62881-05"
     },
     {
      "name": "quantity_balance_gap",
@@ -13441,9 +13709,9 @@
      "nullable": true,
      "position": 27,
      "nulls": 0,
-     "distinct": 65,
+     "distinct": 66,
      "min": "2026-12-13T23:06:20.882408+00:00",
-     "max": "2026-12-30T15:22:47.210196+00:00"
+     "max": "2026-12-30T18:00:20.508409+00:00"
     },
     {
      "name": "source_relation_available",
@@ -13560,7 +13828,7 @@
      "nulls": 0,
      "distinct": 19,
      "min": "2026-12-13T23:07:35.814643+00:00",
-     "max": "2026-12-30T15:23:37.835267+00:00"
+     "max": "2026-12-30T18:01:23.395704+00:00"
     }
    ]
   },
@@ -13569,7 +13837,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_inv_sku_demand_daily.sql",
-   "rows": 48894,
+   "rows": 48999,
    "columns": [
     {
      "name": "location_id",
@@ -13637,8 +13905,8 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 4707,
-     "min": "0.272",
+     "distinct": 4706,
+     "min": "0.849",
      "max": "110.0"
     },
     {
@@ -13647,7 +13915,7 @@
      "nullable": true,
      "position": 8,
      "nulls": 0,
-     "distinct": 2929,
+     "distinct": 2932,
      "min": "0.0",
      "max": "93.75"
     },
@@ -13657,7 +13925,7 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 2640,
+     "distinct": 2649,
      "min": "0.0",
      "max": "103.758"
     },
@@ -13667,7 +13935,7 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 9051,
+     "distinct": 9056,
      "min": "0.00",
      "max": "1932.34"
     },
@@ -13697,7 +13965,7 @@
      "nullable": true,
      "position": 13,
      "nulls": 0,
-     "distinct": 7915,
+     "distinct": 7926,
      "min": "0.00000000000000000000",
      "max": "27.1000000000000000"
     },
@@ -13707,9 +13975,9 @@
      "nullable": true,
      "position": 14,
      "nulls": 0,
-     "distinct": 6923,
+     "distinct": 6972,
      "min": "2026-12-13 17:57:41.817003-05",
-     "max": "2026-12-30 10:23:47.645782-05"
+     "max": "2026-12-30 13:01:24.567795-05"
     },
     {
      "name": "_extracted_at",
@@ -13719,7 +13987,7 @@
      "nulls": 0,
      "distinct": 2,
      "min": "2026-12-30T00:01:23.828014+00:00",
-     "max": "2026-12-30T15:23:38.198727+00:00"
+     "max": "2026-12-30T18:01:22.348959+00:00"
     }
    ]
   },
@@ -13796,9 +14064,9 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 943,
+     "distinct": 936,
      "min": "0",
-     "max": "7768"
+     "max": "7762"
     },
     {
      "name": "quantity_reserved",
@@ -13816,9 +14084,9 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 943,
+     "distinct": 936,
      "min": "0",
-     "max": "7768"
+     "max": "7762"
     },
     {
      "name": "reorder_point",
@@ -13864,9 +14132,9 @@
      "nullable": true,
      "position": 14,
      "nulls": 0,
-     "distinct": 323,
-     "min": "2026-12-29 17:22:03.693306-05",
-     "max": "2026-12-30 10:23:17.487744-05"
+     "distinct": 298,
+     "min": "2026-12-29 19:11:27.066362-05",
+     "max": "2026-12-30 13:00:54.443149-05"
     },
     {
      "name": "_extracted_at",
@@ -13875,8 +14143,8 @@
      "position": 15,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30T15:23:36.420878+00:00",
-     "max": "2026-12-30T15:23:36.420878+00:00"
+     "min": "2026-12-30T18:01:21.777602+00:00",
+     "max": "2026-12-30T18:01:21.777602+00:00"
     }
    ]
   },
@@ -13885,7 +14153,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_inv_stockout_events.sql",
-   "rows": 191202,
+   "rows": 192777,
    "columns": [
     {
      "name": "stockout_id",
@@ -13893,7 +14161,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 191202,
+     "distinct": 192777,
      "min": "000014ef-6a02-4b4f-b1e1-583f57a6ea94",
      "max": "ffffdb07-49a6-4cd3-9ffb-5a31c212416d"
     },
@@ -13912,8 +14180,8 @@
      "type": "text",
      "nullable": true,
      "position": 3,
-     "nulls": 40300,
-     "distinct": 74953,
+     "nulls": 40685,
+     "distinct": 75521,
      "min": "00007a0e-e731-43ef-9476-427f369d63a9",
      "max": "ffff0185-48c2-4215-80f1-4a39187dfbaf"
     },
@@ -13922,8 +14190,8 @@
      "type": "text",
      "nullable": true,
      "position": 4,
-     "nulls": 155692,
-     "distinct": 7426,
+     "nulls": 156903,
+     "distinct": 7488,
      "min": "000086f6-e3c0-497a-85f5-04798d121b09",
      "max": "fff5adf9-c87d-4baa-b505-ccc834c04b37"
     },
@@ -13932,7 +14200,7 @@
      "type": "text",
      "nullable": true,
      "position": 5,
-     "nulls": 190106,
+     "nulls": 191681,
      "distinct": 1096,
      "min": "00004e68-83ea-4e28-98e9-9c1bbd964e37",
      "max": "ffe0e32a-58be-4cba-b5d4-d20b703ce263"
@@ -13942,7 +14210,7 @@
      "type": "text",
      "nullable": true,
      "position": 6,
-     "nulls": 190768,
+     "nulls": 192343,
      "distinct": 434,
      "min": "00c3eca4-2804-4eab-b024-ee3f89aa73a5",
      "max": "ffbb0b36-09c0-4773-a73e-737106fb0a72"
@@ -13952,8 +14220,8 @@
      "type": "text",
      "nullable": true,
      "position": 7,
-     "nulls": 4790,
-     "distinct": 82379,
+     "nulls": 4811,
+     "distinct": 83009,
      "min": "00007a0e-e731-43ef-9476-427f369d63a9",
      "max": "ffff0185-48c2-4215-80f1-4a39187dfbaf"
     },
@@ -13978,7 +14246,7 @@
      "type": "text",
      "nullable": true,
      "position": 10,
-     "nulls": 189672,
+     "nulls": 191247,
      "distinct": 1530,
      "min": "00004e68-83ea-4e28-98e9-9c1bbd964e37",
      "max": "ffe0e32a-58be-4cba-b5d4-d20b703ce263"
@@ -14069,7 +14337,7 @@
      "nullable": true,
      "position": 19,
      "nulls": 0,
-     "distinct": 1041,
+     "distinct": 1042,
      "min": "0.44",
      "max": "27.10"
     },
@@ -14079,7 +14347,7 @@
      "nullable": true,
      "position": 20,
      "nulls": 0,
-     "distinct": 6095,
+     "distinct": 6113,
      "min": "0.03",
      "max": "108.40"
     },
@@ -14089,9 +14357,9 @@
      "nullable": true,
      "position": 21,
      "nulls": 0,
-     "distinct": 24322,
+     "distinct": 24612,
      "min": "2026-11-16 11:00:00-05",
-     "max": "2026-12-30 10:22:17.276059-05"
+     "max": "2026-12-30 13:00:24.194419-05"
     },
     {
      "name": "event_date",
@@ -14119,9 +14387,9 @@
      "nullable": true,
      "position": 24,
      "nulls": 0,
-     "distinct": 40,
+     "distinct": 41,
      "min": "2026-12-18T12:00:08.837001+00:00",
-     "max": "2026-12-30T15:22:45.938795+00:00"
+     "max": "2026-12-30T18:00:26.238873+00:00"
     }
    ]
   },
@@ -14510,7 +14778,7 @@
      "nulls": 0,
      "distinct": 18,
      "min": "2026-12-14T06:00:02.669879+00:00",
-     "max": "2026-12-30T15:22:45.965423+00:00"
+     "max": "2026-12-30T18:00:13.748450+00:00"
     },
     {
      "name": "source_relation_available",
@@ -14650,8 +14918,8 @@
      "position": 12,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30T15:23:44.055564+00:00",
-     "max": "2026-12-30T15:23:44.055564+00:00"
+     "min": "2026-12-30T18:01:34.526880+00:00",
+     "max": "2026-12-30T18:01:34.526880+00:00"
     },
     {
      "name": "source_relation_available",
@@ -14812,9 +15080,9 @@
      "nullable": true,
      "position": 14,
      "nulls": 0,
-     "distinct": 6,
+     "distinct": 7,
      "min": "0",
-     "max": "12997"
+     "max": "13008"
     },
     {
      "name": "source_relation_available",
@@ -14841,8 +15109,8 @@
      "position": 17,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30T15:23:52.012060+00:00",
-     "max": "2026-12-30T15:23:52.012060+00:00"
+     "min": "2026-12-30T18:01:41.980897+00:00",
+     "max": "2026-12-30T18:01:41.980897+00:00"
     }
    ]
   },
@@ -14978,8 +15246,8 @@
      "position": 13,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30T15:23:54.034471+00:00",
-     "max": "2026-12-30T15:23:54.034471+00:00"
+     "min": "2026-12-30T18:01:43.566246+00:00",
+     "max": "2026-12-30T18:01:43.566246+00:00"
     }
    ]
   },
@@ -14988,7 +15256,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_online_order_events.sql",
-   "rows": 42240,
+   "rows": 42567,
    "columns": [
     {
      "name": "event_id",
@@ -14996,7 +15264,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 42240,
+     "distinct": 42567,
      "min": "0002ed61-f82c-42ca-b25a-0af1a76d3cdc",
      "max": "ffffce6c-dab8-4c41-bbc0-10c2142b31f9"
     },
@@ -15006,7 +15274,7 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 7828,
+     "distinct": 7891,
      "min": "000086f6-e3c0-497a-85f5-04798d121b09",
      "max": "fff5adf9-c87d-4baa-b505-ccc834c04b37"
     },
@@ -15026,16 +15294,16 @@
      "nullable": true,
      "position": 4,
      "nulls": 0,
-     "distinct": 14008,
+     "distinct": 14195,
      "min": "2026-11-27 15:00:00-05",
-     "max": "2026-12-30 10:21:47.048126-05"
+     "max": "2026-12-30 13:01:24.508128-05"
     },
     {
      "name": "note",
      "type": "text",
      "nullable": true,
      "position": 5,
-     "nulls": 13947,
+     "nulls": 14070,
      "distinct": 9,
      "min": "Customer cancelled from account page",
      "max": "Staged in pickup area; SMS sent"
@@ -15046,9 +15314,9 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 105,
+     "distinct": 107,
      "min": "2026-12-13T23:06:42.849036+00:00",
-     "max": "2026-12-30T15:22:51.749950+00:00"
+     "max": "2026-12-30T18:01:35.584349+00:00"
     }
    ]
   },
@@ -15057,7 +15325,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_online_order_items.sql",
-   "rows": 113150,
+   "rows": 114025,
    "columns": [
     {
      "name": "item_id",
@@ -15065,7 +15333,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 113150,
+     "distinct": 114025,
      "min": "00005dcb-a70e-4a6f-b5c9-5e3501fea739",
      "max": "ffff19ca-3972-4630-ba36-31beeecd5f47"
     },
@@ -15075,7 +15343,7 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 7828,
+     "distinct": 7891,
      "min": "000086f6-e3c0-497a-85f5-04798d121b09",
      "max": "fff5adf9-c87d-4baa-b505-ccc834c04b37"
     },
@@ -15105,7 +15373,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 1166,
+     "distinct": 1168,
      "min": "0.44",
      "max": "27.10"
     },
@@ -15115,7 +15383,7 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 4249,
+     "distinct": 4258,
      "min": "0.44",
      "max": "108.40"
     },
@@ -15125,9 +15393,9 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 75,
+     "distinct": 76,
      "min": "2026-12-13T23:06:55.425076+00:00",
-     "max": "2026-12-30T15:23:34.529623+00:00"
+     "max": "2026-12-30T18:00:38.011933+00:00"
     }
    ]
   },
@@ -15136,7 +15404,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_online_orders.sql",
-   "rows": 7828,
+   "rows": 7891,
    "columns": [
     {
      "name": "order_id",
@@ -15144,7 +15412,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 7828,
+     "distinct": 7891,
      "min": "000086f6-e3c0-497a-85f5-04798d121b09",
      "max": "fff5adf9-c87d-4baa-b505-ccc834c04b37"
     },
@@ -15154,9 +15422,9 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 7828,
+     "distinct": 7891,
      "min": "3794",
-     "max": "11756"
+     "max": "11819"
     },
     {
      "name": "location_id",
@@ -15173,8 +15441,8 @@
      "type": "text",
      "nullable": true,
      "position": 4,
-     "nulls": 4730,
-     "distinct": 1702,
+     "nulls": 4765,
+     "distinct": 1724,
      "min": "004b541c-2b16-4042-81ec-10dcfe87ea76",
      "max": "ffe71b7c-0736-45fb-bd87-02db3b36e0c1"
     },
@@ -15184,9 +15452,9 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 4366,
+     "distinct": 4429,
      "min": "2026-11-27 15:00:00-05",
-     "max": "2026-12-30 10:21:47.048126-05"
+     "max": "2026-12-30 12:52:52.026783-05"
     },
     {
      "name": "order_date",
@@ -15214,7 +15482,7 @@
      "nullable": true,
      "position": 8,
      "nulls": 0,
-     "distinct": 8,
+     "distinct": 7,
      "min": "cancelled",
      "max": "ready"
     },
@@ -15224,7 +15492,7 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 7157,
+     "distinct": 7211,
      "min": "3.62",
      "max": "716.85"
     },
@@ -15244,7 +15512,7 @@
      "nullable": true,
      "position": 11,
      "nulls": 0,
-     "distinct": 2866,
+     "distinct": 2876,
      "min": "0.25",
      "max": "50.18"
     },
@@ -15254,7 +15522,7 @@
      "nullable": true,
      "position": 12,
      "nulls": 0,
-     "distinct": 7133,
+     "distinct": 7189,
      "min": "3.87",
      "max": "773.02"
     },
@@ -15273,40 +15541,40 @@
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 14,
-     "nulls": 4354,
-     "distinct": 2558,
+     "nulls": 4392,
+     "distinct": 2583,
      "min": "2026-11-27 21:00:00-05",
-     "max": "2026-12-30 12:45:15.598076-05"
+     "max": "2026-12-30 14:45:21.576324-05"
     },
     {
      "name": "pickup_window_end",
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 15,
-     "nulls": 4354,
-     "distinct": 2558,
+     "nulls": 4392,
+     "distinct": 2583,
      "min": "2026-11-27 23:00:00-05",
-     "max": "2026-12-30 14:45:15.598076-05"
+     "max": "2026-12-30 16:45:21.576324-05"
     },
     {
      "name": "promised_delivery_dt",
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 16,
-     "nulls": 3474,
-     "distinct": 3099,
+     "nulls": 3499,
+     "distinct": 3137,
      "min": "2026-11-27 21:00:00-05",
-     "max": "2026-12-30 16:15:45.085409-05"
+     "max": "2026-12-30 18:45:50.653346-05"
     },
     {
      "name": "completed_dt",
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 17,
-     "nulls": 592,
-     "distinct": 3101,
+     "nulls": 627,
+     "distinct": 3121,
      "min": "2026-11-28 00:00:00-05",
-     "max": "2026-12-30 09:46:09.738795-05"
+     "max": "2026-12-30 13:01:24.508128-05"
     },
     {
      "name": "is_completed",
@@ -15348,9 +15616,9 @@
      "nullable": true,
      "position": 22,
      "nulls": 0,
-     "distinct": 96,
+     "distinct": 98,
      "min": "2026-12-13T23:07:53.739045+00:00",
-     "max": "2026-12-30T15:23:45.282255+00:00"
+     "max": "2026-12-30T18:01:35.477249+00:00"
     }
    ]
   },
@@ -15557,8 +15825,8 @@
      "position": 13,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30T15:23:46.521618+00:00",
-     "max": "2026-12-30T15:23:46.521618+00:00"
+     "min": "2026-12-30T18:01:38.182765+00:00",
+     "max": "2026-12-30T18:01:38.182765+00:00"
     }
    ]
   },
@@ -15764,7 +16032,7 @@
      "nulls": 0,
      "distinct": 8,
      "min": "127",
-     "max": "1032"
+     "max": "1038"
     },
     {
      "name": "valid_from",
@@ -15801,7 +16069,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_pos_customers.sql",
-   "rows": 8764,
+   "rows": 8812,
    "columns": [
     {
      "name": "customer_id",
@@ -15809,7 +16077,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 8764,
+     "distinct": 8812,
      "min": "000407d7-b00f-539f-82a4-b00195a76d09",
      "max": "fffd76be-3c5d-5d18-8c12-ba79eba42755"
     },
@@ -15849,9 +16117,9 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 3377,
+     "distinct": 3424,
      "min": "2026-12-13 17:54:09.671217-05",
-     "max": "2026-12-30 10:22:47.367028-05"
+     "max": "2026-12-30 13:00:54.405898-05"
     },
     {
      "name": "loyalty_member_count",
@@ -15898,8 +16166,8 @@
      "position": 10,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30T15:23:52.972065+00:00",
-     "max": "2026-12-30T15:23:52.972065+00:00"
+     "min": "2026-12-30T18:01:39.447054+00:00",
+     "max": "2026-12-30T18:01:39.447054+00:00"
     }
    ]
   },
@@ -15957,7 +16225,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_pos_loyalty_members.sql",
-   "rows": 10562,
+   "rows": 10611,
    "columns": [
     {
      "name": "member_id",
@@ -15965,7 +16233,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 10562,
+     "distinct": 10611,
      "min": "0007c6fc-79a0-42eb-aa41-0c00752bca6f",
      "max": "fffb26e6-7398-408b-b222-84f9b46fbbba"
     },
@@ -15995,7 +16263,7 @@
      "nullable": true,
      "position": 4,
      "nulls": 0,
-     "distinct": 9805,
+     "distinct": 9849,
      "min": "Aaron Berry",
      "max": "Zoe Williams"
     },
@@ -16005,7 +16273,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 10562,
+     "distinct": 10611,
      "min": "aaron.berry5726@email.com",
      "max": "zoe.williams4050@email.com"
     },
@@ -16025,7 +16293,7 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 872,
+     "distinct": 874,
      "min": "0",
      "max": "11761"
     },
@@ -16045,7 +16313,7 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 8764,
+     "distinct": 8812,
      "min": "000407d7-b00f-539f-82a4-b00195a76d09",
      "max": "fffd76be-3c5d-5d18-8c12-ba79eba42755"
     },
@@ -16064,8 +16332,8 @@
      "position": 11,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30T15:23:46.133808+00:00",
-     "max": "2026-12-30T15:23:46.133808+00:00"
+     "min": "2026-12-30T18:01:37.150615+00:00",
+     "max": "2026-12-30T18:01:37.150615+00:00"
     }
    ]
   },
@@ -16074,7 +16342,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_pos_loyalty_point_transactions.sql",
-   "rows": 46701,
+   "rows": 46997,
    "columns": [
     {
      "name": "pt_id",
@@ -16082,7 +16350,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 46701,
+     "distinct": 46997,
      "min": "00005ee1-2f8e-41a7-bc5f-82d900000000",
      "max": "ffff3db8-5c90-4301-ac3f-1b0200000000"
     },
@@ -16092,7 +16360,7 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 8771,
+     "distinct": 8829,
      "min": "0007c6fc-79a0-42eb-aa41-0c00752bca6f",
      "max": "fff80849-fdad-4c04-8588-2b40853bece8"
     },
@@ -16102,7 +16370,7 @@
      "nullable": true,
      "position": 3,
      "nulls": 299,
-     "distinct": 45504,
+     "distinct": 45795,
      "min": "00036766-e876-4742-a25c-2146aec4214b",
      "max": "fffecf04-9fd0-4736-b1cc-73d114005d80"
     },
@@ -16160,9 +16428,9 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 16775,
+     "distinct": 16990,
      "min": "2026-12-13 17:54:09.610269-05",
-     "max": "2026-12-30 10:22:17.293813-05"
+     "max": "2026-12-30 13:00:24.224968-05"
     },
     {
      "name": "_extracted_at",
@@ -16170,9 +16438,9 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 5,
+     "distinct": 6,
      "min": "2026-12-30T05:01:56.640930+00:00",
-     "max": "2026-12-30T15:22:50.114959+00:00"
+     "max": "2026-12-30T18:00:31.232202+00:00"
     }
    ]
   },
@@ -16181,7 +16449,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_pos_price_history.sql",
-   "rows": 3098,
+   "rows": 3101,
    "columns": [
     {
      "name": "price_history_id",
@@ -16189,7 +16457,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 3098,
+     "distinct": 3101,
      "min": "00795e7a-d72a-4ea3-aedd-38e0e29886ac",
      "max": "fff31705-4358-4f5e-aa0e-7db463c639b2"
     },
@@ -16229,7 +16497,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 1659,
+     "distinct": 1660,
      "min": "0.44",
      "max": "27.1"
     },
@@ -16239,9 +16507,9 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 1132,
+     "distinct": 1135,
      "min": "2026-11-30 00:00:00-05",
-     "max": "2026-12-30 09:04:07.565995-05"
+     "max": "2026-12-30 11:25:33.341512-05"
     },
     {
      "name": "changed_date",
@@ -16408,7 +16676,7 @@
      "nullable": true,
      "position": 15,
      "nulls": 0,
-     "distinct": 465,
+     "distinct": 466,
      "min": "16.85",
      "max": "57.45"
     },
@@ -16463,8 +16731,8 @@
      "position": 21,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30T15:23:53.162812+00:00",
-     "max": "2026-12-30T15:23:53.162812+00:00"
+     "min": "2026-12-30T18:01:39.653893+00:00",
+     "max": "2026-12-30T18:01:39.653893+00:00"
     }
    ]
   },
@@ -16543,7 +16811,7 @@
      "nulls": 0,
      "distinct": 19,
      "min": "2026-12-13T23:06:02.132587+00:00",
-     "max": "2026-12-30T15:22:45.959947+00:00"
+     "max": "2026-12-30T18:00:20.519738+00:00"
     }
    ]
   },
@@ -16670,7 +16938,7 @@
      "nulls": 0,
      "distinct": 19,
      "min": "2026-12-13T23:07:30.012287+00:00",
-     "max": "2026-12-30T15:23:39.346896+00:00"
+     "max": "2026-12-30T18:01:20.976566+00:00"
     }
    ]
   },
@@ -16679,7 +16947,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_pos_transaction_items.sql",
-   "rows": 504506,
+   "rows": 507687,
    "columns": [
     {
      "name": "item_id",
@@ -16687,9 +16955,9 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 504506,
+     "distinct": 507687,
      "min": "000035ac-3942-4f00-a2d0-2d1008e3f525",
-     "max": "ffffe454-5237-4769-b8a2-f1cb53b5b47c"
+     "max": "ffffe681-0b82-44e7-8135-8056ddb10d12"
     },
     {
      "name": "transaction_id",
@@ -16697,7 +16965,7 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 110887,
+     "distinct": 111640,
      "min": "00004cd8-2bb1-4d7f-ab5e-68b2b709f589",
      "max": "ffff31c6-d6f7-40ad-8bc7-1ed653390ab5"
     },
@@ -16767,7 +17035,7 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 1257,
+     "distinct": 1259,
      "min": "0.44",
      "max": "27.1"
     },
@@ -16777,7 +17045,7 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 1448,
+     "distinct": 1455,
      "min": "0.0",
      "max": "36.08"
     },
@@ -16787,7 +17055,7 @@
      "nullable": true,
      "position": 11,
      "nulls": 0,
-     "distinct": 36363,
+     "distinct": 36416,
      "min": "0.000",
      "max": "81.30"
     },
@@ -16797,16 +17065,16 @@
      "nullable": true,
      "position": 12,
      "nulls": 0,
-     "distinct": 27992,
+     "distinct": 28305,
      "min": "2026-11-15 11:00:00-05",
-     "max": "2026-12-30 10:22:17.276059-05"
+     "max": "2026-12-30 12:59:54.064115-05"
     },
     {
      "name": "coupon_id",
      "type": "text",
      "nullable": true,
      "position": 13,
-     "nulls": 483882,
+     "nulls": 486947,
      "distinct": 8,
      "min": "0d7829e5-6f27-4efe-b0ae-03430b3414a7",
      "max": "d66af4be-32ce-42c0-a9fa-a93e4d5d4051"
@@ -16816,7 +17084,7 @@
      "type": "text",
      "nullable": true,
      "position": 14,
-     "nulls": 502424,
+     "nulls": 505575,
      "distinct": 11,
      "min": "02c75570-7a58-4c80-922a-c4a8577efbcd",
      "max": "d2dde487-cd01-46f5-a0c3-d992df4faacd"
@@ -16828,7 +17096,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_pos_transactions.sql",
-   "rows": 114282,
+   "rows": 115033,
    "columns": [
     {
      "name": "transaction_id",
@@ -16836,7 +17104,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 114282,
+     "distinct": 115033,
      "min": "00004cd8-2bb1-4d7f-ab5e-68b2b709f589",
      "max": "ffff31c6-d6f7-40ad-8bc7-1ed653390ab5"
     },
@@ -16865,8 +17133,8 @@
      "type": "text",
      "nullable": true,
      "position": 4,
-     "nulls": 66605,
-     "distinct": 8786,
+     "nulls": 67064,
+     "distinct": 8844,
      "min": "0007c6fc-79a0-42eb-aa41-0c00752bca6f",
      "max": "fff80849-fdad-4c04-8588-2b40853bece8"
     },
@@ -16876,9 +17144,9 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 28043,
+     "distinct": 28356,
      "min": "2026-11-15 11:00:00-05",
-     "max": "2026-12-30 10:22:47.352674-05"
+     "max": "2026-12-30 13:00:24.194419-05"
     },
     {
      "name": "transaction_date",
@@ -16896,9 +17164,9 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 952,
+     "distinct": 955,
      "min": "2026-11-15 11:00:00-05",
-     "max": "2026-12-30 10:00:00-05"
+     "max": "2026-12-30 13:00:00-05"
     },
     {
      "name": "day_of_week",
@@ -16926,7 +17194,7 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 17906,
+     "distinct": 17920,
      "min": "0.36",
      "max": "352.91"
     },
@@ -16936,7 +17204,7 @@
      "nullable": true,
      "position": 11,
      "nulls": 0,
-     "distinct": 1348,
+     "distinct": 1350,
      "min": "0.0",
      "max": "52.94"
     },
@@ -16946,7 +17214,7 @@
      "nullable": true,
      "position": 12,
      "nulls": 0,
-     "distinct": 774,
+     "distinct": 784,
      "min": "0.0",
      "max": "49.07"
     },
@@ -16956,7 +17224,7 @@
      "nullable": true,
      "position": 13,
      "nulls": 0,
-     "distinct": 1790,
+     "distinct": 1792,
      "min": "0.0",
      "max": "22.79"
     },
@@ -16966,7 +17234,7 @@
      "nullable": true,
      "position": 14,
      "nulls": 0,
-     "distinct": 17861,
+     "distinct": 17873,
      "min": "0.01",
      "max": "348.39"
     },
@@ -17020,9 +17288,9 @@
      "nullable": true,
      "position": 20,
      "nulls": 0,
-     "distinct": 86,
+     "distinct": 87,
      "min": "2026-12-13T23:09:04.705498+00:00",
-     "max": "2026-12-30T15:23:42.980159+00:00"
+     "max": "2026-12-30T18:01:31.099306+00:00"
     }
    ]
   },
@@ -17100,8 +17368,8 @@
      "position": 7,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30T15:23:39.119379+00:00",
-     "max": "2026-12-30T15:23:39.119379+00:00"
+     "min": "2026-12-30T18:01:27.817286+00:00",
+     "max": "2026-12-30T18:01:27.817286+00:00"
     }
    ]
   },
@@ -17169,8 +17437,8 @@
      "position": 6,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30T15:23:49.210779+00:00",
-     "max": "2026-12-30T15:23:49.210779+00:00"
+     "min": "2026-12-30T18:01:40.918422+00:00",
+     "max": "2026-12-30T18:01:40.918422+00:00"
     }
    ]
   },
@@ -17179,7 +17447,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_timeclock_events.sql",
-   "rows": 10212,
+   "rows": 10294,
    "columns": [
     {
      "name": "event_id",
@@ -17187,7 +17455,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 10212,
+     "distinct": 10294,
      "min": "0002354f-b965-4c4f-9c9a-ea58012550f0",
      "max": "fffa158f-1ef8-4a05-ba2c-d9fd50dfb3ab"
     },
@@ -17227,9 +17495,9 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 8636,
+     "distinct": 8700,
      "min": "2026-11-28 00:07:00-05",
-     "max": "2026-12-30 10:23:00-05"
+     "max": "2026-12-30 13:00:00-05"
     },
     {
      "name": "event_date",
@@ -17254,7 +17522,7 @@
      "type": "text",
      "nullable": true,
      "position": 8,
-     "nulls": 10212,
+     "nulls": 10294,
      "distinct": 0,
      "min": null,
      "max": null
@@ -17267,7 +17535,7 @@
      "nulls": 0,
      "distinct": 2,
      "min": "2026-12-30T00:01:29.569536+00:00",
-     "max": "2026-12-30T15:23:44.263190+00:00"
+     "max": "2026-12-30T18:01:28.516353+00:00"
     }
    ]
   },
@@ -17276,7 +17544,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_transport_load_items.sql",
-   "rows": 5836,
+   "rows": 5837,
    "columns": [
     {
      "name": "item_id",
@@ -17284,7 +17552,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 5836,
+     "distinct": 5837,
      "min": "001553aa-3739-4c05-90ff-c3fd318974a0",
      "max": "fff53ca6-9273-49a1-a159-dc9202e6b56a"
     },
@@ -17294,7 +17562,7 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 5478,
+     "distinct": 5479,
      "min": "000ea93a-f877-47d9-bfa9-c7de2f45e49b",
      "max": "fffa65ff-f8f5-4f65-b5e0-de22856573c4"
     },
@@ -17304,7 +17572,7 @@
      "nullable": true,
      "position": 3,
      "nulls": 0,
-     "distinct": 5836,
+     "distinct": 5837,
      "min": "00053063-2140-406f-989c-74777ca266ce",
      "max": "fffa47fa-a9e9-429c-bced-75d8f37ba59e"
     },
@@ -17314,7 +17582,7 @@
      "nullable": true,
      "position": 4,
      "nulls": 0,
-     "distinct": 5836,
+     "distinct": 5837,
      "min": "0009320a-bcf2-4270-9809-c14e2b026b6c",
      "max": "fff96f0e-140a-4c09-9d9d-dd5a9d79ce4b"
     }
@@ -17325,7 +17593,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_transport_loads.sql",
-   "rows": 5478,
+   "rows": 5479,
    "columns": [
     {
      "name": "load_id",
@@ -17333,7 +17601,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 5478,
+     "distinct": 5479,
      "min": "000ea93a-f877-47d9-bfa9-c7de2f45e49b",
      "max": "fffa65ff-f8f5-4f65-b5e0-de22856573c4"
     },
@@ -17383,19 +17651,19 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 4807,
+     "distinct": 4808,
      "min": "2026-11-25 23:30:00-05",
-     "max": "2026-12-30 09:10:13.394539-05"
+     "max": "2026-12-30 12:42:20.202556-05"
     },
     {
      "name": "arrived_at",
      "type": "timestamp with time zone",
      "nullable": true,
      "position": 7,
-     "nulls": 309,
-     "distinct": 4518,
+     "nulls": 305,
+     "distinct": 4523,
      "min": "2026-11-26 23:59:00-05",
-     "max": "2026-12-30 09:55:42.016965-05"
+     "max": "2026-12-30 12:50:21.576324-05"
     },
     {
      "name": "status",
@@ -17452,8 +17720,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 13,
-     "nulls": 309,
-     "distinct": 4518,
+     "nulls": 305,
+     "distinct": 4523,
      "min": "18.0000015675000000",
      "max": "24.4833333333333333"
     },
@@ -17484,8 +17752,8 @@
      "position": 16,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30T15:23:36.074204+00:00",
-     "max": "2026-12-30T15:23:36.074204+00:00"
+     "min": "2026-12-30T18:01:25.180608+00:00",
+     "max": "2026-12-30T18:01:25.180608+00:00"
     }
    ]
   },
@@ -17570,7 +17838,7 @@
   }
  },
  "totals": {
-  "relations": 103,
-  "columns": 1682
+  "relations": 105,
+  "columns": 1707
  }
 }
