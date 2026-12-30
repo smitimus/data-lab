@@ -43,8 +43,8 @@ stg_items as (
 
     select
         count(*)                                    as return_line_count,
-        sum(quantity)                               as returned_units,
-        sum(refund_amount)                          as refund_amount,
+        sum(ri.quantity)                            as returned_units,
+        sum(ri.refund_amount)                       as refund_amount,
         sum(case when r.is_restocked then ri.quantity else 0 end)
                                                     as restocked_units
     from {{ ref('stg_pos_return_items') }} ri
