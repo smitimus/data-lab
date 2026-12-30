@@ -1,7 +1,7 @@
 {
  "version": 1,
- "generated_at": "2026-12-29",
- "measured_on": "test/107 (192.168.3.7) EDW grocery, slot tree 9999f2e, 2026-12-29",
+ "generated_at": "2026-12-30",
+ "measured_on": "test/107 (192.168.3.7) EDW grocery, slot tree 88cf952, 2026-12-30",
  "policy": "Every relation and every column that can carry an invariant has a dbt test. A column left untested must carry an entry here naming WHY it is not testable; test_dbt_test_coverage.py fails on any untested column without one, on an unknown class, on a reason whose measured basis is absent, and on a stale entry (the column is tested now).",
  "classes": {
   "nullable_by_design": "measured NULL rows carry meaning (optional attribute / absent parent / open state); validated against inventory nulls > 0",
@@ -100,22 +100,6 @@
     "distinct": 4
    }
   },
-  "mart.mart_support_training_compliance.assigned_dt": {
-   "class": "nullable_by_design",
-   "reason": "nullable timestamp attribute: 37 of 349 rows NULL (10.6%) on test/107 \u2014 NULL when has_assignment is false",
-   "measured": {
-    "nulls": 37,
-    "rows": 349
-   }
-  },
-  "mart.mart_support_training_compliance.assignment_id": {
-   "class": "nullable_by_design",
-   "reason": "nullable uuid attribute: 37 of 349 rows NULL (10.6%) on test/107 \u2014 NULL when the agent has no assignment row (not_assigned)",
-   "measured": {
-    "nulls": 37,
-    "rows": 349
-   }
-  },
   "mart.mart_support_training_compliance.completed_dt": {
    "class": "nullable_by_design",
    "reason": "nullable timestamp attribute: 37 of 349 rows NULL (10.6%) on test/107 \u2014 NULL when the assignment is not completed",
@@ -140,36 +124,12 @@
     "distinct": 4
    }
   },
-  "mart.mart_support_training_compliance.due_dt": {
-   "class": "nullable_by_design",
-   "reason": "nullable timestamp attribute: 37 of 349 rows NULL (10.6%) on test/107 \u2014 NULL when has_assignment is false",
-   "measured": {
-    "nulls": 37,
-    "rows": 349
-   }
-  },
   "mart.mart_support_training_compliance.full_name": {
    "class": "free_text_dimension",
    "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
    "measured": {
     "nulls": 0,
     "distinct": 104
-   }
-  },
-  "mart.mart_support_training_compliance.is_compliant": {
-   "class": "nullable_by_design",
-   "reason": "nullable boolean attribute: 37 of 349 rows NULL (10.6%) on test/107 \u2014 NULL when has_assignment is false; true/false otherwise",
-   "measured": {
-    "nulls": 37,
-    "rows": 349
-   }
-  },
-  "mart.mart_support_training_compliance.passed": {
-   "class": "nullable_by_design",
-   "reason": "nullable boolean attribute: 37 of 349 rows NULL (10.6%) on test/107 \u2014 NULL when has_assignment is false (no score to judge)",
-   "measured": {
-    "nulls": 37,
-    "rows": 349
    }
   },
   "mart.mart_support_training_compliance.started_dt": {
@@ -204,14 +164,6 @@
    "measured": {
     "nulls": 0,
     "rows": 30
-   }
-  },
-  "staging.stg_support_categories.category_name": {
-   "class": "free_text_dimension",
-   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
-   "measured": {
-    "nulls": 0,
-    "distinct": 30
    }
   },
   "staging.stg_support_chat_messages._extracted_at": {
@@ -635,14 +587,6 @@
    "reason": "loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute",
    "measured": {
     "nulls": 0,
-    "rows": 37922
-   }
-  },
-  "staging.stg_support_voice_calls.customer_id": {
-   "class": "nullable_by_design",
-   "reason": "nullable uuid attribute: 9491 of 37922 rows NULL (25.0%) on test/107 \u2014 NULL when the caller was not identified as a known customer",
-   "measured": {
-    "nulls": 9491,
     "rows": 37922
    }
   },

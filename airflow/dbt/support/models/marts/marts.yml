@@ -954,6 +954,35 @@ models:
       - not_null:
           arguments:
             column_name: has_empty_target_list
+      # Conditional not-null on the five assignment-derived columns that are NULL
+      # by construction only when `has_assignment` is false (the not_assigned
+      # state). Added with the t_474c3b27 coverage re-measure: every mandatory
+      # (agent, course) obligation carries an assignment on test/107 2026-12-30
+      # (359 rows, 0 not_assigned — verisim-support 1.3.20 assigns every active
+      # employee each mandatory course targeting their department), so the
+      # nullable_by_design exemption class lost its measured NULL basis. A
+      # row_condition on the parent flag asserts the real invariant without
+      # forbidding the surfaced not_assigned state.
+      - dbt_expectations.expect_column_values_to_not_be_null:
+          arguments:
+            column_name: assignment_id
+            row_condition: "has_assignment"
+      - dbt_expectations.expect_column_values_to_not_be_null:
+          arguments:
+            column_name: assigned_dt
+            row_condition: "has_assignment"
+      - dbt_expectations.expect_column_values_to_not_be_null:
+          arguments:
+            column_name: due_dt
+            row_condition: "has_assignment"
+      - dbt_expectations.expect_column_values_to_not_be_null:
+          arguments:
+            column_name: passed
+            row_condition: "has_assignment"
+      - dbt_expectations.expect_column_values_to_not_be_null:
+          arguments:
+            column_name: is_compliant
+            row_condition: "has_assignment"
 
   - name: mart_support_category_mix
     description: >

@@ -2,18 +2,18 @@
 
 Generated from `airflow/dbt/support/coverage/column_inventory.json` + `airflow/dbt/support/coverage/exemptions.json` and the project's YAML/singular tests by `airflow/dags/tests/test_dbt_test_coverage.py --write-report`.
 
-Measured: 2026-12-30 against test/107 (192.168.3.7) EDW (slot tree `0ba1049`; 0ba1049 is Gitea main at measurement time (t_7838aae3 added the inbound-only voice columns); the other 19 relations are carried from the 2026-12-29 measurement (slot_tree 9999f2e) and were not touched by this card).
+Measured: 2026-12-30 against test/107 (192.168.3.7) EDW (slot tree `88cf952`; t_474c3b27: two dateless support marts mart_support_category_mix, mart_support_customer_value and their singular tests, plus the intermediate + marts rebuild, on test/107; every support relation re-measured 2026-12-30 17:32 EST).
 
 ## Totals
 
 | metric | value |
 |---|---|
-| relations (models + snapshots) | 20 |
-| columns | 402 |
-| tested | 318 (79.1%) |
-| untested, with recorded reason | 84 (20.9%) |
-| &nbsp;&nbsp;reason `free_text_dimension` | 36 |
-| &nbsp;&nbsp;reason `nullable_by_design` | 32 |
+| relations (models + snapshots) | 22 |
+| columns | 438 |
+| tested | 361 (82.4%) |
+| untested, with recorded reason | 77 (17.6%) |
+| &nbsp;&nbsp;reason `free_text_dimension` | 35 |
+| &nbsp;&nbsp;reason `nullable_by_design` | 26 |
 | &nbsp;&nbsp;reason `provenance_audit` | 14 |
 | &nbsp;&nbsp;reason `derived_no_invariant` | 2 |
 
@@ -32,11 +32,13 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 |---|---|---|---|
 | `intermediate.int_support_interactions` | 26 | 19 | 73% |
 | `mart.mart_support_agent_scorecard` | 34 | 30 | 88% |
+| `mart.mart_support_category_mix` | 17 | 17 | 100% |
+| `mart.mart_support_customer_value` | 19 | 19 | 100% |
 | `mart.mart_support_snps_trend` | 20 | 20 | 100% |
 | `mart.mart_support_ticket_sla` | 31 | 31 | 100% |
-| `mart.mart_support_training_compliance` | 30 | 19 | 63% |
+| `mart.mart_support_training_compliance` | 30 | 24 | 80% |
 | `mart.mart_support_voice_service_level` | 37 | 36 | 97% |
-| `staging.stg_support_categories` | 7 | 5 | 71% |
+| `staging.stg_support_categories` | 7 | 6 | 86% |
 | `staging.stg_support_chat_messages` | 11 | 9 | 82% |
 | `staging.stg_support_chat_sessions` | 22 | 18 | 82% |
 | `staging.stg_support_customers` | 10 | 5 | 50% |
@@ -49,7 +51,7 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 | `staging.stg_support_tickets` | 31 | 25 | 81% |
 | `staging.stg_support_training_assignments` | 23 | 20 | 87% |
 | `staging.stg_support_training_courses` | 10 | 7 | 70% |
-| `staging.stg_support_voice_calls` | 30 | 23 | 77% |
+| `staging.stg_support_voice_calls` | 30 | 24 | 80% |
 
 ## Untested columns and their reasons
 
@@ -69,16 +71,10 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 | `mart.mart_support_training_compliance` | `full_name` | text | free_text_dimension | free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert |
 | `mart.mart_support_training_compliance` | `course_name` | text | free_text_dimension | free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert |
 | `mart.mart_support_training_compliance` | `target_departments` | text | free_text_dimension | free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert |
-| `mart.mart_support_training_compliance` | `assignment_id` | uuid | nullable_by_design | nullable uuid attribute: 37 of 349 rows NULL (10.6%) on test/107 — NULL when the agent has no assignment row (not_assigned) |
-| `mart.mart_support_training_compliance` | `assigned_dt` | timestamp without time zone | nullable_by_design | nullable timestamp attribute: 37 of 349 rows NULL (10.6%) on test/107 — NULL when has_assignment is false |
-| `mart.mart_support_training_compliance` | `due_dt` | timestamp without time zone | nullable_by_design | nullable timestamp attribute: 37 of 349 rows NULL (10.6%) on test/107 — NULL when has_assignment is false |
 | `mart.mart_support_training_compliance` | `started_dt` | timestamp without time zone | nullable_by_design | nullable timestamp attribute: 37 of 349 rows NULL (10.6%) on test/107 — NULL when the assignment was never started |
 | `mart.mart_support_training_compliance` | `completed_dt` | timestamp without time zone | nullable_by_design | nullable timestamp attribute: 37 of 349 rows NULL (10.6%) on test/107 — NULL when the assignment is not completed |
-| `mart.mart_support_training_compliance` | `passed` | boolean | nullable_by_design | nullable boolean attribute: 37 of 349 rows NULL (10.6%) on test/107 — NULL when has_assignment is false (no score to judge) |
 | `mart.mart_support_training_compliance` | `completed_late` | boolean | nullable_by_design | nullable boolean attribute: 37 of 349 rows NULL (10.6%) on test/107 — NULL when has_assignment is false |
-| `mart.mart_support_training_compliance` | `is_compliant` | boolean | nullable_by_design | nullable boolean attribute: 37 of 349 rows NULL (10.6%) on test/107 — NULL when has_assignment is false; true/false otherwise |
 | `mart.mart_support_voice_service_level` | `avg_answer_minus_queue_wait_seconds` | numeric | derived_no_invariant | computed numeric value with no bounded domain: avg answer time minus source queue-wait; a measurement delta with no bounded domain; column_profile tracks degeneracy |
-| `staging.stg_support_categories` | `category_name` | text | free_text_dimension | free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert |
 | `staging.stg_support_categories` | `_extracted_at` | timestamp without time zone | provenance_audit | loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute |
 | `staging.stg_support_chat_messages` | `body` | text | free_text_dimension | free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert |
 | `staging.stg_support_chat_messages` | `_extracted_at` | timestamp without time zone | provenance_audit | loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute |
@@ -132,7 +128,6 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 | `staging.stg_support_training_courses` | `course_name` | text | free_text_dimension | free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert |
 | `staging.stg_support_training_courses` | `target_departments` | text | free_text_dimension | free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert |
 | `staging.stg_support_training_courses` | `_extracted_at` | timestamp without time zone | provenance_audit | loader provenance column written by the ingest (_sdc_extracted_at), not a business attribute |
-| `staging.stg_support_voice_calls` | `customer_id` | uuid | nullable_by_design | nullable uuid attribute: 9491 of 37922 rows NULL (25.0%) on test/107 — NULL when the caller was not identified as a known customer |
 | `staging.stg_support_voice_calls` | `transferred_to_queue_id` | uuid | nullable_by_design | nullable uuid attribute: 32914 of 37922 rows NULL (86.8%) on test/107 — NULL when the call was never transferred |
 | `staging.stg_support_voice_calls` | `ring_dt` | timestamp without time zone | nullable_by_design | nullable timestamp attribute: 2587 of 37922 rows NULL (6.8%) on test/107 — NULL when the call never rang (abandoned before connect) |
 | `staging.stg_support_voice_calls` | `recording_url` | text | nullable_by_design | nullable text attribute: 17605 of 37922 rows NULL (46.4%) on test/107 — NULL when no recording exists for the call |
