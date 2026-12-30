@@ -197,11 +197,11 @@ sources:
     gap_card: null
   raw_pos.customers:
     staging: [stg_pos_customers]
-    marts: []
+    marts: [mart_customer_household_size_profile, mart_customer_segment_penetration]
     semantic_models: []
-    datasets: []
-    status: gap
-    gap_card: t_6dbe206b
+    datasets: [mart.mart_customer_household_size_profile, mart.mart_customer_segment_penetration]
+    status: reaches
+    gap_card: null
   raw_pos.departments:
     staging: [stg_pos_departments, stg_pos_products]
     marts: [mart_category_sales_performance, mart_department_performance, mart_department_returns, mart_department_shrinkage, mart_inventory_turnover, mart_inventory_valuation, mart_labor_cost_by_department, mart_lost_sales_safety_stock, mart_product_performance, mart_product_price_elasticity, mart_promotion_effectiveness, mart_promotion_redemption, mart_returns_analysis, mart_shrink_analysis, mart_shrinkage_analysis]
@@ -211,9 +211,9 @@ sources:
     gap_card: null
   raw_pos.loyalty_members:
     staging: [stg_pos_loyalty_members]
-    marts: [mart_category_sales_performance, mart_loyalty_cohort, mart_loyalty_engagement, mart_loyalty_rfm, mart_product_price_elasticity]
+    marts: [mart_category_sales_performance, mart_customer_household_size_profile, mart_customer_segment_penetration, mart_loyalty_cohort, mart_loyalty_engagement, mart_loyalty_rfm, mart_product_price_elasticity]
     semantic_models: [loyalty_cohort]
-    datasets: [mart.mart_category_sales_performance, mart.mart_loyalty_cohort, mart.mart_loyalty_engagement, mart.mart_loyalty_rfm, mart.mart_product_price_elasticity, semantic.metric_avg_lifetime_value_month, semantic.metric_avg_loyalty_transaction_value_month, semantic.metric_avg_points_per_member_month]
+    datasets: [mart.mart_category_sales_performance, mart.mart_customer_household_size_profile, mart.mart_customer_segment_penetration, mart.mart_loyalty_cohort, mart.mart_loyalty_engagement, mart.mart_loyalty_rfm, mart.mart_product_price_elasticity, semantic.metric_avg_lifetime_value_month, semantic.metric_avg_loyalty_transaction_value_month, semantic.metric_avg_points_per_member_month]
     status: reaches
     gap_card: null
   raw_pos.loyalty_point_transactions:
@@ -260,9 +260,9 @@ sources:
     gap_card: null
   raw_pos.transactions:
     staging: [stg_pos_transactions]
-    marts: [mart_category_sales_performance, mart_daily_revenue, mart_department_performance, mart_department_returns, mart_department_shrinkage, mart_employee_cost, mart_employee_productivity, mart_hourly_sales_pattern, mart_labor_cost_as_of, mart_labor_cost_by_department, mart_location_performance, mart_loyalty_cohort, mart_loyalty_engagement, mart_loyalty_rfm, mart_product_performance, mart_product_price_elasticity, mart_promotion_effectiveness, mart_promotion_redemption, mart_returns_analysis, mart_store_weekly_summary]
+    marts: [mart_category_sales_performance, mart_customer_household_size_profile, mart_customer_segment_penetration, mart_daily_revenue, mart_department_performance, mart_department_returns, mart_department_shrinkage, mart_employee_cost, mart_employee_productivity, mart_hourly_sales_pattern, mart_labor_cost_as_of, mart_labor_cost_by_department, mart_location_performance, mart_loyalty_cohort, mart_loyalty_engagement, mart_loyalty_rfm, mart_product_performance, mart_product_price_elasticity, mart_promotion_effectiveness, mart_promotion_redemption, mart_returns_analysis, mart_store_weekly_summary]
     semantic_models: [daily_revenue, department_performance, department_shrinkage, employee_cost, employee_productivity, hourly_sales_pattern, location_performance, loyalty_cohort, product_performance, promotion_effectiveness, store_weekly_summary]
-    datasets: [mart.mart_category_sales_performance, mart.mart_daily_revenue, mart.mart_department_performance, mart.mart_department_returns, mart.mart_department_shrinkage, mart.mart_employee_cost, mart.mart_employee_productivity, mart.mart_hourly_sales_pattern, mart.mart_labor_cost_by_department, mart.mart_location_performance, mart.mart_loyalty_cohort, mart.mart_loyalty_engagement, mart.mart_loyalty_rfm, mart.mart_product_performance, mart.mart_product_price_elasticity, mart.mart_promotion_effectiveness, mart.mart_promotion_redemption, mart.mart_returns_analysis, mart.mart_store_weekly_summary, semantic.metric_avg_lifetime_value_month, semantic.metric_avg_loyalty_transaction_value_month, semantic.metric_avg_points_per_member_month, semantic.metric_avg_transaction_value_location_month, semantic.metric_avg_transaction_value_month, semantic.metric_discount_rate_pct_month, semantic.metric_gross_margin_pct_location_month, semantic.metric_gross_margin_pct_month, semantic.metric_mtd_revenue_day, semantic.metric_revenue_dod_growth_day, semantic.metric_revenue_wow_growth_week, semantic.metric_ytd_revenue_day, semantic.metric_ytd_revenue_location_day]
+    datasets: [mart.mart_category_sales_performance, mart.mart_customer_household_size_profile, mart.mart_customer_segment_penetration, mart.mart_daily_revenue, mart.mart_department_performance, mart.mart_department_returns, mart.mart_department_shrinkage, mart.mart_employee_cost, mart.mart_employee_productivity, mart.mart_hourly_sales_pattern, mart.mart_labor_cost_by_department, mart.mart_location_performance, mart.mart_loyalty_cohort, mart.mart_loyalty_engagement, mart.mart_loyalty_rfm, mart.mart_product_performance, mart.mart_product_price_elasticity, mart.mart_promotion_effectiveness, mart.mart_promotion_redemption, mart.mart_returns_analysis, mart.mart_store_weekly_summary, semantic.metric_avg_lifetime_value_month, semantic.metric_avg_loyalty_transaction_value_month, semantic.metric_avg_points_per_member_month, semantic.metric_avg_transaction_value_location_month, semantic.metric_avg_transaction_value_month, semantic.metric_discount_rate_pct_month, semantic.metric_gross_margin_pct_location_month, semantic.metric_gross_margin_pct_month, semantic.metric_mtd_revenue_day, semantic.metric_revenue_dod_growth_day, semantic.metric_revenue_wow_growth_week, semantic.metric_ytd_revenue_day, semantic.metric_ytd_revenue_location_day]
     status: reaches
     gap_card: null
   raw_pricing.ad_items:
@@ -409,6 +409,18 @@ models:
     kind: mart
     semantic_models: []
     datasets: [mart.mart_category_sales_performance]
+    status: reaches
+    gap_card: null
+  mart.mart_customer_household_size_profile:
+    kind: mart
+    semantic_models: []
+    datasets: [mart.mart_customer_household_size_profile]
+    status: reaches
+    gap_card: null
+  mart.mart_customer_segment_penetration:
+    kind: mart
+    semantic_models: []
+    datasets: [mart.mart_customer_segment_penetration]
     status: reaches
     gap_card: null
   mart.mart_daily_attendance_stats:
@@ -909,6 +921,14 @@ datasets:
         dashboards: ["Store — Sales, Promotions & Pricing"]
       - name: "Units Sold by Category"
         dashboards: ["Store — Sales, Promotions & Pricing"]
+  mart.mart_customer_household_size_profile:
+    charts:
+      - name: "Household Value by Household Size"
+        dashboards: ["Store — Loyalty & Retention"]
+  mart.mart_customer_segment_penetration:
+    charts:
+      - name: "Household Penetration by Segment"
+        dashboards: ["Store — Loyalty & Retention"]
   mart.mart_daily_attendance_stats:
     charts:
       - name: "Daily Employees Present"
@@ -1345,9 +1365,6 @@ gap_cards:
   t_4b92c809:
     title: "20 of 24 served MetricFlow metric tables have no Superset chart"
     rows: [semantic.metric_attendance_rate_month, semantic.metric_avg_lifetime_value_month, semantic.metric_avg_loyalty_transaction_value_month, semantic.metric_avg_points_per_member_month, semantic.metric_avg_transaction_value_location_month, semantic.metric_avg_transaction_value_month, semantic.metric_discount_rate_pct_month, semantic.metric_fulfillment_completion_rate_month, semantic.metric_gross_margin_pct_location_month, semantic.metric_labor_cost_variance_month, semantic.metric_mtd_revenue_day, semantic.metric_no_show_rate_month, semantic.metric_on_time_delivery_pct_month, semantic.metric_revenue_dod_growth_day, semantic.metric_schedule_attainment_rate_month, semantic.metric_transport_completion_rate_month, semantic.metric_ytd_fulfillment_volume_day, semantic.metric_ytd_labor_cost_day, semantic.metric_ytd_revenue_location_day, semantic.metric_ytd_shrink_value_day]
-  t_6dbe206b:
-    title: "Customer-household data never reaches a mart or visual (raw_pos.customers)"
-    rows: [raw_pos.customers]
   t_7ace43a5:
     title: "Three marts have no Superset visual (fulfillment_operations, inventory_summary, labor_cost_as_of)"
     rows: [mart.mart_fulfillment_operations, mart.mart_inventory_summary, mart.mart_labor_cost_as_of]

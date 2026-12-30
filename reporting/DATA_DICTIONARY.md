@@ -122,6 +122,14 @@ three separate columns that sum back to the booked value (asserted by
 | `mart_loyalty_rfm` | Recency/frequency/monetary member segments |
 | `mart_loyalty_engagement` | Active rate, redemption rate, points liability, tier upgrades |
 | `mart_loyalty_cohort` | Tier distribution & member lifetime stats |
+| `mart_customer_segment_penetration` | Household & spend share, active-household penetration, avg spend/basket per household segment |
+| `mart_customer_household_size_profile` | Avg spend, basket value, visit frequency and cards held by household size (people) |
+
+The two household marts (t_6dbe206b) read the customer dimension, not the card:
+their denominators are households in `int_customer_household` — anonymous shoppers
+and cards with no `customer_id` are out of scope by construction. On a slot whose
+source predates verisim `t_2ffb43a0` (no household dimension) both are empty rather
+than publishing zero-penetration segments.
 
 Both activity-based marts measure on the **business clock**, not the ingest clock
 (t_7b8b7610): a member's activity date is the date of their POS transaction, and

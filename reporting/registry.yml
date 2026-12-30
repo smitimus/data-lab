@@ -122,6 +122,11 @@ dashboards:
   - mart_loyalty_rfm
   - mart_loyalty_engagement
   - mart_loyalty_cohort
+  # t_6dbe206b: the household dimension's two reads — segment penetration
+  # (household and spend share, active-household penetration) and the household
+  # size profile (spend, basket and visit frequency per household size).
+  - mart_customer_segment_penetration
+  - mart_customer_household_size_profile
   refresh_cadence: daily (grocery_dbt DAG)
 # Online / e-commerce (t_93880d32). The seventh domain, and the only one whose
 # revenue is NOT in mart_daily_revenue — measured on CT107 2026-10-04: online

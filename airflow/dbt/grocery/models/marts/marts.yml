@@ -5464,3 +5464,305 @@ models:
         column_name: restock_rate_pct
         min_value: 0
         max_value: 100
+
+# ── mart_customer_segment_penetration / mart_customer_household_size_profile ──
+# (t_6dbe206b — the household dimension's first consumer)
+# raw_pos.customers -> stg_pos_customers -> int_customer_household was built for
+# the household attributes and read by nothing (reach map gap t_6dbe206b). Two
+# marts, two grains, disjoint on purpose:
+#   * mart_customer_segment_penetration — one row per segment: household and
+#     spend share, active-household penetration, spend/basket averages.
+#   * mart_customer_household_size_profile — one row per household_size: the
+#     "do bigger households shop bigger" read plus unprogrammed_people.
+# Both are charted on the Store — Loyalty & Retention dashboard ("Household
+# Penetration by Segment" and "Household Value by Household Size");
+# assert_customer_household_marts_reconcile.sql binds their totals and ratios
+# back to int_customer_household.
+
+- name: mart_customer_segment_penetration
+  description: >
+    Household segment penetration: one row per customer segment (`segment`),
+    built from int_customer_household. Household share, spend share,
+    active-household penetration, spend/basket averages and household
+    composition per segment.
+
+    Denominators are HOUSEHOLDS in the dimension: anonymous shoppers and loyalty
+    cards with no customer_id are out of scope by construction in
+    int_customer_household, so nothing here is an all-shopper figure.
+    avg_household_spend divides lifetime_spend by EVERY household in the segment
+    (no-activity households included); avg_basket_value is the transaction-weighted
+    lifetime_spend / transaction_count. Percentages are rounded to 1 dp and may
+    not sum to exactly 100.
+
+    The mart is EMPTY on a slot whose source predates verisim t_2ffb43a0 (the
+    household dimension is absent there) — zero rows, not six rows of zeroes;
+    assert_customer_dimension_is_not_silently_empty.sql tells that apart from a
+    failed load. No wall clock is read, so a fixed data dir re-derives identically.
+
+    Charted on Store — Loyalty & Retention ("Household Penetration by Segment").
+  config:
+    meta:
+      grain: one row per segment
+  columns:
+  - name: segment
+    description: >
+      The household segment (pos.customers.segment). The grain key; the closed
+      set is the source's six buckets, mirrored from stg_pos_customers.
+    tests:
+    - not_null
+    - unique
+    - accepted_values:
+        values:
+        - value_seeker
+        - family_stock_up
+        - convenience
+        - health_conscious
+        - premium_enthusiast
+        - budget_constrained
+  - name: household_count
+    description: "Households in the segment — the denominator behind household_share_pct."
+    tests: [not_null]
+  - name: household_share_pct
+    description: >
+      household_count / all households * 100, rounded to 1 dp. Denominator is
+      every household in int_customer_household.
+  - name: active_household_count
+    description: >
+      Households in the segment with at least one ATTRIBUTED purchase
+      (int_customer_household.has_attributed_activity). Anonymous shoppers never
+      enter this count by construction.
+    tests: [not_null]
+  - name: active_household_pct
+    description: >
+      active_household_count / household_count * 100 — the segment's household
+      PENETRATION (share of its households that bought something attributable).
+      Rounded to 1 dp; not additive across segments.
+    tests: [not_null]
+  - name: transaction_count
+    description: "Attributed POS transactions of the segment's households — additive."
+    tests: [not_null]
+  - name: lifetime_spend
+    description: >
+      Attributed lifetime spend of the segment's households (sum of
+      int_customer_household.lifetime_spend), left UNROUNDED so it reconciles
+      exactly to the intermediate. 0 when no household in the segment has activity.
+    tests: [not_null]
+  - name: spend_share_pct
+    description: >
+      lifetime_spend / total attributed spend * 100, rounded to 1 dp. NULL when
+      the whole dimension has no attributed spend (denominator 0), never a
+      0/0-to-zero fabrication.
+  - name: avg_household_spend
+    description: >
+      lifetime_spend / household_count — spend per household, denominator = EVERY
+      household in the segment (including no-activity households), rounded to 2 dp.
+    tests: [not_null]
+  - name: avg_basket_value
+    description: >
+      lifetime_spend / transaction_count — the transaction-weighted average
+      transaction total, rounded to 2 dp. NULL when the segment has no attributed
+      transactions.
+  - name: avg_transactions_per_household
+    description: >
+      transaction_count / household_count, rounded to 2 dp — visit frequency per
+      household in the segment.
+    tests: [not_null]
+  - name: avg_household_size
+    description: >
+      Mean PEOPLE per household in the segment (int_customer_household.household_size),
+      rounded to 2 dp. People, not cards.
+    tests: [not_null]
+  - name: avg_loyalty_cards
+    description: >
+      Mean loyalty CARDS held per household in the segment, rounded to 2 dp.
+      Legitimately below avg_household_size (children and students never sign up).
+    tests: [not_null]
+  data_tests:
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: household_count
+        min_value: 1
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: household_share_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: active_household_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: active_household_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: transaction_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: lifetime_spend
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: spend_share_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: avg_household_spend
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: avg_basket_value
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: avg_transactions_per_household
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: avg_household_size
+        min_value: 1
+        max_value: 12
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: avg_loyalty_cards
+        min_value: 0
+
+- name: mart_customer_household_size_profile
+  description: >
+    Household size profile: one row per household_size (PEOPLE in the household,
+    source CHECK 1..12), built from int_customer_household. Answers "do bigger
+    households shop bigger?" — avg spend per household, avg basket value,
+    visit frequency, cards held, and the unprogrammed people in these households.
+
+    household_size is PEOPLE and loyalty_member_count is CARDS; the source
+    guarantees household_size >= loyalty_member_count (SEMA-14, asserted at
+    staging by assert_customer_household_size_is_not_card_count.sql), so
+    unprogrammed_people = sum(household_size - loyalty_member_count) is
+    non-negative and a negative value means broken SEMA-14 upstream.
+
+    avg_basket_value is lifetime_spend / transaction_count (transaction-weighted,
+    not an average of per-household averages); avg_household_spend divides by EVERY
+    household in the size band, including no-activity households. The mart is
+    EMPTY on a slot whose source predates verisim t_2ffb43a0 — never a row of
+    zeroes per size; assert_customer_dimension_is_not_silently_empty.sql tells the
+    absent dimension apart from a failed load. No wall clock is read.
+
+    Charted on Store — Loyalty & Retention ("Household Value by Household Size").
+  config:
+    meta:
+      grain: one row per household_size
+  columns:
+  - name: household_size
+    description: >
+      PEOPLE in the household (pos.customers.household_size, source CHECK 1..12).
+      The grain key; NOT the card count.
+    tests:
+    - not_null
+    - unique
+  - name: household_count
+    description: "Households of this size."
+    tests: [not_null]
+  - name: household_share_pct
+    description: >
+      household_count / all households * 100, rounded to 1 dp. Denominator is
+      every household in int_customer_household.
+  - name: active_household_count
+    description: >
+      Households of this size with at least one ATTRIBUTED purchase
+      (int_customer_household.has_attributed_activity).
+    tests: [not_null]
+  - name: active_household_pct
+    description: >
+      active_household_count / household_count * 100 — the size band's household
+      penetration, rounded to 1 dp; not additive across rows.
+    tests: [not_null]
+  - name: transaction_count
+    description: "Attributed POS transactions of these households — additive."
+    tests: [not_null]
+  - name: lifetime_spend
+    description: >
+      Attributed lifetime spend of these households, left UNROUNDED so it
+      reconciles exactly to int_customer_household. 0 when no activity.
+    tests: [not_null]
+  - name: avg_household_spend
+    description: >
+      lifetime_spend / household_count — spend per household, denominator = EVERY
+      household of this size (including no-activity households), rounded to 2 dp.
+    tests: [not_null]
+  - name: avg_basket_value
+    description: >
+      lifetime_spend / transaction_count — transaction-weighted average
+      transaction total, rounded to 2 dp. NULL when the band has no attributed
+      transactions.
+  - name: avg_transactions_per_household
+    description: >
+      transaction_count / household_count, rounded to 2 dp — visit frequency per
+      household of this size.
+    tests: [not_null]
+  - name: avg_loyalty_cards
+    description: >
+      Mean loyalty CARDS held per household of this size, rounded to 2 dp.
+      Legitimately below household_size (children and students never sign up).
+    tests: [not_null]
+  - name: unprogrammed_people
+    description: >
+      sum(household_size - loyalty_member_count) over these households — people
+      who hold no loyalty card, i.e. the sign-up headroom. Non-negative by
+      SEMA-14; a negative sum means a household holds more cards than people.
+    tests: [not_null]
+  data_tests:
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: household_size
+        min_value: 1
+        max_value: 12
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: household_count
+        min_value: 1
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: household_share_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: active_household_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: active_household_pct
+        min_value: 0
+        max_value: 100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: transaction_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: lifetime_spend
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: avg_household_spend
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: avg_basket_value
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: avg_transactions_per_household
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: avg_loyalty_cards
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: unprogrammed_people
+        min_value: 0

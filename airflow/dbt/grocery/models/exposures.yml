@@ -195,10 +195,19 @@ exposures:
       `mart_loyalty_cohort` the tier and points accumulation history. A change
       to the RFM cutoffs re-labels every member without changing a single
       underlying transaction, so segment-level numbers move silently.
+
+      The HOUSEHOLD reads (t_6dbe206b) are the customer dimension rather than
+      the card: `mart_customer_segment_penetration` (household and spend share,
+      active-household penetration per segment) and
+      `mart_customer_household_size_profile` (spend, basket and visit frequency
+      per household size). Their denominators are households in the customer
+      dimension — anonymous shoppers are out of scope by construction.
     depends_on:
       - ref('mart_loyalty_rfm')
       - ref('mart_loyalty_engagement')
       - ref('mart_loyalty_cohort')
+      - ref('mart_customer_segment_penetration')
+      - ref('mart_customer_household_size_profile')
 
   - name: superset_store_online_channel
     label: "Store — Online Orders & Fulfillment"

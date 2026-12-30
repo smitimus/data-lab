@@ -466,6 +466,13 @@ def _main():
         # unresolved dataset.
         "mart_returns_analysis",
         "mart_department_returns",
+        # Household dimension reads (t_6dbe206b): the two customer-household
+        # marts charted on the Loyalty & Retention dashboard. Registered up-front
+        # like the rest so the sections below never skip on an unresolved
+        # dataset — both are dateless snapshots (segment / household_size grain),
+        # so neither carries a main_dttm_col and both tiles are `table` vizzes.
+        "mart_customer_segment_penetration",
+        "mart_customer_household_size_profile",
         # data-lab#27: Inventory & Shrinkage domain
         "mart_inventory_valuation",
         "mart_shrinkage_analysis",
@@ -1217,6 +1224,50 @@ def _main():
                 "metrics": [make_metric("tier_total_members", "SUM")],
                 "groupby": ["loyalty_tier"],
                 "row_limit": 10,
+            },
+        },
+        # ── Customer household reads (t_6dbe206b) ────────────────────────────
+        # raw_pos.customers -> stg_pos_customers -> int_customer_household had no
+        # consumer (reach map gap t_6dbe206b). One tile per household grain, both
+        # `table` because both marts are dateless snapshots (a time-series viz on
+        # a dataset with no main_dttm_col is rewritten to pie at seed time): the
+        # segment penetration read (share of households, share of spend, active
+        # household %) and the household-size profile (spend, basket and visit
+        # frequency per household size). One row per group means AVG of a ratio
+        # column is that group's own value; household_count/lifetime_spend are
+        # SUMs so Superset aggregates them the same way.
+        {
+            "key": "mart_customer_segment_penetration",
+            "name": "Household Penetration by Segment",
+            "viz": "table",
+            "params": {
+                "metrics": [
+                    make_metric("household_count", "SUM"),
+                    make_metric("household_share_pct", "AVG", label="Household Share %"),
+                    make_metric("active_household_pct", "AVG", label="Active Household %"),
+                    make_metric("lifetime_spend", "SUM"),
+                    make_metric("spend_share_pct", "AVG", label="Spend Share %"),
+                    make_metric("avg_household_spend", "AVG", label="Avg Household Spend"),
+                ],
+                "groupby": ["segment"],
+                "row_limit": 10,
+            },
+        },
+        {
+            "key": "mart_customer_household_size_profile",
+            "name": "Household Value by Household Size",
+            "viz": "table",
+            "params": {
+                "metrics": [
+                    make_metric("household_count", "SUM"),
+                    make_metric("avg_household_spend", "AVG", label="Avg Household Spend"),
+                    make_metric("avg_basket_value", "AVG", label="Avg Basket Value"),
+                    make_metric("avg_transactions_per_household", "AVG", label="Avg Transactions per Household"),
+                    make_metric("avg_loyalty_cards", "AVG", label="Avg Loyalty Cards"),
+                    make_metric("unprogrammed_people", "SUM"),
+                ],
+                "groupby": ["household_size"],
+                "row_limit": 15,
             },
         },
     ]
