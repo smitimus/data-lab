@@ -1846,7 +1846,9 @@ phase_arm() {
 # start, which runs BEFORE the support chain's first run and therefore DEFERs
 # on a fresh slot — the dashboard was absent until someone re-ran the seed by
 # hand. Assert the outcome the way the tile sees it: the seeded dashboard's own
-# 12 charts replay through /api/v1/chart/data and return rows.
+# charts replay through /api/v1/chart/data and return rows. The chart count is
+# 15 since t_474c3b27 (it was 12); `verify_dashboard_charts.py` prints it, so a
+# new tile fails this gate until the literal below is moved with it.
 phase_support_dashboard() {
   echo "=== Phase 9b: SUPPORT DASHBOARD (the umbrella's seed task) ==="
   local out rc pw
@@ -1866,8 +1868,8 @@ phase_support_dashboard() {
   out=$(printf '%s\n' "$pw" | docker exec -i superset python3 /tmp/verify_dashboard_charts.py \
           --slug support-operations --pw-stdin 2>&1); rc=$?
   printf '%s\n' "$out" | grep -E "^(===|  (PASS|FAIL)|OK |FAIL |no )" | head -20 | sed 's/^/  /'
-  if [ "$rc" = 0 ] && grep -q "OK every chart on 1 dashboard(s) returns data (12 chart(s))" <<<"$out"; then
-    pass "support dashboard chart data (support-operations 12/12)"
+  if [ "$rc" = 0 ] && grep -q "OK every chart on 1 dashboard(s) returns data (15 chart(s))" <<<"$out"; then
+    pass "support dashboard chart data (support-operations 15/15)"
   else
     fail "support dashboard chart data (support-operations — see above)"
   fi

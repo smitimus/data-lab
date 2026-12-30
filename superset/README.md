@@ -211,7 +211,7 @@ processes (plus a red control that reproduces the duplicate without it).
   in the airflow containers) AFTER `support_dbt`, with `--require-dashboard` — a
   DEFER or a failed dashboard create FAILS the task (t_e6470d88). That is the
   seed that creates the Contact Center Operations dashboard on a freshly
-  provisioned slot; `e2e-testing/full-cycle.sh` phase 9b asserts its 12 charts
+  provisioned slot; `e2e-testing/full-cycle.sh` phase 9b asserts its 15 charts
   return rows after phase 9's umbrella catch-up run goes green.
 - **Seeding waits for the marts.** Each dataset needs its `mart` table to exist, so
   on a fresh install this DEFERS (the first pipeline run has not happened yet);
@@ -227,7 +227,7 @@ processes (plus a red control that reproduces the duplicate without it).
 - **A dashboard whose marts do not exist is DEFERRED, never shipped empty.**
   `create_support_ops_dashboard.py` can only register a dataset for a table that
   exists, so on a slot where the support domain has never run (both support DAGs
-  paused, no `raw_support`) its 12 charts cannot be built. Until t_0f626849 it
+  paused, no `raw_support`) its 15 charts cannot be built. Until t_0f626849 it
   created a "Contact Center Operations" dashboard with zero tiles and exited 0 —
   an empty page that `verify_seed.sh` [4c] then failed ("no charts placed in the
   layout") with no visible cause. It now prints `DEFERRED: no support dataset

@@ -18,8 +18,8 @@ Layout:
   on every provisioned slot (`ARMED_DAGS`, + infra's `app-layer.sh`).
 - Ingest DAG: `airflow/dags/support_ingest_api.py` (14 tables, 5 raw schemas)
 - dbt DAG: `airflow/dags/support_dbt.py` (separate dbt project + profile)
-- dbt project: `airflow/dbt/support/` (14 staging views → 1 intermediate → 5 marts)
-- Superset seed: `superset/create_support_ops_dashboard.py` (12 charts, one dashboard)
+- dbt project: `airflow/dbt/support/` (14 staging views → 1 intermediate → 7 marts)
+- Superset seed: `superset/create_support_ops_dashboard.py` (15 charts, one dashboard)
 - Registry contract test: `airflow/dags/tests/test_support_ingest_contract.py`
 - dbt profile: `airflow/dbt/profiles.yml` → `support:`
 
@@ -38,19 +38,22 @@ days of a live `verisim-support`).
 Why DAILY and not grocery's 6-hourly tick: eight of the 14 tables are `full`
 reloads — `support.ticket_comments` and `support.ticket_actions` (1,325,221 and
 1,303,700 rows on prod/109, 2026-12-19) are re-read whole on every run because
-neither route projects an insert clock — and every mart is daily-grained. One
+neither route projects an insert clock — and every dated mart is daily-grained
+(the two dateless snapshot marts added by t_474c3b27 — `mart_support_category_mix`
+and `mart_support_customer_value`, one row per category / per tier — are
+whole-history aggregates). One
 whole chain measured on that population: ingest 7.0 min, dbt 0.8 min.
 
 ## The Superset dashboard
 
 `superset/create_support_ops_dashboard.py` builds a "Contact Center Operations"
-dashboard (slug `support-operations`, 12 charts) over the five marts. It has two
+dashboard (slug `support-operations`, 15 charts) over the seven marts. It has two
 callers, and they are not interchangeable:
 
 * the `superset-setup` service's `&&` chain — LAST, deliberately, so a
   support-side failure cannot stop grocery's dashboards being provisioned on
   every stack start. That container is a one-shot that runs at stack start,
-  BEFORE the support chain's first run, so on a fresh slot the five
+  BEFORE the support chain's first run, so on a fresh slot the
   `mart_support_*` relations do not exist yet and the script DEFERs (exits 0,
   creates nothing);
 * `support_complete_pipeline`'s last task `seed_support_dashboard` — a
@@ -81,12 +84,12 @@ it honestly:
   impossible — the dashboard must not undo it.
 - **Agent occupancy.** No login/available state exists in this source, so an
   occupancy figure could not be true.
-- **Ticket-category breakdowns, in charts.** `category_id` is served since
-  2026-11-22 and now staged (`stg_support_tickets.category_id` →
-  `int_support_interactions.category_id`), so the data is there; no tile uses it
-  yet, and voice/chat interactions carry a typed NULL because the source has no
-  category on those channels — so a category cut is a TICKET cut, not a
-  cross-channel one.
+- **A cross-channel category cut.** `category_id` is served since 2026-11-22 and
+  staged (`stg_support_tickets.category_id` → `int_support_interactions.category_id`),
+  and the category tile "Ticket Mix by Category" (t_474c3b27) charts it — but
+  voice/chat interactions carry a typed NULL because the source has no category
+  on those channels, so a category cut is a TICKET cut, never a cross-channel
+  one. No channel-blended tile filters by category.
 - **A "retired courses" cut.** `is_active` is served and staged now, but no
   generator path writes FALSE, so the retired side is empty on every data dir and
   such a chart would render nothing.
@@ -98,8 +101,10 @@ it honestly:
   surveys there were a second defect (`resolved_dt` stamped with the replay's wall
   clock), fixed in the same source change.
 
-Verified on dev CT106: 5 datasets registered, 12/12 charts created, and
+Verified on dev CT106 at the original 12-chart seed: 5 datasets registered,
+12/12 charts created, and
 `superset/verify_dashboard_charts.py` reports **all 12 PASS with non-zero rows**.
+(Tile counts are not restated here: the chart list is `CHARTS` in the seed.)
 That verifier is the meaningful check — the seed's own checkmarks only mean the
 API accepted the payload, and the repo documents that distinction as the reason the
 verifier exists.
@@ -465,6 +470,39 @@ can go negative on a recent day. Visible instead of hidden in a choice of column
 session abandoned while waiting. It is the earliest `sender_type='agent'` message —
 never "first row with a non-null sender_id", which would credit the system routing
 banner to an agent.
+
+**The ticket-category cut, and what a category row is (`t_474c3b27`).**
+`mart_support_category_mix` is one row per ticket `category_id` that has at least
+one ticket, joined from `int_support_interactions` (tickets only) to
+`stg_support_categories`. Three decisions are load-bearing:
+
+* **the category cut is a TICKET cut** — only tickets carry `category_id`;
+  voice/chat keep a typed NULL, so the mart filters `interaction_type = 'ticket'`;
+* **`severity` is the CATEGORY's** kind of problem (low/normal/high/critical), not
+  the ticket's `priority`;
+* **`category_queue_code` is the category's HOME queue**, not the ticket's routed
+  queue — measured on test/107 2026-12-30, 1,281 of 13,480 tickets sit in a
+  different queue than their category's home queue, so the mart joins on
+  `category_id` only and leaves the ticket's queue/SLA to `mart_support_ticket_sla`;
+* **an uncategorised ticket is outside the mix**, not an invented "unknown"
+  bucket (`support.tickets.category_id` is NULLABLE; 0 of 13,480 NULL on test/107
+  2026-12-30). `first_contact_resolution_pct` and `reopen_pct` use the ticket-SLA
+  mart's denominators (all tickets of the category).
+
+**Customer value bands use the source's own `tier`, and count ATTRIBUTED
+contacts only (`t_474c3b27`).** `mart_support_customer_value` is one row per
+`tier` (standard|plus|premium|vip). `tier` is the source's customer-value segment
+— lifetime_value overlaps across tiers (standard max 899.23 vs plus min 100.05 on
+test/107 2026-12-30), so no threshold cut is invented; lifetime_value is
+published averaged and summed and is never reconciled against contacts.
+`customer_count` sums to every staged customer (including the ones who never
+called — the point of `contact_rate_pct`), while `contacts` covers ATTRIBUTED
+contacts only: a voice call with `customer_id` NULL (6,562 of 27,254 voice rows on
+test/107 2026-12-30) cannot be assigned to a tier and is excluded, never forced
+into a bucket. `repeat_contact_pct` = customers with ≥2 contacts / customers who
+contacted at least once. Resolution and FCR come from
+`int_support_interactions`' own definitions, with every attributed contact of the
+tier in both denominators (matching `mart_support_ticket_sla`).
 
 ## Verification status
 

@@ -205,7 +205,7 @@ with build_dag(
     # pre-mart steps exclude that tag — which is what stops them being pulled
     # into a step whose layer is not built yet (t_d6241414).
     #   assert_support_abandon_rate_definition             reads 1 mart (the scorecard)
-    #   assert_support_mart_percentages_within_bounds      reads 5 marts
+    #   assert_support_mart_percentages_within_bounds      reads every mart_support_* (7 marts)
     #   assert_support_resolution_rates_ordered            reads 1 mart (the rate pair)
     #   assert_support_voice_abandonment_has_no_agent      reads 1 intermediate model
     #   assert_support_survey_interaction_resolves         reads staging + intermediate
@@ -214,6 +214,8 @@ with build_dag(
     #   assert_support_ticket_intervals_not_negative       reads staging
     #   assert_support_customer_comments_have_no_employee  reads staging
     #   assert_support_voice_inbound_sla_recomputes        reads staging + 1 mart (the inbound ACD SLA columns)
+    #   assert_support_category_mix_reconciles             reads 1 mart (category mix) + staging
+    #   assert_support_customer_value_reconciles           reads 1 mart (customer value) + staging
     t_test_marts = BashOperator(
         task_id="dbt_test_marts",
         # After run_marts, so this is the one step allowed to select everything:

@@ -15,7 +15,7 @@ inherits that window by construction.
 | `raw_*` (41 tables, of which 26 are dated facts) | dlt-landed tables | **32 days** (business date) | `grocery_retention` DAG — deletes, children first, and holds a whole family while any row in it is still inside the window (§3c) |
 | `staging` (41 views) | view | n/a — no storage | nothing to enforce |
 | `intermediate` (9 tables) | table, rebuilt every `dbt run` | **inherits raw** (32 days) | implicit: the build is bounded by raw |
-| `mart` (53 tables: 48 grocery — 47 `mart_*` models + `metricflow_time_spine` — plus 5 `mart_support_*`) | table, rebuilt every `dbt run` | **all history the raw layer still holds** | implicit |
+| `mart` (60 tables: 53 grocery — 52 `mart_*` models + `metricflow_time_spine` — plus 7 `mart_support_*`) | table, rebuilt every `dbt run` | **all history the raw layer still holds** | implicit |
 | `snapshot` (3 SCD2 tables) | table, `dbt snapshot`, append-only | **forever** (tens of MB) | nothing — see below |
 | verisim source DB (9 schemas, mirrors the EDW) | source of truth for ingest | **≥ the generator's window + 1** (`min_source_retention_days`, 31 today) | `--target source --apply --allow-source-delete`; the tool refuses below the published minimum — see below |
 

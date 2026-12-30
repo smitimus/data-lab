@@ -8,16 +8,16 @@ version: 1
 sources:
   raw_chat.messages:
     staging: [stg_support_chat_messages]
-    marts: [mart_support_agent_scorecard, mart_support_snps_trend, mart_support_ticket_sla]
+    marts: [mart_support_agent_scorecard, mart_support_category_mix, mart_support_customer_value, mart_support_snps_trend, mart_support_ticket_sla]
     semantic_models: []
-    datasets: [mart.mart_support_agent_scorecard, mart.mart_support_snps_trend, mart.mart_support_ticket_sla]
+    datasets: [mart.mart_support_agent_scorecard, mart.mart_support_category_mix, mart.mart_support_customer_value, mart.mart_support_snps_trend, mart.mart_support_ticket_sla]
     status: reaches
     gap_card: null
   raw_chat.sessions:
     staging: [stg_support_chat_sessions]
-    marts: [mart_support_agent_scorecard, mart_support_snps_trend, mart_support_ticket_sla]
+    marts: [mart_support_agent_scorecard, mart_support_category_mix, mart_support_customer_value, mart_support_snps_trend, mart_support_ticket_sla]
     semantic_models: []
-    datasets: [mart.mart_support_agent_scorecard, mart.mart_support_snps_trend, mart.mart_support_ticket_sla]
+    datasets: [mart.mart_support_agent_scorecard, mart.mart_support_category_mix, mart.mart_support_customer_value, mart.mart_support_snps_trend, mart.mart_support_ticket_sla]
     status: reaches
     gap_card: null
   raw_fulfillment.items:
@@ -281,18 +281,18 @@ sources:
     gap_card: null
   raw_support.categories:
     staging: [stg_support_categories]
-    marts: []
+    marts: [mart_support_category_mix]
     semantic_models: []
-    datasets: []
-    status: gap
-    gap_card: t_474c3b27
+    datasets: [mart.mart_support_category_mix]
+    status: reaches
+    gap_card: null
   raw_support.customers:
     staging: [stg_support_customers]
-    marts: []
+    marts: [mart_support_customer_value]
     semantic_models: []
-    datasets: []
-    status: gap
-    gap_card: t_474c3b27
+    datasets: [mart.mart_support_customer_value]
+    status: reaches
+    gap_card: null
   raw_support.hr_employees:
     staging: [stg_support_hr_employees]
     marts: [mart_support_agent_scorecard, mart_support_training_compliance]
@@ -316,9 +316,9 @@ sources:
     gap_card: null
   raw_support.ticket_actions:
     staging: [stg_support_ticket_actions]
-    marts: [mart_support_agent_scorecard, mart_support_snps_trend, mart_support_ticket_sla]
+    marts: [mart_support_agent_scorecard, mart_support_category_mix, mart_support_customer_value, mart_support_snps_trend, mart_support_ticket_sla]
     semantic_models: []
-    datasets: [mart.mart_support_agent_scorecard, mart.mart_support_snps_trend, mart.mart_support_ticket_sla]
+    datasets: [mart.mart_support_agent_scorecard, mart.mart_support_category_mix, mart.mart_support_customer_value, mart.mart_support_snps_trend, mart.mart_support_ticket_sla]
     status: reaches
     gap_card: null
   raw_support.ticket_comments:
@@ -330,9 +330,9 @@ sources:
     gap_card: null
   raw_support.tickets:
     staging: [stg_support_tickets]
-    marts: [mart_support_agent_scorecard, mart_support_snps_trend, mart_support_ticket_sla]
+    marts: [mart_support_agent_scorecard, mart_support_category_mix, mart_support_customer_value, mart_support_snps_trend, mart_support_ticket_sla]
     semantic_models: []
-    datasets: [mart.mart_support_agent_scorecard, mart.mart_support_snps_trend, mart.mart_support_ticket_sla]
+    datasets: [mart.mart_support_agent_scorecard, mart.mart_support_category_mix, mart.mart_support_customer_value, mart.mart_support_snps_trend, mart.mart_support_ticket_sla]
     status: reaches
     gap_card: null
   raw_survey.surveys:
@@ -386,9 +386,9 @@ sources:
     gap_card: null
   raw_voice.calls:
     staging: [stg_support_voice_calls]
-    marts: [mart_support_agent_scorecard, mart_support_snps_trend, mart_support_ticket_sla, mart_support_voice_service_level]
+    marts: [mart_support_agent_scorecard, mart_support_category_mix, mart_support_customer_value, mart_support_snps_trend, mart_support_ticket_sla, mart_support_voice_service_level]
     semantic_models: []
-    datasets: [mart.mart_support_agent_scorecard, mart.mart_support_snps_trend, mart.mart_support_ticket_sla, mart.mart_support_voice_service_level]
+    datasets: [mart.mart_support_agent_scorecard, mart.mart_support_category_mix, mart.mart_support_customer_value, mart.mart_support_snps_trend, mart.mart_support_ticket_sla, mart.mart_support_voice_service_level]
     status: reaches
     gap_card: null
 
@@ -691,6 +691,18 @@ models:
     kind: mart
     semantic_models: []
     datasets: [mart.mart_support_agent_scorecard]
+    status: reaches
+    gap_card: null
+  mart.mart_support_category_mix:
+    kind: mart
+    semantic_models: []
+    datasets: [mart.mart_support_category_mix]
+    status: reaches
+    gap_card: null
+  mart.mart_support_customer_value:
+    kind: mart
+    semantic_models: []
+    datasets: [mart.mart_support_customer_value]
     status: reaches
     gap_card: null
   mart.mart_support_snps_trend:
@@ -1249,6 +1261,16 @@ datasets:
         dashboards: ["Contact Center Operations"]
       - name: "Agent Handoff Ratio (shared work)"
         dashboards: ["Contact Center Operations"]
+  mart.mart_support_category_mix:
+    charts:
+      - name: "Ticket Mix by Category"
+        dashboards: ["Contact Center Operations"]
+  mart.mart_support_customer_value:
+    charts:
+      - name: "Customer Value Band Profile"
+        dashboards: ["Contact Center Operations"]
+      - name: "Support Contacts by Customer Value Band"
+        dashboards: ["Contact Center Operations"]
   mart.mart_support_snps_trend:
     charts:
       - name: "sNPS by Channel (with response rate)"
@@ -1369,9 +1391,6 @@ datasets:
     charts: []
 
 gap_cards:
-  t_474c3b27:
-    title: "Support categories and customers staged but never marted or charted"
-    rows: [raw_support.categories, raw_support.customers]
   t_4b92c809:
     title: "20 of 24 served MetricFlow metric tables have no Superset chart"
     rows: [semantic.metric_attendance_rate_month, semantic.metric_avg_lifetime_value_month, semantic.metric_avg_loyalty_transaction_value_month, semantic.metric_avg_points_per_member_month, semantic.metric_avg_transaction_value_location_month, semantic.metric_avg_transaction_value_month, semantic.metric_discount_rate_pct_month, semantic.metric_fulfillment_completion_rate_month, semantic.metric_gross_margin_pct_location_month, semantic.metric_labor_cost_variance_month, semantic.metric_mtd_revenue_day, semantic.metric_no_show_rate_month, semantic.metric_on_time_delivery_pct_month, semantic.metric_revenue_dod_growth_day, semantic.metric_schedule_attainment_rate_month, semantic.metric_transport_completion_rate_month, semantic.metric_ytd_fulfillment_volume_day, semantic.metric_ytd_labor_cost_day, semantic.metric_ytd_revenue_location_day, semantic.metric_ytd_shrink_value_day]

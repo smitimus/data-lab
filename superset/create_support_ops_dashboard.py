@@ -2,7 +2,7 @@
 """
 Create the Contact Center Operations dashboard in Superset via REST API.
 
-Creates/refreshes the datasets for the 5 support mart tables it needs, builds the
+Creates/refreshes the datasets for the support mart tables it needs, builds the
 charts, assembles the dashboard, and links exactly the charts its layout places.
 
 Modelled directly on create_grocery_ops_dashboard.py and reuses its helpers
@@ -27,8 +27,14 @@ and the mart was built to make that impossible — the dashboard must not undo i
 figure would not be true. The scorecard tiles are volume, handle time vs the
 per-day median, handoff ratio and FCR — all of which are measurable here.
 
-**Ticket-category breakdowns.** `category_id` is not projected by any support
-route, so every chart is queue- or channel-grained, which is what the data has.
+**Ticket-category breakdowns are a TICKET cut, never a cross-channel one.**
+`/support/tickets` projects `category_id` (staged and carried into
+int_support_interactions since 2026-11-22), but voice calls and chat sessions
+carry a typed NULL — the source has no category on those channels. So the
+category tile (t_474c3b27) reads `mart_support_category_mix`, whose population is
+tickets only; the channel-blended tiles above keep their queue / channel grains.
+`severity` on that mart is the CATEGORY's kind of problem (low / normal / high /
+critical), never the ticket's `priority`.
 
 **A ticket-channel NPS, until recently.** Measured 2026-10-04, the source sent zero
 surveys to tickets (0 against 10,872 closed tickets), so the mart had no ticket rows
@@ -413,6 +419,77 @@ CHARTS = [
             "innerRadius": 30,
         },
     },
+
+    # ── Row 5: the staged-only reference feeds (t_474c3b27) ──
+    # raw_support.categories and raw_support.customers were ingested and staged
+    # and nothing consumed them (reach map gap t_474c3b27, decision desk option 1:
+    # chart category mix and customer value bands). Both marts are DATELESS
+    # snapshots — one row per category / per tier — so the tiles are `table` and
+    # `pie`, never a time-series viz (which resolve_viz_type would rewrite anyway).
+    #
+    # "Ticket Mix by Category": one row per category, so AVG of a percentage is
+    # that category's own value and SUM of a count is its own count. Mix % sums to
+    # 100 across the categories; FCR % and Reopen % use the same all-tickets
+    # denominator as the ticket-SLA tiles above, and Avg Resolve (s) is over
+    # resolved tickets only.
+    {
+        "ds_key": "mart_support_category_mix",
+        "slice_name": "Ticket Mix by Category",
+        "viz_type": "table",
+        "params": {
+            "metrics": [
+                make_metric("ticket_count", "SUM", label="Tickets"),
+                make_metric("ticket_share_pct", "AVG", label="Mix %"),
+                make_metric("first_contact_resolution_pct", "AVG", label="FCR %"),
+                make_metric("reopen_pct", "AVG", label="Reopen %"),
+                make_metric("avg_resolve_seconds", "AVG", label="Avg Resolve (s)"),
+            ],
+            "groupby": ["category_name"],
+            "row_limit": 50,
+        },
+    },
+    # "Support Contacts by Customer Value Band": shares of attributed support
+    # load (ticket + voice + chat) across the source's four customer tiers. It is
+    # a PIE because the four slices are parts of one total (contacts_share_pct);
+    # the contact and repeat RATES are on the table tile below, since rates do not
+    # sum to anything and must not be drawn as pie slices.
+    {
+        "ds_key": "mart_support_customer_value",
+        "slice_name": "Support Contacts by Customer Value Band",
+        "viz_type": "pie",
+        "params": {
+            "metrics": [make_metric("contacts", "SUM", label="contacts")],
+            "groupby": ["tier"],
+            "show_labels": True,
+            "number_format": "SMART_NUMBER",
+            "label_type": "key_value_percent",
+            "show_legend": True,
+            "row_limit": 10,
+            "outerRadius": 70,
+            "innerRadius": 30,
+        },
+    },
+    # "Customer Value Band Profile": the rates per band — who ever contacts
+    # support (Contacted %), how often the contacted come back (Repeat Contact %),
+    # how their contacts resolve (FCR %), on how large a base and at what
+    # lifetime_value. Every metric is that tier's own value (one row per tier).
+    {
+        "ds_key": "mart_support_customer_value",
+        "slice_name": "Customer Value Band Profile",
+        "viz_type": "table",
+        "params": {
+            "metrics": [
+                make_metric("customer_count", "SUM", label="Customers"),
+                make_metric("avg_lifetime_value", "AVG", label="Avg Lifetime Value"),
+                make_metric("contact_rate_pct", "AVG", label="Contacted %"),
+                make_metric("contacts", "SUM", label="Contacts"),
+                make_metric("repeat_contact_pct", "AVG", label="Repeat Contact %"),
+                make_metric("first_contact_resolution_pct", "AVG", label="FCR %"),
+            ],
+            "groupby": ["tier"],
+            "row_limit": 10,
+        },
+    },
 ]
 
 
@@ -673,6 +750,10 @@ def main():
         "mart_support_snps_trend",
         "mart_support_agent_scorecard",
         "mart_support_training_compliance",
+        # t_474c3b27: the two dateless snapshots that consume the staged-only
+        # category and customer reference tables.
+        "mart_support_category_mix",
+        "mart_support_customer_value",
     ]
     ds_ids = find_dataset_ids(token, args.superset_url, db_id, needed_tables)
     print(f"  Found datasets: {list(ds_ids.keys())}")
@@ -715,7 +796,7 @@ def main():
     # renders an empty page and `superset/verify_seed.sh` [4c] fails it ("no
     # charts placed in the layout") — correctly, but the cause was invisible
     # because this script exited 0. That happens on a slot where the support
-    # domain has never run: the five `mart_support_*` relations do not exist, so
+    # domain has never run: the `mart_support_*` relations do not exist, so
     # `find_dataset_ids` cannot register them and every chart is skipped.
     #
     # Measured on test/107 2026-12-07: `support_dbt` and `support_ingest_api` are

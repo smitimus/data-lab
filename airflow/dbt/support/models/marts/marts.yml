@@ -954,3 +954,345 @@ models:
       - not_null:
           arguments:
             column_name: has_empty_target_list
+
+  - name: mart_support_category_mix
+    description: >
+      Ticket category mix, one row per ticket `category_id` that has at least one
+      ticket — the consumer of `stg_support_categories` (reach map gap t_474c3b27,
+      decision desk option 1: chart the category mix on Contact Center Operations).
+
+      A CATEGORY CUT IS A TICKET CUT. Only tickets carry `category_id`: voice calls
+      and chat sessions keep a typed NULL (the source has no category on those
+      channels), so this mart filters `interaction_type = 'ticket'` rather than
+      slicing a channel-blended population.
+
+      `severity` is a property of the CATEGORY — what KIND of problem it is (low /
+      normal / high / critical) — and is deliberately NOT the ticket's `priority`,
+      which is how urgent THIS ticket was.
+
+      `category_queue_code` is the CATEGORY'S HOME QUEUE, not the ticket's routed
+      queue: measured on test/107 2026-12-30, 1,281 of 13,480 tickets sit in a
+      different queue than their category's home queue (a billing category escalated
+      to `escalations`, mostly). The ticket's own queue and SLA belong to
+      `mart_support_ticket_sla`; nothing here re-attributes a ticket to its
+      category's home queue.
+
+      `ticket_share_pct` is the category's share of every categorized ticket in the
+      ingested history. Rounding can make the column sum to 99.99 / 100.01 across
+      the 30 categories (the reconciliation test tolerates 0.05).
+
+      UNCATEGORISED TICKETS ARE OUTSIDE THE MIX, NOT ZEROED INTO ONE. The source
+      column `support.tickets.category_id` is NULLABLE, so the join from the ticket
+      fact to the reference list drops a ticket with no category rather than
+      inventing an "unknown" bucket (measured on test/107 2026-12-30: 0 of 13,480
+      tickets have a NULL category_id). The reconciliation test holds
+      `sum(ticket_count) = staging tickets with a non-null category_id`, so a NULL
+      population shows up as a named failure instead of a silently smaller
+      denominator.
+
+      FIRST CONTACT RESOLUTION comes from `int_support_interactions` (it owns the
+      definition) and its denominator is EVERY ticket of the category —
+      `fcr / tickets_created`, matching
+      `mart_support_ticket_sla.first_contact_resolution_pct`. `reopen_pct` likewise
+      mirrors that mart (reopened / tickets_created). Response and resolve means are
+      over their own non-NULL populations: an unanswered ticket has no response time
+      (NULL, never 0) and an open ticket no resolve time.
+
+      Degrades to an empty set when no tickets are staged — never 30 categories of
+      zeroes and a 0/0 mix. No wall clock is read.
+    config:
+      meta:
+        grain: one row per ticket category_id with at least one ticket
+    columns:
+      - name: category_id
+        description: support.categories.category_id — the key of the reference row.
+      - name: category_name
+        description: The category's display name (the reference list's `name`).
+      - name: category_queue_code
+        description: >
+          The category's HOME queue code, from the category reference list. NOT the
+          ticket's routed queue — a ticket can be in another queue than its
+          category's home queue (1,281 of 13,480 on test/107 2026-12-30).
+      - name: severity
+        description: >
+          low | normal | high | critical — a property of the CATEGORY, not the
+          ticket's priority.
+      - name: is_active
+        description: The category reference list's active flag as served (TRUE on all 30 rows today).
+      - name: ticket_count
+        description: Tickets of this category in the ingested history (at least 1 by the grain).
+      - name: ticket_share_pct
+        description: 100 x the category's tickets / all categorized tickets, 2 dp.
+      - name: tickets_resolved
+        description: Tickets whose resolution_state is resolved (is_resolved).
+      - name: tickets_open
+        description: Tickets not resolved (open or cancelled), the complement of tickets_resolved.
+      - name: tickets_answered
+        description: Tickets with a real agent first response (was_answered).
+      - name: tickets_unanswered
+        description: Tickets with no agent response — resolved-without-response rows included.
+      - name: tickets_first_contact_resolved
+        description: Tickets that resolved on their first pass, from int_support_interactions.
+      - name: first_contact_resolution_pct
+        description: >
+          100 x tickets_first_contact_resolved / ticket_count, 2 dp — the same
+          all-tickets denominator mart_support_ticket_sla uses.
+      - name: reopened_tickets
+        description: Tickets with reopen_count > 0.
+      - name: reopen_pct
+        description: 100 x reopened_tickets / ticket_count, 2 dp — mirrors mart_support_ticket_sla.
+      - name: avg_first_response_seconds
+        description: Mean created-to-first-response seconds over ANSWERED tickets only; never 0 for unanswered.
+      - name: avg_resolve_seconds
+        description: Mean created-to-resolved seconds over RESOLVED tickets only; NULL while none resolved.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: category_id
+      - not_null:
+          arguments:
+            column_name: category_id
+      - not_null:
+          arguments:
+            column_name: category_name
+      - not_null:
+          arguments:
+            column_name: category_queue_code
+      - not_null:
+          arguments:
+            column_name: severity
+      - accepted_values:
+          arguments:
+            column_name: severity
+            values: ['low', 'normal', 'high', 'critical']
+      - not_null:
+          arguments:
+            column_name: is_active
+      # Grain: a category row exists only because at least one ticket carried it,
+      # so a zero here means the grouping lost the fact it was built from.
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: ticket_count
+            min_value: 1
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: ticket_share_pct
+            min_value: 0
+            max_value: 100
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: tickets_resolved
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: tickets_open
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: tickets_answered
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: tickets_unanswered
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: tickets_first_contact_resolved
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: first_contact_resolution_pct
+            min_value: 0
+            max_value: 100
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: reopened_tickets
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: reopen_pct
+            min_value: 0
+            max_value: 100
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_first_response_seconds
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_resolve_seconds
+            min_value: 0
+
+  - name: mart_support_customer_value
+    description: >
+      Support contact profile by customer value band, one row per customer `tier`
+      (standard | plus | premium | vip) — the consumer of `stg_support_customers`
+      (reach map gap t_474c3b27, decision desk option 1: chart customer value bands
+      on Contact Center Operations).
+
+      THE BAND IS THE SOURCE'S OWN `tier`, NOT AN INVENTED lifetime_value CUT.
+      `tier` is the source's customer-value segment. lifetime_value overlaps across
+      tiers on test/107 2026-12-30 (standard max 899.23 vs plus min 100.05), so
+      thresholding lifetime_value would cut across the source's own segmentation.
+      lifetime_value is published per band as an average and a total instead — it
+      is a source-maintained attribute and is NOT reconciled against support
+      contacts (the two measure different things).
+
+      ATTRIBUTED CONTACTS ONLY. A voice call can arrive without a customer
+      (customer_id NULL): measured on test/107 2026-12-30, 6,562 of 27,254 voice rows
+      have no customer_id. Such a contact cannot be assigned to ANY tier and is
+      excluded from `contacts` rather than forced into a bucket; tickets and chat
+      carry a customer on every row (0 NULL). The reconciliation test holds
+      `sum(contacts) = int rows with a non-null customer_id` and names the
+      unattributed count.
+
+      THE CUSTOMER BASE IS THE DENOMINATOR FOR CONTACT RATE. Every staged customer
+      is in exactly one tier row (`customer_count` sums to stg_support_customers),
+      including the customers who never contacted support — the ones who never
+      called are the point of `contact_rate_pct`. An INNER JOIN to contacts would
+      silently drop them and make the rate read 100%.
+
+      REPEAT CONTACT is a customer with 2 or more attributed contacts across
+      ticket + voice + chat, over the customers who contacted at least once
+      (`repeat_contact_pct` = repeat_customers / customers_with_contact).
+
+      RESOLUTION comes from int_support_interactions' own resolution_state and
+      first_contact_resolution definitions. Both denominators are EVERY attributed
+      contact of the band, matching mart_support_ticket_sla: `resolution_pct` =
+      resolved / contacts and `first_contact_resolution_pct` = first-contact-resolved
+      / contacts (an open or abandoned contact is in the denominator and not in the
+      numerator).
+
+      Degrades to an empty set when no customers are staged. No wall clock is read.
+    config:
+      meta:
+        grain: one row per customer tier
+    columns:
+      - name: tier
+        description: standard | plus | premium | vip — the source's customer-value segment.
+      - name: customer_count
+        description: Staged customers in this tier (at least 1 by the grain); sums to stg_support_customers.
+      - name: customer_share_pct
+        description: 100 x customer_count / all staged customers, 2 dp.
+      - name: avg_lifetime_value
+        description: Mean source-maintained lifetime_value of the tier's customers.
+      - name: total_lifetime_value
+        description: Sum of lifetime_value over the tier's customers (a source-maintained attribute, not derived from contacts).
+      - name: customers_with_contact
+        description: Customers of the tier with at least one attributed contact across ticket/voice/chat.
+      - name: contact_rate_pct
+        description: 100 x customers_with_contact / customer_count, 2 dp — who ever contacts support.
+      - name: contacts
+        description: Attributed contacts (customer_id not null) of the tier's customers across all channels.
+      - name: contacts_share_pct
+        description: 100 x contacts / all attributed contacts, 2 dp.
+      - name: contacts_per_contacted_customer
+        description: contacts / customers_with_contact, 2 dp — intensity among those who did contact.
+      - name: repeat_customers
+        description: Customers with 2 or more attributed contacts (repeat contact).
+      - name: repeat_contact_pct
+        description: 100 x repeat_customers / customers_with_contact, 2 dp.
+      - name: tickets
+        description: Attributed ticket interactions of the tier's customers.
+      - name: voice_contacts
+        description: Attributed voice interactions (customer_id present) of the tier's customers.
+      - name: chat_contacts
+        description: Chat sessions of the tier's customers (chat always carries a customer).
+      - name: contacts_resolved
+        description: Attributed contacts whose resolution_state is resolved.
+      - name: resolution_pct
+        description: 100 x contacts_resolved / contacts, 2 dp.
+      - name: contacts_first_contact_resolved
+        description: Attributed contacts resolved on their first pass, from int_support_interactions.
+      - name: first_contact_resolution_pct
+        description: >
+          100 x contacts_first_contact_resolved / contacts, 2 dp — every attributed
+          contact is in the denominator, matching mart_support_ticket_sla.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: tier
+      - not_null:
+          arguments:
+            column_name: tier
+      - accepted_values:
+          arguments:
+            column_name: tier
+            values: ['standard', 'plus', 'premium', 'vip']
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: customer_count
+            min_value: 1
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: customer_share_pct
+            min_value: 0
+            max_value: 100
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_lifetime_value
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: total_lifetime_value
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: customers_with_contact
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: contact_rate_pct
+            min_value: 0
+            max_value: 100
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: contacts
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: contacts_share_pct
+            min_value: 0
+            max_value: 100
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: contacts_per_contacted_customer
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: repeat_customers
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: repeat_contact_pct
+            min_value: 0
+            max_value: 100
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: tickets
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: voice_contacts
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: chat_contacts
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: contacts_resolved
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: resolution_pct
+            min_value: 0
+            max_value: 100
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: contacts_first_contact_resolved
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: first_contact_resolution_pct
+            min_value: 0
+            max_value: 100

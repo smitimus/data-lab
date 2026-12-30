@@ -4,7 +4,7 @@ Support Complete Pipeline DAG
 The support industry's umbrella: the thing that schedules the support chain.
 Before this DAG, `support_ingest_api` and `support_dbt` were both `schedule=None`
 and were armed by provisioning but triggered only by hand — so `raw_support.*`
-and the five `mart_support_*` relations existed only from a manual run and went
+and the `mart_support_*` relations existed only from a manual run and went
 stale the moment the source kept writing (measured on prod/109, 2026-12-19,
 t_f7698f0e: 0 support runs in six days of a live `verisim-support`, ~150
 ticket_comments/min, marts stale from the first manual run onward).
@@ -23,7 +23,7 @@ Shape — the same contract `grocery_complete_pipeline` implements for grocery
 Why the dashboard seed is the chain's last task (t_e6470d88)
 -----------------------------------------------------------
 `superset-setup` is a one-shot container that runs at stack start, BEFORE this
-chain's first run. On a fresh slot the five `mart_support_*` relations do not
+chain's first run. On a fresh slot the `mart_support_*` relations do not
 exist yet, so `create_support_ops_dashboard.py` legitimately DEFERs there, and
 nothing re-ran the seed once this umbrella materialised the marts — a freshly
 provisioned slot had the support marts and no `Contact Center Operations`
@@ -60,9 +60,11 @@ Why DAILY and not the grocery chain's 6-hourly cadence (t_f0d87e47)
   every run because neither route projects an insert clock). Six-hourly would
   multiply that full-mirror read and the EDW table churn by four for no chart
   that could see it.
-* Every `mart_support_*` relation is daily-grained (ticket_date / offered_date /
-  contact_date / interaction_date), so an intraday refresh moves no number a
-  dashboard plots.
+* Every DATED `mart_support_*` relation is daily-grained (ticket_date /
+  offered_date / contact_date / interaction_date), and the two dateless
+  snapshots (`mart_support_category_mix`, `mart_support_customer_value`, added
+  by t_474c3b27) are whole-history aggregates, so an intraday refresh moves no
+  number a dashboard plots.
 * Measured cost of one whole chain on that population: `support_ingest_api` 7.0
   minutes, `support_dbt` 0.8 minutes (prod/109, manual runs `18:05:36Z` and
   `18:14:45Z`).
@@ -217,7 +219,7 @@ with build_dag(
         execution_timeout=timedelta(hours=1),
         doc_md=(
             "Transforms the support raw schemas → staging → intermediate → the "
-            "five `mart_support_*` relations (`support_dbt`, a separate dbt "
+            "`mart_support_*` relations (`support_dbt`, a separate dbt "
             "project + profile)."
         ),
     )
@@ -238,7 +240,7 @@ with build_dag(
         retry_delay=timedelta(minutes=1),
         doc_md=(
             "Ensures the Contact Center Operations dashboard exists over the "
-            "five `mart_support_*` marts (`create_support_ops_dashboard.py`, "
+            "`mart_support_*` marts (`create_support_ops_dashboard.py`, "
             "read-only mounted at `/opt/airflow/superset`). This is the seed "
             "that runs AFTER the support pipeline — `superset-setup` runs at "
             "stack start, before the first transform, and DEFERs here. "

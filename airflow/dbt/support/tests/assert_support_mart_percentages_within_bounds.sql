@@ -110,3 +110,54 @@ union all
 select 'agent_scorecard.agent_snps', interaction_date, agent_snps
 from {{ ref('mart_support_agent_scorecard') }}
 where agent_snps > 100 or agent_snps < -100
+
+-- mart_support_category_mix (t_474c3b27): shares and rates over the ticket
+-- category. Dateless per-category snapshot, so grain_date is NULL.
+union all
+select 'category_mix.ticket_share_pct', null::date, ticket_share_pct
+from {{ ref('mart_support_category_mix') }}
+where ticket_share_pct > 100 or ticket_share_pct < 0
+
+union all
+select 'category_mix.first_contact_resolution_pct', null::date,
+       first_contact_resolution_pct
+from {{ ref('mart_support_category_mix') }}
+where first_contact_resolution_pct > 100 or first_contact_resolution_pct < 0
+
+union all
+select 'category_mix.reopen_pct', null::date, reopen_pct
+from {{ ref('mart_support_category_mix') }}
+where reopen_pct > 100 or reopen_pct < 0
+
+-- mart_support_customer_value (t_474c3b27): shares and rates over the customer
+-- value band. Dateless per-tier snapshot, so grain_date is NULL.
+union all
+select 'customer_value.customer_share_pct', null::date, customer_share_pct
+from {{ ref('mart_support_customer_value') }}
+where customer_share_pct > 100 or customer_share_pct < 0
+
+union all
+select 'customer_value.contact_rate_pct', null::date, contact_rate_pct
+from {{ ref('mart_support_customer_value') }}
+where contact_rate_pct > 100 or contact_rate_pct < 0
+
+union all
+select 'customer_value.contacts_share_pct', null::date, contacts_share_pct
+from {{ ref('mart_support_customer_value') }}
+where contacts_share_pct > 100 or contacts_share_pct < 0
+
+union all
+select 'customer_value.repeat_contact_pct', null::date, repeat_contact_pct
+from {{ ref('mart_support_customer_value') }}
+where repeat_contact_pct > 100 or repeat_contact_pct < 0
+
+union all
+select 'customer_value.resolution_pct', null::date, resolution_pct
+from {{ ref('mart_support_customer_value') }}
+where resolution_pct > 100 or resolution_pct < 0
+
+union all
+select 'customer_value.first_contact_resolution_pct', null::date,
+       first_contact_resolution_pct
+from {{ ref('mart_support_customer_value') }}
+where first_contact_resolution_pct > 100 or first_contact_resolution_pct < 0

@@ -1172,7 +1172,7 @@ creates the Contact Center Operations dashboard after `support_dbt` has built th
 marts — the seed that `superset-setup` cannot do at stack start on a fresh slot.
 9b copies `superset/verify_dashboard_charts.py` into the `superset` container and
 runs it with `--slug support-operations --pw-stdin` (the slot's credential, piped
-from `global.env`), requiring `OK every chart on 1 dashboard(s) returns data (12
+from `global.env`), requiring `OK every chart on 1 dashboard(s) returns data (15
 chart(s))`. It runs only on the cycle path (the arm path), never in `--verify`.
 
 The list itself is a cross-repo contract: `e2e-testing/test-armed-dags.sh`
