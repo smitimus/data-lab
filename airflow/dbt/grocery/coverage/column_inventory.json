@@ -3,9 +3,9 @@
  "generated_at": "2026-12-30",
  "source": {
   "slot": "test/107 (192.168.3.7)",
-  "slot_tree": "30ada01",
-  "dbt_tree_vs_repo_main": "refreshed from the slot tree at 30ada01 (t_6dbe206b): two customer-household marts added over int_customer_household (mart_customer_segment_penetration 13 columns, mart_customer_household_size_profile 12 columns) and a new singular test assert_customer_household_marts_reconcile.sql; both marts built on test/107 and every relation re-measured 2026-12-30 21:02 EST (this also supersedes the t_28a1142a refresh at 2ee346c, whose 2 marts are unchanged)",
-  "stats_measured": "2026-12-30, test_dbt_test_coverage.py --refresh --host 192.168.3.7 (read-only) against the EDW on test/107 after the 30ada01 mart build",
+  "slot_tree": "9141934",
+  "dbt_tree_vs_repo_main": "slot tree at 9141934 (t_6dbe206b's docs/coverage tip; the previous refresh was measured at 30ada01); the uncommitted t_94abe5ec mart over stg_pos_price_history (mart_category_price_changes, 14 columns) and its singular test assert_category_price_change_mart_reconciles.sql were built on test/107 and every relation re-measured 2026-12-30 16:54 EST",
+  "stats_measured": "2026-12-30, test_dbt_test_coverage.py --refresh --host 192.168.3.7 (read-only) against the EDW on test/107 after the 9141934 mart build",
   "what_it_is": "model -> column -> type + measured nullfraction/distinct/min/max; the policy gate compares this against every dbt test"
  },
  "relations": {
@@ -2173,6 +2173,155 @@
      "position": 15,
      "nulls": 0,
      "distinct": 2
+    }
+   ]
+  },
+  "mart.mart_category_price_changes": {
+   "model": "mart_category_price_changes",
+   "schema": "mart",
+   "resource": "model",
+   "path": "models/marts/mart_category_price_changes.sql",
+   "rows": 26,
+   "columns": [
+    {
+     "name": "category",
+     "type": "text",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 26,
+     "min": "Alcohol",
+     "max": "Vegetables"
+    },
+    {
+     "name": "sku_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 14,
+     "min": "10",
+     "max": "29"
+    },
+    {
+     "name": "sku_changed_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 14,
+     "min": "10",
+     "max": "29"
+    },
+    {
+     "name": "change_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 20,
+     "min": "49",
+     "max": "148"
+    },
+    {
+     "name": "price_increase_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 19,
+     "min": "23",
+     "max": "68"
+    },
+    {
+     "name": "price_decrease_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 21,
+     "min": "26",
+     "max": "80"
+    },
+    {
+     "name": "avg_abs_change_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 19,
+     "min": "1.31",
+     "max": "1.94"
+    },
+    {
+     "name": "max_increase_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 26,
+     "min": "4.00",
+     "max": "6.05"
+    },
+    {
+     "name": "max_decrease_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 25,
+     "min": "-5.65",
+     "max": "-4.11"
+    },
+    {
+     "name": "avg_net_change_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 25,
+     "min": "-1.96",
+     "max": "0.76"
+    },
+    {
+     "name": "unchanged_record_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 8,
+     "min": "0",
+     "max": "7"
+    },
+    {
+     "name": "recorded_row_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 21,
+     "min": "62",
+     "max": "178"
+    },
+    {
+     "name": "first_change_date",
+     "type": "date",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 1,
+     "min": "2026-11-30",
+     "max": "2026-11-30"
+    },
+    {
+     "name": "last_change_date",
+     "type": "date",
+     "nullable": true,
+     "position": 14,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "2026-12-28",
+     "max": "2026-12-30"
     }
    ]
   },
@@ -17838,7 +17987,7 @@
   }
  },
  "totals": {
-  "relations": 105,
-  "columns": 1707
+  "relations": 106,
+  "columns": 1721
  }
 }

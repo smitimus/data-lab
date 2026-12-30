@@ -1,7 +1,7 @@
 {
  "version": 1,
- "generated_at": "2026-12-29",
- "measured_on": "test/107 (192.168.3.7) EDW grocery, slot tree 9999f2e, 2026-12-29",
+ "generated_at": "2026-12-30",
+ "measured_on": "test/107 (192.168.3.7) EDW grocery, slot tree 9141934, 2026-12-30",
  "policy": "Every relation and every column that can carry an invariant has a dbt test. A column left untested must carry an entry here naming WHY it is not testable; test_dbt_test_coverage.py fails on any untested column without one, on an unknown class, on a reason whose measured basis is absent, and on a stale entry (the column is tested now).",
  "classes": {
   "nullable_by_design": "measured NULL rows carry meaning (optional attribute / absent parent / open state); validated against inventory nulls > 0",
@@ -4983,14 +4983,6 @@
    "measured": {
     "nulls": 0,
     "distinct": 425
-   }
-  },
-  "staging.stg_pos_products.category": {
-   "class": "free_text_dimension",
-   "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",
-   "measured": {
-    "nulls": 0,
-    "distinct": 26
    }
   },
   "staging.stg_pos_products.department_name": {

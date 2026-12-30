@@ -2,18 +2,18 @@
 
 Generated from `airflow/dbt/grocery/coverage/column_inventory.json` + `airflow/dbt/grocery/coverage/exemptions.json` and the project's YAML/singular tests by `airflow/dags/tests/test_dbt_test_coverage.py --write-report`.
 
-Measured: 2026-12-30 against test/107 (192.168.3.7) EDW (slot tree `30ada01`; refreshed from the slot tree at 30ada01 (t_6dbe206b): two customer-household marts added over int_customer_household (mart_customer_segment_penetration 13 columns, mart_customer_household_size_profile 12 columns) and a new singular test assert_customer_household_marts_reconcile.sql; both marts built on test/107 and every relation re-measured 2026-12-30 21:02 EST (this also supersedes the t_28a1142a refresh at 2ee346c, whose 2 marts are unchanged)).
+Measured: 2026-12-30 against test/107 (192.168.3.7) EDW (slot tree `9141934`; slot tree at 9141934 (t_6dbe206b's docs/coverage tip; the previous refresh was measured at 30ada01); the uncommitted t_94abe5ec mart over stg_pos_price_history (mart_category_price_changes, 14 columns) and its singular test assert_category_price_change_mart_reconciles.sql were built on test/107 and every relation re-measured 2026-12-30 16:54 EST).
 
 ## Totals
 
 | metric | value |
 |---|---|
-| relations (models + snapshots) | 105 |
-| columns | 1707 |
-| tested | 1115 (65.3%) |
-| untested, with recorded reason | 592 (34.7%) |
+| relations (models + snapshots) | 106 |
+| columns | 1721 |
+| tested | 1130 (65.7%) |
+| untested, with recorded reason | 591 (34.3%) |
 | &nbsp;&nbsp;reason `derived_no_invariant` | 257 |
-| &nbsp;&nbsp;reason `free_text_dimension` | 236 |
+| &nbsp;&nbsp;reason `free_text_dimension` | 235 |
 | &nbsp;&nbsp;reason `nullable_by_design` | 58 |
 | &nbsp;&nbsp;reason `provenance_audit` | 41 |
 
@@ -41,6 +41,7 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 | `intermediate.int_transport_enriched` | 25 | 13 | 52% |
 | `mart.mart_attendance_compliance` | 13 | 8 | 62% |
 | `mart.mart_attendance_summary` | 15 | 14 | 93% |
+| `mart.mart_category_price_changes` | 14 | 14 | 100% |
 | `mart.mart_category_sales_performance` | 7 | 6 | 86% |
 | `mart.mart_customer_household_size_profile` | 12 | 12 | 100% |
 | `mart.mart_customer_segment_penetration` | 13 | 13 | 100% |
@@ -124,7 +125,7 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 | `staging.stg_pos_loyalty_members` | 11 | 7 | 64% |
 | `staging.stg_pos_loyalty_point_transactions` | 10 | 8 | 80% |
 | `staging.stg_pos_price_history` | 7 | 6 | 86% |
-| `staging.stg_pos_products` | 21 | 13 | 62% |
+| `staging.stg_pos_products` | 21 | 14 | 67% |
 | `staging.stg_pos_return_items` | 7 | 6 | 86% |
 | `staging.stg_pos_returns` | 12 | 11 | 92% |
 | `staging.stg_pos_transaction_items` | 14 | 12 | 86% |
@@ -704,7 +705,6 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 | `staging.stg_pos_products` | `product_name` | text | free_text_dimension | free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert |
 | `staging.stg_pos_products` | `brand` | text | free_text_dimension | free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert |
 | `staging.stg_pos_products` | `department_name` | text | free_text_dimension | free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert |
-| `staging.stg_pos_products` | `category` | text | free_text_dimension | free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert |
 | `staging.stg_pos_products` | `subcategory` | text | free_text_dimension | free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert |
 | `staging.stg_pos_products` | `unit_size` | text | nullable_by_design | optional text attribute: 43 of 495 rows NULL (8.7%) on test/107 — null carries 'not set' |
 | `staging.stg_pos_products` | `unit_margin` | numeric | derived_no_invariant | computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy |
