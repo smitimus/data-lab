@@ -408,13 +408,6 @@
    "detail": "single value '0'"
   },
   {
-   "table": "mart.mart_support_training_compliance",
-   "column": "has_assignment",
-   "n": 357,
-   "rule": "constant",
-   "detail": "single value 357"
-  },
-  {
    "table": "mart.mart_transport_load_summary",
    "column": "has_departed",
    "n": 5394,
@@ -676,9 +669,9 @@
   {
    "table": "staging.stg_support_tickets",
    "column": "has_first_response",
-   "n": 20045,
+   "n": 20106,
    "rule": "constant",
-   "detail": "single value 20045"
+   "detail": "single value 20106"
   },
   {
    "table": "staging.stg_transport_loads",

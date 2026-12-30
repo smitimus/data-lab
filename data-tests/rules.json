@@ -186,7 +186,7 @@
     },
     {
       "column": "*.due_dt",
-      "why": "Training due dates are forward-looking by design: verisim support training.py sets due_dt = assigned_dt + TRIGGER_DUE_HOURS (5-7 days), so recent or already-completed assignments legitimately carry a future due date (max 2027-01-04 measured 2026-12-29)."
+      "why": "Training due dates are forward-looking by design: verisim support training.py sets due_dt = assigned_dt + the trigger's window — onboarding 7 days (training.onboarding_within_days), scheduled 21 days (TRIGGER_DUE_HOURS['scheduled'] — every mandatory course other than onboarding since verisim-support 1.3.20), qa_finding 5 days — so recent or already-completed assignments legitimately carry a future due date (measured on test/107 2026-12-30: max due_dt 2027-01-18 22:39, 445 of 1,783 assignments due after current_date + 1 day)."
     },
     {
       "column": "mart.mart_support_snps_trend.surveys_sent_is_estimated",
@@ -198,7 +198,11 @@
     },
     {
       "column": "mart.mart_support_training_compliance.has_empty_target_list",
-      "why": "Derived as target_departments is null or blank; all 4 mandatory courses declare a non-empty target list (agent / agent,team_lead / agent,management), so the flag is false on every obligation by construction (349/349 at 2026-12-29)."
+      "why": "Derived as target_departments is null or blank; all 4 mandatory courses declare a non-empty target list (agent / agent,team_lead / agent,management), so the flag is false on every obligation by construction (357/357 at 2026-12-30)."
+    },
+    {
+      "column": "mart.mart_support_training_compliance.has_assignment",
+      "why": "Derived as (assignment_id is not null): true on every obligation by construction once the verisim-support 1.3.20 generator assigns every active employee each mandatory course targeting their department (0 missing mandatory obligations measured on test/107 2026-12-30; 357/357 compliance rows true). Constant-true is the healthy state — a false here is a real defect (a mandatory obligation the source never assigned), which is exactly what the model's LEFT JOIN surfaces."
     },
     {
       "column": "semantic.*.metric_time__*",
