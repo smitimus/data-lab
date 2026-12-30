@@ -311,16 +311,55 @@ queue fact measured over OFFERED calls in
 `mart_support_voice_service_level.abandonment_pct`. Abandoned chat sessions are
 different: 991 of 2,805 carry the agent the customer was talking to. So the
 scorecard's `abandon_rate_pct` is `abandoned / handled` — numerator a subset of its
-own denominator by construction. It used to be `abandoned / answered`, which publishes
-the *same* number on today's data (`answered` and `handled` coincide on all 4,858
-scorecard rows measured on dev 2026-11-21, because `was_answered` is
-`response_seconds is not null` and every agent-attributed interaction carries a
-response timestamp) but is a different definition: an agent-attributed row with no
-response yet would push `answered` below the numerator. `handled` is chosen so the
-subset relation is structural rather than a coincidence of the data. Asserted row by
-row by `tests/assert_support_abandon_rate_definition.sql`; the voice half is guarded by
+own denominator by construction. It used to be `abandoned / answered`, which published
+the *same* number on the data measured on dev 2026-11-21 (`answered` and `handled`
+coincided on all 4,858 scorecard rows, because `was_answered` is `response_seconds is
+not null` and every agent-attributed interaction THEN carried a response timestamp) but
+is a different definition: an agent-attributed row with no response yet would push
+`answered` below the numerator — and since verisim t_d7b54aac (1.3.18) such rows
+EXIST: an UNANSWERED outbound callback carries an agent_id and has connect_dt NULL, so
+`was_answered` is false and `interactions_answered` sits below `interactions_handled`
+on any scorecard row carrying one. `handled` is chosen so the subset relation is
+structural rather than a coincidence of the data. Asserted row by row by
+`tests/assert_support_abandon_rate_definition.sql`; the voice half is guarded by
 `tests/assert_support_voice_abandonment_has_no_agent.sql`. The two abandon measures
 answer different questions and are not interchangeable.
+
+**Direction scope on `mart_support_voice_service_level`: BLENDED, on purpose.**
+Since verisim t_d7b54aac (release 1.3.18) `voice.calls` carries both
+`direction='inbound'` (queue offers) and `direction='outbound'` (agent-dialled
+callbacks triggered by an inbound contact that ended abandoned, follow_up_ticket or
+voicemail). The mart reports the queue's whole voice-channel workload, so it blends
+both: `calls_offered = calls_inbound + calls_outbound`, and every other column
+(`abandonment_pct`, answer times, queue wait, effort averages, disposition counts,
+resolution rates) has both directions in its population. Two consequences are
+published rather than left to be discovered on a dashboard: an outbound callback is
+never abandoned, so outbound rows widen `abandonment_pct`'s denominator without ever
+adding to its numerator (the inbound-only reading is
+`calls_abandoned / calls_inbound`, computable from the split columns); and an
+UNANSWERED callback (`connect_dt` NULL, `disposition='voicemail'`) is in
+`calls_offered` / `abandonment_pct` denominator / `avg_speed_of_answer_offered_seconds`
+/ `avg_queue_wait_seconds` / `calls_voicemail` but NOT in `calls_answered`,
+`avg_speed_of_answer_seconds` or either resolution rate. The source contract of record
+is verisim `support/generator/docs/voice_model.md` § Downstream contract. An
+inbound-only ACD queue SLA would be a metric redefinition for every consumer
+(including the Contact Center Operations dashboard) — a design decision, not a filter
+to apply quietly.
+
+**Outbound callbacks in `mart_support_agent_scorecard`.** Every outbound callback
+carries an `agent_id`, so through `int_support_interactions` it is agent-attributed
+and enters the scorecard (`where i.agent_id is not null`): `interactions_handled` /
+`calls_handled` count it; `interactions_resolved` counts EVERY outbound row (voice
+`is_resolved` is `resolution_state = 'resolved'`, and `resolution_state` is
+`'abandoned'` only when `abandoned`, always false on outbound — the same treatment an
+inbound `voicemail` already gets); `avg_response_seconds` gains answered callbacks'
+short dialer+ring response; answered callbacks' `handle_seconds` enters
+`avg_handle_seconds` / `handle_minutes` while unanswered ones have `handle_seconds`
+NULL; and an unanswered callback is handled but NOT answered (`was_answered` is
+`response_seconds IS NOT NULL`), so `interactions_answered` no longer coincides with
+`interactions_handled` on rows carrying one. `interactions_abandoned` stays 0 for
+voice and `assert_support_abandon_rate_definition` still holds — the HANDLED
+denominator is why.
 
 **sNPS aggregates on the CONTACT's day, not the survey's `sent_date`.** Measured
 lag over 27,355 surveys: 25,876 (94.6%) same day, 1,479 (5.4%) one day later.
@@ -418,20 +457,27 @@ model's numbers changed, so this round required no data rebuild.
 
 *The justification.* `abandoned / answered` was not a column that "could never see an
 abandonment" — it published identical values. On the 4,858 scorecard rows measured on
-dev 2026-11-21, `interactions_answered` equals `interactions_handled` on **every** row,
-because `was_answered` is `response_seconds is not null` and every agent-attributed
-interaction carries a response timestamp. Same 828 non-zero rows, same 1.021% overall,
-same 50.00 maximum, **0 rows different**. The change is definitional: `handled` is
-chosen so the numerator sits inside its own denominator *by construction*, which the
-old denominator only achieved by coincidence of the data — an agent-attributed row with
-no response yet would put `answered` below the numerator. The header,
-`models/marts/marts.yml` (the mart's model and column descriptions) and this page
-now say exactly that.
+dev 2026-11-21, `interactions_answered` equalled `interactions_handled` on **every**
+row, because `was_answered` is `response_seconds is not null` and every
+agent-attributed interaction carried a response timestamp THEN. Same 828 non-zero
+rows, same 1.021% overall, same 50.00 maximum, **0 rows different**. The change is
+definitional: `handled` is chosen so the numerator sits inside its own denominator *by
+construction*, which the old denominator only achieved by coincidence of the data — an
+agent-attributed row with no response yet would put `answered` below the numerator.
+The header, `models/marts/marts.yml` (the mart's model and column descriptions) and
+this page now say exactly that.
+
+*That coincidence has since broken in the direction the definition predicted:* since
+verisim t_d7b54aac (1.3.18) an UNANSWERED outbound callback is agent-attributed with
+`connect_dt` NULL → `was_answered` false, so `interactions_answered` is below
+`interactions_handled` on scorecard rows carrying one (the "equals on every row"
+figure above is a 2026-11-21 measurement; see the direction-scope note above and
+`tests/assert_support_abandon_rate_definition.sql`'s header).
 
 *The guard.* `tests/assert_support_abandon_rate_definition.sql` asserts
 `abandon_rate_pct = round(100 * interactions_abandoned / interactions_handled, 2)` row
 by row, tolerating 0.011 for the shared 2dp rounding. Stated plainly in the test's own
-header: because the two denominators coincide today, restoring `…/ answered` would still
-pass it. It is preventive — it fires the moment the relation breaks while the number
+header: where the two denominators still coincide a green run does not discriminate,
+so it is preventive — it fires the moment the relation breaks while the number
 stays a plausible percentage, which `assert_support_mart_percentages_within_bounds`
 cannot see (that test passes unchanged on the old denominator).

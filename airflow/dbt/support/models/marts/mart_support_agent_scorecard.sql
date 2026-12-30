@@ -54,15 +54,37 @@
 -- population as the rest of the row), so the numerator is a subset of it by
 -- construction. The version this replaces divided by interactions_answered, and that
 -- is NOT a repair of a column that read about zero: was_answered is
--- `response_seconds is not null` (int_support_interactions) and every
--- agent-attributed interaction in this source carries a response timestamp, so
--- answered and handled coincided on all 4,858 scorecard rows measured on dev
--- 2026-11-21 — the old column published identical values (828 non-zero rows, 1.021%
--- overall, max 50.00, 0 of 4,858 rows different). HANDLED is chosen because the
+-- `response_seconds is not null` (int_support_interactions) and — as measured on dev
+-- 2026-11-21, BEFORE verisim t_d7b54aac — every agent-attributed interaction in this
+-- source carried a response timestamp, so answered and handled coincided on all 4,858
+-- scorecard rows then (the old column published identical values: 828 non-zero rows,
+-- 1.021% overall, max 50.00, 0 of 4,858 rows different). HANDLED is chosen because the
 -- subset relation should hold by construction rather than by coincidence of the
--- data: an agent-attributed row with no response yet (a ticket assigned and not
--- answered) shrinks `answered` under the numerator, and a denominator that can fall
--- below its own numerator is how an "abandon rate" ends up above 100%.
+-- data: an agent-attributed row with no response yet shrinks `answered` under the
+-- numerator, and a denominator that can fall below its own numerator is how an
+-- "abandon rate" ends up above 100%.
+--
+-- SINCE verisim t_d7b54aac (1.3.18) that hazard is LIVE, not hypothetical: an
+-- outbound callback always carries `agent_id`, and an UNANSWERED callback has
+-- connect_dt NULL → response_seconds NULL → was_answered FALSE while the row is still
+-- handled and agent-attributed. So `interactions_answered` is now strictly below
+-- `interactions_handled` on any scorecard row carrying an unanswered callback, and a
+-- denominator of `answered` would let the numerator exceed it on a row whose only
+-- abandoned interaction is a chat one. The HANDLED denominator is the reason
+-- `assert_support_abandon_rate_definition` still holds.
+--
+-- OUTBOUND CALLBACKS ENTER THIS MART TOO (documented in the voice mart header and
+-- README): calls through int_support_interactions are `where i.agent_id is not null`,
+-- so every outbound callback is counted in `calls_handled` / `interactions_handled`;
+-- `interactions_resolved` counts every outbound row, answered OR NOT (voice
+-- `is_resolved` is `resolution_state = 'resolved'`, and voice `resolution_state` is
+-- 'abandoned' only when `abandoned` — always false on outbound — the same treatment an
+-- inbound voicemail already gets; `is_first_contact_resolution` is still
+-- `interaction_status = 'resolved'`, so a voicemail callback is not counted there);
+-- `avg_response_seconds` gains answered callbacks' short dialer+ring response;
+-- answered callbacks' handle_seconds enters `avg_handle_seconds` / `handle_minutes`
+-- while unanswered ones have handle_seconds NULL.
+--
 -- Read it as "share of this agent's contacts that ended abandoned"; it is a CHAT
 -- signal in practice, because voice contributes no numerator. The queue-level
 -- `abandonment_pct` (over offered) remains the ACD number and the two are not
@@ -252,11 +274,11 @@ select
     round(100.0 * c.first_contact_resolutions
           / nullif(c.interactions_handled, 0), 2)             as first_contact_resolution_pct,
     -- Abandoned over HANDLED, not over answered: over HANDLED the numerator is a
-    -- subset of its denominator by construction. The two denominators coincide on
-    -- today's data (every agent-attributed interaction carries a response
-    -- timestamp), so this is a definitional choice, not a numeric repair — the
-    -- hazard answered carries is a row whose agent attribution exists but whose
-    -- response does not, where the denominator would fall below the numerator.
+    -- subset of its denominator by construction. The two denominators coincided on
+    -- the 2026-11-21 data (every agent-attributed interaction carried a response
+    -- timestamp then), so this is a definitional choice, not a numeric repair — and
+    -- since verisim t_d7b54aac (1.3.18) the hazard a row with agent attribution but
+    -- no response is real: an unanswered outbound callback has was_answered false.
     -- See the header. Non-zero for chat only (voice abandonment has no agent).
     round(100.0 * c.interactions_abandoned
           / nullif(c.interactions_handled, 0), 2)             as abandon_rate_pct,

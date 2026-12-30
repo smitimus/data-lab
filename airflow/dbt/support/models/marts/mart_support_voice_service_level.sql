@@ -48,6 +48,48 @@
 -- ring) and abandoned_customer (the caller rang off in the queue), and both are
 -- abandoned for service-level purposes. `disposition` resolves only 'resolved'.
 
+-- 4. DIRECTION: this mart BLENDS both directions, deliberately and visibly.
+--    Since verisim t_d7b54aac (release 1.3.18) voice.calls carries both
+--    direction='inbound' (queue offers, unchanged) and direction='outbound'
+--    (agent-dialled callbacks triggered by an inbound contact that ended
+--    abandoned, follow_up_ticket or voicemail). No schema change: the source's
+--    CHECK already allowed both. Population of every column:
+--
+--      calls_offered   every call in the (day, queue) row, INBOUND + OUTBOUND
+--                      (= calls_inbound + calls_outbound). Volume only.
+--      calls_inbound   direction='inbound'  — the inbound queue offers
+--      calls_outbound  direction='outbound' — agent-dialled callback attempts
+--
+--    Every OTHER column (abandonment_pct, answer times, queue wait, effort,
+--    disposition counts, resolution rates) is computed over ALL offered calls —
+--    BOTH directions in the denominator. What that means, so nobody has to
+--    discover it from a dashboard:
+--      * an outbound callback is NEVER abandoned (the source leaves
+--        abandoned = false on every outbound row), so outbound rows widen
+--        abandonment_pct's denominator without ever adding to its numerator:
+--        abandonment_pct reads LOWER than an inbound-only queue abandonment
+--        rate. The inbound-only reading is calls_abandoned / calls_inbound, and
+--        the split columns are there so a consumer can compute it.
+--      * an UNANSWERED callback (connect_dt IS NULL, disposition='voicemail',
+--        end_dt = ring-out) is in calls_offered, abandonment_pct's denominator,
+--        avg_speed_of_answer_offered_seconds (offered_dt -> end_dt),
+--        avg_queue_wait_seconds and calls_voicemail. It is NOT in
+--        calls_answered (was_connected), avg_speed_of_answer_seconds or either
+--        resolution rate (both divide by calls_answered).
+--      * an ANSWERED callback (connect_dt non-null, disposition in resolved /
+--        transferred) IS in calls_answered, avg_speed_of_answer_seconds and the
+--        resolution rates, with dialer pacing + ring inside speed_of_answer.
+--      * calls_answered is therefore not calls_inbound - calls_abandoned: it
+--        counts connected inbound calls AND connected outbound callbacks.
+--
+--    This is a recorded DECISION (marts.yml, airflow/dbt/support/README.md) and
+--    matches the source contract of record (verisim
+--    support/generator/docs/voice_model.md § Downstream contract): this mart
+--    reports the queue's whole voice-channel workload. An inbound-only queue SLA
+--    is a metric redefinition that changes published column meanings for every
+--    consumer (including the Contact Center Operations dashboard) — a design
+--    decision, not a filter to apply quietly.
+
 with calls as (
     select
         c.offered_date                                        as offered_date,

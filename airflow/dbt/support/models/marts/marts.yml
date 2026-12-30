@@ -191,6 +191,36 @@ models:
       `abandoned` and `disposition` are not redundant: the source abandons for
       abandoned_customer (gave up in queue) and abandoned_timeout (gave up ringing),
       and disposition resolves only 'resolved'.
+
+      FOURTH — DIRECTION, AND THE DECISION TO BLEND IT. Since verisim t_d7b54aac
+      (release 1.3.18) voice.calls carries direction='inbound' (queue offers) AND
+      direction='outbound' (agent-dialled callbacks triggered by an inbound contact
+      that ended abandoned / follow_up_ticket / voicemail). This mart deliberately
+      reports the queue's whole voice-channel workload, so it BLENDS both
+      directions: calls_offered = calls_inbound + calls_outbound, and EVERY other
+      column (abandonment_pct, answer times, queue wait, effort averages, disposition
+      counts, resolution rates) has both directions in its population. Consequences
+      that must not be discovered from a dashboard:
+
+      * an outbound callback is NEVER abandoned (source leaves abandoned = false on
+        it), so outbound rows widen abandonment_pct's denominator without ever adding
+        to its numerator — abandonment_pct reads LOWER than the inbound-only queue
+        abandonment rate. Inbound-only reading: calls_abandoned / calls_inbound
+        (the split columns are published so a consumer can compute it).
+      * an UNANSWERED callback (connect_dt NULL, disposition='voicemail') is in
+        calls_offered, abandonment_pct's denominator, avg_speed_of_answer_offered_seconds
+        (ring-out time), avg_queue_wait_seconds and calls_voicemail; it is NOT in
+        calls_answered, avg_speed_of_answer_seconds or either resolution rate.
+      * an ANSWERED callback (connect_dt non-null, resolved/transferred) IS in
+        calls_answered, avg_speed_of_answer_seconds and the resolution rates, with
+        dialer pacing + ring inside its answer time. calls_answered therefore counts
+        connected inbound calls AND connected outbound callbacks.
+
+      An inbound-only ACD queue SLA is a metric redefinition (published column
+      meanings change for every consumer, including the Contact Center Operations
+      dashboard) — a design decision, not a filter to apply quietly. The source
+      contract of record is verisim support/generator/docs/voice_model.md
+      (§ Downstream contract).
     config:
       meta:
         grain: one row per (offered_date, queue_id)
@@ -199,22 +229,45 @@ models:
         tests: [not_null]
       - name: queue_id
         tests: [not_null]
+      - name: calls_offered
+        description: >
+          Every call in the (day, queue) row = calls_inbound + calls_outbound
+          (inbound queue offers + outbound callback attempts). Volume only — the
+          denominator of abandonment_pct and the other rates is this same all-offered
+          population, so outbound callbacks are in it.
+      - name: calls_inbound
+        description: >
+          direction='inbound' queue offers in the row. The inbound-only abandonment
+          rate is calls_abandoned / calls_inbound.
+      - name: calls_outbound
+        description: >
+          direction='outbound' agent-dialled callback attempts in the row. Never
+          abandoned; unanswered ones have disposition='voicemail' and connect_dt NULL.
       - name: abandonment_pct
-        description: Abandoned over offered. The denominator is every OFFERED call.
+        description: >
+          Abandoned over offered, where offered is EVERY offered call in the row —
+          inbound + outbound callbacks (see the model description). Outbound callbacks
+          are never abandoned, so this reads LOWER than an inbound-only queue
+          abandonment rate; the inbound-only reading is calls_abandoned / calls_inbound.
       - name: avg_speed_of_answer_seconds
-        description: Over CONNECTED calls only. Read beside the offered-denominator column.
+        description: Over CONNECTED calls only (inbound + answered callbacks). Read beside the offered-denominator column.
       - name: avg_speed_of_answer_offered_seconds
-        description: Over EVERY offered call. What a caller experiences.
+        description: >
+          Over EVERY offered call (inbound + outbound callbacks), with unconnected
+          calls counted offered_dt -> end_dt (a ring-out for an unanswered callback).
+          What a caller experiences; outbound callbacks carry dialer pacing + ring.
       - name: resolution_pct
         description: >
           NAIVE: (calls_resolved + calls_follow_up_ticket) over calls_answered. Treats
           a raised follow-up ticket as handled on this call. Always >=
           strict_resolution_pct by construction; the difference is the follow-up rate.
+          calls_answered is connected inbound calls plus connected outbound callbacks.
       - name: strict_resolution_pct
         description: >
           STRICT: calls_resolved over calls_answered, i.e. only the source's
           'resolved' disposition. A 'follow_up_ticket' means the customer had to
           contact the business again, so it is not a resolution. The honest one.
+          calls_answered is connected inbound calls plus connected outbound callbacks.
     data_tests:
       - dbt_utils.unique_combination_of_columns:
           combination_of_columns: ['offered_date', 'queue_id']
@@ -462,15 +515,30 @@ models:
       100 * interactions_abandoned / interactions_handled — which keeps the numerator
       a subset of its denominator by construction and makes it, in practice, a chat
       signal. The earlier version divided by interactions_answered; that published the
-      SAME values on this data, because was_answered is `response_seconds is not null`
-      and every agent-attributed interaction carries a response timestamp, so answered
-      and handled coincided on all 4,858 rows measured on dev 2026-11-21 (828 non-zero
-      rows, 1.021%, max 50.00, 0 rows different) — a coincidence of the data, not a
-      property of the model: an agent-attributed row with no response yet would put
-      the denominator below the numerator.
+      SAME values on the 2026-11-21 data, because was_answered is
+      `response_seconds is not null` and every agent-attributed interaction carried a
+      response timestamp THEN, so answered and handled coincided on all 4,858 rows
+      measured on dev 2026-11-21 (828 non-zero rows, 1.021%, max 50.00, 0 rows
+      different) — a coincidence of the data, not a property of the model: an
+      agent-attributed row with no response yet would put the denominator below the
+      numerator. SINCE verisim t_d7b54aac (1.3.18) such rows EXIST: outbound callbacks
+      always carry an agent_id, and an UNANSWERED one has connect_dt NULL →
+      was_answered false, so interactions_answered is now below interactions_handled
+      on rows carrying one.
       tests/assert_support_abandon_rate_definition pins
       the formula row by row; tests/assert_support_voice_abandonment_has_no_agent guards
       the voice half.
+
+      OUTBOUND CALLBACKS (verisim t_d7b54aac, 1.3.18) are agent-attributed and enter
+      this mart through int_support_interactions (`where i.agent_id is not null`):
+      they count in calls_handled / interactions_handled; interactions_resolved counts
+      every outbound row, answered or not (voice is_resolved is `resolution_state =
+      'resolved'`, and resolution_state is 'abandoned' only when abandoned — always
+      false on outbound — the same treatment an inbound voicemail gets);
+      avg_response_seconds gains answered callbacks' short dialer+ring response;
+      answered callbacks' handle_seconds enters avg_handle_seconds / handle_minutes
+      while unanswered ones have handle_seconds NULL. interactions_abandoned stays 0
+      for voice.
     config:
       meta:
         grain: one row per (interaction_date, agent_id)
@@ -493,12 +561,14 @@ models:
           row by row by tests/assert_support_abandon_rate_definition. Denominator is the
           agent's HANDLED population (the same population as the rest of the row), so
           the numerator is a subset of it by construction. Dividing by
-          interactions_answered measures the same today (answered = handled on every row
-          measured on dev 2026-11-21, because every agent-attributed interaction carries
-          a response timestamp) but only by coincidence of the data, not by construction.
-          In practice a CHAT abandonment signal — voice abandonment is a queue fact and
-          lives in mart_support_voice_service_level.abandonment_pct over offered calls,
-          which is a different measure, not a duplicate.
+          interactions_answered measured the same on the 2026-11-21 data (answered =
+          handled on every row then, because every agent-attributed interaction carried
+          a response timestamp) but only by coincidence of the data, not by construction
+          — since verisim t_d7b54aac (1.3.18) an unanswered outbound callback is
+          handled but not answered, so the two denominators no longer coincide on rows
+          carrying one. In practice a CHAT abandonment signal — voice abandonment is a
+          queue fact and lives in mart_support_voice_service_level.abandonment_pct over
+          offered calls, which is a different measure, not a duplicate.
       - name: handle_seconds_vs_typical
         description: avg minus median handle seconds for that day. A PEER comparison, not a target.
       - name: tickets_owned
