@@ -306,8 +306,10 @@ template, so a rebuild starts with no `/usr/local/bin/trivy` — after prod/109'
 2026-12-29 re-provision a re-scan exited 2 until trivy 0.77.0 was reinstalled by
 hand (t_1a36c4c1). `e2e-testing/install-trivy.sh` now holds the pin (0.77.0 plus
 the release tarball's sha256, verified before anything is installed) and the
-deploy's app-layer step runs it on every provision/rebuild, so a fresh slot
-answers `ssh root@<slot> 'trivy --version'` with the pinned version. On a slot
+deploy's app-layer step 1b runs it on every provision/rebuild, so a fresh slot
+answers `ssh root@<slot> 'trivy --version'` with the pinned version when GitHub is
+reachable — a failed download warns and the deploy continues, leaving the repair
+below. On a slot
 that lost it the repair is one command — re-deploy the slot, or on the slot
 itself:
 
@@ -431,7 +433,9 @@ daily, so a scan result is a dated record, not a standing claim, and the committ
 Trivy itself is a pinned slot tool, not a stack image: `e2e-testing/install-trivy.sh`
 holds the version (0.77.0) and its sha256, and the deploy's app-layer step installs
 it on every provision/rebuild, so a rebuilt slot no longer starts without a
-scanner (t_1a36c4c1). Moving the scanner is a deliberate edit to that one file —
+scanner (t_1a36c4c1). The step warns and the deploy continues if GitHub is
+unreachable, in which case the repair below is the way back. Moving the scanner is
+a deliberate edit to that one file —
 and to the counts it produces; a slot that is missing trivy repairs with
 `bash /opt/data-lab/e2e-testing/install-trivy.sh`.
 

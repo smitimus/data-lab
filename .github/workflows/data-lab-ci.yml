@@ -292,6 +292,10 @@ jobs:
       #   own red control widens a throwaway copy to `3000:3000` and requires the
       #   assertion to fail, so a green run cannot be vacuous; the slot-side
       #   measurement is the suite's `--live` mode, run after a deploy.
+      # Wave 4 (t_1a36c4c1): test-install-trivy.sh — the offline guard for the pinned
+      #   trivy installer (install-trivy.sh, 0.77.0 + sha256) the deploy's app-layer
+      #   step 1b runs; stub curl/uname, no network. Measured 0.12 s, PASS=22 FAIL=0
+      #   under plain / `bash -e` / `unshare -rn` / `unshare -rn bash -e`.
       - name: Offline e2e-tree guards (blocking)
         run: |
           bash e2e-testing/test-accepted-sockets.sh

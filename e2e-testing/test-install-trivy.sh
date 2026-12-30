@@ -71,7 +71,7 @@ echo; echo "1. binary already at the pinned version — no download"
 D="$WORK/d1"; mkdir -p "$D"; fake_trivy "$D/trivy" 0.77.0
 BEFORE="$(sha256sum "$D/trivy" | awk '{print $1}')"
 : > "$WORK/curl.log"
-out="$(run_installer "$D")"; rc=$?
+if out="$(run_installer "$D")"; then rc=0; else rc=$?; fi
 chk "exit code" "$rc" 0
 chk_has "$out" "already installed"
 chk "did not call curl" 0 "$(grep -c . "$WORK/curl.log" || true)"
@@ -81,7 +81,7 @@ chk "binary untouched" "$BEFORE" "$(sha256sum "$D/trivy" | awk '{print $1}')"
 echo; echo "2. absent, download fails the pinned sha256 — refuse"
 D="$WORK/d2"; mkdir -p "$D"
 : > "$WORK/curl.log"
-out="$(run_installer "$D")"; rc=$?
+if out="$(run_installer "$D")"; then rc=0; else rc=$?; fi
 chk "exit code" "$rc" 2
 chk_has "$out" "sha256 MISMATCH"
 chk "nothing installed" no "$([ -e "$D/trivy" ] && echo yes || echo no)"
@@ -93,7 +93,7 @@ echo; echo "3. a different version present — tries reinstall, leaves it untouc
 D="$WORK/d3"; mkdir -p "$D"; fake_trivy "$D/trivy" 0.70.0
 BEFORE="$(sha256sum "$D/trivy" | awk '{print $1}')"
 : > "$WORK/curl.log"
-out="$(run_installer "$D")"; rc=$?
+if out="$(run_installer "$D")"; then rc=0; else rc=$?; fi
 chk "exit code" "$rc" 2
 chk_lacks "$out" "already installed"
 chk "did call curl" 1 "$(grep -c . "$WORK/curl.log" || true)"
@@ -104,7 +104,7 @@ chk "old version still answers" 0.70.0 "$("$D/trivy" --version | awk '/^Version:
 echo; echo "4. TRIVY_TARBALL searched for the pin — mismatch refuses"
 printf 'tampered\n' > "$WORK/fake.tar.gz"
 D="$WORK/d4"; mkdir -p "$D"
-out="$(run_installer "$D" "$WORK/fake.tar.gz")"; rc=$?
+if out="$(run_installer "$D" "$WORK/fake.tar.gz")"; then rc=0; else rc=$?; fi
 chk "exit code" "$rc" 2
 chk_has "$out" "sha256 MISMATCH"
 chk "nothing installed" no "$([ -e "$D/trivy" ] && echo yes || echo no)"
@@ -112,7 +112,7 @@ chk "nothing installed" no "$([ -e "$D/trivy" ] && echo yes || echo no)"
 # --- 5. a missing local tarball is a clear error -----------------------------
 echo; echo "5. TRIVY_TARBALL that does not exist"
 D="$WORK/d5"; mkdir -p "$D"
-out="$(run_installer "$D" "$WORK/nope.tar.gz")"; rc=$?
+if out="$(run_installer "$D" "$WORK/nope.tar.gz")"; then rc=0; else rc=$?; fi
 chk "exit code" "$rc" 2
 chk_has "$out" "not found"
 
@@ -120,7 +120,7 @@ chk_has "$out" "not found"
 echo; echo "6. unsupported architecture — refuse, no download"
 D="$WORK/d6"; mkdir -p "$D"
 : > "$WORK/curl.log"
-out="$(STUB_ARCH=riscv64 run_installer "$D")"; rc=$?
+if out="$(STUB_ARCH=riscv64 run_installer "$D")"; then rc=0; else rc=$?; fi
 chk "exit code" "$rc" 2
 chk_has "$out" "unsupported architecture riscv64"
 chk "did not call curl" 0 "$(grep -c . "$WORK/curl.log" || true)"
@@ -132,7 +132,7 @@ if [ "${TRIVY_TEST_LIVE:-0}" = 1 ]; then
   D="$WORK/live"; mkdir -p "$D"
   # Real curl: the stub above is first on PATH, so strip it for this case.
   REAL_PATH="${PATH#"$BIN:"}"
-  out="$(PATH="$REAL_PATH" TRIVY_INSTALL_DIR="$D" bash "$SCRIPT" 2>&1)"; rc=$?
+  if out="$(PATH="$REAL_PATH" TRIVY_INSTALL_DIR="$D" bash "$SCRIPT" 2>&1)"; then rc=0; else rc=$?; fi
   chk "exit code" "$rc" 0
   chk_has "$out" "installed 0.77.0 at $D/trivy"
   if [ -x "$D/trivy" ]; then
@@ -140,7 +140,7 @@ if [ "${TRIVY_TEST_LIVE:-0}" = 1 ]; then
   else
     bad "no binary at $D/trivy"
   fi
-  out2="$(PATH="$REAL_PATH" TRIVY_INSTALL_DIR="$D" bash "$SCRIPT" 2>&1)"; rc2=$?
+  if out2="$(PATH="$REAL_PATH" TRIVY_INSTALL_DIR="$D" bash "$SCRIPT" 2>&1)"; then rc2=0; else rc2=$?; fi
   chk "second run exit code" "$rc2" 0
   chk_has "$out2" "already installed"
 else

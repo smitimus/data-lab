@@ -11,7 +11,7 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 | EDW credential guards — python consumers + tracked dbt profiles | `e2e-testing/test-edw-python-credential.sh`, `e2e-testing/test-edw-credential.sh` | yes — the static job's first step after checkout | a `*.py` consumer that carries or re-resolves the EDW password (`file:line`), a tracked `profiles.yml` whose `password:` is not exactly `env_var('POSTGRES_PASSWORD', '')`, a `global.env` line docker and compose read differently, and `start.sh` losing its credential call site — see "The EDW credential guards" below |
 | Superset **admin** credential guard — every login consumer, python and JS | `e2e-testing/test-superset-login-credential.sh` | yes — the same blocking step as the EDW guards (t_3431ab85) | a `superset/*.py` that POSTs `/api/v1/security/login` while carrying a literal password default (`file:line`), a `SUPERSET_ADMIN_PASSWORD` read with a literal fallback (`get(KEY, '<literal>')`, the `default='<literal>'` keyword, or `or '<literal>'`), a login whose password resolves from nowhere (no env — `os.environ.get`/`os.getenv` or the `os.environ["KEY"]` subscript — no `--pw-stdin`, no owner helper, no parameter — and a module-local `admin_password()` that returns a literal is not a source), and `e2e-testing/dom-scan.js` regaining an `env.SUPERSET_PASSWORD \|\| '<literal>'` fallback — the three shapes that were LIVE on a fresh slot: `superset-setup` exit 1 with **0 of 10+ dashboards seeded**, a 401 chart-data gate that reddened `verify_seed.sh`, and a DOM gate that could not log in and reported a platform failure. Coverage is a count **and** a name list (the eight consumers this suite expects), so a new consumer cannot widen the green silently; `dom-scan.js`'s refusal is asserted behaviourally (exit 3 naming `SUPERSET_PASSWORD`) when node is present and skipped **loudly** in the verdict when it is not |
 | Image pins + the `docs/image-pins.md` §Current-state table | `e2e-testing/test-image-pins.sh` | yes — static job, second blocking step (the job's fifth step: checkout, setup-python, the static-check deps, the EDW guards, then this; t_3b04b89a) | a floating tag or an unreviewed re-point the lock does not carry, **and** the doc↔lock drift that cost three releases of silence: the Current-state table and `docs/image-pins.lock` are compared in both directions, so a stale row, a row with no lock entry and a lock entry with no row each fail naming the image — see "The image-pin guard" below |
-| The other offline `e2e-testing/test-*.sh` tree guards — thirty-two suites, one step | `test-accepted-sockets.sh`, `test-armed-dags.sh`, `test-cloudbeaver-seed.sh`, `test-cve-scan.sh`, `test-dataset-metadata-gate.sh`, `test-dbt-permissions.sh`, `test-dockhand-loopback.sh`, `test-docs-gate.sh`, `test-full-cycle-drain.sh`, `test-full-cycle-guard.sh`, `test-full-cycle-no-wipe.sh`, `test-harness-quoting.sh`, `test-health-probe-gate.sh`, `test-init-sh-wipe-guard.sh`, `test-pg-tls.sh`, `test-raw-contract-gate.sh`, `test-repair-timeclock-break-pairs.sh`, `test-secret-bootstrap.sh`, `test-secret-defaults.sh`, `test-secret-defaults-slot-aware.sh`, `test-secret-rotation-edw-minio.sh`, `test-seed-chart-identity.sh`, `test-seed-concurrent-writers.sh`, `test-seed-lookup.sh`, `test-slot-policy.sh`, `test-source-pin.sh`, `test-start-postgres-gate.sh`, `test-start-registry-sentinel.sh`, `test-start-support-step.sh`, `test-superset-provisioning.sh`, `test-superset-secret-rotation.sh`, `test-verisim-reset-cycle.sh` | yes — static job, the third `e2e-testing/` step (the job's sixth step overall, right after the pin guard; t_f8f7056d, t_42bcb66b) | thirty guards that existed, passed when a human typed the command, and had **no automated caller**: the docker.sock accepted-set, the armed-DAG contract, the CloudBeaver seed carrying no DB password, `cve-scan.sh`'s own invariants, the Superset dataset-metadata gate, world-writable dbt files, the dbt docs gate, full-cycle's drain / guard / no-wipe control flow, the `bash -c` quoting hazard, the health-probe gate, `init.sh`'s non-interactive wipe, the Postgres TLS invariants, full-cycle's phase 8a-0 wiring, the timeclock-pair repair, `global.env`'s shipped secret defaults and their slot resolution, `POSTGRES_PASSWORD`/`S3_*` rotation, the Superset seed's chart identity and writer lock and lookup, full-cycle's slot-policy gate, verisim-grocery's image pin + data contract, the postgres readiness gate, the registry sentinel, the support boot step, the Superset provisioning path, the Superset secret-key rotation and the verisim reset cycle — plus `test-secret-bootstrap.sh` (t_96c6176d, the thirty-first), which pins the env-level secret bootstrap `init.sh` runs on a fresh or wiped `_conf/` — and `test-dockhand-loopback.sh` (t_ce4519d2, the thirty-second), which pins dockhand's loopback-only publish so the unauthenticated LAN admin API cannot silently regress — see "The other offline `e2e-testing` tree guards" below |
+| The other offline `e2e-testing/test-*.sh` tree guards — thirty-three suites, one step | `test-accepted-sockets.sh`, `test-armed-dags.sh`, `test-cloudbeaver-seed.sh`, `test-cve-scan.sh`, `test-dataset-metadata-gate.sh`, `test-dbt-permissions.sh`, `test-dockhand-loopback.sh`, `test-docs-gate.sh`, `test-full-cycle-drain.sh`, `test-full-cycle-guard.sh`, `test-full-cycle-no-wipe.sh`, `test-harness-quoting.sh`, `test-health-probe-gate.sh`, `test-init-sh-wipe-guard.sh`, `test-install-trivy.sh`, `test-pg-tls.sh`, `test-raw-contract-gate.sh`, `test-repair-timeclock-break-pairs.sh`, `test-secret-bootstrap.sh`, `test-secret-defaults.sh`, `test-secret-defaults-slot-aware.sh`, `test-secret-rotation-edw-minio.sh`, `test-seed-chart-identity.sh`, `test-seed-concurrent-writers.sh`, `test-seed-lookup.sh`, `test-slot-policy.sh`, `test-source-pin.sh`, `test-start-postgres-gate.sh`, `test-start-registry-sentinel.sh`, `test-start-support-step.sh`, `test-superset-provisioning.sh`, `test-superset-secret-rotation.sh`, `test-verisim-reset-cycle.sh` | yes — static job, the third `e2e-testing/` step (the job's sixth step overall, right after the pin guard; t_f8f7056d, t_42bcb66b) | thirty guards that existed, passed when a human typed the command, and had **no automated caller**: the docker.sock accepted-set, the armed-DAG contract, the CloudBeaver seed carrying no DB password, `cve-scan.sh`'s own invariants, the Superset dataset-metadata gate, world-writable dbt files, the dbt docs gate, full-cycle's drain / guard / no-wipe control flow, the `bash -c` quoting hazard, the health-probe gate, `init.sh`'s non-interactive wipe, the Postgres TLS invariants, full-cycle's phase 8a-0 wiring, the timeclock-pair repair, `global.env`'s shipped secret defaults and their slot resolution, `POSTGRES_PASSWORD`/`S3_*` rotation, the Superset seed's chart identity and writer lock and lookup, full-cycle's slot-policy gate, verisim-grocery's image pin + data contract, the postgres readiness gate, the registry sentinel, the support boot step, the Superset provisioning path, the Superset secret-key rotation and the verisim reset cycle — plus `test-secret-bootstrap.sh` (t_96c6176d, the thirty-first), which pins the env-level secret bootstrap `init.sh` runs on a fresh or wiped `_conf/` — and `test-dockhand-loopback.sh` (t_ce4519d2, the thirty-second), which pins dockhand's loopback-only publish so the unauthenticated LAN admin API cannot silently regress — and `test-install-trivy.sh` (t_1a36c4c1, the thirty-third), which drives the pinned trivy installer (`install-trivy.sh`, 0.77.0 + sha256) against stub curl/uname and pins its refusals — a sha256 mismatch, a missing local tarball or an unsupported arch installs nothing, a different version is not "already installed", and a pinned binary is left alone with no download — see "The other offline `e2e-testing` tree guards" below |
 | Reset-cycle wipe/reference guard — the assertions in `e2e-testing/lib/verisim_reset.py` that certify a reset | `e2e-testing/test-verisim-reset-client.py` | yes — static job, its own blocking step right after the offline tree guards (t_37ce8964, DEF-05) | the wipe check that decides whether the reset cycle may drop the raw layer: the reset route's own `tables_cleared` accounting (a skipped relation, a zero-delete, a missing maximum, no accounting at all), the seed-only `inv.stock_levels` shelf (must NOT be cleared), the reference rows (`hr.locations`/`employees`/`pos.products`/`inv.suppliers` must survive, `pos.loyalty_members` may only grow) and both API envelope shapes (bare array vs `{data,total}`). Pure stdlib (`requests` is stubbed when absent), ~0.14 s on a bare host, verdict `WIPE-CHECK TESTS: PASS (30 assertions)` |
 | dbt package contract — tracked, committed `package-lock.yml`, ignored `dbt_packages/` | `airflow/dags/tests/test_manifest_vs_docs.py --packages-only` | yes — static job, before anything is installed | a project under `airflow/dbt/` that declares packages in `packages.yml` with no **tracked and committed** lock (a fresh clone resolves the latest), or a `dbt_packages/` that no **tracked, committed `.gitignore`** rule covers (every `dbt deps` dirties the tree; an untracked, local-only or non-`.gitignore` rule protects no clone) — see "The dbt package contract" below |
 | dbt package **provisioning** — `start.sh` runs `dbt deps` for every project that declares packages | `e2e-testing/test-dbt-deps-provisioning.sh` | yes — static job, offline | a project under `airflow/dbt/` that nothing installs on a slot: `dbt-docs`' entrypoint is the only other `dbt deps` caller and it mounts grocery only, so a virgin slot's first `support_dbt` run died with `found 3 package(s) specified in packages.yml, but only 0 package(s) installed` (t_138e198c). Also the step's postcondition — `dbt deps` exiting 0 with an empty `dbt_packages/` is a **failure** — and that every project's `dbt_packages/` stays git-ignored, so provisioning leaves `git status` clean |
@@ -161,9 +161,9 @@ A commit merged on Gitea is gated by this workflow only once the mirror publish
 carries it (up to a month on the cron, or the next manual
 `sync-github.sh --repo data-lab`); see the workflow header's publish-lag note.
 
-### The other offline `e2e-testing` tree guards — thirty-two suites, one step (t_f8f7056d, t_42bcb66b; + `test-secret-bootstrap.sh`, t_96c6176d; + `test-dockhand-loopback.sh`, t_ce4519d2)
+### The other offline `e2e-testing` tree guards — thirty-three suites, one step (t_f8f7056d, t_42bcb66b; + `test-secret-bootstrap.sh`, t_96c6176d; + `test-dockhand-loopback.sh`, t_ce4519d2; + `test-install-trivy.sh`, t_1a36c4c1)
 
-`e2e-testing/` holds 46 `test-*.sh` guards (42 at `fe0a73b` when this step was
+`e2e-testing/` holds 47 `test-*.sh` guards (42 at `fe0a73b` when this step was
 wired; t_3431ab85 measured 44 tracked / 35 wired — see the count basis below).
 Before t_f8f7056d the static job ran
 exactly four of them — the two credential suites, `test-dbt-deps-provisioning.sh`
@@ -174,14 +174,15 @@ to be **measured**, because a suite that *mentions* docker is not a suite that
 *needs* it — most stub it on `PATH`.
 
 **What runs.** One blocking step (the job's sixth step, the third
-`e2e-testing/` step, right after the pin guard), thirty-two suites in alphabetical
+`e2e-testing/` step, right after the pin guard), thirty-three suites in alphabetical
 order, each a plain `bash e2e-testing/<suite>.sh` line — the same shape as the
-pin step and never wrapped in `|| true`. One step rather than thirty-two: the failure
+pin step and never wrapped in `|| true`. One step rather than thirty-three: the failure
 mode is the same for all of them (a tree invariant drifted) and each suite prints
 its own verdict line. Wave 1 (nine suites, t_f8f7056d) costs 8.9 s; wave 2
 (the twenty-one below, t_42bcb66b) costs ~196 s; the post-wave addition
 `test-secret-bootstrap.sh` (t_96c6176d, described after the wave-2 table)
-measured 4.7 s in a fresh clone on 2026-12-20. The step is therefore ~210 s against
+measured 4.7 s in a fresh clone on 2026-12-20; `test-install-trivy.sh` (t_1a36c4c1,
+described after the post-wave note below) measured 0.12 s on 2026-12-30. The step is therefore ~210 s against
 the job's `timeout-minutes: 10`.
 
 | suite | wall | verdict line it prints |
@@ -190,6 +191,7 @@ the job's `timeout-minutes: 10`.
 | `test-cloudbeaver-seed.sh` | 1.42 s | `CLOUDBEAVER SEED: PASS` |
 | `test-dbt-permissions.sh` | 0.43 s | `PASS — the dbt tree is not world-writable and the stack can still write it` |
 | `test-init-sh-wipe-guard.sh` | 0.45 s | `PASS=10 FAIL=0` |
+| `test-install-trivy.sh` | 0.12 s | `PASS=*** FAIL=0` |
 | `test-pg-tls.sh` | 1.97 s | `=== Result: 0 failure(s) ===` / `All Postgres TLS invariants hold.` |
 | `test-raw-contract-gate.sh` | 0.21 s | `12 passed, 0 failed` |
 | `test-secret-rotation-edw-minio.sh` | 0.73 s | `SECRET-ROTATION TESTS: PASS` |
@@ -271,6 +273,20 @@ under `unshare -rn`): **4.7 s**, `SECRET-BOOTSTRAP TESTS: PASS (136 assertions)`
 rc 0 in all three modes. It sits alphabetically inside the same step, as its
 thirty-first suite.
 
+**Post-wave addition — `test-install-trivy.sh` (t_1a36c4c1), the thirty-third
+suite.** A new offline guard for `e2e-testing/install-trivy.sh` (the pinned trivy
+0.77.0 installer the deploy's app-layer step runs; see `docs/image-pins.md`,
+"Cadence"). It drives the real installer against stub `curl`/`uname` and pins the
+refusals: a sha256 mismatch, a missing local tarball or an unsupported arch installs
+nothing; a different version is not "already installed"; a pinned binary is left
+alone with no download. Measured on its own 2026-12-30 in a worktree of origin/main
+on this host (plain, `bash -e`, `unshare -rn`, `unshare -rn bash -e`): **0.12 s**,
+`PASS=22 FAIL=0`, rc 0 in all four modes; `TRIVY_TEST_LIVE=1` under `bash -e`
+(real GitHub download, second run idempotent) prints `PASS=27 FAIL=0`, rc 0. Every
+expected-non-zero capture is an `if out="$(…)"; then rc=0; else rc=$?; fi`, so the
+suite is `-e`-safe — before that fix it aborted at case 2 under `bash -e` with no
+verdict line.
+
 **Two environment facts, measured rather than assumed.**
 `test-seed-concurrent-writers.sh` binds a fake Superset API on `127.0.0.1`, so
 its `unshare -rn` proof needs `ip link set lo up` inside the namespace — with
@@ -286,7 +302,7 @@ without it — it SKIPs the registry-gate block loudly — which is why
 namespace whose only interface is loopback, DOWN (`ip addr` shows
 `lo: <LOOPBACK> … state DOWN`), so an accidental HTTP/registry/psql call would
 fail rather than silently pass on this host's LAN access — the trap
-`test-rate-limits.sh` fell into (below). All thirty-two suites exit 0 and print the
+`test-rate-limits.sh` fell into (below). All thirty-three suites exit 0 and print the
 verdicts above in that namespace; the one that needs `lo` up is named above.
 
 **`bash -e` is stricter than a hosted `run:` block; both directions were
@@ -753,21 +769,25 @@ basis below):
 
 | reason | suites |
 |---|---|
-| **already wired** | `test-edw-python-credential.sh` + `test-edw-credential.sh` (first step), `test-superset-login-credential.sh` (same step, t_3431ab85), `test-image-pins.sh`, `test-dbt-deps-provisioning.sh` (its own step below) — plus the **32** in the step above = 37 of the 46 |
+| **already wired** | `test-edw-python-credential.sh` + `test-edw-credential.sh` (first step), `test-superset-login-credential.sh` (same step, t_3431ab85), `test-image-pins.sh`, `test-dbt-deps-provisioning.sh` (its own step below) — plus the **33** in the step above = 38 of the 47 |
 | **needs a live slot / daemon** (refuses, or talks to a real service) — **wired into the slot release gate as `full-cycle.sh` phase 8d** (t_bfa91143) | `test-rate-limits.sh` — **not offline**: it bursts HTTP at a live slot (its default host is the dev slot's LAN address, documented in `docs/rate-limiting.md`), and its `PASS (5/5 checks)` on the dev box was this host's LAN access; it now takes the Superset credential from the slot's `global.env` (`SUPERSET_USER`/`SUPERSET_PASS`) instead of hardcoding the published default pair; `test-freshness-history-guard.sh` (`docker cp … airflow-worker`, and it now stages its own fresh copy of the deployed dags tree); `test-column-profile.sh` (a throwaway cluster — postgres server binaries **or** a `postgres:18` container; with neither it refuses exit 2, so it no longer skips with exit 3); `test-loyalty-cohort-fanout.sh` and `test-staging-view-swap.sh` (a probe schema on the live EDW, real dbt); `test-mart-probe.sh` (the shipped mart probe against the real `mart` schema); `test-superset-csrf.sh` (a slot's `_conf/superset/pip-extra` plus a live postgres/superset) |
 | **vacuous green** (exits 0 but proves almost nothing) | `test-dom-scan-guard.sh` — `DOM SCAN GUARD TESTS: PASS (1 assertions)`, and part 2 `SKIPPED (no host given; pass one or set DOM_SCAN_HOST)`. One assertion plus a skipped live half is not evidence |
 | **accepted manual — owner gate** (t_37ce8964, register DEF-05) | `test-rustfs-battery.sh` — needs a docker daemon, `boto3` and a Docker Hub pull of the pinned `rustfs/rustfs@sha256:…` image on a disposable container, so neither a hosted runner nor a `full-cycle.sh` phase can carry it (a cycle runs on a slot whose job is the platform's data; `docs/rustfs.md`). **Owner: data-dev. Trigger:** every `objectstore/` image pin bump — the battery (both `--fault wrong-secret` and `--fault bad-bucket` controls must exit 1) runs on the new bytes BEFORE the pin lands (last: 1.1.0, prod/109 2026-12-28, 15/15 + SIGKILL/restart durability). **Unblock condition for automation:** a scheduled/CI host with a docker daemon and boto3 (e.g. the slot pin-drift job). It has no per-cycle caller for the deep battery — phase 8c's live `objectstore :9000/health` surface check (DEF-06 fixed, `t_15900a17`) proves only that the service is up, not the 15 protocol checks |
 
-**The count basis (t_3431ab85; +1 suite and +1 workflow caller for `test-secret-bootstrap.sh`, t_96c6176d; +1 each for `test-dockhand-loopback.sh`, t_ce4519d2; measured on this tree).** `ls e2e-testing/test-*.sh`
-→ **46** tracked suites; the workflow calls **37** of them
+**The count basis (t_3431ab85; +1 suite and +1 workflow caller for `test-secret-bootstrap.sh`, t_96c6176d; +1 each for `test-dockhand-loopback.sh`, t_ce4519d2; +1 suite and +1 workflow caller for `test-install-trivy.sh`, t_1a36c4c1; measured on this tree).** `ls e2e-testing/test-*.sh`
+→ **47** tracked suites; the workflow calls **38** of them
 (`grep -oE '^[[:space:]]*(bash|run: *bash)[[:space:]]+e2e-testing/test-[a-z0-9-]*\.sh' .github/workflows/data-lab-ci.yml | grep -o 'test-[a-z0-9-]*\.sh' | sort -u`
 — anchored to command position, so a comment that *names* a suite is not a caller;
-the unanchored `grep -o 'test-[a-z0-9-]*\.sh'` yields **45** — the 8 names beyond
-the 37 callers are comment-only: `test-column-profile.sh`, `test-dom-scan-guard.sh`,
+the unanchored `grep -o 'test-[a-z0-9-]*\.sh'` yields **47** — the 9 names beyond
+the 38 callers are comment-only: `test-column-profile.sh`, `test-dom-scan-guard.sh`,
 `test-freshness-history-guard.sh`, `test-loyalty-cohort-fanout.sh`, `test-mart-probe.sh`,
-`test-rate-limits.sh`, `test-staging-view-swap.sh`, `test-superset-csrf.sh`;
-it was 43 before `test-secret-bootstrap.sh` was added; `test-dockhand-loopback.sh`
-adds a caller, not a comment-only name).
+`test-rate-limits.sh`, `test-rustfs-battery.sh`, `test-staging-view-swap.sh`,
+`test-superset-csrf.sh`;
+`test-rustfs-battery.sh` was already comment-only before `test-install-trivy.sh` was
+added and was missing from this list until the 2026-12-30 recount — at `2170c65^`
+the tree measured 46 tracked / 37 callers / 46 unanchored / 9 comment-only, so the
+earlier "45 / 8" was one short; `test-dockhand-loopback.sh` adds a caller, not a
+comment-only name).
 The rows above account for **all 9 unwired `.sh` suites**: eight need a live slot/daemon or
 are a vacuous green, and `test-rustfs-battery.sh` is accepted-manual (owner gate) with the
 decision recorded above and in `docs/pdd/register.md` DEF-05 (`t_37ce8964`) — the table gap

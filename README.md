@@ -236,7 +236,7 @@ One command proves the checked-out tree is internally consistent without touchin
 database, container or slot:
 
 ```bash
-bash scripts/verify-all.sh          # 52 checks, exit 0 = PASS
+bash scripts/verify-all.sh          # 53 checks, exit 0 = PASS
 bash scripts/verify-all.sh --list   # names + commands only, runs nothing
 bash scripts/verify-all.sh --root /path/to/other/checkout
 ```
@@ -277,7 +277,7 @@ checkout. No docker, no dbt binary, no EDW, no slot and no credentials.
   manifest, raw-column freshness, `_conf` drift).
 - **Offline guards** — credential guards (EDW + Superset admin login), image-pin +
   doc-table guard, reset-client wipe guard, seed contracts (pipeline-health, support
-  ops, dbt-deps provisioning) and the 32 offline `e2e-testing/test-*.sh` tree guards CI
+  ops, dbt-deps provisioning) and the 33 offline `e2e-testing/test-*.sh` tree guards CI
   runs as one step.
 - **Data-rules guard** — `e2e-testing/test-column-profile.sh` proves every
   `column_profile` rule fires against a throwaway postgres cluster. Reported `SKIP` (not
@@ -308,8 +308,9 @@ command does not require, then everything that needs a live slot or a warehouse:
 - destructive cycles: `full-cycle.sh` (wipe+reseed), `--no-wipe`, and
   `e2e-testing/verisim-reset-cycle.sh`.
 
-Measured runtime (brain host, warm tree, 2026-12-29): **5 m 27 s** for 52 checks — 51
-PASS, 0 FAIL, 1 SKIP (`column-profile-rules-guard`, no postgres/docker on that host); the
+Measured runtime (brain host, warm tree, 2026-12-30): **5 m 48 s** for 53 checks — 52
+PASS, 0 FAIL, 1 SKIP (`column-profile-rules-guard`, no postgres/docker on that host; the
+52-check tree measured 5 m 27 s on 2026-12-29); the
 full wipe cycle is ~90 min. The slot harness is documented in
 [e2e-testing/README.md](e2e-testing/README.md); CI in [ci/README.md](ci/README.md).
 

@@ -9,7 +9,7 @@
 # What it is: the offline half of the project's proof. It runs every check the
 # CI static job (.github/workflows/data-lab-ci.yml) blocks on that needs only
 # bash, python3 + PyYAML and git — the docs gates, the contract/structural
-# guards, the credential/pin/seed guards, the 32 offline e2e-tree guards, the
+# guards, the credential/pin/seed guards, the 33 offline e2e-tree guards, the
 # dbt column-coverage meta-check, the docs-counts guard and the data-rules
 # contract — from a plain checkout, with no database, no container, no network
 # and no change to any tracked file.
@@ -129,7 +129,7 @@ add_check "pipeline-health-seed"   "python3 e2e-testing/test_pipeline_health_see
 add_check "support-ops-seed"       "python3 e2e-testing/test_support_ops_seed.py"
 add_check "dbt-deps-provisioning"  "bash e2e-testing/test-dbt-deps-provisioning.sh"
 
-# the offline e2e-testing tree guards — the same 32 suites CI's
+# the offline e2e-testing tree guards — the same 33 suites CI's
 # "Offline e2e-tree guards (blocking)" step runs, in the same order.
 E2E_OFFLINE_GUARDS=(
   test-accepted-sockets.sh
@@ -146,6 +146,7 @@ E2E_OFFLINE_GUARDS=(
   test-harness-quoting.sh
   test-health-probe-gate.sh
   test-init-sh-wipe-guard.sh
+  test-install-trivy.sh
   test-pg-tls.sh
   test-raw-contract-gate.sh
   test-repair-timeclock-break-pairs.sh
