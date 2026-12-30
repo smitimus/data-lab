@@ -460,8 +460,17 @@ SOURCE_PARTIAL: set = set()
 # matters here — every read is a snapshot of a source that is TICKING (the support
 # generator writes a tick's worth of interactions every 30s), so a child read
 # after its parent can pick up a tick the parent's window already closed over.
-# The events land, their parents never do, and dbt's `relationships` test fails a
-# perfectly healthy ingest.
+# The events land, their parents never do, and dbt's `relationships` test fails
+# a perfectly healthy ingest.
+#
+# The cut each route reports is the instant its own reads ENDED, never its task
+# start (see `ingest_table`): a child read that STARTED at T can still page rows
+# the source writes after T — page 1 runs a COUNT(*) over 3.5M rows first
+# (~20 s) — so a parent window ending at T excludes a parent row the child's
+# pages landed. Before t_b3f4b7b8 the cut WAS the task start, and a ticket plus
+# its two actions written inside that ~22 s window left 2 orphan
+# `raw_support.ticket_actions` rows on test/107 and reddened
+# `dbt_test_staging` on `relationships_stg_support_ticket_actions_ticket_id`.
 #
 # This list is every cross-table `relationships` test in
 # airflow/dbt/support/models/staging/staging.yml, plus the two `survey.surveys`
@@ -1055,9 +1064,21 @@ def ingest_table(
     The delta's window end is the run's read cut when a referencing route
     reported one, so a row written after a child's read cannot be loaded as a
     parent that child never saw.
+
+    What this load REPORTS as its own `cut` is the instant its reads ENDED —
+    captured after the last page response of its last pass — never its task
+    start. A task that starts at T can still be paging rows the source writes
+    after T: a full route's page 1 runs its `COUNT(*)` first (~20 s over the
+    3.5M-row ticket tables) and its keyset walk then returns rows committed
+    after that, so a cut of T under-bounds the rows the route actually landed.
+    A referencing route that windowed to T left a ticket created in that gap
+    outside the parent while the child's page 1 carried its rows — 2 orphan
+    `ticket_actions` rows and a red `relationships` test (t_b3f4b7b8). The read
+    END is also after the FIRST page query, so the bound can never precede it.
     """
     params_conf = context.get("params") or {}
-    extracted_at = datetime.now(timezone.utc).isoformat()
+    task_start = datetime.now(timezone.utc)
+    extracted_at = task_start.isoformat()
     now_iso = extracted_at
 
     # The run's read cut: a referencing route is read BEFORE the route it
@@ -1096,8 +1117,14 @@ def ingest_table(
             # reading past the parent's window — measured on the grocery side as
             # 29 orphans (t_7e427ee6).
             read_cut = max(cuts)
+        else:
+            log.warning(
+                "[%s] none of %s returned a read cut — this window ends at this "
+                "task's own start instead, so a row written between their reads "
+                "and this one can be loaded as a parent whose child read never "
+                "saw it", task_id, ", ".join(cut_from))
 
-    run_end = read_cut or now_iso
+    run_end = read_cut.isoformat() if read_cut else now_iso
 
     # A params-driven window widens or narrows the read on any table. On a `full`
     # table it selects a slice of business time; on an incremental table it
@@ -1277,6 +1304,18 @@ def ingest_table(
                     if spec["start"]:
                         window_starts.append(spec["start"])
 
+            # The instant this route's reads ENDED — after the last page response
+            # of the last pass (the loop above is the only thing that talks to
+            # the source). This is the `cut` the route hands to the routes that
+            # reference it (`cut_from`), and it is never earlier than its own
+            # task start (window_end above may be). Mathematically it is the
+            # only sound upper bound on the rows this load landed: page 1 is not
+            # the newest PAGE — the ticket walks page by backdated business time
+            # (`created_dt`), so a row inserted while the walk runs can be served
+            # on a later page with an insert clock later than page 1's response.
+            # A cut stamped at task start preceded both.
+            read_end = datetime.now(timezone.utc)
+
             return {
                 "task_id": task_id,
                 "raw_table": f"{raw_schema}.{raw_table}",
@@ -1289,7 +1328,7 @@ def ingest_table(
                 "window_end": run_end,
                 "advertised_total": (None if delta else advertised.get("full")),
                 "advertised": advertised,
-                "cut": run_end,
+                "cut": read_end.isoformat(),
                 "windowed": windowed,
             }
         finally:
