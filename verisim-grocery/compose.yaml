@@ -233,6 +233,32 @@
 #          9e42c8f305cd…, plus one unknown/unknown attestation — no arm64). Rollback
 #          1.3.17 = 1c0c02da5d15… (still on Hub). The reviewed record and CVE clause are in
 #          docs/image-pins.lock; the dated re-scan is docs/cve-scan-2026-12-30T1207Z.md.
+# 261230 (2) - THE FALLBACK MOVES TO 1.3.23 — SEMA-30 SCOPED TO THE SUPPLIER ASSIGNMENT
+#          EPOCH; /{industry}/inventory/products PROJECTS supplier_assigned_at
+#          (t_da717be7; verisim card t_6dde0c4a). 1.3.23 = Gitea main 404d0c9 (release
+#          commit over a4a86ec = squash of branch t_6dde0c4a-sema30-assignment-epoch
+#          @ dea47d2 over 4ae72a1; VERSION/pyproject 1.3.23). The SEMA-30 cross-schema
+#          assertion in grocery/generator/sql/check_cross_schema_integrity.sql now
+#          scopes to the vendor-assignment epoch: AND so.created_at >=
+#          ip.supplier_assigned_at (the SEMA-14 seam, write clock so backfilled order
+#          rows stay in scope); the shared /{industry}/inventory/products route now
+#          projects ip.supplier_assigned_at behind the same _has_column guard as
+#          supplier_id (payload key set 11 -> 12 keys). vs the 1.3.22 bytes:
+#          /app/api/main.py 6c9beca8… (was ec03a6bf…), /app/generator/sql/
+#          check_cross_schema_integrity.sql d72cf887… (was 90d20e93…),
+#          /app/generator/tests/cross_schema_integrity.py b85038b6…, /app/generator/
+#          tests/test_supplier_assignment_stability.py bf0d69b8…, /app/generator/docs/
+#          cross_schema_relationship_map.md 978471c2…; ui/app.py 448e5030…,
+#          generator/main.py d55c31c9…, entrypoint.sh 11093095…, config.yaml b750ce05…,
+#          schema.sql 9350e7aa…, migrations 001-009 and the package set unchanged.
+#          Published by GitHub Actions `Verisim Grocery CI/CD` run 52768731157 (push
+#          404d0c9, success 2026-12-30T14:29Z): tags `1.3.23` / `latest` (OCI labels
+#          version=1.3.23 / revision=404d0c99d1a6a9aec1c128945aa69f7522114c31; no
+#          bare-SHA tag, PR #123) answer index sha256:a0c5cc8212e6… (amd64 child
+#          d92010937afe…, plus one unknown/unknown attestation — no arm64). Rollback
+#          1.3.22 = 5859e96b9d70… (still on Hub). The reviewed record and CVE clause
+#          are in docs/image-pins.lock; the dated re-scan is
+#          docs/cve-scan-20261230T1432Z.md.
 
 services:
 
@@ -359,16 +385,17 @@ services:
     # actually run; do not infer it from this file.
     #
     # The default below is the last digest THIS REPO published and verified
-    # (verisim 4ae72a1 / release 1.3.22, 2026-12-30 — see the 261230 note at the
-    # top of this file). 1.3.22 is the CI-published release where every configured
-    # vendor carries a department (verisim t_b5339905; no schedule-only vendor with
-    # zero SKUs — Deli FRFP -> KEHE, Dairy & Eggs UNFI -> MCLN on the shipped
-    # catalogue): vs the 1.3.17 bytes /app/generator/models/suppliers.py is 77c387ad…
-    # (was 9880d177…) and /app/config.yaml b750ce05… (comment only; was 2b02ecc8…);
-    # /app/api/main.py ec03a6bf…, /app/ui/app.py 448e5030…, /app/generator/main.py
-    # d55c31c9…, /app/generator/schema.sql 9350e7aa…, /app/migrations 001-009 and the
-    # package set unchanged — every contract property 1.3.9/1.3.10 introduced is
-    # unchanged. It is what a clone
+    # (verisim 404d0c9 / release 1.3.23, 2026-12-30 — see the 261230 (2) note at the
+    # top of this file). 1.3.23 is the CI-published release that scopes SEMA-30 to the
+    # supplier-assignment epoch and adds supplier_assigned_at to the shared
+    # /{industry}/inventory/products payload (verisim t_6dde0c4a): vs the 1.3.22
+    # bytes /app/api/main.py is 6c9beca8… (was ec03a6bf…), /app/generator/sql/
+    # check_cross_schema_integrity.sql d72cf887… (was 90d20e93…), the SEMA-30 spec,
+    # its new DB-free test and the relationship map moved as well; /app/ui/app.py
+    # 448e5030…, /app/generator/main.py d55c31c9…, /app/config.yaml b750ce05…,
+    # /app/generator/schema.sql 9350e7aa…, /app/migrations 001-009 and the package
+    # set unchanged — every contract property 1.3.9/1.3.10 introduced is unchanged.
+    # It is what a clone
     # with no `.env` pin runs, so a fresh slot
     # still comes up on real, pullable bytes instead of failing at `compose config`.
     # It is also what a slot silently falls back to if its `.env` is lost — which is
@@ -383,7 +410,7 @@ services:
     # 41 TABLE_CONFIGS routes, and it carries 160c473 / 5849c64 / 76aae63 — the three
     # fixes that made the site-local override on dev/106 necessary in the first
     # place (t_b3be20ca), so that override has no reason to exist any more.
-    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:5859e96b9d70a1b49bf59fa54ddc0ba0ceec81e354f30c401305a415a4f5b13f}
+    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:a0c5cc8212e63321028741269d56cd6628672cc0b56c5e1d75ae84555a76aaae}
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
     # on a host that already holds the pinned image. A host that does NOT hold them
