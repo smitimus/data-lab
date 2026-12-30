@@ -424,8 +424,11 @@ inflates the backlog.
 
 **Ticket SLA is measured against each queue's OWN `sla_hours`**, and against
 RESOLVE time — because that is what `queues.avg_resolve_hours` describes. Both
-stamps are reported and their difference is `avg_closure_lag_seconds`, so the
-closure backlog is visible instead of hidden in a choice of column.
+stamps are reported and the closure backlog is `avg_closure_lag_seconds`: the
+mean per-ticket `close_seconds - resolve_seconds` over tickets carrying BOTH
+stamps — not the difference of the two column means, which have different
+denominators (a closed ticket is one whose 48h auto-close already happened) and
+can go negative on a recent day. Visible instead of hidden in a choice of column.
 
 **Chat's first response is derived from the transcripts**, not taken from
 `sessions.first_response_dt`, which the source asserts but leaves NULL for a

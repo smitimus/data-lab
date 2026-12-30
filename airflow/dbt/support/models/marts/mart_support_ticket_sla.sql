@@ -22,9 +22,16 @@
 --   if close_dt were used, and would look compliant if resolved_dt were used
 --   without comment. Both stamps are reported (resolve_hours and close_hours)
 --   and the SLA is stated against RESOLVE time, because that is what
---   `avg_resolve_hours` on the queue is describing too. The gap between the two
---   columns is the closure backlog, made visible instead of hidden in a choice
---   of column.
+--   `avg_resolve_hours` on the queue is describing too. The closure backlog is
+--   published as `avg_closure_lag_seconds`: the mean per-ticket lag
+--   (close_seconds - resolve_seconds) over tickets carrying BOTH stamps. It is
+--   deliberately NOT `avg_close_seconds - avg_resolve_seconds`: those two means
+--   have different denominators (a closed ticket is one whose 48h auto-close has
+--   already happened, so on a recent day the closed subset is the fast-resolved
+--   tickets only), and subtracting them produced a negative "backlog" on
+--   prod/109 2026-12-27 (-6,673 s billing) while every closed ticket's own lag
+--   was exactly +172,800 s. The paired mean is that invariant, averaged — so
+--   the min_value: 0 test on it asserts a real property rather than an artefact.
 --
 -- * An open ticket contributes to `open_tickets` and to the BACKLOG, and is
 --   excluded from every "of tickets that were answered" denominator rather than
@@ -179,6 +186,14 @@ daily as (
         round(avg(e.close_seconds)
               filter (where e.close_seconds is not null)::numeric, 1)
                                                             as avg_close_seconds,
+        -- Closure lag is a PAIRED measure: only tickets carrying BOTH stamps
+        -- contribute, so this is the mean per-ticket (close - resolve) gap and
+        -- not the difference of two differently-denominated means (which goes
+        -- negative on a day whose closed subset is the fast-resolved tickets).
+        round(avg(e.close_seconds - e.resolve_seconds)
+              filter (where e.close_seconds is not null
+                        and e.resolve_seconds is not null)::numeric, 1)
+                                                            as avg_closure_lag_seconds,
 
         -- Rework
         count(*) filter (where e.was_reopened)              as reopened_tickets,
@@ -224,9 +239,9 @@ select
     d.avg_resolve_seconds,
     d.p90_resolve_seconds,
     d.avg_close_seconds,
-    -- The closure backlog, made explicit rather than hidden in a column choice:
+    -- The closure backlog, over tickets that BOTH resolved and closed:
     -- resolve is when it was fixed, close is when the customer let it go.
-    round(d.avg_close_seconds - d.avg_resolve_seconds, 1)   as avg_closure_lag_seconds,
+    d.avg_closure_lag_seconds,
     d.reopened_tickets,
     round(100.0 * d.reopened_tickets
           / nullif(d.tickets_created, 0), 2)                as reopen_pct,

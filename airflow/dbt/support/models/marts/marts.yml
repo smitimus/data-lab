@@ -36,9 +36,14 @@ models:
 
       The SLA is stated against RESOLVE time (created to resolved), because that is
       what support.queues.avg_resolve_hours describes. Both stamps are reported
-      (avg_resolve_seconds, avg_close_seconds) and the difference is
-      avg_closure_lag_seconds — the closure backlog made visible instead of hidden in
-      a choice of column.
+      (avg_resolve_seconds and avg_close_seconds, each over its own non-NULL
+      population), and the closure backlog is avg_closure_lag_seconds: the mean
+      per-ticket (close_seconds - resolve_seconds) over tickets carrying BOTH
+      stamps. It is not avg_close_seconds minus avg_resolve_seconds — those means
+      have different denominators (a closed ticket is one whose 48h auto-close has
+      already happened, so on a recent day the closed subset is the fast-resolved
+      tickets only), and their difference can go negative while every closed
+      ticket's own lag is positive.
 
       SLA compliance is a BLENDED figure: `tickets_resolved` (denominator of
       sla_compliance_pct / sla_breach_pct) includes resolved-without-response
@@ -84,7 +89,13 @@ models:
           stamped on that reply). The first-response percentiles are over these rows
           only.
       - name: avg_closure_lag_seconds
-        description: avg_close_seconds minus avg_resolve_seconds. The closure backlog.
+        description: >
+          Mean per-ticket closure lag (close_seconds - resolve_seconds) over
+          tickets that carry BOTH resolved_dt and closed_dt. The closure backlog.
+          NOT avg_close_seconds minus avg_resolve_seconds: those two means have
+          different denominators and their difference is biased (negative on
+          prod/109 2026-12-27 while every closed ticket's own lag was +172,800 s).
+          NULL on a day whose tickets have none closed yet.
     data_tests:
       - dbt_utils.unique_combination_of_columns:
           combination_of_columns: ['ticket_date', 'queue_id']
