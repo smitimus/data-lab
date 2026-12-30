@@ -325,7 +325,8 @@ structural rather than a coincidence of the data. Asserted row by row by
 `tests/assert_support_voice_abandonment_has_no_agent.sql`. The two abandon measures
 answer different questions and are not interchangeable.
 
-**Direction scope on `mart_support_voice_service_level`: BLENDED, on purpose.**
+**Direction scope on `mart_support_voice_service_level`: BLENDED by default, with
+an additive INBOUND-ONLY ACD SLA alongside (decision t_48812cac, 2026-12-30).**
 Since verisim t_d7b54aac (release 1.3.18) `voice.calls` carries both
 `direction='inbound'` (queue offers) and `direction='outbound'` (agent-dialled
 callbacks triggered by an inbound contact that ended abandoned, follow_up_ticket or
@@ -335,16 +336,35 @@ both: `calls_offered = calls_inbound + calls_outbound`, and every other column
 resolution rates) has both directions in its population. Two consequences are
 published rather than left to be discovered on a dashboard: an outbound callback is
 never abandoned, so outbound rows widen `abandonment_pct`'s denominator without ever
-adding to its numerator (the inbound-only reading is
-`calls_abandoned / calls_inbound`, computable from the split columns); and an
-UNANSWERED callback (`connect_dt` NULL, `disposition='voicemail'`) is in
-`calls_offered` / `abandonment_pct` denominator / `avg_speed_of_answer_offered_seconds`
-/ `avg_queue_wait_seconds` / `calls_voicemail` but NOT in `calls_answered`,
-`avg_speed_of_answer_seconds` or either resolution rate. The source contract of record
-is verisim `support/generator/docs/voice_model.md` § Downstream contract. An
-inbound-only ACD queue SLA would be a metric redefinition for every consumer
-(including the Contact Center Operations dashboard) — a design decision, not a filter
-to apply quietly.
+adding to its numerator; and an UNANSWERED callback (`connect_dt` NULL,
+`disposition='voicemail'`) is in `calls_offered` / `abandonment_pct` denominator /
+`avg_speed_of_answer_offered_seconds` / `avg_queue_wait_seconds` / `calls_voicemail`
+but NOT in `calls_answered`, `avg_speed_of_answer_seconds` or either resolution
+rate.
+
+Chris picked option 2 on decision card t_48812cac: the blended columns stay exactly
+as published (no published value changes; option 3, redefining them, was rejected)
+and the inbound-only ACD queue SLA is ADDITIVE — seven `_inbound` columns over
+`direction='inbound'` only:
+
+| inbound-only column | definition |
+|---|---|
+| `calls_answered_inbound` | connected inbound calls (`was_connected AND direction='inbound'`) — denominator of both inbound rates |
+| `abandonment_pct_inbound` | `calls_abandoned / calls_inbound`, NULL when `calls_inbound = 0` (outbound abandoned is always false, so `calls_abandoned` is the inbound abandoned count) |
+| `avg_speed_of_answer_seconds_inbound` | ASA over connected inbound calls |
+| `avg_speed_of_answer_offered_seconds_inbound` | ASA over every inbound offer, unconnected counted `offered_dt -> end_dt` |
+| `avg_queue_wait_seconds_inbound` | source `wait_seconds`, inbound only |
+| `resolution_pct_inbound` | `(resolved + follow_up_ticket) / calls_answered_inbound` |
+| `strict_resolution_pct_inbound` | `resolved / calls_answered_inbound` |
+
+Each is NULL when its own denominator is empty. `tests/assert_support_voice_inbound_sla_recomputes.sql`
+(added with the columns) recomputes all seven from `stg_support_voice_calls` row by
+row, so the additive columns cannot drift from the source filter. The Contact
+Center Operations dashboard renders BOTH populations: each ACD SLA tile carries the
+inbound-only series beside the blended one, so the direction effect (outbound
+callbacks widen the blended abandonment denominator) is visible rather than hidden.
+The source contract of record is verisim `support/generator/docs/voice_model.md`
+§ Downstream contract.
 
 **The unanswered ticket population, and the blended resolution denominators
 (t_529c17bb, verisim-support 1.3.21).** `support.tickets.first_response_dt` is now

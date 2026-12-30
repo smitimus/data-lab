@@ -255,11 +255,19 @@ models:
         dialer pacing + ring inside its answer time. calls_answered therefore counts
         connected inbound calls AND connected outbound callbacks.
 
-      An inbound-only ACD queue SLA is a metric redefinition (published column
-      meanings change for every consumer, including the Contact Center Operations
-      dashboard) — a design decision, not a filter to apply quietly. The source
-      contract of record is verisim support/generator/docs/voice_model.md
-      (§ Downstream contract).
+      DECISION t_48812cac (2026-12-30, Chris option 2): the blended columns above
+      stay exactly as published — no existing column value changes — and the
+      inbound-only ACD queue SLA ships ALONGSIDE them as additive `_inbound`
+      columns over direction = 'inbound' only: calls_answered_inbound,
+      abandonment_pct_inbound, avg_speed_of_answer_seconds_inbound,
+      avg_speed_of_answer_offered_seconds_inbound, avg_queue_wait_seconds_inbound,
+      resolution_pct_inbound and strict_resolution_pct_inbound. Each is NULL when
+      its own denominator is empty (no inbound offer in the row, or no connected
+      inbound call for the answered-population measures).
+      `tests/assert_support_voice_inbound_sla_recomputes.sql` recomputes all seven
+      from stg_support_voice_calls row by row. The Contact Center Operations ACD
+      tiles render both populations. The source contract of record is verisim
+      support/generator/docs/voice_model.md (§ Downstream contract).
     config:
       meta:
         grain: one row per (offered_date, queue_id)
@@ -277,7 +285,7 @@ models:
       - name: calls_inbound
         description: >
           direction='inbound' queue offers in the row. The inbound-only abandonment
-          rate is calls_abandoned / calls_inbound.
+          rate is abandonment_pct_inbound (calls_abandoned / calls_inbound).
       - name: calls_outbound
         description: >
           direction='outbound' agent-dialled callback attempts in the row. Never
@@ -286,27 +294,71 @@ models:
         description: >
           Abandoned over offered, where offered is EVERY offered call in the row —
           inbound + outbound callbacks (see the model description). Outbound callbacks
-          are never abandoned, so this reads LOWER than an inbound-only queue
-          abandonment rate; the inbound-only reading is calls_abandoned / calls_inbound.
+          are never abandoned, so this reads LOWER than the inbound-only queue
+          abandonment rate; that ACD queue SLA is the additive column
+          abandonment_pct_inbound (calls_abandoned / calls_inbound).
       - name: avg_speed_of_answer_seconds
-        description: Over CONNECTED calls only (inbound + answered callbacks). Read beside the offered-denominator column.
+        description: >
+          Over CONNECTED calls only (inbound + answered callbacks). Read beside the
+          offered-denominator column. The inbound-only ACD queue equivalents are the
+          `_inbound` columns.
       - name: avg_speed_of_answer_offered_seconds
         description: >
           Over EVERY offered call (inbound + outbound callbacks), with unconnected
           calls counted offered_dt -> end_dt (a ring-out for an unanswered callback).
           What a caller experiences; outbound callbacks carry dialer pacing + ring.
+          Inbound-only ACD queue equivalent: avg_speed_of_answer_offered_seconds_inbound.
       - name: resolution_pct
         description: >
           NAIVE: (calls_resolved + calls_follow_up_ticket) over calls_answered. Treats
           a raised follow-up ticket as handled on this call. Always >=
           strict_resolution_pct by construction; the difference is the follow-up rate.
           calls_answered is connected inbound calls plus connected outbound callbacks.
+          Inbound-only ACD queue equivalent: resolution_pct_inbound.
       - name: strict_resolution_pct
         description: >
           STRICT: calls_resolved over calls_answered, i.e. only the source's
           'resolved' disposition. A 'follow_up_ticket' means the customer had to
           contact the business again, so it is not a resolution. The honest one.
           calls_answered is connected inbound calls plus connected outbound callbacks.
+          Inbound-only ACD queue equivalent: strict_resolution_pct_inbound.
+      - name: calls_answered_inbound
+        description: >
+          Connected INBOUND calls only (was_connected AND direction = 'inbound') —
+          the denominator of both inbound resolution rates. Taken directly from the
+          rows, not derived as calls_inbound - calls_abandoned: an inbound call
+          that is neither abandoned nor connected would break that identity.
+      - name: abandonment_pct_inbound
+        description: >
+          The ACD queue abandonment SLA: calls_abandoned / calls_inbound (outbound
+          callbacks are never abandoned, so calls_abandoned is the inbound abandoned
+          count). NULL when calls_inbound = 0. Reads HIGHER than the blended
+          abandonment_pct whenever outbound callbacks are present, because those
+          rows widen that denominator without ever adding a numerator.
+      - name: avg_speed_of_answer_seconds_inbound
+        description: >
+          avg_speed_of_answer_seconds over CONNECTED INBOUND calls only (offered_dt
+          -> connect_dt). NULL when no inbound call connected in the row.
+      - name: avg_speed_of_answer_offered_seconds_inbound
+        description: >
+          The ACD queue ASA: EVERY inbound offer, with unconnected inbound calls
+          counted offered_dt -> end_dt (their wait before giving up). NULL when
+          calls_inbound = 0.
+      - name: avg_queue_wait_seconds_inbound
+        description: >
+          The source's own ACD wait_seconds, INBOUND calls only. NULL when
+          calls_inbound = 0.
+      - name: resolution_pct_inbound
+        description: >
+          NAIVE inbound: (calls_resolved + calls_follow_up_ticket) over
+          calls_answered_inbound. Always >= strict_resolution_pct_inbound by
+          construction; the gap is the inbound follow-up rate. NULL when no inbound
+          call connected.
+      - name: strict_resolution_pct_inbound
+        description: >
+          STRICT inbound: calls_resolved over calls_answered_inbound — only the
+          source's 'resolved' disposition, inbound calls only. NULL when no inbound
+          call connected.
     data_tests:
       - dbt_utils.unique_combination_of_columns:
           combination_of_columns: ['offered_date', 'queue_id']
@@ -393,6 +445,49 @@ models:
           arguments:
             column_name: calls_with_second_contact
             min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: calls_answered_inbound
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_not_be_null:
+          arguments:
+            column_name: abandonment_pct_inbound
+            row_condition: "calls_inbound > 0"
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: abandonment_pct_inbound
+            min_value: 0
+            max_value: 100
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_speed_of_answer_seconds_inbound
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_not_be_null:
+          arguments:
+            column_name: avg_speed_of_answer_offered_seconds_inbound
+            row_condition: "calls_inbound > 0"
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_speed_of_answer_offered_seconds_inbound
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_not_be_null:
+          arguments:
+            column_name: avg_queue_wait_seconds_inbound
+            row_condition: "calls_inbound > 0"
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: avg_queue_wait_seconds_inbound
+            min_value: 0
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: resolution_pct_inbound
+            min_value: 0
+            max_value: 100
+      - dbt_expectations.expect_column_values_to_be_between:
+          arguments:
+            column_name: strict_resolution_pct_inbound
+            min_value: 0
+            max_value: 100
 
   - name: mart_support_snps_trend
     description: >

@@ -82,13 +82,36 @@
 --      * calls_answered is therefore not calls_inbound - calls_abandoned: it
 --        counts connected inbound calls AND connected outbound callbacks.
 --
---    This is a recorded DECISION (marts.yml, airflow/dbt/support/README.md) and
---    matches the source contract of record (verisim
---    support/generator/docs/voice_model.md § Downstream contract): this mart
---    reports the queue's whole voice-channel workload. An inbound-only queue SLA
---    is a metric redefinition that changes published column meanings for every
---    consumer (including the Contact Center Operations dashboard) — a design
---    decision, not a filter to apply quietly.
+--    DECISION t_48812cac (2026-12-30, Chris option 2): the blended columns stay
+--    exactly as published — no existing column value changes — and the inbound-
+--    only ACD queue SLA is ADDED alongside them as `_inbound` columns, so a
+--    consumer reads either population without a filter. The source contract of
+--    record is verisim support/generator/docs/voice_model.md § Downstream contract.
+--
+--    INBOUND-ONLY POPULATION (direction = 'inbound' only): every `_inbound`
+--    column is the SAME measure as its blended sibling, recomputed over the
+--    inbound queue offers. The Contact Center Operations ACD tiles render both.
+--
+--      calls_answered_inbound                      connected inbound calls only —
+--                                                  the denominator of both inbound
+--                                                  resolution rates
+--      abandonment_pct_inbound                     calls_abandoned / calls_inbound
+--                                                  (outbound abandoned is always
+--                                                  false, so calls_abandoned is the
+--                                                  inbound abandoned count too)
+--      avg_speed_of_answer_seconds_inbound         connected inbound calls
+--      avg_speed_of_answer_offered_seconds_inbound every inbound offer, unconnected
+--                                                  counted offered_dt -> end_dt
+--      avg_queue_wait_seconds_inbound              source wait_seconds, inbound only
+--      resolution_pct_inbound                      (resolved + follow_up_ticket) /
+--                                                  calls_answered_inbound
+--      strict_resolution_pct_inbound               resolved /
+--                                                  calls_answered_inbound
+--
+--    Each `_inbound` column is NULL when its own denominator is empty: no inbound
+--    offers in the row, or no connected inbound call for the answered-population
+--    measures. `tests/assert_support_voice_inbound_sla_recomputes.sql` pins all
+--    seven against the staging source, row by row.
 
 with calls as (
     select
@@ -168,7 +191,37 @@ daily as (
         count(*) filter (where has_ticket)                   as calls_with_follow_up_ticket,
 
         -- Handoffs and repeat contacts
-        count(*) filter (where was_transferred or has_ticket) as calls_with_second_contact
+        count(*) filter (where was_transferred or has_ticket) as calls_with_second_contact,
+
+        -- Inbound-only ACD queue SLA — decision t_48812cac. The SAME measures as
+        -- above, restricted to direction = 'inbound'; the blended columns keep
+        -- their all-offered population untouched.
+        count(*) filter (where was_connected and direction = 'inbound')
+                                                             as calls_answered_inbound,
+        round(100.0 * count(*) filter (where abandoned and direction = 'inbound')
+              / nullif(count(*) filter (where direction = 'inbound'), 0), 2)
+                                                             as abandonment_pct_inbound,
+        round(avg(speed_of_answer_seconds)
+              filter (where direction = 'inbound'
+                        and speed_of_answer_seconds is not null)::numeric, 1)
+                                                             as avg_speed_of_answer_seconds_inbound,
+        round(avg(offered_to_contact_seconds)
+              filter (where direction = 'inbound')::numeric, 1)
+                                                             as avg_speed_of_answer_offered_seconds_inbound,
+        round(avg(wait_seconds)
+              filter (where direction = 'inbound')::numeric, 1)
+                                                             as avg_queue_wait_seconds_inbound,
+        round(100.0 * count(*) filter (where direction = 'inbound'
+                                         and disposition in ('resolved',
+                                                             'follow_up_ticket'))
+              / nullif(count(*) filter (where was_connected
+                                          and direction = 'inbound'), 0), 2)
+                                                             as resolution_pct_inbound,
+        round(100.0 * count(*) filter (where direction = 'inbound'
+                                         and disposition = 'resolved')
+              / nullif(count(*) filter (where was_connected
+                                          and direction = 'inbound'), 0), 2)
+                                                             as strict_resolution_pct_inbound
     from calls
     group by 1, 2
 )
@@ -213,6 +266,16 @@ select
     -- Strict: only the source's 'resolved' disposition. A raised ticket is a
     -- customer contacting the business again, so it is not a resolution.
     round(100.0 * d.calls_resolved
-          / nullif(d.calls_answered, 0), 2)                 as strict_resolution_pct
+          / nullif(d.calls_answered, 0), 2)                 as strict_resolution_pct,
+    -- Inbound-only ACD queue SLA — additive, decision t_48812cac. The blended
+    -- columns above are unchanged; these restrict the SAME measures to
+    -- direction = 'inbound'. NULL when the column's own denominator is empty.
+    d.calls_answered_inbound,
+    d.abandonment_pct_inbound,
+    d.avg_speed_of_answer_seconds_inbound,
+    d.avg_speed_of_answer_offered_seconds_inbound,
+    d.avg_queue_wait_seconds_inbound,
+    d.resolution_pct_inbound,
+    d.strict_resolution_pct_inbound
 from daily d
 order by d.offered_date desc, d.calls_offered desc

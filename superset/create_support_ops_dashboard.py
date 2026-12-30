@@ -222,9 +222,17 @@ CHARTS = [
         "params": {
             "granularity_sqla": "offered_date",
             "time_grain_sqla": "P1D",
-            "metrics": [make_metric("abandonment_pct", "AVG")],
+            # Both populations on purpose (decision t_48812cac): the ACD queue SLA
+            # is the INBOUND-only rate; the blended one puts outbound callbacks in
+            # the denominator and so reads lower wherever they exist.
+            "metrics": [
+                make_metric("abandonment_pct_inbound", "AVG",
+                            "Abandoned % (inbound ACD)"),
+                make_metric("abandonment_pct", "AVG", "Abandoned % (blended)"),
+            ],
             "groupby": ["queue_code"],
             "y_axis_format": ",.2f",
+            "y_axis_bounds": [0, 100],
             "show_legend": True,
         },
     },
@@ -232,7 +240,9 @@ CHARTS = [
     # ── Row 2: ACD service level ──
     # The two ASA columns side by side, because the difference between them IS the
     # story: answered-only vs every offered call. A mart that published only the
-    # answered one would improve as abandonment rises.
+    # answered one would improve as abandonment rises. Each population is carried
+    # for INBOUND-only (the ACD queue SLA, decision t_48812cac) and for the blended
+    # inbound+outbound workload, so the outbound-callback effect is visible.
     {
         "ds_key": "mart_support_voice_service_level",
         "slice_name": "Speed of Answer: Connected vs All Offered Calls",
@@ -241,10 +251,14 @@ CHARTS = [
             "granularity_sqla": "offered_date",
             "time_grain_sqla": "P1D",
             "metrics": [
+                make_metric("avg_speed_of_answer_seconds_inbound", "AVG",
+                            "ASA (connected, inbound)"),
+                make_metric("avg_speed_of_answer_offered_seconds_inbound", "AVG",
+                            "ASA (all offered, inbound)"),
                 make_metric("avg_speed_of_answer_seconds", "AVG",
-                            "ASA (connected)"),
+                            "ASA (connected, blended)"),
                 make_metric("avg_speed_of_answer_offered_seconds", "AVG",
-                            "ASA (all offered)"),
+                            "ASA (all offered, blended)"),
             ],
             "y_axis_format": ",.1f",
             "show_legend": True,
@@ -257,9 +271,14 @@ CHARTS = [
         "params": {
             "granularity_sqla": "offered_date",
             "time_grain_sqla": "P1D",
+            # calls_offered is the blended total (inbound + outbound callbacks);
+            # calls_inbound / calls_outbound show the split and calls_abandoned is
+            # inherently inbound-only (outbound callbacks are never abandoned).
             "metrics": [
-                make_metric("calls_offered", "SUM"),
-                make_metric("calls_abandoned", "SUM"),
+                make_metric("calls_offered", "SUM", "Offered (all)"),
+                make_metric("calls_inbound", "SUM", "Inbound offers"),
+                make_metric("calls_outbound", "SUM", "Outbound callbacks"),
+                make_metric("calls_abandoned", "SUM", "Abandoned (inbound)"),
             ],
             "stack": None,
             "color_scheme": "supersetColors",
@@ -268,15 +287,22 @@ CHARTS = [
         },
     },
     # strict_resolution_pct is the honest one: 'follow_up_ticket' means the source
-    # raised a ticket, i.e. the customer contacted the business again.
+    # raised a ticket, i.e. the customer contacted the business again. Both the
+    # inbound-only ACD queue pair and the blended pair are plotted (t_48812cac).
     {
         "ds_key": "mart_support_voice_service_level",
         "slice_name": "Call Resolution: Naive vs Strict",
         "viz_type": "dist_bar",
         "params": {
             "metrics": [
-                make_metric("resolution_pct", "AVG", "resolution_pct"),
-                make_metric("strict_resolution_pct", "AVG", "strict_resolution_pct"),
+                make_metric("resolution_pct_inbound", "AVG",
+                            "resolution_pct (inbound)"),
+                make_metric("strict_resolution_pct_inbound", "AVG",
+                            "strict_resolution_pct (inbound)"),
+                make_metric("resolution_pct", "AVG",
+                            "resolution_pct (blended)"),
+                make_metric("strict_resolution_pct", "AVG",
+                            "strict_resolution_pct (blended)"),
             ],
             "groupby": ["queue_code"],
             "row_limit": 12,

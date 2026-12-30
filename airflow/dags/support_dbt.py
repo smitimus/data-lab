@@ -213,6 +213,7 @@ with build_dag(
     #   assert_support_survey_scores_in_band               reads staging
     #   assert_support_ticket_intervals_not_negative       reads staging
     #   assert_support_customer_comments_have_no_employee  reads staging
+    #   assert_support_voice_inbound_sla_recomputes        reads staging + 1 mart (the inbound ACD SLA columns)
     t_test_marts = BashOperator(
         task_id="dbt_test_marts",
         # After run_marts, so this is the one step allowed to select everything:
