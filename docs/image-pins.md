@@ -422,7 +422,7 @@ CHECK: PASS` at or above the 60-assertion floor plus that host's running-contain
 section. Failures page ntfy directly and via the job's `failure_deliver`; success is
 silent.
 
-## Current state (CVE re-pin batch 2026-12-28 + verisim 1.3.15 image-size, 1.3.16 support keyset-cursor 1.3.17 CI-published, 1.3.18 support voice-outbound and 1.3.19 support team-lead-routing re-pins + the slot-local hawser pin — newest scan cve-scan-2026-12-30T1034Z.md; decision cve-decision-2026-12-28.md; objectstore RustFS 1.0.7 → 1.1.0 and aws-cli 2.43.5 → 2.44.8; dockhand v1.0.48 → v1.0.62; homepage v2.9.1 → v2.11.0; python:3.12-slim refreshed 3.12.16 build; verisim-grocery 1.3.17 (2026-12-29); verisim-support 1.3.17 (2026-12-29), verisim-support 1.3.18 (2026-12-30), verisim-support 1.3.19 (2026-12-30); Marmot catalog images added 2026-12-20; slot-local hawser added 2026-12-29)
+## Current state (CVE re-pin batch 2026-12-28 + verisim 1.3.15 image-size, 1.3.16 support keyset-cursor 1.3.17 CI-published, 1.3.18 support voice-outbound, 1.3.19 support team-lead-routing and 1.3.20 support training-lifecycle re-pins + the slot-local hawser pin — newest scan cve-scan-2026-12-30.md; decision cve-decision-2026-12-28.md; objectstore RustFS 1.0.7 → 1.1.0 and aws-cli 2.43.5 → 2.44.8; dockhand v1.0.48 → v1.0.62; homepage v2.9.1 → v2.11.0; python:3.12-slim refreshed 3.12.16 build; verisim-grocery 1.3.17 (2026-12-29); verisim-support 1.3.17 (2026-12-29), verisim-support 1.3.18 (2026-12-30), verisim-support 1.3.19 (2026-12-30), verisim-support 1.3.20 (2026-12-30); Marmot catalog images added 2026-12-20; slot-local hawser added 2026-12-29)
 
 | image | pin | registry | CVE (CRIT/HIGH) |
 |---|---|---|---|
@@ -431,7 +431,7 @@ silent.
 | `fnsys/dockhand` | `ec63e06a52b4…` (v1.0.62) | reachable (Docker Hub; `latest` == v1.0.62) | 0 / 1 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (was 4 / 54 on v1.0.48: the 4 CRITICAL are gone; 1 fixable HIGH, parse5 8.0.1 → 8.1.1) |
 | `ghcr.io/gethomepage/homepage` | `4a82cc6e2cd6…` (v2.11.0) | reachable (ghcr.io; `latest` == v2.11.0) | 0 / 26 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (was 0 / 36 on v2.9.1; 25 fixable base packages + 1 no-fix promzard) |
 | `docker.io/smiti/verisim-grocery` | `1c0c02da5d15…` (1.3.17) | **reachable** (Docker Hub, published 2026-12-29T12:38Z by GitHub Actions run 52521175850 — grocery CI success after the vendor-lifecycle clock fix, tags `1.3.17` + `latest` with OCI labels version=1.3.17 / revision=58d6447; 1.3.15 `0ca41b4a…` (hand-built) stays on Hub as the rollback; 1.3.16 never published for grocery; pinned literally since 261219 — estate registry lane retired) | 1 / 113 — [scan 2026-12-29T1454Z](cve-scan-2026-12-29T1454Z.md) (same as 1.3.15: same package set; 1 no-fix CRITICAL + 111 no-fix HIGH + 2 fixable vendoring artefacts remain) |
-| `smiti/verisim-support` | `b81fd29a4c31…` (1.3.19) | **reachable** (Docker Hub, published 2026-12-30T10:31Z by GitHub Actions run 52730685725 — support CI success, tags `1.3.19` + `latest` with OCI labels version=1.3.19 / revision=569d1b7; 1.3.18 `b6c6d489…` stays on Hub as the rollback) | 1 / 113 — [scan 2026-12-30T1034Z](cve-scan-2026-12-30T1034Z.md) (273 MEDIUM; same package set as 1.3.18 — 1 no-fix CRITICAL libxml2 CVE-2026-6653 + 111 Debian no-fix HIGH + 2 fixable vendoring artefacts t_4aad7821) |
+| `smiti/verisim-support` | `a8bfed369619…` (1.3.20) | **reachable** (Docker Hub, published 2026-12-30T11:08Z by GitHub Actions run 52736537441 — support CI success, tags `1.3.20` + `latest` with OCI labels version=1.3.20 / revision=ac668ea; 1.3.19 `b81fd29a…` stays on Hub as the rollback) | 1 / 113 — [scan 2026-12-30](cve-scan-2026-12-30.md) (273 MEDIUM; same package set as 1.3.19 — 1 no-fix CRITICAL libxml2 CVE-2026-6653 + 111 Debian no-fix HIGH + 2 fixable vendoring artefacts t_4aad7821) |
 | `python:3.12-slim` | `df5f432edede…` (3.12.16) | reachable (Docker Hub; refreshed build 2026-12-23) | 0 / 53 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (12 fixable HIGH closed vs the `5e2bdb1b` build; 53 no-fix remain, accept-with-note) |
 | `ghcr.io/marmotdata/marmot` | `4be8ddd2c6d6…` (0.16.3) | reachable (ghcr.io, public) | 0 / 1 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (no-fix go-jose; accept-with-note in [the decision](cve-decision-2026-12-28.md); pin == latest) |
 | `postgres` | `e7642ac3e515…` (16-alpine) | reachable (Docker Hub, public) | 1 / 32 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (gosu CVE-2025-68121 + 32 HIGH; no newer 16-alpine digest to re-pin to; accept-with-note in [the decision](cve-decision-2026-12-28.md); separate from the EDW's `postgres:18` tag) |
@@ -540,7 +540,26 @@ residual is the same 1 no-fix CRITICAL (libxml2 CVE-2026-6653) + 111 Debian no-f
 `latest` as index `7511efd3…` (OCI labels version=1.3.16 / revision=b447cea); 1.3.15
 (`5c66c48c…`) stays on Hub as the rollback. A count is a dated record; a re-pin re-scans.
 
-The newest record is [`cve-scan-2026-12-30T1034Z.md`](cve-scan-2026-12-30T1034Z.md)
+The newest record is [`cve-scan-2026-12-30.md`](cve-scan-2026-12-30.md)
+(Trivy 0.77.0 on prod/109, `--host root@192.168.3.9`, 2026-12-30T11:15:34Z), the re-scan
+taken when the support pin moved to **1.3.20** (t_2d739cf7; verisim t_9c9d0639 — the
+support generator now assigns mandatory training to every active employee in a course's
+target departments, team_lead/management included, and records a real attempt ladder;
+Gitea main `ac668ea`, VERSION 1.3.20): all 10 entries scanned, `not-scanned: 0`. The
+moved row reads **1 CRITICAL / 113 HIGH / 273 MEDIUM** — `verisim-support@a8bfed369619…`
+(`source=local-id`: the 1.3.20 bytes were pulled on prod/109 before the scan; same
+package set as 1.3.19, [scan 2026-12-30T1034Z](cve-scan-2026-12-30T1034Z.md) — the
+release changes generator model files and config only: `training.py`, `main.py`,
+`config.py`, `config.yaml`, no new Python package, no migration change). `Verisim
+Support CI/CD` run 52736537441 succeeded at 2026-12-30T11:08Z on the mirror push of
+`ac668ea` and published `1.3.20` + `latest` as index `a8bfed36…` (OCI labels
+version=1.3.20 / revision=ac668ea; no bare-SHA tag, PR #123 — Hub lists 1.3.8…1.3.20 +
+latest, 13 tags); `1.3.19` (`b81fd29a…`) stays on Hub as the rollback. Residual unchanged
+and accepted in [`cve-decision-2026-12-28.md`](cve-decision-2026-12-28.md): 1 no-fix
+CRITICAL (libxml2 CVE-2026-6653) + 111 Debian no-fix HIGH + 2 fixable vendoring artefacts
+(`t_4aad7821`). A count is a dated record; a re-pin re-scans.
+
+The previous record was [`cve-scan-2026-12-30T1034Z.md`](cve-scan-2026-12-30T1034Z.md)
 (Trivy 0.77.0 on prod/109, `--host root@192.168.3.9`, 2026-12-30T10:34:17Z), the re-scan
 taken when the support pin moved to **1.3.19** (t_28c6ade8; verisim t_4b597c40 — the
 support generator now routes contacts to active `team_lead` employees as well as `agent`

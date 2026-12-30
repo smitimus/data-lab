@@ -10,57 +10,69 @@
 #    RE-PINNED to 1.3.12 by t_6b78c995; RE-PINNED to 1.3.14 by t_b575d11a;
 #    RE-PINNED to 1.3.15 by t_32e782a6; RE-PINNED to 1.3.16 by t_89b313db;
 #    RE-PINNED to 1.3.17 by t_3f34370a; RE-PINNED to 1.3.18 by t_655606d1;
-#    RE-PINNED to 1.3.19 by t_28c6ade8) ──
+#    RE-PINNED to 1.3.19 by t_28c6ade8; RE-PINNED to 1.3.20 by t_2d739cf7) ──
 # `smiti/verisim-support` was 404 on Docker Hub until verisim-dev published it
 # (t_a77de3ce). The `image:` line below names the published BYTES, not a tag —
 # the same rule grocery follows, and for the same measured reason (a floating
 # `:latest` once had dev and test running different bytes under one tag,
 # t_9f544379/t_6543a6fe).
 #
-# This pin is release 1.3.19 — the support generator routes contacts (tickets,
-# voice, chat) to active team_lead employees as well as agent employees, so
-# `mart.mart_support_agent_scorecard.department` carries both values (verisim card
-# t_4b597c40; data-lab card t_28c6ade8; Gitea main 569d1b7 = release commit
-# [VERSION/pyproject 1.3.19] over 38536f3 [merge of t_4b597c40-teamlead-routing @
-# abb2fb8] over afe0c4d [1.3.18]). New on the support image vs 1.3.18:
-# /app/generator/models/hr.py b21d7c05… (new CONTACT_DEPARTMENTS = ('agent',
-# 'team_lead')), /app/generator/models/tickets.py 0f18b2f2… (_pick_agent filters
-# department = ANY(%s) over CONTACT_DEPARTMENTS), /app/generator/models/voice.py
-# 0eb0dec5… (active_agents includes team_lead via CONTACT_DEPARTMENTS; outbound
-# callbacks unchanged), /app/generator/models/chat.py 7eba5644… (active_agents
-# includes team_lead via CONTACT_DEPARTMENTS). No schema DDL change:
-# hr.employees.department already allows team_lead and skill_groups already
-# exists; migrations 001 72667ab8 / 002 61b1456e / 003 6d9ebd9d byte-identical.
-# qa/training/management remain excluded on every channel. Unchanged vs 1.3.18:
-# /app/generator/config.py 25cdd151…, /app/config.yaml 92d6c270…,
-# /app/generator/docs/voice_model.md 4789df47…, /app/api/main.py fd71f575…,
-# /app/ui/app.py 448e5030…, /app/generator/main.py 0e2e73c1…, /entrypoint.sh
-# f5a7d326…, Python packages identical (streamlit 1.69.0, fastapi 0.169.1, pillow
-# 13.0.0, setuptools 84.2.1, starlette 1.11.2).
+# This pin is release 1.3.20 — the support generator assigns mandatory training
+# to every active employee in a course's target departments (team_lead and
+# management included, not only agent) and records a real attempt ladder, so
+# `mart.mart_support_training_compliance` sees every obligation assigned and
+# completed/passed/failed/late/overdue rows (verisim card t_9c9d0639; data-lab
+# card t_2d739cf7; Gitea main ac668ea = release commit [VERSION/pyproject 1.3.20]
+# over aefe9ef [merge of t_9c9d0639-training-assignments @ 3fb31bc] over 569d1b7
+# [1.3.19]). New on the support image vs 1.3.19: /app/generator/models/training.py
+# 27700e1a… (assign_missing_mandatory replaces the agent-only
+# assign_missing_onboarding: every active employee gets each active mandatory
+# course whose target_departments names their department; seeded obligations
+# backdated across training.mandatory_history_days clamped to hire_date;
+# onboarding courses carry trigger onboarding due onboarding_within_days, other
+# mandatory courses carry trigger scheduled due TRIGGER_DUE_HOURS['scheduled'];
+# progress ladder reads/writes assigned/in_progress/overdue, scales per-simulated-
+# day hazards to the tick's simulated_seconds, records every attempt
+# (score_pct + attempts on below-pass attempts), completes failed after
+# max_attempts, and lets overdue assignments complete late), /app/generator/main.py
+# be93d745… (seed sweep passes backdate_days; daily midnight sweep calls the new
+# function; passes simulated_seconds into generate_training),
+# /app/generator/config.py 7294d1c4… and /app/config.yaml 528a8753… (new training
+# knobs mandatory_history_days 30, study_start_rate_per_day 0.35,
+# attempt_rate_per_day 0.40, max_attempts 3 — dataclass defaults equal the yaml
+# values, so a slot's existing /config/config.yaml without them runs the new
+# behaviour). No schema DDL change: training.assignments already has status,
+# attempts, score_pct, completed_dt, trigger_reason; migrations 001 72667ab8 /
+# 002 61b1456e / 003 6d9ebd9d byte-identical. Unchanged vs 1.3.19:
+# /app/generator/models/hr.py b21d7c05…, tickets.py 0f18b2f2…, voice.py 0eb0dec5…,
+# chat.py 7eba5644…, /app/generator/docs/voice_model.md 4789df47…,
+# /app/api/main.py fd71f575…, /app/ui/app.py 448e5030…, /entrypoint.sh f5a7d326…,
+# Python packages identical (streamlit 1.69.0, fastapi 0.169.1, pillow 13.0.0,
+# setuptools 84.2.1, starlette 1.11.2).
 #
 #   digest (OCI index, what `image:` names)
-#     smiti/verisim-support@sha256:b81fd29a4c3187bf8b53e46f7eba7603b2b80df2611f783fc50c0780ca09b133
+#     smiti/verisim-support@sha256:a8bfed3696194b588e3b02d8a69a45edf10c417697940df0fe9b92fbe6443f59
 #   linux/amd64 manifest
-#     sha256:8bf920e38c79bac828be74e1f94e6887f8e50506f70c42e2df5d443b8d83725d
-#   published tags, both resolving to the index digest above: `1.3.19`, `latest`
-#     (OCI labels org.opencontainers.image.version=1.3.19 /
-#      revision=569d1b78b12030134be84014c1e1dabc4c981e4e; no bare-SHA tag, PR #123)
-#   source commit: origin/main 569d1b78b12030134be84014c1e1dabc4c981e4e (VERSION 1.3.19;
-#     release commit over 38536f3 [merge of abb2fb8 teamlead routing] over afe0c4d [1.3.18])
+#     sha256:3f783121642623384b22ea33e793a96947d2dd224d8756b4735fdcbc478aec9c
+#   published tags, both resolving to the index digest above: `1.3.20`, `latest`
+#     (OCI labels org.opencontainers.image.version=1.3.20 /
+#      revision=ac668ea3b9d60724d82354257470306e146f83fb; no bare-SHA tag, PR #123)
+#   source commit: origin/main ac668ea3b9d60724d82354257470306e146f83fb (VERSION 1.3.20;
+#     release commit over aefe9ef [merge of 3fb31bc training lifecycle] over 569d1b7 [1.3.19])
 #   reviewed record: docs/image-pins.lock (same commit, as its update path requires)
 #
-# PUBLISHED BY GITHUB ACTIONS: the mirror sync push (GitHub main 569d1b7) ran
-# `Verisim Support CI/CD` as run 52730685725, success at 2026-12-30T10:31Z, and its
-# `Push support image to Docker Hub` job pushed `1.3.19` + `latest` only (no bare-SHA
-# tag, PR #123 — Hub lists 1.3.8…1.3.19 + latest, 13 tags).
-# Verified (t_28c6ade8): off-host `docker manifest inspect` rc 0 on prod/109; Hub v2
-# tags 1.3.19 and latest both answer index b81fd29a…; fresh-volume boot on test/107
-# healthy after 15 s, /health 200 {"status":"healthy","details":{"support":"healthy"}},
-# 4/4 supervisord programs RUNNING, content shas and migrations as above,
-# first-boot backfill settled to mode=realtime (~93 s). The image carries the
-# generator-aware HEALTHCHECK (verisim >= 100c2bd, t_14321053).
-# Rollback 1.3.18 = b6c6d4895171… (source afe0c4d) stays on Hub; 1.3.17 = 4d5e236fc8e8…
-# (source 58d6447) is also still on Hub.
+# PUBLISHED BY GITHUB ACTIONS: the mirror sync push (GitHub main ac668ea) ran
+# `Verisim Support CI/CD` as run 52736537441, success at 2026-12-30T11:08Z, and its
+# `Push support image to Docker Hub` job pushed `1.3.20` + `latest` only (no bare-SHA
+# tag, PR #123 — Hub lists 1.3.8…1.3.20 + latest, 13 tags).
+# Verified (t_2d739cf7): off-host `docker manifest inspect` rc 0 on prod/109 before
+# pull; Hub v2 tags 1.3.20 and latest both answer index a8bfed36…; fresh-volume boot on
+# test/107 healthy after 15 s, 4/4 supervisord programs RUNNING, content shas and
+# migrations as above, first-boot backfill settled to mode=realtime (86 s), loaded
+# training config 30 / 0.35 / 0.40 / 3. The image carries the generator-aware
+# HEALTHCHECK (verisim >= 100c2bd, t_14321053).
+# Rollback 1.3.19 = b81fd29a4c31… (source 569d1b7) stays on Hub; 1.3.18 = b6c6d4895171…
+# (source afe0c4d) is also still on Hub.
 #
 # The ref carries NO registry-prefix indirection, deliberately: these bytes are
 # recorded from Docker Hub only (docs/image-pins.lock names the Hub ref and
@@ -90,9 +102,9 @@ services:
 
   verisim-support:
     container_name: verisim-support
-    # PINNED BY DIGEST (index), tags `1.3.19`/`latest`, source commit 569d1b7.
+    # PINNED BY DIGEST (index), tags `1.3.20`/`latest`, source commit ac668ea.
     # Do not replace this with a tag: a tag can move with no edit and no diff.
-    image: smiti/verisim-support@sha256:b81fd29a4c3187bf8b53e46f7eba7603b2b80df2611f783fc50c0780ca09b133
+    image: smiti/verisim-support@sha256:a8bfed3696194b588e3b02d8a69a45edf10c417697940df0fe9b92fbe6443f59
     pull_policy: missing
     ports:
       - "${VERISIM_SUPPORT_POSTGRES_PORT:-5501}:5432"
