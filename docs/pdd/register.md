@@ -1,6 +1,6 @@
 # PDD register — data-lab
 
-Updated: 2026-12-29 | Owner: data-dev | Doctrine: prime-development-directives v0.1
+Updated: 2026-12-30 | Owner: data-dev | Doctrine: prime-development-directives v0.2
 
 Audit basis: read-only audit of Gitea `admin/data-lab` main `77c8d5b` (worktree `~/mirror/wt/t_6f6ca900`), with live
 checks on slot `test/107` (192.168.3.7, tree `23e93abe` — one docs-only commit behind main, `global.env` dirty as
@@ -126,6 +126,30 @@ one exit-code fix; no new checks, still 52):
   `test-docs-gate.sh` 27/0; `test_manifest_vs_docs.py --project airflow/dbt/grocery` 22/0;
   `--packages-only` 4/0.
 
+**Update 2026-12-30 — t_c92cbb06 landed (`d36bbc5`).** PDD D2 end-to-end reach map:
+`docs/pdd/reach.md` (rendered) ← `docs/pdd/reach-map.yml` (canonical), built by
+`scripts/check_reach_map.py`, wired as a blocking CI static step and a `scripts/verify-all.sh`
+`reach-map` check (now **54 checks**). It traces every ingested dbt source table (41 grocery +
+14 support = 55) → staging → marts / MetricFlow semantic models → Superset dataset →
+chart / dashboard tile, plus every dbt mart (52: 47 grocery + 5 support) and served semantic
+table (24), validating against the dbt tree (`sources.yml`, SQL `ref()`/`source()` graph,
+semantic YAML and `semantic_serve.py` SERVINGS; `--manifest` cross-checks a real dbt
+`manifest.json`) and the Superset seed definitions (76 datasets / 137 charts, extracted
+offline with `requests` stubbed; measured identical to test/107's live Superset meta DB
+2026-12-30 — same 76 datasets, 137 charts, 0 per-dataset count differences). Measured:
+**41 of 55 source tables reach a visual, 14 are gaps**; **51 of 76 model rows reach, 25 are
+gaps**; **8 gap cards** (`t_3927c122`, `t_7154d311`, `t_28a1142a`, `t_6dbe206b`, `t_94abe5ec`,
+`t_474c3b27`, `t_7ace43a5`, `t_4b92c809`) — every gap row names its card id. Check:
+`python3 scripts/check_reach_map.py` → `PASS reach-map: 55 sources (41 reach visual, 14 gap);
+76 models (25 gap); 76 datasets, 137 charts; 8 gap cards` rc 0; probes (chart link removed
+from the map, phantom chart added, a chart renamed in the Superset seed, a gap row stripped
+of its card, stale `reach.md`) each fail rc 1 naming the stale reference; `--manifest`
+against test/107's grocery + support manifests PASS. `bash scripts/verify-all.sh` at
+`d36bbc5`: **54 checks, 52 PASS / 1 FAIL / 1 SKIP in 6m 34s**, `reach-map` PASS 0.3 s — the
+single FAIL is `docs-counts` (pre-existing on main `4f64521`: `AGENTS.md` says 58 custom
+tests, tree has 59; owned by `t_3eb43232`, same 4 failures on a pristine `4f64521`
+worktree). No slot change, no restart, no wipe/reseed.
+
 ## 1. Inventory — what exists
 
 | id | Component | Path | Entry point | State (measured 2026-12-29) |
@@ -156,8 +180,8 @@ one exit-code fix; no new checks, still 52):
 | I-24 | CI gate | `.github/workflows/data-lab-ci.yml` (2 jobs), `ci/` (`lint_dags.py`, `check_models_documented.py`, `check_manifest_vs_dag_docs.py`, `dbt-build-ci.sh`, `tests/`) | GitHub Actions on mirror `smitimus/data-lab` | Header records live green at `f4eaf09` (run 46689678866); publish from Gitea is periodic/on demand, so new Gitea commits are not gated until the next sync. Locally ran: lint OK 21/21, models documented OK 98, manifest-vs-docs 22/0 (manifest-vs-DAG docs not runnable here — no dbt). |
 | I-25 | Image pins + CVE records | `docs/image-pins.md` (635 lines), `docs/image-pins.lock`, `docs/cve-scan-*.md`, `e2e-testing/verify-image-pins.sh`, `e2e-testing/test-image-pins.sh` | daily pin-drift job (infra cron, 05:45 ET; docs/image-pins.md Cadence) + `bash e2e-testing/verify-image-pins.sh --online --host root@<slot>` | Offline `test-image-pins.sh` PASS 38 cases; online `--host` 107 PASS 62 assertions (12 running-container checks) and 109 PASS 61 assertions (11 running-container checks), all match pins, 1 `.env pin check ok` each. Measured 2026-12-29 19:57 EST at `a581ba6`. |
 | I-26 | Install / lifecycle scripts | `install.sh`, `init.sh`, `start.sh`, `stop.sh`, `setup.sh`, `generate-secrets.sh`, `global-env-sync.py`, `scripts/*.sh` | `bash init.sh && bash start.sh`; `bash stop.sh`; `bash setup.sh -y` | Offline guards green in the suite sweep: `test-secret-bootstrap.sh` 137, `test-secret-defaults.sh` 274, `test-start-postgres-gate.sh` 11, `test-init-sh-wipe-guard.sh` 10, `test-secret-rotation-edw-minio.sh` PASS. |
-| I-27 | Documentation set | `docs/` (28 `*.md` + `image-pins.lock`), `README.md` (371 lines), `AGENTS.md` (584 lines), component READMEs (15) + `airflow/dbt/support/README.md`, `ci/README.md` | read; `e2e-testing/test-docs-gate.sh`; `python3 airflow/dags/tests/test_manifest_vs_docs.py` | Line/doc counts measured at `f82318e` (t_985605c8 round 2; were 26 `*.md` / 286 lines before the coverage docs and verify-all section). Docs guards PASS (27/0 and 22/0) and models documented 98/98. Confirmed stale/missing docs: DEF-03, DEF-04, DEF-07 — DEF-03 fixed `b9f0136`, DEF-04 fixed `61728e9`, DEF-07 fixed `bfc2ae9`. |
-| I-28 | Fast verification suite | `scripts/verify-all.sh` (data-rules contract `data-tests/column_profile.py --validate-rules`; docs `README.md` §Verify a Checkout, `e2e-testing/README.md`) | `bash scripts/verify-all.sh` (52 checks, ~5.5 min; exit 0 PASS / 1 FAIL / 2 bad invocation) | Measured 2026-12-29 at `26f884d`: exit 0 — 51 PASS / 0 FAIL / 1 SKIP in 5 m 27 s; seeded rules.json probe rc 1; re-measured at `f82318e`: 51 PASS / 0 FAIL / 1 SKIP in 5 m 25 s, probe rc 1 (D1-24). |
+| I-27 | Documentation set | `docs/` (34 `*.md` + `image-pins.lock`), `README.md` (380 lines), `AGENTS.md` (584 lines), component READMEs (15) + `airflow/dbt/support/README.md`, `ci/README.md` | read; `e2e-testing/test-docs-gate.sh`; `python3 airflow/dags/tests/test_manifest_vs_docs.py` | Line/doc counts measured at `d36bbc5` (t_c92cbb06; were 26 `*.md` / 286 lines at baseline, 28 / 371 at `f82318e`): 34 `*.md` (incl. `docs/pdd/register.md` + `docs/pdd/reach.md`; `reach-map.yml` is YAML), README 380 lines. Docs guards PASS (27/0 and 22/0) and models documented 98/98. Confirmed stale/missing docs: DEF-03, DEF-04, DEF-07 — DEF-03 fixed `b9f0136`, DEF-04 fixed `61728e9`, DEF-07 fixed `bfc2ae9`. |
+| I-28 | Fast verification suite | `scripts/verify-all.sh` (data-rules contract `data-tests/column_profile.py --validate-rules`; D2 reach map `scripts/check_reach_map.py`; docs `README.md` §Verify a Checkout, `e2e-testing/README.md`) | `bash scripts/verify-all.sh` (54 checks, ~6.5 min; exit 0 PASS / 1 FAIL / 2 bad invocation) | Measured 2026-12-29 at `26f884d`: exit 0 — 51 PASS / 0 FAIL / 1 SKIP in 5 m 27 s; seeded rules.json probe rc 1; re-measured at `f82318e`: 51 PASS / 0 FAIL / 1 SKIP in 5 m 25 s, probe rc 1 (D1-24). Re-measured at `d36bbc5` (t_c92cbb06 adds `reach-map`, 54 checks): 52 PASS / 1 FAIL / 1 SKIP in 6 m 34 s; `reach-map` PASS 0.3 s; the FAIL is `docs-counts` pre-existing on main `4f64521` (t_3eb43232). |
 
 ## 2. D1 — test and verify state
 
@@ -186,7 +210,7 @@ one exit-code fix; no new checks, still 52):
 | D1-21 | Cold-start end-to-end | full wipe cycle (D1-02) | destructive | not run (2026-12-29) | **not-run** | D1 exit criterion (a); last recorded repo baseline is a 2026-08-31 full-wipe PASS (`e2e-testing/README.md` Known-good baseline), not re-verified today. |
 | D1-22 | dbt column test coverage (grocery) | `python3 airflow/dags/tests/test_dbt_test_coverage.py` (static tier, also via `run_all.py` / CI); live proof: `dbt test` over a worker copy of the `64501c8` tree (`/tmp/probe_final_g2`) against the grocery EDW; CI proof: `bash ci/dbt-build-ci.sh` inside airflow-worker against scratch DB `grocery_ci` | read-only EDW queries; CI scratch database `grocery_ci` (created by the CI script, left in place — drop with `psql -U postgres -d postgres -c 'drop database grocery_ci;'`); no `grocery` data write, no wipe/reseed | 2026-12-29 16:37–16:47 EST | **pass** — meta-check `1746 passed, 0 failed`; coverage **101 relations / 1,645 columns: 1,052 tested (64.0%)**, 593 untested-with-reason (derived_no_invariant 258, free_text_dimension 236, nullable_by_design 58, provenance_audit 41); baseline before card 665 tested; **448 new tests** (not_null 130, range 193, accepted_values 55, grain compound-unique 37, relationships 27, unique 6); live `Done. PASS=1405 WARN=6 ERROR=0 SKIP=0 NO-OP=0 TOTAL=1411` (6 warns are pre-existing warn-tier tests); CI fixture `Done. PASS=1511 WARN=1 ERROR=0 SKIP=0 NO-OP=7 TOTAL=1519`, `== dbt build PASSED` rc 0 | Report `docs/dbt-test-coverage.md` (per-relation + untested-with-reason table), policy `airflow/dbt/grocery/coverage/{column_inventory,exemptions}.json`. **Removal probe**: deleting the added `accepted_values` on `stg_pos_coupons.coupon_type` in a copy → gate rc 1, `FAIL testable column has no test and no recorded reason: staging.stg_pos_coupons.coupon_type (text)` (`1745 passed, 1 failed`). `run_all.py` registry now 14 static / 39 total, CI static tier runs it (any fast verification entrypoint that calls `run_all.py` inherits it; note for t_985605c8). CI fixture repaired to source-domain enum values `coupon_type='percent_off'`, `deal_type='x_for_price'` (it wrote `percent`/`combo`, neither in the verisim CHECK domains). |
 | D1-23 | dbt column test coverage (support) | `python3 airflow/dags/tests/test_dbt_test_coverage.py --project airflow/dbt/support` (static tier; the same suite checks both projects by default via `run_all.py` / CI) | read-only EDW queries; no EDW data write, no wipe/reseed | 2026-12-29 16:54–17:02 EST | **pass** — meta-check `415 passed, 0 failed` (both projects `2161 passed, 0 failed`); coverage **20 relations / 395 columns: 311 tested (78.7%)**, up from 120 (30.4%), 84 untested-with-reason (`free_text_dimension` 36, `nullable_by_design` 32, `provenance_audit` 14, `derived_no_invariant` 2); **192 new tests** (not_null 73, range 105 — 101 numeric + 4 date, accepted_values 11, relationships 2, unique 1); live proof: candidate support tree in `airflow-worker:/tmp/probe_support_t43/support`, `dbt test --profiles-dir /opt/airflow/dbt --no-use-colors` → **`Done. PASS=389 WARN=0 ERROR=0 SKIP=0 NO-OP=0 TOTAL=389`** (17:02 EST); layer-order worker suite `test_dbt_layer_test_order.py` on the candidate tree `8 passed, 0 failed` | Report `docs/dbt-test-coverage-support.md` (per-relation + untested-with-reason table), policy `airflow/dbt/support/coverage/{column_inventory,exemptions}.json` (inventory refreshed from test/107 EDW, slot tree `9999f2e`). **Removal probe**: deleting the added `accepted_values` on `stg_support_tickets.sentiment` in a copy → gate rc 1, `FAIL testable column has no test and no recorded reason: staging.stg_support_tickets.sentiment (text)` (`414 passed, 1 failed`). Fixed the `psql()` ssh transport quoting so `--refresh --host` works. `run_all.py` static tier 14/0/0, `checks: 2925 passed, 0 failed`. |
-| D1-24 | Fast checkout verification suite | `bash scripts/verify-all.sh` (`--list` names + commands; `--root <dir>` judges another checkout) | none — offline, read-only; per-check logs to a fresh `$TMPDIR/verify-all.*`; only gitignored `__pycache__/` dirs and `e2e-testing/{logs,logs-reset,stub,stub-reset}/` outputs appear (9 dirs measured; `git status --porcelain` clean afterwards) | 2026-12-29 17:20:16–17:25:43 EST (tree `26f884d`); round 2 re-run at `f82318e` (5 m 25 s) | **pass** — exit 0, **51 passed / 0 failed / 1 skipped in 5 m 27 s**; `VERIFY-ALL: PASS (51 passed, 0 failed, 1 skipped) in 5m 27s`; 52 per-check `PASS`/`SKIP` lines + totals line | 52 checks = 19 explicit contract/docs/guard checks + 32 offline e2e tree guards + `column-profile-rules-guard`. Skipped on the brain host: `column-profile-rules-guard` (needs postgres server binaries or working docker; runs in full on a slot, phase 8d). Seeded-failure probe (detached worktree of `26f884d`, `data-tests/rules.json` `allow[0]` `why` removed, `--root <probe>`): exit **1**, `VERIFY-ALL: FAIL (50 passed, 1 failed, 1 skipped) in 5m 13s`, `FAIL data-rules-contract … allow entry without a why: '*._sdc_deleted_at' (rc=1)`; direct `--validate-rules --rules <mutant>` rc 1. Does NOT cover the live slot gate (`full-cycle.sh --verify`), `dbt build` (`ci/dbt-build-ci.sh`), live `column_profile.py --host`, `verify-image-pins.sh --online` or any destructive cycle — enumerated in `README.md` §Verify a Checkout. CI (`.github/workflows/data-lab-ci.yml` static job): all 51 non-conditional checks also run there (two new steps this card: `Data rules contract` = `column_profile.py --validate-rules`, `dbt docs-count guard` = `test_manifest_vs_docs.py --project airflow/dbt/grocery`; `scripts/verify-all.sh` added to the shellcheck step); `column-profile-rules-guard` is slot-only. verify-all does NOT run three static-job steps — `ci/check_manifest_vs_dag_docs.py` and `airflow/dags/tools/check_manifest_matches_files.py --project airflow/dbt/grocery` (need a parsed manifest: `dbt-core`) and shellcheck (needs `shellcheck`) — enumerated in `README.md` §Verify a Checkout. Round 2 (`f82318e`): fresh worktree re-run exit 0, 51 passed / 0 failed / 1 skipped in 5 m 25 s (52 check lines); seeded `rules.json` probe again exit 1 (50 passed / 1 failed / 1 skipped in 5 m 3 s); `--validate-rules --rules <malformed JSON>` now rc 2 (was traceback/rc 1). |
+| D1-24 | Fast checkout verification suite | `bash scripts/verify-all.sh` (`--list` names + commands; `--root <dir>` judges another checkout) | none — offline, read-only; per-check logs to a fresh `$TMPDIR/verify-all.*`; only gitignored `__pycache__/` dirs and `e2e-testing/{logs,logs-reset,stub,stub-reset}/` outputs appear (9 dirs measured; `git status --porcelain` clean afterwards) | 2026-12-29 17:20:16–17:25:43 EST (tree `26f884d`); round 2 re-run at `f82318e` (5 m 25 s) | **pass** — exit 0, **51 passed / 0 failed / 1 skipped in 5 m 27 s**; `VERIFY-ALL: PASS (51 passed, 0 failed, 1 skipped) in 5m 27s`; 52 per-check `PASS`/`SKIP` lines + totals line | 52 checks = 19 explicit contract/docs/guard checks + 32 offline e2e tree guards + `column-profile-rules-guard`. Skipped on the brain host: `column-profile-rules-guard` (needs postgres server binaries or working docker; runs in full on a slot, phase 8d). Seeded-failure probe (detached worktree of `26f884d`, `data-tests/rules.json` `allow[0]` `why` removed, `--root <probe>`): exit **1**, `VERIFY-ALL: FAIL (50 passed, 1 failed, 1 skipped) in 5m 13s`, `FAIL data-rules-contract … allow entry without a why: '*._sdc_deleted_at' (rc=1)`; direct `--validate-rules --rules <mutant>` rc 1. Does NOT cover the live slot gate (`full-cycle.sh --verify`), `dbt build` (`ci/dbt-build-ci.sh`), live `column_profile.py --host`, `verify-image-pins.sh --online` or any destructive cycle — enumerated in `README.md` §Verify a Checkout. CI (`.github/workflows/data-lab-ci.yml` static job): all 51 non-conditional checks also run there (two new steps this card: `Data rules contract` = `column_profile.py --validate-rules`, `dbt docs-count guard` = `test_manifest_vs_docs.py --project airflow/dbt/grocery`; `scripts/verify-all.sh` added to the shellcheck step); `column-profile-rules-guard` is slot-only. verify-all does NOT run three static-job steps — `ci/check_manifest_vs_dag_docs.py` and `airflow/dags/tools/check_manifest_matches_files.py --project airflow/dbt/grocery` (need a parsed manifest: `dbt-core`) and shellcheck (needs `shellcheck`) — enumerated in `README.md` §Verify a Checkout. Round 2 (`f82318e`): fresh worktree re-run exit 0, 51 passed / 0 failed / 1 skipped in 5 m 25 s (52 check lines); seeded `rules.json` probe again exit 1 (50 passed / 1 failed / 1 skipped in 5 m 3 s); `--validate-rules --rules <malformed JSON>` now rc 2 (was traceback/rc 1). **`d36bbc5` (t_c92cbb06 adds `reach-map` → 54 checks)**: full run 52 passed / 1 failed / 1 skipped in 6 m 34 s; `reach-map` PASS 0.3 s (`55 sources (41 reach visual, 14 gap); 76 models (25 gap); 76 datasets, 137 charts; 8 gap cards`); the single failure is `docs-counts` (pre-existing on main `4f64521`, `t_3eb43232`); reach-map probes all rc 1 (chart link removed, phantom chart, seed chart renamed, gap row card removed, stale reach.md). |
 
 Not run — why, in one place: the wiping cycle (D1-02), `--no-wipe` (D1-03), and the source reset cycle (D1-04) are
 excluded by the card's read-only constraint; direct `dbt run/test` was not re-run because it writes EDW tables and
@@ -276,6 +300,48 @@ e2e-testing/<name>.py`), run from the repo root `~/mirror/wt/t_6f6ca900`.
 | D2-17 | dbt clean-room build: GitHub Actions `dbt build (blocking)` → throwaway postgres | `ci/dbt-build-ci.sh` (CI; not run locally) | `ci/README.md` | covered in CI only (publish lag to GitHub mirror); not run in this audit. |
 | D2-18 | e2e harness itself: `full-cycle.sh` modes, phase guards, DOM scan guard | `test-full-cycle-guard.sh` 26 cases/81, `test-full-cycle-no-wipe.sh` 72, `test-full-cycle-drain.sh` 38, `test-harness-quoting.sh` 8, `test-dom-scan-guard.sh` 1 (sweep PASS) | `e2e-testing/README.md` | covered; DEF-03 fixed (`b9f0136`): `airflow/README.md` tier table and example outputs match the runner; DEF-06 fixed (`9999f2e`): 8c endpoint sweep + Marmot catalog gate cases in the guard. |
 
+### 3b. Reach map — every ingested data point → staging → mart/semantic model → Superset dataset → chart
+
+Map: **`docs/pdd/reach.md`** (human rendering) ← **`docs/pdd/reach-map.yml`** (canonical).
+Gate: `scripts/check_reach_map.py` — blocking CI static step "D2 reach map" and
+`scripts/verify-all.sh` check `reach-map` (t_c92cbb06, `d36bbc5`). It validates every row
+against the dbt tree (both projects' `sources.yml`, the SQL `ref()`/`source()` graph, the
+MetricFlow semantic-model / metric YAML and `semantic_serve.py` SERVINGS — the manifest
+inputs; `--manifest` additionally cross-checks real dbt manifest(s)) and against the Superset
+seed definitions (all 76 datasets / 137 charts, extracted offline with `requests` stubbed;
+identical to test/107's live Superset meta DB on 2026-12-30: 76 datasets, 137 charts, 0
+per-dataset count differences). A row marked `reaches` names its real charts; a `gap` row
+must carry a gap card id; a missing/renamed seed chart, a stale map reference or a stale
+`reach.md` fails the check.
+
+| Reach state (measured 2026-12-30 at `d36bbc5`) | Count |
+|---|---|
+| Ingested dbt source tables (41 grocery + 14 support) | **55** |
+| → `reaches visual` (names ≥1 Superset chart/tile) | **41** |
+| → `gap` (no Superset dataset with a chart; each has a gap card) | **14** |
+| dbt model rows (52 marts = 47 grocery + 5 support; 24 served `semantic.metric_*` tables) | **76** |
+| → `reaches visual` | **51** |
+| → `gap` (5 marts + 20 served metric tables; each has a gap card) | **25** |
+| Superset datasets / chart definitions in the seed inventory | **76 / 137** |
+| Gap cards (all gap rows carry one; no gaps uncarded) | **8** |
+
+| gap card | scope | rows it covers |
+|---|---|---|
+| `t_3927c122` | vendor & supplier-management: no dataset/chart for `mart_vendor_performance`; `stg_inv_dsd_delivery_items` feeds no mart | 6 sources `raw_inv.dsd_deliveries`, `raw_inv.dsd_delivery_items`, `raw_inv.short_ship_events`, `raw_inv.supplier_credit_memos`, `raw_inv.supplier_delivery_schedules`, `raw_inv.suppliers` + model `mart.mart_vendor_performance` |
+| `t_7154d311` | lost-sales / safety-stock mart has no Superset visual | `raw_inv.sku_demand_daily`, `raw_inv.stockout_events` + `mart.mart_lost_sales_safety_stock` |
+| `t_28a1142a` | returns staged, never marted or charted | `raw_pos.returns`, `raw_pos.return_items` |
+| `t_6dbe206b` | customer-household data: `int_customer_household` unreferenced, no visual | `raw_pos.customers` |
+| `t_94abe5ec` | price history staged, no downstream mart or visual | `raw_pos.price_history` |
+| `t_474c3b27` | support categories + customers staged, no downstream mart or visual | `raw_support.categories`, `raw_support.customers` |
+| `t_7ace43a5` | three marts have no Superset chart (`mart_fulfillment_operations`, `mart_inventory_summary` have datasets with 0 charts; `mart_labor_cost_as_of` has no dataset) | `mart.mart_fulfillment_operations`, `mart.mart_inventory_summary`, `mart.mart_labor_cost_as_of` |
+| `t_4b92c809` | 20 of 24 served MetricFlow metric tables have no Superset chart | 20 `semantic.metric_*` rows (all except the 4 charted: `metric_fill_rate_month`, `metric_gross_margin_pct_month`, `metric_ytd_revenue_day`, `metric_revenue_wow_growth_week`) |
+
+Reconciliation: no open card at filing time covered these scopes (register D2-03/DEF-01 was
+the freshness dashboard, fixed `8418c38`); the eight cards are new, created `blocked` with
+`parents=[t_c92cbb06]` because a dispatched worker cannot park `scheduled` — promote /
+schedule them when Chris scopes them. `docs/pdd/reach.md` §1–§3 names every source row's
+datasets and charts (137-chart dataset → chart index) and §4 lists the gap cards.
+
 ### Component docs
 
 | id | Component | Doc | Tested from live? | State |
@@ -352,7 +418,14 @@ Awaiting Chris's expansion list. Nothing is filed as runnable; no D3 card was cr
     DEF-03 fixed `b9f0136`).
   - (d) relevant docs gates pass — the automated gates pass (D1-10 `22 passed, 0 failed`; D1-11 `27 passed, 0
     failed`; D1-18 98/98); the confirmed stale claim DEF-07 is fixed (`bfc2ae9`) (DEF-03 fixed `b9f0136`, DEF-04
-    fixed `61728e9`).
+    fixed `61728e9`). `docs-counts` (`test_manifest_vs_docs.py`) is currently **4 failed** on main `4f64521`
+    (`AGENTS.md` 58 custom tests vs 59) — pre-existing, owned by `t_3eb43232`.
+  - (e) the reach map is complete — every data point reaches a semantic model, dataset, and a chart/graph —
+    **NOT MET**: `docs/pdd/reach-map.yml` / `docs/pdd/reach.md` exist and `scripts/check_reach_map.py` passes
+    (`d36bbc5`: 55 sources / 76 model rows / 76 datasets / 137 charts, register §3b), but **14 of 55 ingested
+    source tables and 25 of 76 model rows are `status: gap`** (no chart). All 8 gaps are carded
+    (`t_3927c122`, `t_7154d311`, `t_28a1142a`, `t_6dbe206b`, `t_94abe5ec`, `t_474c3b27`, `t_7ace43a5`,
+    `t_4b92c809`); the gate stays open until they close.
 - **D3 entry: CLOSED** — D1 and D2 exit are not met and no override is recorded on this card.
 
 Next step: DEF-01..DEF-07 are fixed/triaged (`8418c38`, `5c0cb7a`, `b9f0136`, `61728e9`, `3522ad7`, `9999f2e`, `bfc2ae9`) — then re-run the D1 gates
