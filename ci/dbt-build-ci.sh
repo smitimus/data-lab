@@ -16,7 +16,7 @@ DB_NAME="${CI_PGDATABASE:-grocery_ci}"
 export PGDATABASE="$DB_NAME"
 export PGHOST="${PGHOST:-postgres}"
 export PGUSER="${PGUSER:-postgres}"
-export PGPASSWORD="${PGPASSWORD:-postgres}"
+export PGPASSWORD="${PGPASSWORD:-${POSTGRES_PASSWORD:-postgres}}"
 export PGPORT="${PGPORT:-5432}"
 
 WORK="${CI_WORK_DIR:-/tmp/ci-dbt}"
