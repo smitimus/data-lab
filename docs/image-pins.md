@@ -301,6 +301,21 @@ The script probes reachability (`ssh … true`) before it looks for trivy, so an
 authentication, host or DNS failure is reported as `cannot reach <host> over ssh: …`
 and exit 2, never as "trivy is not installed".
 
+**The scanner itself is pinned and provisioned.** The slots clone a bare golden
+template, so a rebuild starts with no `/usr/local/bin/trivy` — after prod/109's
+2026-12-29 re-provision a re-scan exited 2 until trivy 0.77.0 was reinstalled by
+hand (t_1a36c4c1). `e2e-testing/install-trivy.sh` now holds the pin (0.77.0 plus
+the release tarball's sha256, verified before anything is installed) and the
+deploy's app-layer step runs it on every provision/rebuild, so a fresh slot
+answers `ssh root@<slot> 'trivy --version'` with the pinned version. On a slot
+that lost it the repair is one command — re-deploy the slot, or on the slot
+itself:
+
+```bash
+ssh -i ~/.ssh/hermes_migration root@192.168.3.9 \
+  'cd /opt/data-lab && bash e2e-testing/install-trivy.sh'
+```
+
 **The command above cannot overwrite a record.** If `docs/cve-scan-$(date -u +%F).md`
 already exists — a second scan on a UTC day that already has one, which is exactly what
 a bump-then-rescan day produces — the script exits 2 naming that file and writes
@@ -412,6 +427,13 @@ the record and the tree disagree. Detection is cheap and boring; a bump is a
 decision. Re-run the CVE scan whenever a bump happens — Trivy's database moves
 daily, so a scan result is a dated record, not a standing claim, and the committed
 `docs/cve-scan-*.md` files are that history.
+
+Trivy itself is a pinned slot tool, not a stack image: `e2e-testing/install-trivy.sh`
+holds the version (0.77.0) and its sha256, and the deploy's app-layer step installs
+it on every provision/rebuild, so a rebuilt slot no longer starts without a
+scanner (t_1a36c4c1). Moving the scanner is a deliberate edit to that one file —
+and to the counts it produces; a slot that is missing trivy repairs with
+`bash /opt/data-lab/e2e-testing/install-trivy.sh`.
 
 The scheduled run behind that claim is Hermes cron job `57419f9b4402` ("Image pin
 drift (test/107 + prod/109)", profile `infra-dev`, `45 5 * * *` America/New_York —

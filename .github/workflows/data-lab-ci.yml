@@ -308,6 +308,7 @@ jobs:
           bash e2e-testing/test-harness-quoting.sh
           bash e2e-testing/test-health-probe-gate.sh
           bash e2e-testing/test-init-sh-wipe-guard.sh
+          bash e2e-testing/test-install-trivy.sh
           bash e2e-testing/test-pg-tls.sh
           bash e2e-testing/test-raw-contract-gate.sh
           bash e2e-testing/test-repair-timeclock-break-pairs.sh

@@ -641,6 +641,16 @@ bash test-rustfs-battery.sh     # the RustFS swap gate (t_ed910a6f): boots the
                                 # Needs docker + boto3; touches no stack file.
                                 # Numbers and the one S3 deviation: docs/rustfs.md
 
+bash install-trivy.sh              # Install the PINNED Trivy (0.77.0) into /usr/local/bin,
+                                # sha256-verified against the pin in the script (t_1a36c4c1).
+                                # Idempotent: a binary already answering 0.77.0 exits 0 with
+                                # no download; a wrong/missing version is fetched, checked and
+                                # installed, and its `Version:` line read back. The deploy's
+                                # app-layer step runs this on every provision/rebuild (the
+                                # golden template is bare), so a fresh slot has trivy; on a
+                                # slot that lost it this is the one-command repair:
+                                #   bash /opt/data-lab/e2e-testing/install-trivy.sh
+
 bash cve-scan.sh [--host <t>] [--ssh-key <k>]   # Trivy CVE scan of the pinned image set (t_c7a88c03).
                                 # Reads docs/image-pins.lock — the reviewed set, not
                                 # the compose files — and writes a dated record to
@@ -663,6 +673,15 @@ bash cve-scan.sh [--host <t>] [--ssh-key <k>]   # Trivy CVE scan of the pinned i
                                 # records are committed evidence other files cite by name
                                 # (t_389a518d) — see docs/image-pins.md step 3.
                                 # See docs/image-pins.md.
+
+bash test-install-trivy.sh       # offline guard for install-trivy.sh (t_1a36c4c1):
+                                # a binary already at the pin exits 0 with no download, a
+                                # wrong version is not "already installed", a failed or
+                                # tampered download (stub curl / local tarball) refuses
+                                # with sha256 MISMATCH and installs nothing, and an
+                                # architecture with no pinned tarball refuses before
+                                # downloading. TRIVY_TEST_LIVE=1 adds the real GitHub
+                                # download into a temp dir (~50 MB, needs network).
 
 bash test-cve-scan.sh           # offline guard for cve-scan.sh's image loop
                                 # (t_aaee8d1d). Its ssh stub DRAINS STDIN exactly as
