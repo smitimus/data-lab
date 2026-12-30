@@ -236,10 +236,20 @@ models:
       direction='outbound' (agent-dialled callbacks triggered by an inbound contact
       that ended abandoned / follow_up_ticket / voicemail). This mart deliberately
       reports the queue's whole voice-channel workload, so it BLENDS both
-      directions: calls_offered = calls_inbound + calls_outbound, and EVERY other
-      column (abandonment_pct, answer times, queue wait, effort averages, disposition
-      counts, resolution rates) has both directions in its population. Consequences
-      that must not be discovered from a dashboard:
+      directions, over TWO explicit populations — ALL-OFFERED (every row in the
+      day, queue group, inbound + outbound): calls_offered, calls_abandoned,
+      abandonment_pct, avg_speed_of_answer_offered_seconds, p80_offered_seconds,
+      avg_queue_wait_seconds, p80_queue_wait_seconds, avg_talk_seconds,
+      avg_hold_seconds, avg_acw_seconds, talk_minutes, calls_resolved,
+      calls_follow_up_ticket, calls_transferred, calls_voicemail,
+      calls_abandoned_by_disposition, calls_with_follow_up_ticket,
+      calls_with_second_contact; and CONNECTED / ANSWERED (was_connected rows
+      only — connected inbound calls + answered callbacks): calls_answered,
+      avg_speed_of_answer_seconds, resolution_pct, strict_resolution_pct (both
+      divide by calls_answered). avg_handle_seconds / handle_minutes average /
+      sum non-NULL handle_seconds only, so abandoned inbound calls and unanswered
+      callbacks (handle_seconds IS NULL there) drop out of those two as well.
+      Consequences that must not be discovered from a dashboard:
 
       * an outbound callback is NEVER abandoned (source leaves abandoned = false on
         it), so outbound rows widen abandonment_pct's denominator without ever adding
@@ -280,8 +290,12 @@ models:
         description: >
           Every call in the (day, queue) row = calls_inbound + calls_outbound
           (inbound queue offers + outbound callback attempts). Volume only — the
-          denominator of abandonment_pct and the other rates is this same all-offered
-          population, so outbound callbacks are in it.
+          denominator of abandonment_pct and of the other all-offered measures
+          (answer-time-offered, queue wait, talk/hold/acw, disposition counts) is
+          this same all-offered population, so outbound callbacks are in it. The
+          answered-population measures — avg_speed_of_answer_seconds, resolution_pct
+          and strict_resolution_pct — divide by calls_answered instead (connected
+          calls only: connected inbound calls + answered callbacks).
       - name: calls_inbound
         description: >
           direction='inbound' queue offers in the row. The inbound-only abandonment

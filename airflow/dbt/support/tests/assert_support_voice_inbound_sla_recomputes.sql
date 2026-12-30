@@ -29,8 +29,11 @@
 -- has vanished from the mart is reported too.
 --
 -- The blended columns (abandonment_pct, avg_speed_of_answer_seconds, ...) are a
--- published contract of their own over ALL offered calls and are deliberately
--- NOT recomputed here.
+-- published contract of their own and are deliberately NOT recomputed here:
+-- they span two populations — every offered row for abandonment_pct and the
+-- offered-population measures, connected calls only for
+-- avg_speed_of_answer_seconds and the two resolution rates (see the mart's
+-- header § 4).
 
 with source as (
     select

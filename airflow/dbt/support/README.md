@@ -331,9 +331,19 @@ Since verisim t_d7b54aac (release 1.3.18) `voice.calls` carries both
 `direction='inbound'` (queue offers) and `direction='outbound'` (agent-dialled
 callbacks triggered by an inbound contact that ended abandoned, follow_up_ticket or
 voicemail). The mart reports the queue's whole voice-channel workload, so it blends
-both: `calls_offered = calls_inbound + calls_outbound`, and every other column
-(`abandonment_pct`, answer times, queue wait, effort averages, disposition counts,
-resolution rates) has both directions in its population. Two consequences are
+both over TWO explicit populations: ALL-OFFERED (every row in the day, queue group,
+inbound + outbound) — `calls_offered`, `calls_abandoned`, `abandonment_pct`,
+`avg_speed_of_answer_offered_seconds` / `p80_offered_seconds`, `avg_queue_wait_seconds` /
+`p80_queue_wait_seconds`, `avg_talk_seconds` / `avg_hold_seconds` / `avg_acw_seconds`,
+`talk_minutes` and the disposition counts (`calls_resolved`, `calls_follow_up_ticket`,
+`calls_transferred`, `calls_voicemail`, `calls_abandoned_by_disposition`,
+`calls_with_follow_up_ticket`, `calls_with_second_contact`); and CONNECTED / ANSWERED
+(`was_connected` rows only — connected inbound calls + answered callbacks) —
+`calls_answered`, `avg_speed_of_answer_seconds`, `resolution_pct` and
+`strict_resolution_pct` (both divide by `calls_answered`), while `avg_handle_seconds` /
+`handle_minutes` average / sum non-NULL `handle_seconds` only, so abandoned inbound
+calls and unanswered callbacks (`handle_seconds` IS NULL there) drop out of those two
+as well. Two consequences are
 published rather than left to be discovered on a dashboard: an outbound callback is
 never abandoned, so outbound rows widen `abandonment_pct`'s denominator without ever
 adding to its numerator; and an UNANSWERED callback (`connect_dt` NULL,

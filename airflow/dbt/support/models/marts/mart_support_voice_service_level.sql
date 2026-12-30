@@ -53,17 +53,38 @@
 --    direction='inbound' (queue offers, unchanged) and direction='outbound'
 --    (agent-dialled callbacks triggered by an inbound contact that ended
 --    abandoned, follow_up_ticket or voicemail). No schema change: the source's
---    CHECK already allowed both. Population of every column:
+--    CHECK already allowed both. Volume columns:
 --
 --      calls_offered   every call in the (day, queue) row, INBOUND + OUTBOUND
 --                      (= calls_inbound + calls_outbound). Volume only.
 --      calls_inbound   direction='inbound'  — the inbound queue offers
 --      calls_outbound  direction='outbound' — agent-dialled callback attempts
 --
---    Every OTHER column (abandonment_pct, answer times, queue wait, effort,
---    disposition counts, resolution rates) is computed over ALL offered calls —
---    BOTH directions in the denominator. What that means, so nobody has to
---    discover it from a dashboard:
+--    The blended columns do NOT all share one denominator. Two populations exist
+--    and this is the whole split:
+--
+--    ALL-OFFERED — every row in the (day, queue) group, INBOUND + OUTBOUND:
+--      calls_offered, calls_abandoned, abandonment_pct,
+--      avg_speed_of_answer_offered_seconds, p80_offered_seconds,
+--      avg_queue_wait_seconds, p80_queue_wait_seconds, avg_talk_seconds,
+--      avg_hold_seconds, avg_acw_seconds, talk_minutes, calls_resolved,
+--      calls_follow_up_ticket, calls_transferred, calls_voicemail,
+--      calls_abandoned_by_disposition, calls_with_follow_up_ticket,
+--      calls_with_second_contact.
+--
+--    CONNECTED / ANSWERED — was_connected rows only (connected inbound calls +
+--    answered outbound callbacks):
+--      calls_answered, avg_speed_of_answer_seconds (non-NULL
+--      speed_of_answer_seconds), resolution_pct, strict_resolution_pct (both
+--      divide by calls_answered). avg_handle_seconds and handle_minutes
+--      average / sum non-NULL handle_seconds only, so abandoned inbound calls
+--      and unanswered callbacks (handle_seconds IS NULL there) drop out of
+--      those two as well — connected calls only in practice.
+--      avg_answer_minus_queue_wait_seconds subtracts the offered-population
+--      avg_queue_wait_seconds from the connected-population
+--      avg_speed_of_answer_seconds.
+--
+--    What that means, so nobody has to discover it from a dashboard:
 --      * an outbound callback is NEVER abandoned (the source leaves
 --        abandoned = false on every outbound row), so outbound rows widen
 --        abandonment_pct's denominator without ever adding to its numerator:
