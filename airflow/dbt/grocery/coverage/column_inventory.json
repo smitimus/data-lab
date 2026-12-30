@@ -4,7 +4,7 @@
  "source": {
   "slot": "test/107 (192.168.3.7)",
   "slot_tree": "2ee346c",
-  "dbt_tree_vs_repo_main": "refreshed from the slot tree at 2ee346c (t_8f8f69c1); the only airflow/dbt change since 9999f2e is stg_inv_products (+supplier_assigned_at, +supplier_assigned_at_available) and stg_ordering_store_orders (+created_at); t_3927c122 folded stg_inv_dsd_delivery_items into mart_vendor_performance (+6 columns, positions 75-80), mart rebuilt on test/107 and measured 2026-12-30 14:56 EST",
+  "dbt_tree_vs_repo_main": "refreshed from the slot tree at 2ee346c (t_8f8f69c1); the only airflow/dbt change since 9999f2e is stg_inv_products (+supplier_assigned_at, +supplier_assigned_at_available) and stg_ordering_store_orders (+created_at); t_3927c122 folded stg_inv_dsd_delivery_items into mart_vendor_performance (+6 columns, positions 75-80), mart rebuilt on test/107 and measured 2026-12-30 14:56 EST; t_28a1142a built two returns marts (mart_returns_analysis 15 columns, mart_department_returns 13 columns), measured on test/107 2026-12-30 15:36 EST",
   "stats_measured": "2026-12-30, test_dbt_test_coverage.py --refresh --host 192.168.3.7 (read-only) against the EDW on test/107 after the 2ee346c staging build",
   "what_it_is": "model -> column -> type + measured nullfraction/distinct/min/max; the policy gate compares this against every dbt test"
  },
@@ -3196,6 +3196,145 @@
      "distinct": 835,
      "min": "0.69",
      "max": "84.86"
+    }
+   ]
+  },
+  "mart.mart_department_returns": {
+   "model": "mart_department_returns",
+   "schema": "mart",
+   "resource": "model",
+   "path": "models/marts/mart_department_returns.sql",
+   "rows": 11,
+   "columns": [
+    {
+     "name": "department_id",
+     "type": "text",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 11,
+     "min": "00d43163-5fdc-4529-ba67-c403a4bfd369",
+     "max": "f6d269d0-1560-4dbb-ad58-67104dcd9ad9"
+    },
+    {
+     "name": "department_name",
+     "type": "text",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 11,
+     "min": "Bakery",
+     "max": "Snacks & Candy"
+    },
+    {
+     "name": "transaction_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 11,
+     "min": "15231",
+     "max": "43856"
+    },
+    {
+     "name": "units_sold",
+     "type": "numeric",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 11,
+     "min": "26138.0",
+     "max": "72485.0"
+    },
+    {
+     "name": "net_sales_revenue",
+     "type": "numeric",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 11,
+     "min": "268306.040",
+     "max": "780004.850"
+    },
+    {
+     "name": "return_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 11,
+     "min": "3860",
+     "max": "12815"
+    },
+    {
+     "name": "return_line_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 11,
+     "min": "3993",
+     "max": "13361"
+    },
+    {
+     "name": "returned_units",
+     "type": "numeric",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 11,
+     "min": "5430.842",
+     "max": "16489.557"
+    },
+    {
+     "name": "restocked_units",
+     "type": "numeric",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 7,
+     "min": "0",
+     "max": "7504.296"
+    },
+    {
+     "name": "refund_amount",
+     "type": "numeric",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 11,
+     "min": "57788.88",
+     "max": "182033.77"
+    },
+    {
+     "name": "refund_rate_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 10,
+     "min": "21.02",
+     "max": "23.56"
+    },
+    {
+     "name": "return_unit_rate_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 11,
+     "min": "19.59",
+     "max": "22.90"
+    },
+    {
+     "name": "restock_rate_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 6,
+     "min": "0.0",
+     "max": "46.6"
     }
    ]
   },
@@ -8916,6 +9055,165 @@
      "distinct": 1,
      "min": "19205.32",
      "max": "19205.32"
+    }
+   ]
+  },
+  "mart.mart_returns_analysis": {
+   "model": "mart_returns_analysis",
+   "schema": "mart",
+   "resource": "model",
+   "path": "models/marts/mart_returns_analysis.sql",
+   "rows": 3154,
+   "columns": [
+    {
+     "name": "return_date",
+     "type": "date",
+     "nullable": true,
+     "position": 1,
+     "nulls": 0,
+     "distinct": 46,
+     "min": "2026-11-15",
+     "max": "2026-12-30"
+    },
+    {
+     "name": "location_id",
+     "type": "text",
+     "nullable": true,
+     "position": 2,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "3c38434e-e2ad-4640-9824-dd6007a80263",
+     "max": "a761b064-8a0a-4f94-9007-a2100aa39d18"
+    },
+    {
+     "name": "location_name",
+     "type": "text",
+     "nullable": true,
+     "position": 3,
+     "nulls": 0,
+     "distinct": 3,
+     "min": "Mega Lo Mart #1",
+     "max": "Mega Lo Mart #3"
+    },
+    {
+     "name": "department_id",
+     "type": "text",
+     "nullable": true,
+     "position": 4,
+     "nulls": 0,
+     "distinct": 11,
+     "min": "00d43163-5fdc-4529-ba67-c403a4bfd369",
+     "max": "f6d269d0-1560-4dbb-ad58-67104dcd9ad9"
+    },
+    {
+     "name": "department_name",
+     "type": "text",
+     "nullable": true,
+     "position": 5,
+     "nulls": 0,
+     "distinct": 11,
+     "min": "Bakery",
+     "max": "Snacks & Candy"
+    },
+    {
+     "name": "category",
+     "type": "text",
+     "nullable": true,
+     "position": 6,
+     "nulls": 0,
+     "distinct": 26,
+     "min": "Alcohol",
+     "max": "Vegetables"
+    },
+    {
+     "name": "return_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 7,
+     "nulls": 0,
+     "distinct": 197,
+     "min": "0",
+     "max": "242"
+    },
+    {
+     "name": "return_line_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 8,
+     "nulls": 0,
+     "distinct": 199,
+     "min": "0",
+     "max": "248"
+    },
+    {
+     "name": "returned_units",
+     "type": "numeric",
+     "nullable": true,
+     "position": 9,
+     "nulls": 0,
+     "distinct": 1857,
+     "min": "0",
+     "max": "302.746"
+    },
+    {
+     "name": "restocked_units",
+     "type": "numeric",
+     "nullable": true,
+     "position": 10,
+     "nulls": 0,
+     "distinct": 798,
+     "min": "0",
+     "max": "134.620"
+    },
+    {
+     "name": "refund_amount",
+     "type": "numeric",
+     "nullable": true,
+     "position": 11,
+     "nulls": 0,
+     "distinct": 2397,
+     "min": "0",
+     "max": "3214.45"
+    },
+    {
+     "name": "transaction_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 12,
+     "nulls": 0,
+     "distinct": 525,
+     "min": "0",
+     "max": "727"
+    },
+    {
+     "name": "units_sold",
+     "type": "numeric",
+     "nullable": true,
+     "position": 13,
+     "nulls": 0,
+     "distinct": 1246,
+     "min": "0",
+     "max": "1087.0"
+    },
+    {
+     "name": "net_sales_revenue",
+     "type": "numeric",
+     "nullable": true,
+     "position": 14,
+     "nulls": 0,
+     "distinct": 2949,
+     "min": "0",
+     "max": "11641.790"
+    },
+    {
+     "name": "refund_rate_pct",
+     "type": "numeric",
+     "nullable": true,
+     "position": 15,
+     "nulls": 170,
+     "distinct": 1868,
+     "min": "0.00",
+     "max": "105525.00"
     }
    ]
   },
@@ -17272,7 +17570,7 @@
   }
  },
  "totals": {
-  "relations": 101,
-  "columns": 1654
+  "relations": 103,
+  "columns": 1682
  }
 }

@@ -2,16 +2,16 @@
 
 Generated from `airflow/dbt/grocery/coverage/column_inventory.json` + `airflow/dbt/grocery/coverage/exemptions.json` and the project's YAML/singular tests by `airflow/dags/tests/test_dbt_test_coverage.py --write-report`.
 
-Measured: 2026-12-30 against test/107 (192.168.3.7) EDW (slot tree `2ee346c`; refreshed from the slot tree at 2ee346c (t_8f8f69c1); the only airflow/dbt change since 9999f2e is stg_inv_products (+supplier_assigned_at, +supplier_assigned_at_available) and stg_ordering_store_orders (+created_at); t_3927c122 folded stg_inv_dsd_delivery_items into mart_vendor_performance (+6 columns, positions 75-80), mart rebuilt on test/107 and measured 2026-12-30 14:56 EST).
+Measured: 2026-12-30 against test/107 (192.168.3.7) EDW (slot tree `2ee346c`; refreshed from the slot tree at 2ee346c (t_8f8f69c1); the only airflow/dbt change since 9999f2e is stg_inv_products (+supplier_assigned_at, +supplier_assigned_at_available) and stg_ordering_store_orders (+created_at); t_3927c122 folded stg_inv_dsd_delivery_items into mart_vendor_performance (+6 columns, positions 75-80), mart rebuilt on test/107 and measured 2026-12-30 14:56 EST; t_28a1142a built two returns marts (mart_returns_analysis 15 columns, mart_department_returns 13 columns), measured on test/107 2026-12-30 15:36 EST).
 
 ## Totals
 
 | metric | value |
 |---|---|
-| relations (models + snapshots) | 101 |
-| columns | 1654 |
-| tested | 1062 (64.2%) |
-| untested, with recorded reason | 592 (35.8%) |
+| relations (models + snapshots) | 103 |
+| columns | 1682 |
+| tested | 1090 (64.8%) |
+| untested, with recorded reason | 592 (35.2%) |
 | &nbsp;&nbsp;reason `derived_no_invariant` | 257 |
 | &nbsp;&nbsp;reason `free_text_dimension` | 236 |
 | &nbsp;&nbsp;reason `nullable_by_design` | 58 |
@@ -48,6 +48,7 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 | `mart.mart_delivery_performance` | 14 | 8 | 57% |
 | `mart.mart_department_labor` | 18 | 10 | 56% |
 | `mart.mart_department_performance` | 11 | 7 | 64% |
+| `mart.mart_department_returns` | 13 | 13 | 100% |
 | `mart.mart_department_shrinkage` | 15 | 7 | 47% |
 | `mart.mart_employee_cost` | 22 | 10 | 45% |
 | `mart.mart_employee_hours_vs_schedule` | 21 | 13 | 62% |
@@ -76,6 +77,7 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 | `mart.mart_product_price_elasticity` | 18 | 14 | 78% |
 | `mart.mart_promotion_effectiveness` | 27 | 21 | 78% |
 | `mart.mart_promotion_redemption` | 19 | 10 | 53% |
+| `mart.mart_returns_analysis` | 15 | 15 | 100% |
 | `mart.mart_route_efficiency` | 19 | 12 | 63% |
 | `mart.mart_shrink_analysis` | 13 | 8 | 62% |
 | `mart.mart_shrinkage_analysis` | 13 | 9 | 69% |
