@@ -211,6 +211,14 @@
     {
       "column": "semantic.*.*_growth",
       "why": "Period-over-period growth is a signed change measure (difference of two periods), negative by definition when the comparison period falls — like delta/variance; both revenue_dod_growth and revenue_wow_growth carry both signs on test/107 2026-12-29."
+    },
+    {
+      "column": "mart.mart_support_ticket_sla.reopen_count_mismatch",
+      "why": "Diagnostic counter of a SOURCE contract violation, and 0 by construction while the source keeps its two records in step: verisim support tickets.py maybe_reopen_tickets sets reopen_count = reopen_count + 1 and inserts the 'reopened' ticket_actions row in the same transaction. Measured on test/107 after the 2026-12-30 1.3.21 reset (13,341 tickets, 401 reopened tickets, sum(reopen_count) 600 = 600 'reopened' actions, 0 tickets with a reopen_count and no action): 0 on all 186 (day, queue) rows. A non-zero cell is a real source defect — the counter is published on the mart so it stays visible."
+    },
+    {
+      "column": "mart.mart_support_ticket_sla.reopen_action_without_count",
+      "why": "The inverse arm of mart_support_ticket_sla.reopen_count_mismatch: a 'reopened' action the ticket's reopen_count does not account for. The same generator transaction writes both, so it is 0 by construction on a healthy source — 0 on all 186 (day, queue) rows measured on test/107 after the 2026-12-30 1.3.21 reset (600 'reopened' actions = sum(reopen_count) over 13,341 tickets). A non-zero cell is a real source defect."
     }
   ],
   "must_not_regress": [
