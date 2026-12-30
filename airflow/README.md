@@ -1335,6 +1335,48 @@ python3 airflow/dags/tests/test_support_ingest_transition.py
 docker exec airflow-worker python /opt/airflow/dags/tests/test_support_ingest_transition.py
 ```
 
+### The support read cut is the route's read END, not its task start (t_b3f4b7b8)
+
+`support_ingest_api`'s `cut_from` contract is the one the grocery DAG documents
+above: a referenced route's delta window ENDS at the latest read cut of the routes
+that reference it, so both sides of every foreign key are judged at one instant.
+What each route REPORTED as its cut used to be `extracted_at` — the task-start
+`datetime.now()` — which precedes the first page query: a `full` route's page 1
+runs its `COUNT(*)` over the ~3.5M-row ticket table first (~20 s) and its keyset
+walk then returns rows committed after that. `support_tickets` (incremental)
+windowed to `max(cut_from children)` = the TASK START of
+`support_ticket_comments` / `support_ticket_actions`, so a ticket created in that
+~22 s gap was excluded from the parent while a child page carried its rows.
+
+Measured on test/107, `manual_t_2d275635_ingest_20261230T1228Z` (2026-12-30
+07:25–07:47 EST, verisim-support 1.3.21): `support_ticket_actions` task started
+07:36:20.502 EST and reported cut `2026-12-30T12:36:20.814839+00:00`; ticket
+`e2c651d2-…` and its two actions were inserted 22 s later (07:36:43.068 EST);
+`support_tickets` ran `created_before=12:36:20.814839+00:00`; `raw_support.ticket_actions`
+held 2 orphan rows, `dbt_test_staging` FAILED on
+`relationships_stg_support_ticket_actions_ticket_id__ticket_id__ref_stg_support_tickets_`.
+
+The cut is now captured after the route's LAST page response (`read_end` in
+`ingest_table`), never at task start. The read END is the sound upper bound on
+the rows a load landed — page 1 is not the newest page when the walk pages by a
+backdated business clock (`created_dt`), so a row inserted while the walk runs
+can be served on a later page with a later insert clock — and it is always after
+the first-page query. The delta's own window bound (`window_end`, sent as
+`created_before`/`updated_before`) is unchanged: a window bound is not a read
+instant (t_53815d68). A `cut_from` route whose children returned no cut now warns
+instead of silently falling back to its own task start.
+
+Proved by `dags/tests/test_support_ingest_transition.py` (four checks, each
+failing on the pre-fix module: a slow page reports a cut later than `window_end`
+and at/after the page it landed; a two-page walk is covered to its LAST page; a
+parent's clock passes carry the child's reported cut; the no-cut fallback warns)
+and live on test/107, `manual_t_b3f4b7b8_ingest_20261230T1826Z` (2026-12-30 13:25
+EST): 15/15 tasks success, `verify_raw_vs_source` 14 tables reconciled,
+`support_tickets`' `created_before`/`updated_before` = `18:25:22.775047+00:00` =
+the `support_ticket_actions` cut (the actions' task-start bound it used before was
+`18:25:11.409158+00:00`), orphan `raw_support.ticket_actions` rows = 0 and
+`raw_support.ticket_comments` orphans = 0.
+
 ### The support pipeline's list is guarded the same way (t_e2095aa8)
 
 `support_ingest_api.REFERENCING_ROUTES` is the same declaration for the support
