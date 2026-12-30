@@ -361,6 +361,22 @@ NULL; and an unanswered callback is handled but NOT answered (`was_answered` is
 voice and `assert_support_abandon_rate_definition` still holds — the HANDLED
 denominator is why.
 
+**Team leads are agents here, and since verisim t_4b597c40 (1.3.19) the source
+routes to them.** `department in ('agent','team_lead')` matches the source's
+`/support/agents/performance` endpoint. Before 1.3.19 the generator routed
+contacts to `department='agent'` only, so team leads had zero interactions and
+this mart's `department` column was constant `'agent'`; since 1.3.19
+`support.tickets.assigned_agent_id`, `voice.calls.agent_id` and
+`chat.sessions.agent_id` can name an active team lead (routing on
+`department in ('agent','team_lead')` + queue skill). Measured on test/107
+2026-12-30 after the delta re-ingest: 27 `team_lead` rows of 2,930, present on
+all three channels, 0 `qa`/`training`/`management` rows. The share is a staffing
+fact, not a performance one: team leads carry all six queue codes in
+`skill_groups` while agents hold 1-3, so in verisim-dev's fresh 11-of-57 probe
+they took 47-49% of contacts (tickets 6,465/13,348, voice 11,760/24,017, chat
+3,579/7,615) and `handle_seconds_vs_typical`'s per-day peer median moves with
+them. A delta-fed slot keeps its historical days agent-only until reseeded.
+
 **sNPS aggregates on the CONTACT's day, not the survey's `sent_date`.** Measured
 lag over 27,355 surveys: 25,876 (94.6%) same day, 1,479 (5.4%) one day later.
 Aggregating responses by `sent_date` against a same-date denominator compares two

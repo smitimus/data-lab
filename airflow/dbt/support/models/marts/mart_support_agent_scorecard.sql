@@ -9,6 +9,26 @@
 -- Note that team leads are counted as agents: they take contacts, and excluding
 -- them would quietly move their volume onto the agents they helped.
 --
+-- Since verisim t_4b597c40 (1.3.19) the source ROUTES to them too: a ticket's
+-- assigned_agent_id, a voice call's agent_id and a chat session's agent_id can
+-- name an active `team_lead` employee — routing is on the two contact
+-- departments plus the queue skill — so team-lead rows are generated rather
+-- than hypothetical. Measured on test/107 2026-12-30 after the delta re-ingest:
+-- 27 `team_lead` rows of 2,930 (11 distinct team-lead agents on the newest day)
+-- and 0 `qa`/`training`/`management` rows on tickets, voice or chat.
+--
+-- SHARE CAVEAT before ranking on a fresh slot: team leads are seeded with all
+-- six queue codes in `skill_groups` while agents hold 1-3, so queue-skill
+-- routing sends team leads a large share of contacts. In verisim-dev's fresh
+-- 30-day probe of 11 team leads in 57 contact-department employees that was
+-- tickets 6,465/13,348, voice 11,760/24,017 and chat 3,579/7,615 — 47-49%. On
+-- test/107 it is lower — 11 team leads in 91 active contact-department
+-- employees — and lower again on a delta-fed slot, because the created_at delta
+-- ingest leaves historical days agent-only until the source is reseeded.
+-- `handle_seconds_vs_typical` compares each agent to the per-day peer MEDIAN,
+-- which a high-volume team-lead population moves too — a fact about the
+-- staffing seed, not about performance.
+--
 -- WORK ATTRIBUTION — THE PART THAT IS EASY TO GET WRONG
 -- `assigned_agent_id` / `agent_id` holds only the LAST assignee. An agent who
 -- handled a ticket and then handed it to a colleague still shows the colleague as

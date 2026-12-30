@@ -479,7 +479,14 @@ models:
       same two departments the source's own agent-performance endpoint uses
       (base/api/main.py:3265). Team leads are counted as agents because they take
       contacts, and excluding them would move their volume onto the agents who
-      helped.
+      helped. Since verisim t_4b597c40 (1.3.19) the source routes tickets, voice
+      and chat to active team_lead employees, so team-lead rows are real
+      (measured on test/107 2026-12-30 after the delta re-ingest: 27 team_lead
+      rows of 2,930; 0 qa/training/management rows). Team leads carry all six
+      queue codes in skill_groups against 1-3 for agents, so on a fresh backfill
+      they take 47-49% of contacts (11-of-57 probe) and move the per-day peer
+      median that handle_seconds_vs_typical compares against; a delta-fed slot
+      keeps its historical days agent-only until the source is reseeded.
 
       WORK ATTRIBUTION IS THE PART THAT IS EASY TO GET WRONG. assigned_agent_id holds
       only the LAST assignee, so an agent who handled a ticket and handed it on still
