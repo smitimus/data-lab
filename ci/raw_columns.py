@@ -1,5 +1,7 @@
-# GENERATED from the live EDW by ci/dump_raw_columns.py on 2026-11-29.
-# 41 tables, 570 columns, every one of type `text` (that is what the
+# GENERATED from the live EDW by ci/dump_raw_columns.py on 2026-11-29, plus the
+# one column verisim 1.3.23 added (t_6dde0c4a: raw_inv.products.supplier_assigned_at,
+# measured on test/107 at 2026-12-30 and re-dumped for that key only).
+# 41 tables, 571 columns, every one of type `text` (that is what the
 # landzone really holds: grocery_ingest_api._ensure_table builds each table
 # from the Verisim API JSON payload, so every value arrives as text and each
 # staging model does its own casting).
@@ -29,7 +31,7 @@ RAW_COLUMNS: dict[str, list[str]] = {
     "raw_hr.schedules": ["schedule_id", "location_id", "employee_id", "scheduled_date", "department", "shift_start", "shift_end", "status", "created_at", "_sdc_extracted_at", "_sdc_batched_at", "_sdc_deleted_at"],
     "raw_inv.dsd_deliveries": ["dsd_delivery_id", "schedule_id", "supplier_id", "supplier_name", "location_id", "location_name", "delivery_date", "delivered_at", "scheduled_window", "total_units", "total_value", "line_count", "created_at", "_sdc_extracted_at", "_sdc_batched_at", "_sdc_deleted_at"],
     "raw_inv.dsd_delivery_items": ["dsd_item_id", "dsd_delivery_id", "supplier_id", "supplier_name", "location_id", "location_name", "delivery_date", "product_id", "product_name", "category", "quantity_delivered", "unit_cost", "line_total", "created_at", "_sdc_extracted_at", "_sdc_batched_at", "_sdc_deleted_at"],
-    "raw_inv.products": ["inv_product_id", "product_id", "product_name", "category", "sku", "reorder_point", "reorder_qty", "unit_of_measure", "supplier_id", "supplier_name", "lead_time_days", "_sdc_extracted_at", "_sdc_batched_at", "_sdc_deleted_at"],
+    "raw_inv.products": ["inv_product_id", "product_id", "product_name", "category", "sku", "reorder_point", "reorder_qty", "unit_of_measure", "supplier_id", "supplier_name", "lead_time_days", "supplier_assigned_at", "_sdc_extracted_at", "_sdc_batched_at", "_sdc_deleted_at"],
     "raw_inv.receipt_items": ["receipt_item_id", "receipt_id", "product_id", "product_name", "category", "quantity", "unit_cost", "line_total", "received_dt", "supplier_name", "location_id", "_sdc_extracted_at", "_sdc_batched_at", "_sdc_deleted_at"],
     "raw_inv.receipts": ["receipt_id", "load_id", "location_id", "received_dt", "supplier_name", "po_number", "total_cost", "line_items", "_sdc_extracted_at", "_sdc_batched_at", "_sdc_deleted_at"],
     "raw_inv.short_ship_events": ["short_ship_id", "fulfillment_item_id", "fulfillment_id", "supplier_id", "supplier_name", "product_id", "product_name", "category", "location_id", "location_name", "detected_source", "quantity_requested", "quantity_picked", "quantity_short", "unit_cost", "short_value", "promised_lead_time_days", "realized_lead_time_days", "is_creditable", "event_dt", "scenario_tag", "created_at", "_sdc_extracted_at", "_sdc_batched_at", "_sdc_deleted_at"],
@@ -66,5 +68,5 @@ RAW_COLUMNS: dict[str, list[str]] = {
 }
 
 SNAPSHOT_TABLE_COUNT = 41
-SNAPSHOT_COLUMN_COUNT = 570
-SNAPSHOT_DUMPED_ON = "2026-11-29"
+SNAPSHOT_COLUMN_COUNT = 571
+SNAPSHOT_DUMPED_ON = "2026-12-30"

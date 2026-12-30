@@ -845,6 +845,55 @@ jobs:
           echo "promotion fixture harness went RED on both flag constants and named the boundary row"
           rm -rf "$MUT"
 
+      # BLOCKING. SEMA-30's epoch scope (verisim t_6dde0c4a, data-lab
+      # t_8f8f69c1): `assert_store_orders_exclude_dsd_vendor_skus` now scopes a
+      # store-order line to the product's CURRENT vendor-assignment epoch using
+      # the row WRITE clock (`stg_ordering_store_orders.created_at >=
+      # stg_inv_products.supplier_assigned_at`). On the live slots the scoped
+      # test returns 0 rows, and on the CI fixture every vendor is `warehouse`
+      # (vacuous), so the arms are pinned against a fixed fixture in a scratch
+      # schema: an order written AFTER the assignment must be FLAGGED, one
+      # written BEFORE it EXCLUDED (the Deli history class), a slot with the
+      # epoch column unavailable degrades to the UNSCOPED check instead of
+      # returning 0 via `null >= null`, and a present-but-NULL epoch / missing
+      # parent order stays in scope (fail closed).
+      #
+      # The negative control replaces the epoch comparison with `true` on a
+      # THROWAWAY copy; the harness must go red and name I_BEFORE, the one row
+      # that comparison excludes, or the epoch scope is inert.
+      - name: SEMA-30 epoch scope fixture harness + negative control (blocking)
+        run: |
+          PSQL_CMD="psql -h $PGHOST -U $PGUSER -d $PGDATABASE"
+          python ci/tests/test_sema30_epoch_gate.py --psql-cmd "$PSQL_CMD"
+
+          SRC=airflow/dbt/grocery/tests/assert_store_orders_exclude_dsd_vendor_skus.sql
+          grep -qF 'o.created_at >= pr.supplier_assigned_at' "$SRC" || {
+            echo "::error title=negative control drifted::the epoch comparison is" \
+                 "no longer written as 'o.created_at >= pr.supplier_assigned_at'" \
+                 "— update the mutation in this step, do not delete it"
+            exit 1
+          }
+          MUT="$(mktemp -d)"
+          sed 's/o\.created_at >= pr\.supplier_assigned_at/true/' \
+            "$SRC" > "$MUT/scope.sql"
+          if python ci/tests/test_sema30_epoch_gate.py --psql-cmd "$PSQL_CMD" \
+               --file "$MUT/scope.sql" > "$MUT/out.txt" 2>&1; then
+            echo "::error title=fixture harness did not bite::it passed with the" \
+                 "epoch comparison replaced by true, so the epoch scope excludes" \
+                 "nothing"
+            cat "$MUT/out.txt"
+            exit 1
+          fi
+          grep -q 'I_BEFORE' "$MUT/out.txt" || {
+            echo "::error title=fixture harness failed for the wrong reason::it" \
+                 "went non-zero without naming I_BEFORE, the row the epoch" \
+                 "comparison must exclude"
+            cat "$MUT/out.txt"
+            exit 1
+          }
+          echo "SEMA-30 epoch harness went RED on the unscoped predicate and named I_BEFORE"
+          rm -rf "$MUT"
+
       # Always tear the database down: a service container persists for the rest
       # of the job, and leaving staging/mart relations behind would let a later
       # step read a stale build instead of a failure.
@@ -852,5 +901,5 @@ jobs:
         if: always()
         run: |
           psql -h "$PGHOST" -U "$PGUSER" -d "$PGDATABASE" -c \
-            'drop schema if exists zz_elasticity_gate_tmp cascade; drop schema if exists zz_promotion_gate_tmp cascade; drop schema if exists mart cascade; drop schema if exists intermediate cascade; drop schema if exists staging cascade;' \
+            'drop schema if exists zz_elasticity_gate_tmp cascade; drop schema if exists zz_promotion_gate_tmp cascade; drop schema if exists zz_sema30_gate_tmp cascade; drop schema if exists mart cascade; drop schema if exists intermediate cascade; drop schema if exists staging cascade;' \
             || true

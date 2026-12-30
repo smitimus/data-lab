@@ -238,6 +238,12 @@ sources:
     loaded_at_field: "_sdc_extracted_at::timestamp"
     tables:
       - name: store_orders
+        # `created_at` (the row WRITE clock) is projected by the
+        # `/grocery/ordering/orders` route and has always been a column here;
+        # `stg_ordering_store_orders` now carries it (t_8f8f69c1) so SEMA-30's
+        # dbt mirror can scope to a product's vendor-assignment epoch. It is not
+        # `order_dt`: a backfilled order row is written NOW for a historical
+        # simulated business time.
         columns:
           - name: order_id
             tests: [unique, not_null]
@@ -342,12 +348,22 @@ sources:
     loaded_at_field: "_sdc_extracted_at::timestamp"
     tables:
       - name: products
-        # DELIBERATELY NOT LANDED: inv.products also carries `updated_at` and
-        # `supplier_assigned_at` (SEMA-14's vendor-assignment seam, verisim
-        # t_b6a60132). The landzone shape is the API projection, not the source
-        # table — /grocery/inventory/products names its columns explicitly — so
-        # neither column exists on raw_inv.products and no model here may read it
-        # (t_20c07362, verified against the post-d9945f2 image).
+        # `supplier_assigned_at` IS projected from verisim 1.3.23+ (verisim
+        # t_6dde0c4a, SEMA-14/SEMA-30's vendor-assignment seam): the shared
+        # /{industry}/inventory/products route adds the key behind a
+        # `_has_column` guard, so the grocery payload carries 12 keys and
+        # `_ensure_table` / `_detect_schema_drift` land the column on
+        # raw_inv.products. An ingest from an image older than 1.3.23 — or a raw
+        # table loaded before the re-ingest that first sees the new payload —
+        # has NO such column at all; `stg_inv_products` probes for it and
+        # publishes a typed NULL with `supplier_assigned_at_available = false`
+        # there (t_8f8f69c1), so nothing here may assume the column exists.
+        #
+        # STILL NOT LANDED: inv.products.updated_at. The route names its columns
+        # explicitly and does not project it, so the landzone shape (the API
+        # projection, not the source table) has no such column and no model here
+        # may read it (t_20c07362, verified against the post-d9945f2 image and
+        # again against the 1.3.23 payload key set).
         columns:
           - name: inv_product_id
             tests: [unique, not_null]

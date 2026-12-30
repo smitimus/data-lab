@@ -209,6 +209,19 @@ SDC_NOW = "2026-09-30 12:00:00"
 # vendor, and this fixture's order book legitimately covers the whole catalogue.
 # The DSD tables are created empty by emit_missing(), so nothing here claims a
 # direct-delivery channel the store orders would contradict.
+#
+# SEMA-30's vendor-assignment epoch (verisim t_6dde0c4a, data-lab t_8f8f69c1):
+# the test now also reads `stg_inv_products.supplier_assigned_at` and
+# `stg_ordering_store_orders.created_at`. `raw_inv.products.supplier_assigned_at`
+# is in ci/raw_columns.py (the landzone snapshot) and is populated on every
+# product row below at the fixture's own start (day 0 00:00), before any store
+# order is written at day 0 07:00 — so no order line would be scoped OUT by the
+# epoch if a vendor were ever made dsd. On this all-warehouse fixture the test
+# stays vacuously green either way; the epoch exclusion class (an order written
+# BEFORE the product's current assignment is excluded, one written AFTER is
+# still flagged) is pinned by ci/tests/test_sema30_epoch_gate.py, not here.
+# `raw_ordering.store_orders.created_at` has always been in the raw contract;
+# the staging model now projects it.
 VENDORS = [
     {"supplier_id": "SUP01", "supplier_name": "Acme", "supplier_code": "ACM",
      "lead_time_mean_days": "5.0", "lead_time_stddev_days": "1.0",
@@ -620,7 +633,8 @@ def build(fx: Fixture) -> None:
          "reorder_qty": "50", "unit_of_measure": "each",
          "supplier_id": product_vendor[i]["supplier_id"],
          "supplier_name": product_vendor[i]["supplier_name"],
-         "lead_time_days": str(int(float(product_vendor[i]["lead_time_mean_days"])))}
+         "lead_time_days": str(int(float(product_vendor[i]["lead_time_mean_days"]))),
+         "supplier_assigned_at": fx.ts(0, 0)}
         for i, pid in enumerate(prod_ids)
     ])
 

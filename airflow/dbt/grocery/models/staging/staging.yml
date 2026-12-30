@@ -1252,6 +1252,15 @@ models:
               field: location_id
       - name: order_dt
         tests: [not_null]
+      - name: created_at
+        description: >
+          The order row's WRITE clock (ordering.store_orders.created_at), NOT the
+          simulated business time `order_dt`: a backfilled order row is written now
+          for a historical order_dt. SEMA-30's dbt mirror
+          (assert_store_orders_exclude_dsd_vendor_skus) compares this against
+          stg_inv_products.supplier_assigned_at to scope the check to orders
+          raised under the product's current vendor assignment (verisim
+          t_6dde0c4a, data-lab t_8f8f69c1).
       - name: status
         tests: [not_null]
 
@@ -1630,6 +1639,18 @@ models:
           asserted by assert_inv_product_supplier_name_matches.sql.
       - name: supplier_id_available
         description: "False when supplier_id came from the degradation branch rather than the source. Not business data; nothing filters on it."
+      # t_8f8f69c1 / verisim t_6dde0c4a: the supplier-assignment epoch.
+      - name: supplier_assigned_at
+        description: >
+          When the product's CURRENT vendor became its vendor (verisim 1.3.23+,
+          inv.products.supplier_assigned_at). The same seam SEMA-14 scopes to: it
+          moves only when the seed re-points supplier_id, never on a lead-time
+          restatement. A typed NULL on every row of a slot whose source predates
+          verisim 1.3.23 (or whose raw table was ingested before the new payload
+          key), where supplier_assigned_at_available is false — that NULL means
+          the slot cannot answer, not "no assignment".
+      - name: supplier_assigned_at_available
+        description: "False when supplier_assigned_at came from the degradation branch rather than the source. Not business data; a test that degrades its own predicate may gate on it."
 
     data_tests:
       - not_null:
