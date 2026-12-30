@@ -12,9 +12,10 @@
 --
 --   * `is_resolved` needs resolved_dt IS NOT NULL, NOT status. The generator
 --     reopens a resolved ticket by setting status='open' AND resolved_dt=NULL
---     (models/tickets.py:397), but it also auto-closes resolved tickets to
---     'closed' while KEEPING resolved_dt (`:362`). Filtering on status therefore
---     counts a reopened ticket as never-resolved and inflates the backlog.
+--     (`maybe_reopen_tickets` in support/generator/models/tickets.py), but it
+--     also auto-closes resolved tickets to 'closed' while KEEPING resolved_dt
+--     (`_advance_lifecycle`). Filtering on status therefore counts a reopened
+--     ticket as never-resolved and inflates the backlog.
 --
 --   * `was_reopened` needs reopen_count > 0, and its supporting evidence is the
 --     'reopened' rows in stg_support_ticket_actions. A ticket's
@@ -65,10 +66,19 @@ renamed as (
         (closed_dt is not null)                 as is_closed,
         (reopen_count::int > 0)                 as was_reopened,
         -- A first response BEFORE creation would make every SLA below negative.
-        -- The source stamps first_response_dt as created_dt + random()*2h
-        -- (models/tickets.py:342), so it should never be — which is exactly why
-        -- the interval is floored at 0 here and asserted by a singular test,
-        -- rather than left to produce a negative SLA in a mart.
+        -- The source only stamps first_response_dt when an agent actually
+        -- replied (verisim t_529c17bb, support/generator/models/tickets.py):
+        -- the creation touch answers `queues.first_response_rate` (0.9) of
+        -- agent-assigned tickets at created_dt + 2..90 min, and the lifecycle
+        -- stamps a later reply's instant (`_advance_lifecycle`: the pending
+        -- branch or an answered resolve) — never a queue move, an escalation or
+        -- a customer push-back. A ticket still unanswered when it resolves at
+        -- `queues.unanswered_resolve_rate` (0.35) resolves silently and keeps
+        -- first_response_dt NULL, so it is genuinely unanswered rather than a
+        -- missing timestamp; `has_first_response` below is false for it.
+        -- Nothing can be stamped before created_dt — which is exactly why the
+        -- interval is floored at 0 here and asserted by a singular test, rather
+        -- than left to produce a negative SLA in a mart.
         --
         -- The ::timestamp casts are on the OPERANDS, not on the projection
         -- aliases. Postgres resolves an expression in the SELECT list against the

@@ -17,29 +17,52 @@
 -- * A ticket that is still open is NOT counted as meeting its SLA. This is the
 --   single most common way a ticket SLA report flatters itself, and the source
 --   makes it tempting: the generator auto-closes resolved tickets two days later
---   (models/tickets.py:362), so a ticket that was resolved in 3h but closed in
---   51h would breach a resolve-time SLA if close_dt were used, and would look
---   compliant if resolved_dt were used without comment. Both stamps are reported
---   (resolve_hours and close_hours) and the SLA is stated against RESOLVE time,
---   because that is what `avg_resolve_hours` on the queue is describing too. The
---   gap between the two columns is the closure backlog, made visible instead of
---   hidden in a choice of column.
+--   (`_advance_lifecycle` in support/generator/models/tickets.py), so a ticket
+--   that was resolved in 3h but closed in 51h would breach a resolve-time SLA
+--   if close_dt were used, and would look compliant if resolved_dt were used
+--   without comment. Both stamps are reported (resolve_hours and close_hours)
+--   and the SLA is stated against RESOLVE time, because that is what
+--   `avg_resolve_hours` on the queue is describing too. The gap between the two
+--   columns is the closure backlog, made visible instead of hidden in a choice
+--   of column.
 --
 -- * An open ticket contributes to `open_tickets` and to the BACKLOG, and is
 --   excluded from every "of tickets that were answered" denominator rather than
---   silently counted as a success. `unanswered_tickets` is carried separately so
---   its share of the day's volume is legible.
+--   silently counted as a success. `tickets_unanswered` is carried separately so
+--   its share of the day's volume is legible: it is `not has_first_response`,
+--   i.e. tickets with first_response_dt NULL — a ticket no agent ever replied
+--   to. That population is real since verisim t_529c17bb (the lifecycle no
+--   longer backfills first_response_dt on every touch), and it includes both
+--   the still-open awaiting rows and resolved-without-response (silent close)
+--   rows. The response-time percentiles (`avg`/`p50`/`p90_first_response_seconds`)
+--   are over ANSWERED tickets only; an unanswered ticket has no response time
+--   and is NULL, never 0.
+--
+-- * Whether a resolved ticket was ever ANSWERED does not change its SLA
+--   measurement here: `resolve_vs_sla_ratio` is over resolved_seconds, so a
+--   resolved-without-response ticket counts in `tickets_within_sla` /
+--   `tickets_breached_sla`, and `tickets_resolved` is the denominator of both
+--   `sla_compliance_pct` and `sla_breach_pct` (measured 300 of 13,268
+--   resolved-without-response rows on the 1.3.21 source, ~2.3%). This is the
+--   BLENDED definition, stated here rather than left to be rediscovered: the
+--   resolve promise is about how long resolution took, and a self-served /
+--   duplicate / silent close that resolves inside the queue's sla_hours met
+--   it. Excluding that population would need its own column and redefine every
+--   published percentage; it is deliberately not excluded.
 --
 -- * FCR comes from int_support_interactions, which owns the definition (stated
 --   there, once). It is NOT recomputed here: two implementations of "first
 --   contact resolution" in one project is how a dashboard and a mart end up
---   disagreeing with no way to tell which is right.
+--   disagreeing with no way to tell which is right. That definition reads TRUE
+--   for a resolved-without-response ticket (it resolved on its first pass: no
+--   reopen, no escalated/reassigned action) — the same blended convention as
+--   the SLA denominator above.
 --
 -- * `reopened_tickets` uses reopen_count > 0 AND cross-checks the audit trail.
---   The two disagree sometimes — the generator increments reopen_count and writes
---   a 'reopened' action together (models/tickets.py:397), so a disagreement is a
---   source condition, not a modelling choice. `reopen_count_mismatch` counts it
---   rather than picking a winner.
+--   The two disagree sometimes — the generator increments reopen_count and
+--   writes a 'reopened' action together (`maybe_reopen_tickets`), so a
+--   disagreement is a source condition, not a modelling choice.
+--   `reopen_count_mismatch` counts it rather than picking a winner.
 
 with tickets as (
     select

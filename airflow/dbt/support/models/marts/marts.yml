@@ -26,13 +26,27 @@ models:
       An OPEN ticket is not counted as meeting its SLA, and an open ticket contributes
       to tickets_open rather than to any "of tickets that were answered" denominator.
       `tickets_unanswered` is carried separately so its share of the day's volume
-      stays legible.
+      stays legible: it is `not has_first_response` — tickets with first_response_dt
+      NULL, i.e. no agent ever replied. That population is real since verisim
+      t_529c17bb (a still-unanswered ticket can resolve without a reply and writes
+      no customer-visible agent comment), so a false `has_first_response` is a
+      genuine unanswered outcome rather than a missing stamp. The first-response
+      percentiles are over ANSWERED tickets only (unanswered tickets are NULL, never
+      0).
 
       The SLA is stated against RESOLVE time (created to resolved), because that is
       what support.queues.avg_resolve_hours describes. Both stamps are reported
       (avg_resolve_seconds, avg_close_seconds) and the difference is
       avg_closure_lag_seconds — the closure backlog made visible instead of hidden in
       a choice of column.
+
+      SLA compliance is a BLENDED figure: `tickets_resolved` (denominator of
+      sla_compliance_pct / sla_breach_pct) includes resolved-without-response
+      tickets, and `resolve_vs_sla_ratio` is over resolved_seconds, so those rows
+      count in tickets_within_sla / tickets_breached_sla. They met the resolve
+      promise if resolution fell inside the queue's sla_hours. FCR likewise reads
+      true for them unless reopened or handed off (int_support_interactions owns
+      that definition).
 
       `reopen_count_mismatch` counts tickets whose reopen_count disagrees with the
       audit trail. The two should never disagree (the generator updates both
@@ -49,12 +63,26 @@ models:
       - name: sla_compliance_pct
         description: >
           Resolved tickets within the queue's own sla_hours, over resolved tickets.
-          NULL-safe: a day with no resolved tickets is NULL, not 0%.
+          Blended: the denominator is tickets_resolved, which includes
+          resolved-without-response (silent close) tickets — they are resolved on
+          resolve_seconds like any other. NULL-safe: a day with no resolved tickets
+          is NULL, not 0%.
       - name: first_contact_resolution_pct
         description: >
           From int_support_interactions' single FCR definition, not recomputed here —
           two implementations of FCR in one project is how a dashboard and a mart end
-          up disagreeing with no way to tell which is right.
+          up disagreeing with no way to tell which is right. A
+          resolved-without-response ticket reads FCR true unless reopened or handed
+          off.
+      - name: tickets_unanswered
+        description: >
+          Tickets created that day/queue with no agent response (has_first_response
+          false / first_response_dt NULL), including resolved-without-response rows.
+      - name: tickets_answered
+        description: >
+          Tickets created that day/queue with a real agent reply (first_response_dt
+          stamped on that reply). The first-response percentiles are over these rows
+          only.
       - name: avg_closure_lag_seconds
         description: avg_close_seconds minus avg_resolve_seconds. The closure backlog.
     data_tests:

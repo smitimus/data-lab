@@ -40,7 +40,11 @@
 --   chat   true  when status = 'completed' and the session did NOT transfer to a
 --                ticket (the ticket is the second contact)
 --   ticket true  when the ticket resolved on its own first pass: no reopen, and
---                no 'escalated' or 'reassigned' action in its audit trail
+--                no 'escalated' or 'reassigned' action in its audit trail.
+--                A resolved-without-response ticket (silent close, no agent
+--                reply — verisim t_529c17bb) satisfies this and reads TRUE: it
+--                was resolved on first contact; the mart's blended convention
+--                (mart_support_ticket_sla header) counts it as an FCR too.
 -- Anything else (an open interaction, a voicemail, a pending ticket) is false —
 -- "not yet resolved" is not "resolved", and FCR computed as "everything not
 -- currently open" would report a mature contact centre's backlog as its

@@ -242,9 +242,15 @@ models:
       `is_resolved` is derived from resolved_dt, NOT from status, and the reason is a
       source behaviour rather than a modelling preference: the generator reopens a
       resolved ticket by setting status='open' AND resolved_dt=NULL
-      (`models/tickets.py:397`) while auto-closing resolved tickets to 'closed'
-      while KEEPING resolved_dt (`:362`). Filtering on status therefore counts a
+      (`maybe_reopen_tickets`) while auto-closing resolved tickets to 'closed'
+      while KEEPING resolved_dt (`_advance_lifecycle`, both in
+      support/generator/models/tickets.py). Filtering on status therefore counts a
       reopened ticket as never-resolved and inflates the backlog.
+
+      `first_response_dt` is stamped only when an agent actually replied (verisim
+      t_529c17bb): NULL on a ticket that was never answered — including one that
+      resolved without a reply. `has_first_response` is its boolean shadow, so a
+      false row is a real unanswered outcome, not a missing value.
 
       Every interval is floored at 0 with greatest(0, ...) and a singular test
       asserts none is negative, because a negative SLA is never a real measurement.

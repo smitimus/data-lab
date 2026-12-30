@@ -346,6 +346,29 @@ inbound-only ACD queue SLA would be a metric redefinition for every consumer
 (including the Contact Center Operations dashboard) — a design decision, not a filter
 to apply quietly.
 
+**The unanswered ticket population, and the blended resolution denominators
+(t_529c17bb, verisim-support 1.3.21).** `support.tickets.first_response_dt` is now
+NULL unless an agent actually replied: the creation touch answers
+`queues.first_response_rate` (0.9) of agent-assigned tickets at `created_dt + 2..90
+min`, the lifecycle stamps a later reply's own instant (pending branch / answered
+resolve) and never a queue move, escalation or push-back, and a ticket still
+unanswered when it resolves at `queues.unanswered_resolve_rate` (0.35) resolves
+silently — no customer-visible agent comment, the `resolved` action carries
+`performed_by` NULL. That leaves a real unanswered population (`has_first_response
+false`, ~2.5% of tickets), so `mart_support_ticket_sla.tickets_unanswered` is no
+longer structurally 0 and the first-response percentiles (over ANSWERED tickets
+only; an unanswered ticket's response time is NULL, never 0) can shift. The
+decisions, made here rather than left implicit: (a) `tickets_resolved` — the
+denominator of `sla_compliance_pct` / `sla_breach_pct` — BLENDS
+resolved-without-response tickets with answered ones, because `resolve_vs_sla_ratio`
+is over `resolved_seconds` and a silent close that resolved inside the queue's
+`sla_hours` met the resolve promise (measured 300 of 13,268 tickets on the 1.3.21
+source); excluding them would need its own column and redefine every published
+percentage. (b) `is_first_contact_resolution` for tickets still reads TRUE for a
+resolved-without-response ticket unless it was reopened or handed off — it resolved
+on its first pass. (c) No comment-based check may assume every resolved ticket has
+an agent comment: only an answered ticket does.
+
 **Outbound callbacks in `mart_support_agent_scorecard`.** Every outbound callback
 carries an `agent_id`, so through `int_support_interactions` it is agent-attributed
 and enters the scorecard (`where i.agent_id is not null`): `interactions_handled` /
