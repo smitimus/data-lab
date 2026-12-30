@@ -12,6 +12,8 @@ questions those marts answer. All marts live in the `mart` schema of the
 | `mart_promotion_effectiveness` | Weekly-ad promo lift vs baseline |
 | `mart_promotion_redemption` | Coupon/combo redemption volume & savings (type-level) |
 | `mart_product_price_elasticity` | Units vs price over time (data-starved; see Verisim#15) |
+| `mart_returns_analysis` | Refunds vs net sales by day/store/department/category (same-day activity ratio) |
+| `mart_department_returns` | All-time weighted return rate, units and restock rate per department |
 
 ## Inventory & Shrinkage (`store_inventory_shrinkage`)
 | Mart | Answers |

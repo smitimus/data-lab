@@ -41,6 +41,11 @@ dashboards:
   - mart_promotion_effectiveness
   - mart_promotion_redemption
   - mart_product_price_elasticity
+  # t_28a1142a: returns view — daily refund value by store/department/category
+  # (mart_returns_analysis, dated on the return date) and the all-time weighted
+  # return rate per department (mart_department_returns).
+  - mart_returns_analysis
+  - mart_department_returns
   refresh_cadence: daily (grocery_dbt DAG)
 - domain: hr_labor
   dashboard_slug: store_hr_labor

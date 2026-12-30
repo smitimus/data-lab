@@ -459,6 +459,13 @@ def _main():
         "mart_product_price_elasticity",
         "mart_promotion_redemption",
         "mart_promotion_effectiveness",
+        # Returns (t_28a1142a): the two returns marts charted on the POS
+        # dashboard — the daily detail (refund value by location) and the
+        # department-grain rate summary (Return Rate by Department). Registered
+        # up-front like the rest so the sections below never skip on an
+        # unresolved dataset.
+        "mart_returns_analysis",
+        "mart_department_returns",
         # data-lab#27: Inventory & Shrinkage domain
         "mart_inventory_valuation",
         "mart_shrinkage_analysis",
@@ -533,6 +540,12 @@ def _main():
         "mart_product_price_elasticity": "sale_month",
         "mart_promotion_redemption": "valid_from",
         "mart_promotion_effectiveness": "ad_week_start",
+        # Returns (t_28a1142a): mart_returns_analysis is dated on return_date
+        # (the day the refund was processed), so its `bar` tile stays a
+        # time-series chart. mart_department_returns is an all-time snapshot
+        # with NO date column — it carries no main_dttm_col (and its single
+        # tile is a `table`, not a time-series viz).
+        "mart_returns_analysis": "return_date",
         # data-lab#27: Inventory & Shrinkage domain
         "mart_inventory_valuation": "as_of_date",
         "mart_shrinkage_analysis": "event_date",
@@ -1294,6 +1307,43 @@ def _main():
                 "metrics": [make_metric("price_elasticity", "AVG")],
                 "groupby": ["product_id"],
                 "row_limit": 50,
+            },
+        },
+        # ── Returns (t_28a1142a) ─────────────────────────────────────────────
+        # The two returns feeds were staged from day one and never marted. Two
+        # tiles, one per returns mart: the daily detail's refund value by store
+        # (dated on return_date, so `bar` renders as a time series), and the
+        # department-grain all-time rate table. The rate tile is a `table`, not
+        # a pie: mart_department_returns has no temporal column (so a
+        # time-series viz would be rewritten to pie) and its refund_rate_pct is
+        # a ratio (a pie of ~22% slices would say nothing); one row per
+        # department means AVG(refund_rate_pct) grouped by department_name is
+        # the department's own weighted all-time rate.
+        # refund_amount is item-level and reconciles to the header refund;
+        # net_sales_revenue is net of line discount
+        # (assert_returns_marts_reconcile.sql).
+        {
+            "key": "mart_returns_analysis",
+            "name": "Refund Value by Location",
+            "viz": "bar",
+            "params": {
+                "metrics": [make_metric("refund_amount", "SUM")],
+                "groupby": ["location_name"],
+                "row_limit": 15,
+            },
+        },
+        {
+            "key": "mart_department_returns",
+            "name": "Return Rate by Department",
+            "viz": "table",
+            "params": {
+                "metrics": [
+                    make_metric("refund_rate_pct", "AVG", label="Return Rate %"),
+                    make_metric("refund_amount", "SUM"),
+                    make_metric("net_sales_revenue", "SUM"),
+                ],
+                "groupby": ["department_name"],
+                "row_limit": 15,
             },
         },
     ]

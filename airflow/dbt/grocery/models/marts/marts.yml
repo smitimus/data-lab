@@ -5222,3 +5222,245 @@ models:
       arguments:
         column_list:
           - customer_id
+
+# ── mart_returns_analysis / mart_department_returns (t_28a1142a) ──────────
+# The returns feeds (raw_pos.returns, raw_pos.return_items) were staged from
+# day one and never marted. Two marts, two grains:
+#   * mart_returns_analysis — one row per return_date x location x department x
+#     category: the additive daily measures plus the same-day sales they are
+#     read against; the refund_rate_pct on a row is a same-day ACTIVITY ratio.
+#   * mart_department_returns — one row per department: the all-time weighted
+#     return rate (refund_amount / net_sales_revenue over the whole history),
+#     which is the number a chart can average per department without lying
+#     about weights. A per-row AVG over mart_returns_analysis cannot produce it.
+# Both are charted on store_pos_promotions ("Refund Value by Location" and
+# "Return Rate by Department"); tests/assert_returns_marts_reconcile.sql binds
+# their totals back to stg_pos_returns / stg_pos_return_items.
+
+- name: mart_returns_analysis
+  description: >
+    Returns against sales by day, store, department and category. One row per
+    (return_date, location_id, department_id, category), built as a FULL OUTER
+    JOIN of returns processed that day and the sales of that day for the same
+    cell, so a refund-only or sale-only cell is a real row rather than a gap.
+
+    Returns are attributed on the RETURN's date (stg_pos_returns.return_date)
+    and department/category via the returned product; refunds are the
+    item-level stg_pos_return_items.refund_amount, which reconciles to the
+    header refund (assert_returns_reconcile.sql). Returns follow their original
+    sale by 2-14 days, so refund_rate_pct is a same-day activity ratio, not a
+    cohort return rate — mart_department_returns carries the all-time rate.
+  config:
+    meta:
+      grain: one row per (return_date, location_id, department_id, category)
+  columns:
+  - name: return_date
+    description: "Calendar day the refund was processed (stg_pos_returns.return_date)."
+    tests: [not_null]
+  - name: location_id
+    description: "Store the return was processed at."
+    tests:
+    - not_null
+    - relationships:
+        to: ref('stg_locations')
+        field: location_id
+  - name: location_name
+    tests: [not_null]
+  - name: department_id
+    description: "Department of the returned product (via stg_pos_products)."
+    tests:
+    - not_null
+    - relationships:
+        to: ref('stg_pos_departments')
+        field: department_id
+  - name: department_name
+    tests: [not_null]
+  - name: category
+    description: "Product category of the returned (or sold) line."
+    tests: [not_null]
+  - name: return_count
+    description: >
+      DISTINCT returns touching this cell that day. NOT additive across cells —
+      one return whose items span departments counts in each — so read it per
+      cell; return_line_count is the additive line measure.
+    tests: [not_null]
+  - name: return_line_count
+    description: "Return lines (rows of stg_pos_return_items) in the cell — additive."
+    tests: [not_null]
+  - name: returned_units
+    description: "Units returned on those lines (sum of return_items.quantity)."
+    tests: [not_null]
+  - name: restocked_units
+    description: "Returned units on returns the store put back on the shelf (is_restocked)."
+    tests: [not_null]
+  - name: refund_amount
+    description: >
+      Item-level refund value in the cell (sum of return_items.refund_amount).
+      Sums to the header refund across the table (assert_returns_reconcile.sql);
+      asserted by tests/assert_returns_marts_reconcile.sql.
+    tests: [not_null]
+  - name: transaction_count
+    description: "Sales transactions in the same cell that day (0 when only returns are present)."
+    tests: [not_null]
+  - name: units_sold
+    description: "Units sold in the same cell that day (stg_pos_transaction_items.quantity)."
+    tests: [not_null]
+  - name: net_sales_revenue
+    description: >
+      NET sales of the cell that day — sum of transaction_items.line_total (the
+      line discount already removed), the denominator the rate is read against.
+      Not comparable with mart_daily_revenue.pos_revenue (gross of discount).
+    tests: [not_null]
+  - name: refund_rate_pct
+    description: >
+      refund_amount / net_sales_revenue * 100 on the cell — value refunded that
+      day as a share of that day's net sales. NULL when the cell has no sales
+      (a refund against a sale from an earlier day reads NULL here; never 0).
+      A DAY-cell ratio, not a cohort return rate: do not average it across
+      days, and do not read it as the department's return rate — use
+      mart_department_returns.
+  data_tests:
+  - dbt_expectations.expect_table_row_count_to_be_between:
+      min_value: 100
+  - dbt_expectations.expect_compound_columns_to_be_unique:
+      arguments:
+        column_list: [return_date, location_id, department_id, category]
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: return_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: return_line_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: returned_units
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: restocked_units
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: refund_amount
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: transaction_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: units_sold
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: net_sales_revenue
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: refund_rate_pct
+        min_value: 0
+
+- name: mart_department_returns
+  description: >
+    All-time returns summary per department: the weighted return rate
+    (refund_amount / net_sales_revenue) over the whole history, plus units,
+    restock rate and refund average inputs. One row per department_id, spine
+    stg_pos_departments, so a department with no returns or no sales is a 0
+    numerator with a NULL rate rather than a 0/0-to-zero fabrication.
+
+    This is the grain a "Return Rate by Department" tile can average per
+    department honestly: one row per department means AVG(refund_rate_pct)
+    grouped by department_name is the department's own rate, not an average of
+    daily ratios.
+  config:
+    meta:
+      grain: one row per department_id
+  columns:
+  - name: department_id
+    tests: [unique, not_null]
+  - name: department_name
+    tests: [not_null]
+  - name: transaction_count
+    description: "Distinct sales transactions across all departments' lines, all time."
+    tests: [not_null]
+  - name: units_sold
+    description: "All-time units sold in the department (sum of line quantity)."
+    tests: [not_null]
+  - name: net_sales_revenue
+    description: "All-time net sales (sum of line_total, after line discount)."
+    tests: [not_null]
+  - name: return_count
+    description: "DISTINCT returns touching this department, all time."
+    tests: [not_null]
+  - name: return_line_count
+    description: "Return lines for this department, all time — additive."
+    tests: [not_null]
+  - name: returned_units
+    description: "All-time units returned on this department's lines."
+    tests: [not_null]
+  - name: restocked_units
+    description: "All-time returned units put back on the shelf (is_restocked)."
+    tests: [not_null]
+  - name: refund_amount
+    description: "All-time item-level refund value for the department."
+    tests: [not_null]
+  - name: refund_rate_pct
+    description: >
+      refund_amount / net_sales_revenue * 100 — the all-time weighted return
+      rate by value. NULL when the department has no sales. Equal to the ratio
+      of mart_returns_analysis's sums for the same department
+      (assert_returns_marts_reconcile.sql).
+  - name: return_unit_rate_pct
+    description: "returned_units / units_sold * 100 — the unit-basis return rate. NULL without sales."
+  - name: restock_rate_pct
+    description: "restocked_units / returned_units * 100 — share of returned units resalable. NULL without returns."
+  data_tests:
+  - dbt_expectations.expect_table_row_count_to_be_between:
+      min_value: 1
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: transaction_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: units_sold
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: net_sales_revenue
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: return_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: return_line_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: returned_units
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: restocked_units
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: refund_amount
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: refund_rate_pct
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: return_unit_rate_pct
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: restock_rate_pct
+        min_value: 0
+        max_value: 100

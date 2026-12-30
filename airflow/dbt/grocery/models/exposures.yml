@@ -55,6 +55,8 @@ exposures:
       - ref('mart_promotion_effectiveness')
       - ref('mart_promotion_redemption')
       - ref('mart_product_price_elasticity')
+      - ref('mart_returns_analysis')
+      - ref('mart_department_returns')
 
   - name: superset_store_hr_labor
     label: "Store — Workforce, Attendance & Labor Cost"
