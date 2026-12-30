@@ -782,10 +782,16 @@ models:
             column_name: score_pct
             min_value: 0
             max_value: 100
+      # attempts counts scoring attempts since the assignment was created: 0 is
+      # a never-attempted assignment (status assigned, or in_progress before its
+      # first score), 1..training.max_attempts (=3) is the scoring ladder, which
+      # verisim support training.py completes (possibly below the course's
+      # pass_score) on the max_attempts-th attempt.
       - dbt_expectations.expect_column_values_to_be_between:
           arguments:
             column_name: attempts
-            min_value: 1
+            min_value: 0
+            max_value: 3
       - accepted_values:
           arguments:
             column_name: trigger_reason
