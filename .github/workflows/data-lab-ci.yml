@@ -482,6 +482,15 @@ jobs:
       - name: Data rules contract (blocking)
         run: python3 data-tests/column_profile.py --validate-rules
 
+      # BLOCKING. The D2 reach map: docs/pdd/reach-map.yml (rendered reach.md)
+      # must trace every ingested dbt source and every mart / served semantic
+      # table to a Superset dataset and chart, validated against the dbt tree and
+      # the Superset seed definitions with no live Superset (t_c92cbb06). A gap
+      # row must carry a kanban card id; a chart removed from a seed or a stale
+      # map reference fails. `scripts/verify-all.sh` runs the same command.
+      - name: D2 reach map (blocking)
+        run: python3 scripts/check_reach_map.py
+
       # BLOCKING. The dbt manifest must agree with BOTH the project's model
       # files and the inventory the grocery_dbt DAG publishes to the Airflow UI.
       # This is the check t_5697f5b4's acceptance asked for and t_15daab4a made

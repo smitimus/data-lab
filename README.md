@@ -236,7 +236,7 @@ One command proves the checked-out tree is internally consistent without touchin
 database, container or slot:
 
 ```bash
-bash scripts/verify-all.sh          # 53 checks, exit 0 = PASS
+bash scripts/verify-all.sh          # 54 checks, exit 0 = PASS
 bash scripts/verify-all.sh --list   # names + commands only, runs nothing
 bash scripts/verify-all.sh --root /path/to/other/checkout
 ```
@@ -270,6 +270,11 @@ checkout. No docker, no dbt binary, no EDW, no slot and no credentials.
   (`ci/check_models_documented.py`); the docs-count guard
   (`airflow/dags/tests/test_manifest_vs_docs.py --project airflow/dbt/grocery`); the dbt
   package lock/ignore contract (`--packages-only`).
+- **D2 reach map** — `scripts/check_reach_map.py` over `docs/pdd/reach-map.yml` (rendered
+  `docs/pdd/reach.md`): every ingested dbt source and every mart / served MetricFlow table
+  traced to a Superset dataset and chart, validated offline against the dbt tree (the
+  manifest inputs) and the Superset seed definitions; every gap row must carry a kanban
+  card id. `--manifest` additionally cross-checks a real dbt `manifest.json`.
 - **Contract / structural checks** — `ci/lint_dags.py` (DAG compile/import/unique ids);
   the semantic-serve spec; the `dags/tests` static battery (ingest contracts,
   load-order/pager, retention registry, source-window contract, semantic grain/product
@@ -308,9 +313,12 @@ command does not require, then everything that needs a live slot or a warehouse:
 - destructive cycles: `full-cycle.sh` (wipe+reseed), `--no-wipe`, and
   `e2e-testing/verisim-reset-cycle.sh`.
 
-Measured runtime (brain host, warm tree, 2026-12-30): **5 m 48 s** for 53 checks — 52
-PASS, 0 FAIL, 1 SKIP (`column-profile-rules-guard`, no postgres/docker on that host; the
-52-check tree measured 5 m 27 s on 2026-12-29); the
+Measured runtime (brain host, warm tree, 2026-12-30): **6 m 34 s** for 54 checks at this
+tree — 52 PASS, 1 FAIL (`docs-counts`, pre-existing on main `4f64521` and owned by
+`t_3eb43232`: `AGENTS.md` says 58 custom tests, the tree has 59), 1 SKIP
+(`column-profile-rules-guard`, no postgres/docker on that host). The `reach-map` check
+itself runs in 0.3 s. The 53-check tree measured 5 m 48 s (52 PASS, 0 FAIL, 1 SKIP)
+earlier the same day; the 52-check tree measured 5 m 27 s on 2026-12-29. The
 full wipe cycle is ~90 min. The slot harness is documented in
 [e2e-testing/README.md](e2e-testing/README.md); CI in [ci/README.md](ci/README.md).
 

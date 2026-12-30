@@ -10,9 +10,9 @@
 # CI static job (.github/workflows/data-lab-ci.yml) blocks on that needs only
 # bash, python3 + PyYAML and git — the docs gates, the contract/structural
 # guards, the credential/pin/seed guards, the 33 offline e2e-tree guards, the
-# dbt column-coverage meta-check, the docs-counts guard and the data-rules
-# contract — from a plain checkout, with no database, no container, no network
-# and no change to any tracked file.
+# dbt column-coverage meta-check, the docs-counts guard, the data-rules
+# contract and the D2 reach map — from a plain checkout, with no database, no
+# container, no network and no change to any tracked file.
 #
 # What it needs: bash 4+, python3 with PyYAML (pip install pyyaml), git, and a
 # git checkout of this repo. Nothing else — no docker, no dbt binary, no EDW,
@@ -106,6 +106,7 @@ add_check() {
 add_check "data-rules-contract"    "python3 data-tests/column_profile.py --validate-rules"
 add_check "dbt-package-contract"   "python3 airflow/dags/tests/test_manifest_vs_docs.py --packages-only"
 add_check "docs-counts"            "python3 airflow/dags/tests/test_manifest_vs_docs.py --project airflow/dbt/grocery"
+add_check "reach-map"              "python3 scripts/check_reach_map.py"
 add_check "dags-tests-static"      "python3 airflow/dags/tests/run_all.py --tier static --skip test_manifest_vs_docs.py --skip test_semantic_serve_spec.py"
 add_check "semantic-serve-spec"    "python3 airflow/dags/tests/test_semantic_serve_spec.py"
 add_check "dag-lint"               "python3 ci/lint_dags.py"
