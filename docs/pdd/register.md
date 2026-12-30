@@ -385,7 +385,13 @@ regenerated. Docs updated: `airflow/dbt/support/README.md` (layout line 7 marts,
 marts' load-bearing definitions, category-cut bullet), `airflow/README.md`, `support_complete_pipeline.py`
 and `superset/README.md` (dated-mart wording, 15 charts), `e2e-testing/full-cycle.sh` phase 9b
 literal 12→15 and `e2e-testing/README.md`, `docs/RETENTION.md` mart row 60 tables (53 grocery = 52
-`mart_*` + `metricflow_time_spine` + 7 `mart_support_*`). **Protected-docs handoff:** this card adds
+`mart_*` + `metricflow_time_spine` + 7 `mart_support_*`). The mart rebuild also
+surfaced one column-profile finding (new vs baseline): `mart_support_ticket_sla.avg_closure_lag_seconds`
+is constant 172800 s — every closed ticket carries close − resolve = exactly 48 h (measured 11,645 of
+11,645; 186/186 mart rows), so it is accepted in `data-tests/rules.json` with a `why` (53 allow entries,
+validate-rules PASS); `data-tests/column_profile.py --host 192.168.3.7 --baseline
+data-tests/baseline/test.json` → **102 known, 0 new, 0 resolved** over 214 relations / 3,054 columns.
+**Protected-docs handoff:** this card adds
 no `AGENTS.md` count claim (support-side), and the grocery count drift already reported by
 `t_94abe5ec` (marts 48→53, custom tests 59→62, split 24/35→27/35) is unchanged —
 `agents-counts-t_94abe5ec.patch` stays the pending patch; `test_manifest_vs_docs.py --project
