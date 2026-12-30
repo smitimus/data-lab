@@ -5766,3 +5766,154 @@ models:
       arguments:
         column_name: unprogrammed_people
         min_value: 0
+
+- name: mart_category_price_changes
+  description: >
+    Category-level shelf-price change activity: one row per product `category`,
+    built from stg_pos_price_history joined to stg_pos_products. How often the
+    shelf price is re-priced in the category, in which direction, and by how
+    much (t_94abe5ec).
+
+    THE PRICE SERIES IS `new_price` ORDERED BY (changed_at, price_history_id),
+    NEVER `old_price`. Measured at the source and in staging (2026-12-30): the
+    generator's seeded backfill rows carry `old_price` = the FOLLOWING (newer)
+    point's price (old_price = lead(new_price) on all 495 rows of 2026-11-30 and
+    of 2026-12-07), while realtime rows carry the PREVIOUS price
+    (old_price = lag(new_price)) — so (new_price - old_price) is sign-INVERTED on
+    backfilled rows. The recorded level chain is correct in both regimes, so
+    this mart derives every measure from it. Filed for Verisim Dev; nothing
+    here depends on the fix.
+
+    A "change" is one recorded row whose new_price differs from the SKU's
+    previous recorded level. Each SKU's first recorded row is its OPENING level
+    (not a change), and a row repeating the previous level is counted in
+    unchanged_record_count — so recorded_row_count = sku_count + change_count +
+    unchanged_record_count.
+
+    avg_net_change_pct is the equal-weight mean over the category's SKUs of
+    (last_level - first_level) / first_level * 100 — a mean of per-SKU moves,
+    not a category total, so one heavily re-priced SKU cannot dominate it. The
+    step measures (avg_abs_change_pct, max_increase_pct, max_decrease_pct) are
+    over change EVENTS, rounded to 2 dp, not additive across rows, and NULL on
+    a category with zero change events (never a 0% fabrication).
+
+    EMPTY (zero rows, not a row of zeroes per category) on a slot whose
+    price_history holds no rows — a fresh slot before the generator's backfill;
+    assert_category_price_change_mart_reconciles.sql tells that apart from a
+    failed load. No wall clock is read, so a fixed data dir re-derives
+    identically.
+
+    Charted on Store — Sales, Promotions & Pricing ("Price Change Activity by
+    Category", a `table` tile: the dataset is a dateless per-category snapshot).
+  config:
+    meta:
+      grain: one row per product category
+  columns:
+  - name: category
+    description: >
+      The product master's category bucket (stg_pos_products.category) the
+      category's priced SKUs belong to. The grain key; the key set is asserted
+      both ways against the staging inputs by
+      assert_category_price_change_mart_reconciles.sql.
+    tests:
+    - not_null
+    - unique
+  - name: sku_count
+    description: >
+      Distinct SKUs (products) with at least one recorded price level in the
+      category. Also the number of opening-level rows, which is why
+      recorded_row_count = sku_count + change_count + unchanged_record_count.
+    tests: [not_null]
+  - name: sku_changed_count
+    description: >
+      SKUs with at least one real price change (a recorded level differing from
+      the SKU's previous recorded level). Never exceeds sku_count.
+    tests: [not_null]
+  - name: change_count
+    description: >
+      Price-change EVENTS in the category: recorded rows whose new_price
+      differs from the SKU's previous recorded level. Excludes the opening row
+      per SKU and any row repeating the previous level.
+    tests: [not_null]
+  - name: price_increase_count
+    description: "Change events that moved the shelf price UP (change_count split)."
+    tests: [not_null]
+  - name: price_decrease_count
+    description: "Change events that moved the shelf price DOWN; price_increase_count + price_decrease_count = change_count."
+    tests: [not_null]
+  - name: avg_abs_change_pct
+    description: >
+      Mean ABSOLUTE step size over the category's change events, in percent
+      ((new_price - prev_price) / prev_price * 100, averaged on |x|), rounded to
+      2 dp. NULL (not 0) when the category has no change events.
+  - name: max_increase_pct
+    description: >
+      Largest single upward step in the category, in percent, rounded to 2 dp;
+      NULL when the category has no change events.
+  - name: max_decrease_pct
+    description: >
+      Largest single downward step in the category, in percent (a negative
+      number), rounded to 2 dp; NULL when the category has no change events.
+  - name: avg_net_change_pct
+    description: >
+      Equal-weight mean over the category's SKUs of
+      (last_level - first_level) / first_level * 100, rounded to 2 dp — the
+      category's average net shelf-price drift per SKU across the recorded
+      history window, not a category total.
+  - name: unchanged_record_count
+    description: >
+      Recorded rows that repeat the SKU's previous recorded price level (no
+      movement logged). The third bucket of recorded_row_count.
+    tests: [not_null]
+  - name: recorded_row_count
+    description: >
+      All price-history rows behind the category (stg_pos_price_history joined
+      to the category's products). Reconciles exactly:
+      sku_count + change_count + unchanged_record_count.
+    tests: [not_null]
+  - name: first_change_date
+    description: "Earliest changed_date among the category's price-history rows (the history window's left edge)."
+    tests: [not_null]
+  - name: last_change_date
+    description: "Latest changed_date among the category's price-history rows (the history window's right edge)."
+    tests: [not_null]
+  data_tests:
+  - dbt_expectations.expect_table_row_count_to_be_between:
+      arguments:
+        min_value: 1
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: sku_count
+        min_value: 1
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: sku_changed_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: change_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: price_increase_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: price_decrease_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: avg_abs_change_pct
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: avg_net_change_pct
+        min_value: -100
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: unchanged_record_count
+        min_value: 0
+  - dbt_expectations.expect_column_values_to_be_between:
+      arguments:
+        column_name: recorded_row_count
+        min_value: 1

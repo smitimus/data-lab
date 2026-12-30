@@ -41,6 +41,9 @@ dashboards:
   - mart_promotion_effectiveness
   - mart_promotion_redemption
   - mart_product_price_elasticity
+  # t_94abe5ec: shelf-price change activity by category, the consumer of
+  # raw_pos.price_history -> stg_pos_price_history (one row per category).
+  - mart_category_price_changes
   # t_28a1142a: returns view — daily refund value by store/department/category
   # (mart_returns_analysis, dated on the return date) and the all-time weighted
   # return rate per department (mart_department_returns).

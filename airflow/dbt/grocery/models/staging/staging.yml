@@ -1035,6 +1035,16 @@ models:
       the REALISED units-weighted price from int_pos_sales_enriched, because the
       two disagreed on 0.52% of product-days and the realised price is what the
       till actually charged.
+
+      READ THE RECORDED LEVEL (`new_price`, ordered by changed_at) — NEVER
+      `old_price`. Measured at the source (verisim pos.price_history, 2026-12-30):
+      the generator's seeded backfill rows carry `old_price` = the FOLLOWING,
+      newer point's price (old_price = lead(new_price) on all 495 rows of
+      2026-11-30 and of 2026-12-07), while realtime rows carry the PREVIOUS price
+      (old_price = lag(new_price)) — so (new_price - old_price) is sign-inverted on
+      backfilled rows. The `new_price` chain is correct in both regimes;
+      mart_category_price_changes derives every measure from it. Filed for
+      Verisim Dev.
     config:
       meta:
         grain: one row per pos.price_history.price_history_id

@@ -473,6 +473,11 @@ def _main():
         # so neither carries a main_dttm_col and both tiles are `table` vizzes.
         "mart_customer_segment_penetration",
         "mart_customer_household_size_profile",
+        # Price history (t_94abe5ec): the per-category price-change mart charted
+        # on the POS dashboard. Registered up-front like the rest so the section
+        # below never skips on an unresolved dataset — a dateless per-category
+        # snapshot, so it carries no main_dttm_col and its tile is a `table` viz.
+        "mart_category_price_changes",
         # data-lab#27: Inventory & Shrinkage domain
         "mart_inventory_valuation",
         "mart_shrinkage_analysis",
@@ -1357,6 +1362,33 @@ def _main():
             "params": {
                 "metrics": [make_metric("price_elasticity", "AVG")],
                 "groupby": ["product_id"],
+                "row_limit": 50,
+            },
+        },
+        # ── Price history (t_94abe5ec) ────────────────────────────────────────
+        # raw_pos.price_history was ingested and staged and nothing consumed it
+        # (reach map gap t_94abe5ec). One tile on the per-category price-change
+        # mart: a `table`, because the dataset is a dateless per-category
+        # snapshot (a time-series viz would be rewritten to pie at seed time).
+        # One row per category means AVG of a percentage column is that
+        # category's own value and SUM of a count column is its own count.
+        # Counts split into up / down / unchanged, with the mean absolute step
+        # and the mean per-SKU net drift; the row counts reconcile to staging.
+        {
+            "key": "mart_category_price_changes",
+            "name": "Price Change Activity by Category",
+            "viz": "table",
+            "params": {
+                "metrics": [
+                    make_metric("sku_count", "SUM", label="SKUs"),
+                    make_metric("sku_changed_count", "SUM", label="SKUs Re-Priced"),
+                    make_metric("change_count", "SUM", label="Price Changes"),
+                    make_metric("price_increase_count", "SUM", label="Increases"),
+                    make_metric("price_decrease_count", "SUM", label="Decreases"),
+                    make_metric("avg_abs_change_pct", "AVG", label="Avg Abs Change %"),
+                    make_metric("avg_net_change_pct", "AVG", label="Avg Net Change %"),
+                ],
+                "groupby": ["category"],
                 "row_limit": 50,
             },
         },

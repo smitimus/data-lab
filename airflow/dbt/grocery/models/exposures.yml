@@ -49,9 +49,16 @@ exposures:
       Reads `mart_daily_revenue` for the revenue spine, so a change to the
       daily revenue definition moves this dashboard's headline number and every
       card computed against it.
+
+      The shelf-price half (t_94abe5ec) is `mart_category_price_changes`: how
+      often, which way and by how much each category's shelf prices move,
+      derived from the recorded `new_price` levels in stg_pos_price_history —
+      never from its `old_price`, which is inverted on the generator's seeded
+      backfill rows (see the mart header).
     depends_on:
       - ref('mart_daily_revenue')
       - ref('mart_category_sales_performance')
+      - ref('mart_category_price_changes')
       - ref('mart_promotion_effectiveness')
       - ref('mart_promotion_redemption')
       - ref('mart_product_price_elasticity')
