@@ -341,6 +341,61 @@ SECTIONS = [
             "zoomable": True,
         },
     },
+    # ── Row 6: the three marts the reach map measured with no visual (t_7ace43a5) ──
+    #
+    # `mart_fulfillment_operations` and `mart_inventory_summary` had a registered
+    # dataset and ZERO charts, and `mart_labor_cost_as_of` had no dataset at all —
+    # docs/pdd/reach-map.yml carried all three as `status: gap` (t_c92cbb06).
+    # Decision desk option 1: chart all three as three tiles.
+    #
+    # Each tile is a MIX over a COUNT of the mart's own key column — the parts sum
+    # to the rows the mart holds, so it is readable on any slot, fresh or seeded:
+    #   * "Fulfillment Status Breakdown" — one row per fulfillment_id in
+    #     `mart_fulfillment_operations`; the fulfillment_status mix of those rows.
+    #   * "Stock Status Breakdown" — `mart_inventory_summary` is a current-state
+    #     snapshot (one row per product per location, no date column); the
+    #     stock_status mix (OK / REORDER / OUT_OF_STOCK) of those rows.
+    #   * "Labor Cost Rate Basis" — `mart_labor_cost_as_of` is one row per
+    #     (employee_id, scheduled_date); `rate_source` is `asof` when an
+    #     `snap_employees` version covers the day and `current_only` when none
+    #     does. On a freshly repopulated slot every row is `current_only` (the
+    #     snapshot holds no history before its first run), so a cost/delta tile
+    #     would be NULL there; the basis mix is the honest reading on BOTH states
+    #     and is the column the mart's own description says to filter on.
+    #
+    # None of the three is time-series: `mart_inventory_summary` has no
+    # main_dttm_col at all, and a time-series viz on a dateless dataset is the
+    # 400-in-the-browser shape resolve_viz_type() exists to rewrite.
+    {
+        "key": "mart_fulfillment_operations",
+        "name": "Fulfillment Status Breakdown",
+        "viz": "pie",
+        "params": {
+            "metrics": [make_metric("fulfillment_id", "COUNT")],
+            "groupby": ["fulfillment_status"],
+            "row_limit": 10,
+        },
+    },
+    {
+        "key": "mart_inventory_summary",
+        "name": "Stock Status Breakdown",
+        "viz": "pie",
+        "params": {
+            "metrics": [make_metric("stock_id", "COUNT")],
+            "groupby": ["stock_status"],
+            "row_limit": 10,
+        },
+    },
+    {
+        "key": "mart_labor_cost_as_of",
+        "name": "Labor Cost Rate Basis",
+        "viz": "pie",
+        "params": {
+            "metrics": [make_metric("employee_id", "COUNT")],
+            "groupby": ["rate_source"],
+            "row_limit": 10,
+        },
+    },
 ]
 
 # The marts registered (if absent) before the charts are built.
@@ -355,6 +410,11 @@ NEW_MARTS = [
     ("mart_fulfillment_pick_accuracy", MART_SCHEMA),
     ("mart_daily_fulfillment_summary", MART_SCHEMA),
     ("mart_order_fulfillment_funnel", MART_SCHEMA),
+    # The as-of labor-cost mart had no Superset dataset anywhere before t_7ace43a5
+    # (setup.py registers only the small curated GROCERY_MART_TABLES list); its
+    # Row 6 tile is the first consumer, so it registers here with the other marts
+    # this dashboard owns.
+    ("mart_labor_cost_as_of", MART_SCHEMA),
     # Volume history (t_5a0dbd70). Registered here so a fresh instance has somewhere for
     # the volume tiles to bind; the tables themselves are created by the
     # `grocery_ops_volume` DAG, so on an instance whose pipeline has never run these
@@ -365,8 +425,12 @@ NEW_MARTS = [
 ]
 
 # Snapshots/marts that need a main_dttm_col so Superset treats them as temporal.
-# Independent of the chart list above: mart_fulfillment_operations carries no
-# chart on this dashboard but other dashboards plot it over time.
+# Independent of the chart list above: this list gives a dataset its temporal
+# column for ANY chart bound to it, time-series or not (a later chart must not
+# have to re-declare it). The comment here used to say `mart_fulfillment_operations`
+# "carries no chart on this dashboard but other dashboards plot it over time" —
+# until t_7ace43a5 NO seed charted it at all (the reach map measured datasets with
+# 0 charts); it now has the "Fulfillment Status Breakdown" tile in Row 6 above.
 # `(table, column, schema)` — the schema is explicit because the volume history lives in
 # `ops`, not `mart`, and resolving a name in the wrong schema registers a second dataset
 # (or binds a chart to the wrong table).
@@ -377,6 +441,7 @@ DTTM_COLUMNS = [
     ("mart_daily_attendance_stats", "event_date", MART_SCHEMA),
     ("mart_employee_hours_vs_schedule", "report_date", MART_SCHEMA),
     ("mart_fulfillment_operations", "order_received_at", MART_SCHEMA),
+    ("mart_labor_cost_as_of", "scheduled_date", MART_SCHEMA),
     ("mart_daily_fulfillment_summary", "report_date", MART_SCHEMA),
     ("mart_order_fulfillment_funnel", "order_date", MART_SCHEMA),
     ("edw_database_size_history", "captured_at", OPS_SCHEMA),
