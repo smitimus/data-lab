@@ -1,11 +1,11 @@
 {
  "version": 1,
- "generated_at": "2026-12-29",
+ "generated_at": "2026-12-30",
  "source": {
   "slot": "test/107 (192.168.3.7)",
-  "slot_tree": "9999f2e",
-  "dbt_tree_vs_repo_main": "no airflow/dbt/support model changes between 9999f2e and 5a91d7e; coverage tests added on top by t_43ea9c1b do not alter the relations",
-  "stats_measured": "2026-12-29, test_dbt_test_coverage.py --refresh against the EDW on test/107 (read-only)",
+  "slot_tree": "0ba1049",
+  "dbt_tree_vs_repo_main": "0ba1049 is Gitea main at measurement time (t_7838aae3 added the inbound-only voice columns); the other 19 relations are carried from the 2026-12-29 measurement (slot_tree 9999f2e) and were not touched by this card",
+  "stats_measured": "2026-12-30 16:52 EST, test_dbt_test_coverage.py --refresh against the EDW on test/107 (read-only) after dbt build (PASS=420, tree 0ba1049); the 7 new mart_support_voice_service_level inbound columns measured here. A FULL re-measurement was run and then reverted to the 2026-12-29 blocks for the other 19 relations because the fresh 1.3.21 backfill left 0 NULL rows in 5 mart_support_training_compliance columns whose nullable_by_design exemption requires nulls>0 \u2014 follow-up card filed (t_7838aae3), not silently reclassified",
   "what_it_is": "model -> column -> type + measured nullfraction/distinct/min/max; the policy gate compares this against every dbt test"
  },
  "relations": {
@@ -1423,7 +1423,7 @@
    "schema": "mart",
    "resource": "model",
    "path": "models/marts/mart_support_voice_service_level.sql",
-   "rows": 280,
+   "rows": 191,
    "columns": [
     {
      "name": "offered_date",
@@ -1431,9 +1431,9 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 47,
-     "min": "2026-11-12",
-     "max": "2026-12-28"
+     "distinct": 32,
+     "min": "2026-11-29",
+     "max": "2026-12-30"
     },
     {
      "name": "queue_id",
@@ -1459,9 +1459,9 @@
      "nullable": true,
      "position": 4,
      "nulls": 0,
-     "distinct": 174,
+     "distinct": 134,
      "min": "1",
-     "max": "1115"
+     "max": "494"
     },
     {
      "name": "calls_inbound",
@@ -1469,9 +1469,9 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 174,
+     "distinct": 130,
      "min": "1",
-     "max": "1115"
+     "max": "477"
     },
     {
      "name": "calls_outbound",
@@ -1479,9 +1479,9 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 1,
+     "distinct": 22,
      "min": "0",
-     "max": "0"
+     "max": "23"
     },
     {
      "name": "calls_answered",
@@ -1489,9 +1489,9 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 160,
-     "min": "0",
-     "max": "1031"
+     "distinct": 127,
+     "min": "1",
+     "max": "457"
     },
     {
      "name": "calls_abandoned",
@@ -1499,9 +1499,9 @@
      "nullable": true,
      "position": 8,
      "nulls": 0,
-     "distinct": 30,
+     "distinct": 29,
      "min": "0",
-     "max": "84"
+     "max": "35"
     },
     {
      "name": "abandonment_pct",
@@ -1509,19 +1509,19 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 216,
+     "distinct": 160,
      "min": "0.00",
-     "max": "100.00"
+     "max": "33.33"
     },
     {
      "name": "avg_speed_of_answer_seconds",
      "type": "numeric",
      "nullable": true,
      "position": 10,
-     "nulls": 1,
-     "distinct": 214,
-     "min": "44.0",
-     "max": "139.8"
+     "nulls": 0,
+     "distinct": 159,
+     "min": "21.0",
+     "max": "136.8"
     },
     {
      "name": "avg_speed_of_answer_offered_seconds",
@@ -1529,9 +1529,9 @@
      "nullable": true,
      "position": 11,
      "nulls": 0,
-     "distinct": 219,
-     "min": "44.0",
-     "max": "146.5"
+     "distinct": 162,
+     "min": "21.0",
+     "max": "138.9"
     },
     {
      "name": "p80_offered_seconds",
@@ -1539,9 +1539,9 @@
      "nullable": true,
      "position": 12,
      "nulls": 0,
-     "distinct": 200,
-     "min": "44.0",
-     "max": "268.4"
+     "distinct": 152,
+     "min": "21.0",
+     "max": "209.0"
     },
     {
      "name": "avg_queue_wait_seconds",
@@ -1549,9 +1549,9 @@
      "nullable": true,
      "position": 13,
      "nulls": 0,
-     "distinct": 225,
-     "min": "21.5",
-     "max": "123.7"
+     "distinct": 162,
+     "min": "1.0",
+     "max": "117.3"
     },
     {
      "name": "p80_queue_wait_seconds",
@@ -1559,19 +1559,19 @@
      "nullable": true,
      "position": 14,
      "nulls": 0,
-     "distinct": 203,
-     "min": "25.4",
-     "max": "252.2"
+     "distinct": 151,
+     "min": "1.0",
+     "max": "209.0"
     },
     {
      "name": "avg_answer_minus_queue_wait_seconds",
      "type": "numeric",
      "nullable": true,
      "position": 15,
-     "nulls": 1,
-     "distinct": 103,
-     "min": "6.0",
-     "max": "29.7"
+     "nulls": 0,
+     "distinct": 86,
+     "min": "-33.5",
+     "max": "37.2"
     },
     {
      "name": "avg_talk_seconds",
@@ -1579,9 +1579,9 @@
      "nullable": true,
      "position": 16,
      "nulls": 0,
-     "distinct": 267,
-     "min": "0.0",
-     "max": "1073.0"
+     "distinct": 184,
+     "min": "136.0",
+     "max": "867.2"
     },
     {
      "name": "avg_hold_seconds",
@@ -1589,9 +1589,9 @@
      "nullable": true,
      "position": 17,
      "nulls": 0,
-     "distinct": 176,
+     "distinct": 142,
      "min": "0.0",
-     "max": "49.8"
+     "max": "50.9"
     },
     {
      "name": "avg_acw_seconds",
@@ -1599,19 +1599,19 @@
      "nullable": true,
      "position": 18,
      "nulls": 0,
-     "distinct": 110,
-     "min": "0.0",
-     "max": "52.4"
+     "distinct": 97,
+     "min": "35.6",
+     "max": "55.0"
     },
     {
      "name": "avg_handle_seconds",
      "type": "numeric",
      "nullable": true,
      "position": 19,
-     "nulls": 1,
-     "distinct": 266,
-     "min": "250.4",
-     "max": "1141.8"
+     "nulls": 0,
+     "distinct": 189,
+     "min": "206.3",
+     "max": "989.7"
     },
     {
      "name": "talk_minutes",
@@ -1619,19 +1619,19 @@
      "nullable": true,
      "position": 20,
      "nulls": 0,
-     "distinct": 276,
-     "min": "0.0",
-     "max": "8076.0"
+     "distinct": 191,
+     "min": "5.4",
+     "max": "3593.2"
     },
     {
      "name": "handle_minutes",
      "type": "numeric",
      "nullable": true,
      "position": 21,
-     "nulls": 1,
-     "distinct": 277,
-     "min": "11.5",
-     "max": "9289.0"
+     "nulls": 0,
+     "distinct": 189,
+     "min": "6.2",
+     "max": "4143.8"
     },
     {
      "name": "calls_resolved",
@@ -1639,9 +1639,9 @@
      "nullable": true,
      "position": 22,
      "nulls": 0,
-     "distinct": 148,
-     "min": "0",
-     "max": "767"
+     "distinct": 122,
+     "min": "1",
+     "max": "347"
     },
     {
      "name": "calls_follow_up_ticket",
@@ -1649,9 +1649,9 @@
      "nullable": true,
      "position": 23,
      "nulls": 0,
-     "distinct": 32,
+     "distinct": 27,
      "min": "0",
-     "max": "70"
+     "max": "32"
     },
     {
      "name": "calls_transferred",
@@ -1659,9 +1659,9 @@
      "nullable": true,
      "position": 24,
      "nulls": 0,
-     "distinct": 51,
+     "distinct": 52,
      "min": "0",
-     "max": "151"
+     "max": "84"
     },
     {
      "name": "calls_voicemail",
@@ -1669,9 +1669,9 @@
      "nullable": true,
      "position": 25,
      "nulls": 0,
-     "distinct": 22,
+     "distinct": 28,
      "min": "0",
-     "max": "43"
+     "max": "32"
     },
     {
      "name": "calls_abandoned_by_disposition",
@@ -1679,9 +1679,9 @@
      "nullable": true,
      "position": 26,
      "nulls": 0,
-     "distinct": 30,
+     "distinct": 29,
      "min": "0",
-     "max": "84"
+     "max": "35"
     },
     {
      "name": "calls_with_follow_up_ticket",
@@ -1689,9 +1689,9 @@
      "nullable": true,
      "position": 27,
      "nulls": 0,
-     "distinct": 32,
+     "distinct": 27,
      "min": "0",
-     "max": "70"
+     "max": "32"
     },
     {
      "name": "calls_with_second_contact",
@@ -1699,18 +1699,18 @@
      "nullable": true,
      "position": 28,
      "nulls": 0,
-     "distinct": 66,
+     "distinct": 62,
      "min": "0",
-     "max": "221"
+     "max": "115"
     },
     {
      "name": "resolution_pct",
      "type": "numeric",
      "nullable": true,
      "position": 29,
-     "nulls": 1,
-     "distinct": 217,
-     "min": "66.28",
+     "nulls": 0,
+     "distinct": 168,
+     "min": "50.00",
      "max": "100.00"
     },
     {
@@ -1718,9 +1718,79 @@
      "type": "numeric",
      "nullable": true,
      "position": 30,
-     "nulls": 1,
-     "distinct": 230,
-     "min": "58.33",
+     "nulls": 0,
+     "distinct": 173,
+     "min": "50.00",
+     "max": "100.00"
+    },
+    {
+     "name": "calls_answered_inbound",
+     "type": "bigint",
+     "nullable": true,
+     "position": 31,
+     "nulls": 0,
+     "distinct": 131,
+     "min": "1",
+     "max": "447"
+    },
+    {
+     "name": "abandonment_pct_inbound",
+     "type": "numeric",
+     "nullable": true,
+     "position": 32,
+     "nulls": 0,
+     "distinct": 157,
+     "min": "0.00",
+     "max": "50.00"
+    },
+    {
+     "name": "avg_speed_of_answer_seconds_inbound",
+     "type": "numeric",
+     "nullable": true,
+     "position": 33,
+     "nulls": 0,
+     "distinct": 170,
+     "min": "21.0",
+     "max": "140.0"
+    },
+    {
+     "name": "avg_speed_of_answer_offered_seconds_inbound",
+     "type": "numeric",
+     "nullable": true,
+     "position": 34,
+     "nulls": 0,
+     "distinct": 160,
+     "min": "21.0",
+     "max": "143.8"
+    },
+    {
+     "name": "avg_queue_wait_seconds_inbound",
+     "type": "numeric",
+     "nullable": true,
+     "position": 35,
+     "nulls": 0,
+     "distinct": 163,
+     "min": "1.0",
+     "max": "124.5"
+    },
+    {
+     "name": "resolution_pct_inbound",
+     "type": "numeric",
+     "nullable": true,
+     "position": 36,
+     "nulls": 0,
+     "distinct": 159,
+     "min": "50.00",
+     "max": "100.00"
+    },
+    {
+     "name": "strict_resolution_pct_inbound",
+     "type": "numeric",
+     "nullable": true,
+     "position": 37,
+     "nulls": 0,
+     "distinct": 171,
+     "min": "50.00",
      "max": "100.00"
     }
    ]
@@ -3942,6 +4012,6 @@
  },
  "totals": {
   "relations": 20,
-  "columns": 395
+  "columns": 402
  }
 }

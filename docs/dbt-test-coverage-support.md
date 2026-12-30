@@ -2,16 +2,16 @@
 
 Generated from `airflow/dbt/support/coverage/column_inventory.json` + `airflow/dbt/support/coverage/exemptions.json` and the project's YAML/singular tests by `airflow/dags/tests/test_dbt_test_coverage.py --write-report`.
 
-Measured: 2026-12-29 against test/107 (192.168.3.7) EDW (slot tree `9999f2e`; no airflow/dbt/support model changes between 9999f2e and 5a91d7e; coverage tests added on top by t_43ea9c1b do not alter the relations).
+Measured: 2026-12-30 against test/107 (192.168.3.7) EDW (slot tree `0ba1049`; 0ba1049 is Gitea main at measurement time (t_7838aae3 added the inbound-only voice columns); the other 19 relations are carried from the 2026-12-29 measurement (slot_tree 9999f2e) and were not touched by this card).
 
 ## Totals
 
 | metric | value |
 |---|---|
 | relations (models + snapshots) | 20 |
-| columns | 395 |
-| tested | 311 (78.7%) |
-| untested, with recorded reason | 84 (21.3%) |
+| columns | 402 |
+| tested | 318 (79.1%) |
+| untested, with recorded reason | 84 (20.9%) |
 | &nbsp;&nbsp;reason `free_text_dimension` | 36 |
 | &nbsp;&nbsp;reason `nullable_by_design` | 32 |
 | &nbsp;&nbsp;reason `provenance_audit` | 14 |
@@ -35,7 +35,7 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 | `mart.mart_support_snps_trend` | 20 | 20 | 100% |
 | `mart.mart_support_ticket_sla` | 31 | 31 | 100% |
 | `mart.mart_support_training_compliance` | 30 | 19 | 63% |
-| `mart.mart_support_voice_service_level` | 30 | 29 | 97% |
+| `mart.mart_support_voice_service_level` | 37 | 36 | 97% |
 | `staging.stg_support_categories` | 7 | 5 | 71% |
 | `staging.stg_support_chat_messages` | 11 | 9 | 82% |
 | `staging.stg_support_chat_sessions` | 22 | 18 | 82% |
