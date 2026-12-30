@@ -87,6 +87,25 @@ int_by_size as (
     from households
     group by household_size
 
+),
+
+segment_universe as (
+
+    -- One row: the denominators the two share percentages divide by, read once
+    -- (a window function in a WHERE clause is not allowed in Postgres).
+    select
+        sum(household_count) as total_households,
+        sum(lifetime_spend)  as total_spend
+    from int_by_segment
+
+),
+
+size_universe as (
+
+    select
+        sum(household_count) as total_households
+    from int_by_size
+
 )
 
 -- 1. Key sets, both directions.
@@ -165,10 +184,10 @@ select
             round(i.active_household_count * 100.0 / nullif(i.household_count, 0), 1)
             then 'active_household_pct' end,
         case when b.household_share_pct is distinct from
-            round(i.household_count * 100.0 / nullif(sum(i.household_count) over (), 0), 1)
+            round(i.household_count * 100.0 / nullif(u.total_households, 0), 1)
             then 'household_share_pct' end,
         case when b.spend_share_pct is distinct from
-            round(i.lifetime_spend * 100.0 / nullif(sum(i.lifetime_spend) over (), 0), 1)
+            round(i.lifetime_spend * 100.0 / nullif(u.total_spend, 0), 1)
             then 'spend_share_pct' end,
         case when b.avg_household_spend is distinct from
             round(i.lifetime_spend / nullif(i.household_count, 0), 2)
@@ -189,13 +208,14 @@ select
     'mart_customer_segment_penetration ratios must equal their documented formulas'
 from by_segment b
 join int_by_segment i on i.segment = b.segment
+cross join segment_universe u
 where b.active_household_count > b.household_count
    or b.active_household_pct is distinct from
         round(i.active_household_count * 100.0 / nullif(i.household_count, 0), 1)
    or b.household_share_pct is distinct from
-        round(i.household_count * 100.0 / nullif(sum(i.household_count) over (), 0), 1)
+        round(i.household_count * 100.0 / nullif(u.total_households, 0), 1)
    or b.spend_share_pct is distinct from
-        round(i.lifetime_spend * 100.0 / nullif(sum(i.lifetime_spend) over (), 0), 1)
+        round(i.lifetime_spend * 100.0 / nullif(u.total_spend, 0), 1)
    or b.avg_household_spend is distinct from
         round(i.lifetime_spend / nullif(i.household_count, 0), 2)
    or b.avg_basket_value is distinct from
@@ -238,7 +258,7 @@ select
     concat_ws('; ',
         case when b.active_household_count > b.household_count then 'active_household_count>household_count' end,
         case when b.household_share_pct is distinct from
-            round(i.household_count * 100.0 / nullif(sum(i.household_count) over (), 0), 1)
+            round(i.household_count * 100.0 / nullif(u.total_households, 0), 1)
             then 'household_share_pct' end,
         case when b.active_household_pct is distinct from
             round(i.active_household_count * 100.0 / nullif(i.household_count, 0), 1)
@@ -259,9 +279,10 @@ select
     'mart_customer_household_size_profile ratios must equal their documented formulas'
 from by_size b
 join int_by_size i on i.household_size = b.household_size
+cross join size_universe u
 where b.active_household_count > b.household_count
    or b.household_share_pct is distinct from
-        round(i.household_count * 100.0 / nullif(sum(i.household_count) over (), 0), 1)
+        round(i.household_count * 100.0 / nullif(u.total_households, 0), 1)
    or b.active_household_pct is distinct from
         round(i.active_household_count * 100.0 / nullif(i.household_count, 0), 1)
    or b.avg_household_spend is distinct from
