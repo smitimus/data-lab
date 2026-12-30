@@ -2,17 +2,17 @@
 
 Generated from `airflow/dbt/grocery/coverage/column_inventory.json` + `airflow/dbt/grocery/coverage/exemptions.json` and the project's YAML/singular tests by `airflow/dags/tests/test_dbt_test_coverage.py --write-report`.
 
-Measured: 2026-12-30 against test/107 (192.168.3.7) EDW (slot tree `2ee346c`; refreshed from the slot tree at 2ee346c (t_8f8f69c1); the only airflow/dbt change since 9999f2e is stg_inv_products (+supplier_assigned_at, +supplier_assigned_at_available) and stg_ordering_store_orders (+created_at)).
+Measured: 2026-12-30 against test/107 (192.168.3.7) EDW (slot tree `2ee346c`; refreshed from the slot tree at 2ee346c (t_8f8f69c1); the only airflow/dbt change since 9999f2e is stg_inv_products (+supplier_assigned_at, +supplier_assigned_at_available) and stg_ordering_store_orders (+created_at); t_3927c122 folded stg_inv_dsd_delivery_items into mart_vendor_performance (+6 columns, positions 75-80), mart rebuilt on test/107 and measured 2026-12-30 14:56 EST).
 
 ## Totals
 
 | metric | value |
 |---|---|
 | relations (models + snapshots) | 101 |
-| columns | 1648 |
-| tested | 1055 (64.0%) |
-| untested, with recorded reason | 593 (36.0%) |
-| &nbsp;&nbsp;reason `derived_no_invariant` | 258 |
+| columns | 1654 |
+| tested | 1062 (64.2%) |
+| untested, with recorded reason | 592 (35.8%) |
+| &nbsp;&nbsp;reason `derived_no_invariant` | 257 |
 | &nbsp;&nbsp;reason `free_text_dimension` | 236 |
 | &nbsp;&nbsp;reason `nullable_by_design` | 58 |
 | &nbsp;&nbsp;reason `provenance_audit` | 41 |
@@ -85,7 +85,7 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 | `mart.mart_supply_chain_summary` | 17 | 11 | 65% |
 | `mart.mart_transport_daily_metrics` | 16 | 8 | 50% |
 | `mart.mart_transport_load_summary` | 21 | 15 | 71% |
-| `mart.mart_vendor_performance` | 74 | 37 | 50% |
+| `mart.mart_vendor_performance` | 80 | 44 | 55% |
 | `mart.metricflow_time_spine` | 1 | 1 | 100% |
 | `snapshot.snap_employees` | 14 | 11 | 79% |
 | `snapshot.snap_pos_coupons` | 16 | 8 | 50% |
@@ -550,7 +550,6 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 | `mart.mart_vendor_performance` | `reason_quality_reject` | bigint | derived_no_invariant | computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy |
 | `mart.mart_vendor_performance` | `reason_weather_carrier_delay` | bigint | derived_no_invariant | computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy |
 | `mart.mart_vendor_performance` | `reason_delivery_missed` | bigint | derived_no_invariant | computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy |
-| `mart.mart_vendor_performance` | `dsd_value_delivered` | numeric | derived_no_invariant | computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy |
 | `mart.mart_vendor_performance` | `dsd_deliveries_on_inactive_schedule` | bigint | derived_no_invariant | computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy |
 | `mart.mart_vendor_performance` | `money_unrecovered` | numeric | derived_no_invariant | computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy |
 | `snapshot.snap_employees` | `full_name` | text | free_text_dimension | free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert |

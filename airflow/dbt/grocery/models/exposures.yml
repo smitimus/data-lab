@@ -129,12 +129,18 @@ exposures:
       the domain's 7 charts bind it). It is the per-ORDER stage view, where
       `mart_supply_chain_kpis` is the per-day rate view — the two are not
       redundant and neither rolls up to the other.
+
+      `mart_vendor_performance` was added here in t_3927c122: the per-vendor
+      view on this dashboard (vendor fill rate, on-time rate, DSD delivery-line
+      value and outstanding supplier claims), with the DSD delivery-item feed
+      folded into the mart at the supplier grain.
     depends_on:
       - ref('mart_supply_chain_kpis')
       - ref('mart_order_cycle_time')
       - ref('mart_order_fulfillment_funnel')
       - ref('mart_fulfillment_pick_accuracy')
       - ref('mart_supply_chain_summary')
+      - ref('mart_vendor_performance')
 
   - name: superset_store_transport_fleet
     label: "Store — Transport & Fleet"

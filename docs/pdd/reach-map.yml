@@ -59,21 +59,21 @@ sources:
     staging: [stg_inv_dsd_deliveries]
     marts: [mart_vendor_performance]
     semantic_models: []
-    datasets: []
-    status: gap
-    gap_card: t_3927c122
+    datasets: [mart.mart_vendor_performance]
+    status: reaches
+    gap_card: null
   raw_inv.dsd_delivery_items:
     staging: [stg_inv_dsd_delivery_items]
-    marts: []
+    marts: [mart_vendor_performance]
     semantic_models: []
-    datasets: []
-    status: gap
-    gap_card: t_3927c122
+    datasets: [mart.mart_vendor_performance]
+    status: reaches
+    gap_card: null
   raw_inv.products:
     staging: [stg_inv_products, stg_inv_stock_levels]
     marts: [mart_inventory_summary, mart_inventory_turnover, mart_inventory_valuation, mart_lost_sales_safety_stock, mart_store_weekly_summary, mart_vendor_performance]
     semantic_models: [inventory_summary, inventory_turnover, store_weekly_summary]
-    datasets: [mart.mart_inventory_summary, mart.mart_inventory_turnover, mart.mart_inventory_valuation, mart.mart_store_weekly_summary]
+    datasets: [mart.mart_inventory_summary, mart.mart_inventory_turnover, mart.mart_inventory_valuation, mart.mart_store_weekly_summary, mart.mart_vendor_performance]
     status: reaches
     gap_card: null
   raw_inv.receipt_items:
@@ -94,9 +94,9 @@ sources:
     staging: [stg_inv_short_ship_events]
     marts: [mart_vendor_performance]
     semantic_models: []
-    datasets: []
-    status: gap
-    gap_card: t_3927c122
+    datasets: [mart.mart_vendor_performance]
+    status: reaches
+    gap_card: null
   raw_inv.shrinkage_events:
     staging: [stg_inv_shrinkage_events]
     marts: [mart_department_shrinkage, mart_shrink_analysis, mart_shrinkage_analysis, mart_store_weekly_summary]
@@ -129,23 +129,23 @@ sources:
     staging: [stg_inv_supplier_credit_memos]
     marts: [mart_vendor_performance]
     semantic_models: []
-    datasets: []
-    status: gap
-    gap_card: t_3927c122
+    datasets: [mart.mart_vendor_performance]
+    status: reaches
+    gap_card: null
   raw_inv.supplier_delivery_schedules:
     staging: [stg_inv_supplier_delivery_schedules]
     marts: [mart_vendor_performance]
     semantic_models: []
-    datasets: []
-    status: gap
-    gap_card: t_3927c122
+    datasets: [mart.mart_vendor_performance]
+    status: reaches
+    gap_card: null
   raw_inv.suppliers:
     staging: [stg_inv_suppliers]
     marts: [mart_vendor_performance]
     semantic_models: []
-    datasets: []
-    status: gap
-    gap_card: t_3927c122
+    datasets: [mart.mart_vendor_performance]
+    status: reaches
+    gap_card: null
   raw_online.order_events:
     staging: [stg_online_order_events]
     marts: [mart_online_channel_daily, mart_online_fulfillment]
@@ -234,7 +234,7 @@ sources:
     staging: [stg_inv_products, stg_inv_stock_levels, stg_pos_products]
     marts: [mart_category_sales_performance, mart_department_performance, mart_department_shrinkage, mart_inventory_summary, mart_inventory_turnover, mart_inventory_valuation, mart_labor_cost_by_department, mart_lost_sales_safety_stock, mart_product_performance, mart_product_price_elasticity, mart_promotion_effectiveness, mart_promotion_redemption, mart_shrink_analysis, mart_shrinkage_analysis, mart_store_weekly_summary, mart_vendor_performance]
     semantic_models: [department_performance, department_shrinkage, inventory_summary, inventory_turnover, product_performance, promotion_effectiveness, shrink_analysis, store_weekly_summary]
-    datasets: [mart.mart_category_sales_performance, mart.mart_department_performance, mart.mart_department_shrinkage, mart.mart_inventory_summary, mart.mart_inventory_turnover, mart.mart_inventory_valuation, mart.mart_labor_cost_by_department, mart.mart_product_performance, mart.mart_product_price_elasticity, mart.mart_promotion_effectiveness, mart.mart_promotion_redemption, mart.mart_shrink_analysis, mart.mart_shrinkage_analysis, mart.mart_store_weekly_summary, semantic.metric_discount_rate_pct_month, semantic.metric_gross_margin_pct_location_month, semantic.metric_gross_margin_pct_month, semantic.metric_ytd_shrink_value_day]
+    datasets: [mart.mart_category_sales_performance, mart.mart_department_performance, mart.mart_department_shrinkage, mart.mart_inventory_summary, mart.mart_inventory_turnover, mart.mart_inventory_valuation, mart.mart_labor_cost_by_department, mart.mart_product_performance, mart.mart_product_price_elasticity, mart.mart_promotion_effectiveness, mart.mart_promotion_redemption, mart.mart_shrink_analysis, mart.mart_shrinkage_analysis, mart.mart_store_weekly_summary, mart.mart_vendor_performance, semantic.metric_discount_rate_pct_month, semantic.metric_gross_margin_pct_location_month, semantic.metric_gross_margin_pct_month, semantic.metric_ytd_shrink_value_day]
     status: reaches
     gap_card: null
   raw_pos.return_items:
@@ -702,9 +702,9 @@ models:
   mart.mart_vendor_performance:
     kind: mart
     semantic_models: []
-    datasets: []
-    status: gap
-    gap_card: t_3927c122
+    datasets: [mart.mart_vendor_performance]
+    status: reaches
+    gap_card: null
   semantic.metric_attendance_rate_month:
     kind: semantic
     metric: attendance_rate
@@ -1233,6 +1233,16 @@ datasets:
     charts:
       - name: "Load Status Breakdown"
         dashboards: ["Data Quality & Operations"]
+  mart.mart_vendor_performance:
+    charts:
+      - name: "DSD Line Value by Vendor"
+        dashboards: ["Store — Supply Chain & Fulfillment"]
+      - name: "Vendor Fill Rate (Average)"
+        dashboards: ["Store — Supply Chain & Fulfillment"]
+      - name: "Vendor On-Time Delivery Rate"
+        dashboards: ["Store — Supply Chain & Fulfillment"]
+      - name: "Vendor Outstanding Claims"
+        dashboards: ["Store — Supply Chain & Fulfillment"]
   ops.edw_database_size_history:
     charts:
       - name: "EDW Size per Day"
@@ -1306,9 +1316,6 @@ gap_cards:
   t_28a1142a:
     title: "Returns sources staged but never marted or charted (raw_pos.returns, return_items)"
     rows: [raw_pos.return_items, raw_pos.returns]
-  t_3927c122:
-    title: "Vendor & supplier-management sources reach no Superset visual (mart_vendor_performance + stg_inv_dsd_delivery_items)"
-    rows: [mart.mart_vendor_performance, raw_inv.dsd_deliveries, raw_inv.dsd_delivery_items, raw_inv.short_ship_events, raw_inv.supplier_credit_memos, raw_inv.supplier_delivery_schedules, raw_inv.suppliers]
   t_474c3b27:
     title: "Support categories and customers staged but never marted or charted"
     rows: [raw_support.categories, raw_support.customers]

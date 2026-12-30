@@ -444,6 +444,10 @@ def _main():
         "mart_department_shrinkage",
         "mart_promotion_effectiveness",
         "mart_supply_chain_summary",
+        # Vendor & supplier-management (t_3927c122): the mart_vendor_performance
+        # vendor view on the Supply Chain dashboard. Registered up-front like the
+        # rest so the sections below never skip on an unresolved dataset.
+        "mart_vendor_performance",
         # data-lab#26: POS & Sales + Promotions domain
         # mart_daily_revenue is registered by setup.py for Grocery Overview, so
         # `register_dataset` resolves the existing row; it must still be listed
@@ -825,7 +829,8 @@ def _main():
     # tile was missing and the seed still exited 0). The mart has no date column
     # (grain: one row per fulfillment), so it needs no main_dttm_col entry.
     for t in ("mart_supply_chain_kpis", "mart_order_cycle_time",
-              "mart_order_fulfillment_funnel", "mart_fulfillment_pick_accuracy"):
+              "mart_order_fulfillment_funnel", "mart_fulfillment_pick_accuracy",
+              "mart_vendor_performance"):
         if t not in ds:
             ds_id = register_dataset(token, args.superset_url, grocery_db_id, t)
             if ds_id:
@@ -964,6 +969,53 @@ def _main():
             "params": {
                 "metric": make_metric("days_late", "AVG", label="Avg Days Late (SLA Breach)"),
                 "subheader": "Avg Days Late on Breached Orders",
+            },
+        },
+        # ── Vendor & supplier-management (t_3927c122) ────────────────────────
+        # mart_vendor_performance is one row per supplier with NO date column,
+        # so these tiles are `pie` (a time-series viz on a dateless dataset is
+        # the 400-and-broken-tile shape `resolve_viz_type` guards against). The
+        # vendor fill/on-time measures are ratios (NULL for a vendor with no
+        # short-ship feed), so the average is taken over the vendors that have
+        # one. DSD Line Value reads the delivery-line feed folded into the mart.
+        {
+            "key": "mart_vendor_performance",
+            "name": "Vendor Fill Rate (Average)",
+            "viz": "pie",
+            "params": {
+                "metrics": [make_metric("fill_rate", "AVG")],
+                "groupby": ["supplier_name"],
+                "row_limit": 15,
+            },
+        },
+        {
+            "key": "mart_vendor_performance",
+            "name": "Vendor On-Time Delivery Rate",
+            "viz": "pie",
+            "params": {
+                "metrics": [make_metric("on_time_rate", "AVG")],
+                "groupby": ["supplier_name"],
+                "row_limit": 15,
+            },
+        },
+        {
+            "key": "mart_vendor_performance",
+            "name": "DSD Line Value by Vendor",
+            "viz": "pie",
+            "params": {
+                "metrics": [make_metric("dsd_line_value", "SUM")],
+                "groupby": ["supplier_name"],
+                "row_limit": 15,
+            },
+        },
+        {
+            "key": "mart_vendor_performance",
+            "name": "Vendor Outstanding Claims",
+            "viz": "pie",
+            "params": {
+                "metrics": [make_metric("money_outstanding", "SUM")],
+                "groupby": ["supplier_name"],
+                "row_limit": 15,
             },
         },
     ]

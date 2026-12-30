@@ -84,6 +84,9 @@ dashboards:
   - mart_order_cycle_time
   - mart_order_fulfillment_funnel
   - mart_fulfillment_pick_accuracy
+  # t_3927c122: vendor & supplier-management view (one row per vendor: fill
+  # rate, on-time rate, DSD delivery-line value/units, outstanding claims).
+  - mart_vendor_performance
   refresh_cadence: daily (grocery_dbt DAG)
 - domain: transport_fleet
   dashboard_slug: store_transport_fleet

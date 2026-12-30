@@ -3504,16 +3504,6 @@
     "max": 552.0
    }
   },
-  "mart.mart_vendor_performance.dsd_value_delivered": {
-   "class": "derived_no_invariant",
-   "reason": "computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy",
-   "measured": {
-    "nulls": 0,
-    "distinct": 2,
-    "min": 0.0,
-    "max": 1242440.33
-   }
-  },
   "mart.mart_vendor_performance.first_claim_date": {
    "class": "nullable_by_design",
    "reason": "nullable date/time attribute: 4 of 7 rows NULL (57.1%) on test/107 \u2014 absence is a real state (open/uncompleted/optional)",

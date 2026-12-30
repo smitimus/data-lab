@@ -4242,7 +4242,9 @@ models:
     (claimed / paid / outstanding / unrecovered), days-to-pay, and DSD delivery
     reliability including missed drops. Carries the short-shorthand mix split by
     whose fault it was, so "is this vendor's unrecovered money ours" is answerable
-    per vendor.
+    per vendor. Folds in the DSD delivery-line feed (stg_inv_dsd_delivery_items)
+    at the supplier grain: line count, product breadth, line units/value and the
+    weighted average invoice unit cost.
   config:
     meta:
       grain: one row per supplier_id
@@ -4379,6 +4381,37 @@ models:
       this slot's source predates t_57b1a1ab. On such a slot this table holds ZERO
       rows, so this reads as a fact on a populated table rather than a vendor
       judgement.
+  - name: dsd_line_count
+    description: >
+      DSD delivery LINES received from this vendor (rows in
+      inv.dsd_delivery_items), folded into the mart at the supplier grain in
+      dsd_line_rollup. NULL when the vendor has no item rows — not 0. Agrees
+      with the delivery-header sums where SEMA-24 holds
+      (assert_dsd_delivery_reconciles_with_items), and
+      assert_vendor_performance_is_measurable asserts that per vendor.
+  - name: dsd_line_product_count
+    description: "Distinct products across this vendor's DSD delivery lines."
+  - name: dsd_line_units
+    description: >
+      Units delivered across this vendor's DSD lines (sum of
+      quantity_delivered). Equal to dsd_units_delivered wherever the delivery
+      headers reconcile with their items; carried separately so an item-load
+      disagreement is visible.
+  - name: dsd_line_value
+    description: >
+      Invoiced value across this vendor's DSD lines (sum of line_total). Equal
+      to dsd_value_delivered wherever delivery headers reconcile with their
+      items.
+  - name: dsd_avg_unit_cost
+    description: >
+      Weighted average invoice unit cost over this vendor's DSD lines
+      (dsd_line_value / dsd_line_units). NULL when there are no delivered units.
+  - name: dsd_line_feed_present
+    description: >
+      True when the vendor has at least one row in stg_inv_dsd_delivery_items.
+      The NULL line measures above mean "no line detail for this vendor", not
+      zero.
+    tests: [not_null]
 
   data_tests:
   - not_null:

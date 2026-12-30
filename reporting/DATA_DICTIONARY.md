@@ -35,6 +35,7 @@ questions those marts answer. All marts live in the `mart` schema of the
 | `mart_order_cycle_time` | Order→fulfillment→delivery durations |
 | `mart_order_fulfillment_funnel` | Pipeline stage + SLA breaches |
 | `mart_fulfillment_pick_accuracy` | Pick accuracy / fill rate |
+| `mart_vendor_performance` | Per-vendor fill rate, on-time rate vs the vendor's promise, DSD delivery-line units/value, supplier claims outstanding |
 
 ## Transport & Logistics (`store_transport_fleet`)
 | Mart | Answers |

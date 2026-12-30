@@ -112,3 +112,107 @@ select
 from mart
 where dsd_on_schedule_rate is not null
   and (dsd_on_schedule_rate < 0 or dsd_on_schedule_rate > 1)
+
+union all
+
+-- ── The folded DSD line feed (stg_inv_dsd_delivery_items), t_3927c122 ──────
+-- The line measures are rolled up per vendor in dsd_line_rollup and LEFT
+-- JOINed. These rules keep the fold honest: the flag must agree with the
+-- measures, the product breadth cannot exceed the line count, the line totals
+-- must reconcile with the delivery-header totals where SEMA-24 holds, and the
+-- average unit cost must be the ratio it claims to be.
+--
+-- A vendor with no item rows must carry NULL line measures, never a zero.
+select
+    'dsd_line_feed_flag_contradiction',
+    supplier_id,
+    supplier_name,
+    coalesce(dsd_line_count::text, 'NULL'),
+    'dsd_line_feed_present disagrees with the line measures'
+from mart
+where (not dsd_line_feed_present
+       and (dsd_line_count is not null
+            or dsd_line_product_count is not null
+            or dsd_line_units is not null
+            or dsd_line_value is not null
+            or dsd_avg_unit_cost is not null))
+   or (dsd_line_feed_present
+       and (dsd_line_count is null or dsd_line_product_count is null))
+
+union all
+
+-- Product breadth cannot exceed the number of lines delivered.
+select
+    'dsd_line_products_exceed_lines',
+    supplier_id,
+    supplier_name,
+    dsd_line_product_count::text,
+    'dsd_line_product_count exceeds dsd_line_count '
+        || coalesce(dsd_line_count::text, 'NULL')
+from mart
+where dsd_line_feed_present
+  and (dsd_line_product_count > dsd_line_count
+       or dsd_line_product_count < 1)
+
+union all
+
+-- A vendor with item rows but no delivery header is an orphaned line load.
+select
+    'dsd_lines_without_deliveries',
+    supplier_id,
+    supplier_name,
+    dsd_line_count::text,
+    'line feed present but dsd_delivery_count is 0'
+from mart
+where dsd_line_feed_present
+  and dsd_delivery_count = 0
+
+union all
+
+-- Line units/value must agree with the delivery-header sums they reconcile
+-- with per delivery (SEMA-24). The per-delivery tolerance is multiplied by
+-- the delivery count so a correct multi-delivery vendor cannot trip it by
+-- accumulating half-cent rounding.
+select
+    'dsd_line_units_disagree_with_header',
+    supplier_id,
+    supplier_name,
+    dsd_line_units::text,
+    'dsd_line_units ' || dsd_line_units
+        || ' != dsd_units_delivered ' || dsd_units_delivered
+from mart
+where dsd_line_feed_present
+  and abs(dsd_line_units - dsd_units_delivered)
+      > 0.0005 * greatest(dsd_delivery_count, 1)
+
+union all
+
+select
+    'dsd_line_value_disagrees_with_header',
+    supplier_id,
+    supplier_name,
+    dsd_line_value::text,
+    'dsd_line_value ' || dsd_line_value
+        || ' != dsd_value_delivered ' || dsd_value_delivered
+from mart
+where dsd_line_feed_present
+  and abs(dsd_line_value - dsd_value_delivered)
+      > 0.005 * greatest(dsd_delivery_count, 1)
+
+union all
+
+-- dsd_avg_unit_cost is defined as dsd_line_value / dsd_line_units, rounded to
+-- 4 decimals, and must be positive where there are delivered units.
+select
+    'dsd_avg_unit_cost_mismatch',
+    supplier_id,
+    supplier_name,
+    coalesce(dsd_avg_unit_cost::text, 'NULL'),
+    'dsd_avg_unit_cost is not dsd_line_value / dsd_line_units'
+from mart
+where dsd_line_feed_present
+  and dsd_line_units > 0
+  and (dsd_avg_unit_cost is null
+       or dsd_avg_unit_cost <= 0
+       or abs(dsd_avg_unit_cost
+              - round(dsd_line_value / dsd_line_units, 4)) > 0.0001)

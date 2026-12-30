@@ -109,6 +109,12 @@ schedules as (
 
 ),
 
+dsd_items as (
+
+    select * from {{ ref('stg_inv_dsd_delivery_items') }}
+
+),
+
 -- How many products this vendor actually supplies, counted from the EDW rather
 -- than taken from stg_inv_suppliers.product_count. That column is a request-time
 -- tally the API computes with a correlated subquery, so it is only as fresh as
@@ -312,12 +318,14 @@ dsd_rollup as (
         -- `quantity_delivered = 0` count here would be a column that can only
         -- ever read 0.
         --
-        -- DO NOT join the item feed back in. Nothing here reads an item
-        -- column, and a delivery-left-join-items fans every delivery out by
+        -- DO NOT join the item feed back into THIS CTE. Nothing here reads an
+        -- item column, and a delivery-left-join-items fans every delivery out by
         -- its lines: measured pr-1/140 2026-12-14, 47 deliveries became 3,442
         -- rows, publishing dsd_delivery_count 3,442 (not 47),
         -- dsd_units_delivered 14,685,266.000 (not 186,316.000) and
         -- dsd_value_delivered 96,026,637.86 (not 1,217,668.06) for c5334b00.
+        -- The item feed is folded in below at the SUPPLIER grain only
+        -- (dsd_line_rollup), which cannot fan a delivery out.
         count(distinct d.location_id)                                 as dsd_store_count
     from dsd_deliveries d
     left join schedules s
@@ -344,6 +352,37 @@ dsd_schedule_check as (
         ) as dsd_deliveries_on_scheduled_weekday
     from dsd_deliveries d
     group by d.supplier_id
+
+),
+
+-- DSD LINE DETAIL, folded in from the delivery-item feed at the SUPPLIER grain.
+--
+-- `stg_inv_dsd_delivery_items` is the line-level record of what a DSD drop
+-- actually delivered. It is rolled up per vendor here and LEFT JOINed at the
+-- supplier grain, so it can never fan a delivery row out (the failure the
+-- dsd_rollup comment warns about). This is the mart's vendor view of the line
+-- feed: the per-vendor line count, product breadth, delivered units, invoiced
+-- value and weighted average unit cost.
+--
+-- The units/value sums agree with the delivery-header sums above where SEMA-24
+-- holds (`assert_dsd_delivery_reconciles_with_items`): the generator computes a
+-- delivery's `total_units`/`total_value` from its items. Carried separately so a
+-- broken item load is visible as a disagreement instead of being silently
+-- folded into the header number; `assert_vendor_performance_is_measurable`
+-- asserts that agreement per vendor (t_3927c122).
+dsd_line_rollup as (
+
+    select
+        supplier_id,
+        count(*)                                              as dsd_line_count,
+        count(distinct product_id)                            as dsd_line_product_count,
+        sum(quantity_delivered)                               as dsd_line_units,
+        sum(line_total)                                       as dsd_line_value,
+        round(sum(line_total) / nullif(sum(quantity_delivered), 0), 4)
+                                                              as dsd_avg_unit_cost
+    from dsd_items
+    where supplier_id is not null
+    group by supplier_id
 
 ),
 
@@ -503,7 +542,18 @@ select
     sf.short_line_count is not null                           as short_ship_feed_present,
     mr.credit_memo_count is not null                         as credit_memo_feed_present,
     dr.dsd_delivery_count is not null                        as dsd_feed_present,
-    s.source_relation_available                              as suppliers_source_available
+    s.source_relation_available                              as suppliers_source_available,
+
+    -- ── DSD line detail, from stg_inv_dsd_delivery_items ──────────────────
+    -- Rolled up per supplier in dsd_line_rollup and LEFT JOINed, so NULL here
+    -- means "no item rows for this vendor", not zero. Every measure is summed
+    -- against the item feed alone and never added to the header sums above.
+    dl.dsd_line_count                                        as dsd_line_count,
+    dl.dsd_line_product_count                                as dsd_line_product_count,
+    dl.dsd_line_units                                        as dsd_line_units,
+    dl.dsd_line_value                                        as dsd_line_value,
+    dl.dsd_avg_unit_cost                                     as dsd_avg_unit_cost,
+    dl.supplier_id is not null                               as dsd_line_feed_present
 
 from suppliers s
 left join product_counts pc   on pc.supplier_id = s.supplier_id
@@ -512,4 +562,5 @@ left join memo_rollup mr      on mr.supplier_id = s.supplier_id
 left join memo_reasons rz     on rz.supplier_id = s.supplier_id
 left join dsd_rollup dr       on dr.supplier_id = s.supplier_id
 left join dsd_schedule_check sc on sc.supplier_id = s.supplier_id
+left join dsd_line_rollup dl  on dl.supplier_id = s.supplier_id
 left join schedule_rollup sr  on sr.supplier_id = s.supplier_id

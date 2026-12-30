@@ -4,7 +4,7 @@
  "source": {
   "slot": "test/107 (192.168.3.7)",
   "slot_tree": "2ee346c",
-  "dbt_tree_vs_repo_main": "refreshed from the slot tree at 2ee346c (t_8f8f69c1); the only airflow/dbt change since 9999f2e is stg_inv_products (+supplier_assigned_at, +supplier_assigned_at_available) and stg_ordering_store_orders (+created_at)",
+  "dbt_tree_vs_repo_main": "refreshed from the slot tree at 2ee346c (t_8f8f69c1); the only airflow/dbt change since 9999f2e is stg_inv_products (+supplier_assigned_at, +supplier_assigned_at_available) and stg_ordering_store_orders (+created_at); t_3927c122 folded stg_inv_dsd_delivery_items into mart_vendor_performance (+6 columns, positions 75-80), mart rebuilt on test/107 and measured 2026-12-30 14:56 EST",
   "stats_measured": "2026-12-30, test_dbt_test_coverage.py --refresh --host 192.168.3.7 (read-only) against the EDW on test/107 after the 2ee346c staging build",
   "what_it_is": "model -> column -> type + measured nullfraction/distinct/min/max; the policy gate compares this against every dbt test"
  },
@@ -11198,6 +11198,64 @@
      "position": 74,
      "nulls": 0,
      "distinct": 1
+    },
+    {
+     "name": "dsd_line_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 75,
+     "nulls": 6,
+     "distinct": 1,
+     "min": "5311",
+     "max": "5311"
+    },
+    {
+     "name": "dsd_line_product_count",
+     "type": "bigint",
+     "nullable": true,
+     "position": 76,
+     "nulls": 6,
+     "distinct": 1,
+     "min": "90",
+     "max": "90"
+    },
+    {
+     "name": "dsd_line_units",
+     "type": "numeric",
+     "nullable": true,
+     "position": 77,
+     "nulls": 6,
+     "distinct": 1,
+     "min": "218415.000",
+     "max": "218415.000"
+    },
+    {
+     "name": "dsd_line_value",
+     "type": "numeric",
+     "nullable": true,
+     "position": 78,
+     "nulls": 6,
+     "distinct": 1,
+     "min": "1221272.58",
+     "max": "1221272.58"
+    },
+    {
+     "name": "dsd_avg_unit_cost",
+     "type": "numeric",
+     "nullable": true,
+     "position": 79,
+     "nulls": 6,
+     "distinct": 1,
+     "min": "5.5915",
+     "max": "5.5915"
+    },
+    {
+     "name": "dsd_line_feed_present",
+     "type": "boolean",
+     "nullable": true,
+     "position": 80,
+     "nulls": 0,
+     "distinct": 2
     }
    ]
   },
@@ -17215,6 +17273,6 @@
  },
  "totals": {
   "relations": 101,
-  "columns": 1648
+  "columns": 1654
  }
 }
