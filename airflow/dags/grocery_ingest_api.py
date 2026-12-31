@@ -5,7 +5,12 @@ Ingests grocery source data from the Verisim HTTP API into the EDW raw schemas.
 This is the sole ingestion path into the EDW (Meltano has been removed from the stack).
 
 Strategy per table:
-  - Full refresh: TRUNCATE raw table then reload all rows via paginated API calls.
+  - Full refresh: TRUNCATE raw table then reload all rows via paginated API calls. A
+    row a surviving raw child still names is HELD across the reload
+    (t_2fa53569 — `apply_retention.hold_referenced_parents` /
+    `restore_held_parents`): the source keeps its own, narrower window, so a parent
+    the EDW retention held can be absent from what the reload fetches, and truncating
+    it would orphan every child naming it.
   - Incremental: query MAX(watermark_col) from raw table, fetch records created
     after that timestamp. Falls back to 365 days ago on an empty table.
 
@@ -4301,6 +4306,11 @@ def ingest_table(
         # thing, and only one of them can be a read cut: see the `cut` return at
         # the end of this function.
         operator_bound = False
+        # A `full` reload's held parent rows (t_2fa53569): the rows of this
+        # relation a surviving raw child names, copied before the TRUNCATE and
+        # put back after the pages if the source no longer serves them. None for
+        # every relation no declared FK edge makes a parent.
+        hold = None
 
         # Before the truncate and before the window is computed, for the same
         # ordering reason as `_assert_payload_present`: a route the source does
@@ -4344,6 +4354,18 @@ def ingest_table(
             # skips it entirely (DEGRADING_PAYLOAD_FLAGS has no entry).
             _assert_payload_present(task_id, api_path)
             if table_exists:
+                # BEFORE the truncate: keep the rows a surviving raw child still
+                # names (t_2fa53569). The source has its own, narrower retention
+                # window, so a parent the EDW retention HELD can be absent from
+                # what this reload is about to fetch; truncating then drops it
+                # and the children naming it become orphans the staging
+                # `relationships` tests (error severity) fail on. The edge list
+                # is `apply_retention.RAW_FK_EDGES` — the same contract the
+                # retention guard holds a parent on, so the two writers of this
+                # layer cannot disagree. See
+                # `apply_retention.hold_referenced_parents`.
+                hold = apply_retention.hold_referenced_parents(
+                    conn, f"{raw_schema}.{raw_table}", log=log.info)
                 with conn.cursor() as cur:
                     cur.execute(f'TRUNCATE "{raw_schema}"."{raw_table}"')
                 conn.commit()
@@ -4640,6 +4662,13 @@ def ingest_table(
             written += n
             page_num += 1
             log.info("[%s] page %d: inserted %d rows (total so far: %d)", task_id, page_num, n, written)
+
+        if hold:
+            # AFTER the pages: put back the held rows the source no longer serves
+            # (t_2fa53569). Rows the reload landed are skipped by primary key, so
+            # this only ever adds a parent a surviving child still names.
+            written += apply_retention.restore_held_parents(
+                conn, f"{raw_schema}.{raw_table}", hold, pk_col, log=log.info)
 
         # Every row-bearing read is behind us — the reconciliation probes below
         # count rows, they do not load them — so this is the instant up to which

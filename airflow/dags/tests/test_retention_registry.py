@@ -289,6 +289,149 @@ def prune_wiring_controls(source: str) -> list[str]:
     return missed
 
 
+def full_reload_hold_problems(source: str) -> list[str]:
+    """The full-reload hold and its restore sit EITHER SIDE of the TRUNCATE, from the AST.
+
+    `ingest_table`'s `strategy == "full"` branch TRUNCATEs the raw relation and
+    reloads what the source serves. A source-absent parent a surviving raw child
+    still names must be copied BEFORE the truncate (`hold_referenced_parents`) and
+    put back AFTER the pages (`restore_held_parents`) — or the reload drops it and
+    the children go dangling (t_2fa53569: 120 `raw_inv.short_ship_events` rows on
+    test/107). Three properties, all structural:
+
+      1. the full branch assigns the hold call's result to `hold`, BEFORE the
+         branch's own TRUNCATE execute;
+      2. `restore_held_parents` is called after the `for page in page_iter` loop;
+      3. the restore is guarded by `if hold:` and its count is added to `written`.
+
+    Prose cannot satisfy it: the module docstring names both helpers.
+    `full_reload_hold_controls()` feeds it the mutations.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:                         # pragma: no cover - diagnostic
+        return [f"grocery_ingest_api.py does not parse: {exc}"]
+    fn = next((n for n in ast.walk(tree)
+               if isinstance(n, ast.FunctionDef) and n.name == "ingest_table"), None)
+    if fn is None:
+        return ["grocery_ingest_api has no ingest_table()"]
+
+    def test_is_full(test) -> bool:
+        if not isinstance(test, ast.Compare) or "strategy" not in ast.unparse(test):
+            return False
+        return any(isinstance(c, ast.Constant) and c.value == "full"
+                   for c in [test.left, *test.comparators])
+
+    branches = [n for n in ast.walk(fn)
+                if isinstance(n, ast.If) and test_is_full(n.test)]
+    problems: list[str] = []
+    if not branches:
+        return ['ingest_table: no `if strategy == "full"` branch']
+
+    hold_lines: list[int] = []
+    trunc_lines: list[int] = []
+    for branch in branches:
+        for n in ast.walk(branch):
+            if (isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+                    and _call_name(n.value.func) == "hold_referenced_parents"
+                    and any(isinstance(t, ast.Name) and t.id == "hold"
+                            for t in n.targets)):
+                hold_lines.append(n.lineno)
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                    and n.func.attr == "execute" and n.args
+                    and "TRUNCATE" in ast.unparse(n.args[0]).upper()):
+                trunc_lines.append(n.lineno)
+    if not hold_lines:
+        problems.append("the full branch never assigns hold_referenced_parents() "
+                        "to `hold`")
+    if not trunc_lines:
+        problems.append("the full branch has no TRUNCATE execute")
+    if hold_lines and trunc_lines and not any(h < t for h in hold_lines
+                                              for t in trunc_lines):
+        problems.append("hold_referenced_parents() runs AFTER the TRUNCATE — the "
+                        "rows it holds would already be gone")
+
+    restores = _calls(fn, "restore_held_parents")
+    if not restores:
+        problems.append("ingest_table never calls restore_held_parents()")
+    else:
+        r_line = restores[0].lineno
+        loops = [n for n in ast.walk(fn) if isinstance(n, ast.For)
+                 and isinstance(n.iter, ast.Name) and n.iter.id == "page_iter"]
+        loop_end = max((getattr(n, "end_lineno", n.lineno) or n.lineno)
+                       for n in loops) if loops else None
+        if loop_end is None:
+            problems.append("ingest_table has no `for page in page_iter` loop to "
+                            "bound the restore")
+        elif r_line <= loop_end:
+            problems.append("restore_held_parents() is called inside/before the page "
+                            "loop finishes — the held rows would be overwritten by "
+                            "the pages that follow")
+        guards = [n for n in ast.walk(fn) if isinstance(n, ast.If)
+                  and isinstance(n.test, ast.Name) and n.test.id == "hold"]
+        guarded = any(
+            any(isinstance(x, ast.Call)
+                and _call_name(x.func) == "restore_held_parents"
+                and g.lineno <= x.lineno <= (getattr(g, "end_lineno", g.lineno)
+                                             or g.lineno)
+                for x in ast.walk(g))
+            for g in guards)
+        if not guarded:
+            problems.append("restore_held_parents() is not guarded by `if hold:` — "
+                            "every route would call it")
+        counted = any(
+            isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name)
+            and n.target.id == "written"
+            and any(isinstance(x, ast.Call)
+                    and _call_name(x.func) == "restore_held_parents"
+                    for x in ast.walk(n))
+            for n in ast.walk(fn))
+        if not counted:
+            problems.append("the restored rows are not added to `written`")
+    return problems
+
+
+def full_reload_hold_controls(source: str) -> list[str]:
+    """Mutations of a COPY of grocery_ingest_api.py the pin must report.
+
+    Never touches the file on disk. Each case is one of the ways the seam returns:
+    hold after the truncate, no restore at all, an unguarded restore, an uncounted
+    restore.
+    """
+    def mutate(old: str, new: str) -> str:
+        if source.count(old) != 1:
+            raise LookupError(f"the control's anchor appears {source.count(old)}× "
+                              f"in grocery_ingest_api.py: {old!r}")
+        return source.replace(old, new)
+
+    hold_block = ("                hold = apply_retention.hold_referenced_parents(\n"
+                  "                    conn, f\"{raw_schema}.{raw_table}\", log=log.info)\n")
+    trunc_block = ("                with conn.cursor() as cur:\n"
+                   "                    cur.execute(f'TRUNCATE \"{raw_schema}\".\"{raw_table}\"')\n")
+    try:
+        controls = [
+            ("the hold copied after the TRUNCATE", "AFTER the TRUNCATE",
+             mutate(hold_block + trunc_block, trunc_block + hold_block)),
+            ("no restore call", "never calls restore_held_parents",
+             mutate("apply_retention.restore_held_parents(",
+                    "apply_retention.restore_missing(")),
+            ("the restore without the `if hold:` guard", "not guarded by `if hold:`",
+             mutate("        if hold:\n            # AFTER the pages",
+                    "        if True:\n            # AFTER the pages")),
+            ("the restored rows not counted in `written`", "not added to `written`",
+             mutate("            written += apply_retention.restore_held_parents(",
+                    "            apply_retention.restore_held_parents(")),
+        ]
+    except LookupError as exc:
+        return [f"the control's anchor is gone: {exc}"]
+    missed = []
+    for name, needle, mutated in controls:
+        found = full_reload_hold_problems(mutated)
+        if not any(needle in problem for problem in found):
+            missed.append(f"{name} → {found or 'nothing reported'}")
+    return missed
+
+
 def dbt_fk_edges() -> tuple[set, dict]:
     """The dbt `relationships` tests, mapped onto raw relations.
 
@@ -1858,6 +2001,117 @@ def main() -> int:
     else:
         r.ok("the day-hold guard is empty without its partner in the graph",
              "both controls fall open (no partner in graph / no declaration)")
+
+    # ── 30. the full reload holds a parent a surviving child names (t_2fa53569) ──
+    #      The other writer that deletes from the raw layer is the ingest's `full`
+    #      strategy (TRUNCATE + reload). On test/107 2026-12-31 the EDW retention
+    #      held 3 fulfillment.orders parents its 120 short-ship children named, the
+    #      source's narrower window had deleted them, and the 00:24 reload dropped
+    #      them: both relationships tests (error) FAIL 120 and the pipeline prune
+    #      then deleted the children and 30 credit memos. The seam is the reload.
+    ingest_src = INGEST_PATH.read_text() if INGEST_PATH.exists() else ""
+    problems = full_reload_hold_problems(ingest_src)
+    if problems:
+        r.fail("the full reload holds parents across its TRUNCATE",
+               "; ".join(problems))
+    else:
+        r.ok("the full reload holds parents across its TRUNCATE",
+             "hold_referenced_parents assigned to `hold` before the TRUNCATE; "
+             "restore_held_parents after the page loop, guarded by `if hold:` and "
+             "counted in `written`")
+    missed = full_reload_hold_controls(ingest_src) if ingest_src else ["no ingest source"]
+    if missed:
+        r.fail("the full-reload hold wiring pin has teeth", "; ".join(missed))
+    else:
+        r.ok("the full-reload hold wiring pin has teeth",
+             "hold-after-truncate, no-restore, unguarded-restore and uncounted-"
+             "restore each reported")
+
+    orders_edges = ar.full_reload_hold_edges("raw_fulfillment.orders")
+    orders_children = sorted({e["child"] for e in orders_edges})
+    expected_children = ["raw_fulfillment.items", "raw_inv.short_ship_events",
+                         "raw_transport.load_items"]
+    routes_for_hold = ingest_routes()
+    full_parents = sorted({e["parent"] for e in ar.RAW_FK_EDGES
+                           if routes_for_hold.get(e["parent"]) == "full"})
+    expected_full_parents = ["raw_fulfillment.items", "raw_fulfillment.orders",
+                             "raw_ordering.store_orders", "raw_pricing.weekly_ads",
+                             "raw_transport.loads"]
+    deriv = []
+    if orders_children != expected_children:
+        deriv.append(f"raw_fulfillment.orders holds children {orders_children}, "
+                     f"expected {expected_children}")
+    if full_parents != expected_full_parents:
+        deriv.append(f"full-strategy parents changed: {full_parents} "
+                     f"(expected {expected_full_parents}) — review the exposure")
+    dupes = len(orders_edges) - len({(e["child"], e["fk_col"], e["parent_key"])
+                                     for e in orders_edges})
+    if dupes:
+        deriv.append(f"{dupes} duplicate edge(s) in the hold list")
+    if any(e["parent"] != "raw_fulfillment.orders" or e["child"] == e["parent"]
+           for e in orders_edges):
+        deriv.append("an edge for raw_fulfillment.orders names the wrong parent or "
+                     "a self-edge")
+    if ar.full_reload_hold_edges("raw_hr.locations"):
+        deriv.append("a relation no RAW_FK_EDGES entry makes a parent returned edges")
+    uncovered = [p for p in full_parents if not ar.full_reload_hold_edges(p)]
+    if uncovered:
+        deriv.append(f"full parents with an incoming edge but no hold: {uncovered}")
+    if deriv:
+        r.fail("the full-mirror hold derives its edges from RAW_FK_EDGES",
+               "; ".join(deriv))
+    else:
+        r.ok("the full-mirror hold derives its edges from RAW_FK_EDGES",
+             f"{len(full_parents)} full parents ({', '.join(full_parents)}); "
+             f"raw_fulfillment.orders holds {', '.join(orders_children)}; a "
+             f"non-parent relation holds nothing")
+
+    # the two relationships tests this seam protects stay at ERROR severity — the
+    # fix is the reload, not a test demotion. No `severity`/`config` override on the
+    # relationship, and the project default is `error`.
+    sev_problems = []
+    try:
+        import yaml
+        project = yaml.safe_load((STAGING_DIR.parents[1] / "dbt_project.yml").read_text())
+        staging = yaml.safe_load((STAGING_DIR / "staging.yml").read_text())
+    except Exception as exc:                           # noqa: BLE001 - diagnostic
+        project, staging = None, None
+        sev_problems.append(f"could not read the dbt YAML: {type(exc).__name__}: {exc}")
+    if project is not None and staging is not None:
+        default_sev = (project.get("tests") or {}).get("+severity")
+        if default_sev != "error":
+            sev_problems.append(f"dbt_project tests +severity is {default_sev!r}, "
+                                f"not 'error'")
+        model = next((m for m in staging.get("models") or []
+                      if m.get("name") == "stg_inv_short_ship_events"), None)
+        if model is None:
+            sev_problems.append("staging.yml has no stg_inv_short_ship_events model")
+        else:
+            cols = {c.get("name"): c for c in model.get("columns") or []}
+            found = []
+            for col in ("fulfillment_id", "fulfillment_item_id"):
+                specs = ((cols.get(col) or {}).get("data_tests")
+                         or (cols.get(col) or {}).get("tests") or [])
+                for spec in specs:
+                    if isinstance(spec, dict) and "relationships" in spec:
+                        found.append(col)
+                        sev = spec.get("severity")
+                        cfg = spec.get("config") if isinstance(spec.get("config"), dict) else {}
+                        if sev is not None and sev != "error":
+                            sev_problems.append(f"{col} relationships severity={sev!r}")
+                        if cfg.get("severity") is not None and cfg["severity"] != "error":
+                            sev_problems.append(f"{col} relationships config "
+                                                f"severity={cfg['severity']!r}")
+            if found != ["fulfillment_id", "fulfillment_item_id"]:
+                sev_problems.append("expected a relationships test on both "
+                                    f"short-ship parents, found {found}")
+    if sev_problems:
+        r.fail("the short-ship relationships tests stay at error severity",
+               "; ".join(sev_problems))
+    else:
+        r.ok("the short-ship relationships tests stay at error severity",
+             "project default +severity: error; both relationship tests carry no "
+             "override")
 
     print()
     if r.failures:

@@ -566,6 +566,179 @@ EDGES_WITHOUT_DBT_TEST: dict[tuple[str, str], str] = {
 }
 
 
+# --------------------------------------------------------------------------- #
+# The full-mirror hold (t_2fa53569)
+# --------------------------------------------------------------------------- #
+# `RAW_FK_EDGES` above is the retention guard's edge list. The OTHER writer that
+# deletes rows from the raw layer is the ingest's `full` strategy: it TRUNCATEs the
+# relation and reloads whatever the source route serves. The two disagreed about
+# what must be kept, and on test/107 2026-12-31 that asymmetry orphaned 120 children:
+#
+#   * the EDW retention (32 days, 00:00 EST) HELD 8 `raw_fulfillment.orders` rows
+#     below its cutoff — 3 of them because 120 surviving `raw_inv.short_ship_events`
+#     children named them (`ops.retention_runs` planned 8 / deleted 0);
+#   * the SOURCE retention (31 days, +1 minute) deleted those 3 parents, and the
+#     00:24 full reload of `fulfillment.orders` TRUNCATEd the raw table and reloaded
+#     only what the source still served. The 3 parents vanished while the 120
+#     children stayed -> `relationships_stg_inv_short_ship_events_fulfillment_id…`
+#     and `…fulfillment_item_id…` (error severity) FAIL 120, and the pipeline's
+#     `prune_orphans` then deleted the 120 children plus 30 credit memos as orphans;
+#   * the same edge exists for every `full` parent: `raw_fulfillment.items` (named by
+#     `short_ship_events.fulfillment_item_id`), `raw_ordering.store_orders`,
+#     `raw_transport.loads` (named by `raw_inv.receipts.load_id`), and
+#     `raw_pricing.weekly_ads`.
+#
+# The seam is the reload — not the staging test and not the prune. A `full` load is
+# a mirror of what the source serves, but it is not a second retention policy: it
+# must not drop a row a surviving raw child still names. That is the same condition
+# the retention guard holds a parent on (`blocking_children_sql`), over the same
+# edge list, so the two writers cannot disagree about a parent. The reload keeps
+# those rows across its TRUNCATE and puts back the ones the source did not serve;
+# a row the source dropped that NOTHING references is still dropped, so the mirror
+# keeps its job. A child relation that is absent is skipped (to_regclass first) for
+# the same reason `plan()` asks the catalog: a reseed or an older source image
+# leaves holes, and a load must not die on one.
+#
+# What this does NOT do: it does not keep a row the source pruned merely because the
+# family rule held it with no children naming it. Nothing references such a row, so
+# no FK is broken and no dbt test can see the difference; the family rule is a
+# convergence property of the EDW's DELETE, not a claim against the source.
+
+
+def _q_rel(rel: str) -> str:
+    """`schema.table` → `"schema"."table"` (identifiers are fixed, never user text)."""
+    return ".".join(f'"{part}"' for part in rel.split("."))
+
+
+def full_reload_hold_edges(rel: str, edges=None) -> list[dict]:
+    """The FK edges that make `rel` a PARENT, i.e. what a TRUNCATE of it could orphan.
+
+    Derived from `RAW_FK_EDGES`, never from a second list: `RAW_FK_EDGES` is the
+    edge contract the staging `relationships` tests are checked against
+    (`airflow/dags/tests/test_retention_registry.py`), so a new FK lands in both
+    places at once. A self-edge (a relation that is its own parent) and duplicate
+    (child, fk, parent_key) entries are dropped. `edges=` lets a scratch-schema test
+    pass its own remapped edge (the live suite's shape).
+    """
+    out: list[dict] = []
+    seen: set[tuple[str, str, str]] = set()
+    for edge in (RAW_FK_EDGES if edges is None else edges):
+        if edge["parent"] != rel or edge["child"] == rel:
+            continue
+        key = (edge["child"], edge["fk_col"], edge["parent_key"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(edge)
+    return out
+
+
+def hold_referenced_parents(conn, rel: str, temp_table: str | None = None,
+                            log=print, edges=None) -> dict | None:
+    """Copy the rows of `rel` a surviving raw child names into a session temp table.
+
+    Called BEFORE a `full` reload TRUNCATEs `rel`. Returns
+    `{"table", "rows", "children"}` or None when there is nothing to hold (no
+    incoming edge, no child relation present, or no referenced row).
+
+    The condition is READ FROM THE DATA as it stands: `EXISTS (a child row)` over
+    every edge in `full_reload_hold_edges(rel)`, with no date bound — retention's
+    `blocking_children_sql` holds a parent on exactly "a surviving child exists",
+    so the mirror and the policy agree row for row. A NULL/empty FK never matches
+    (`= NULL` is not true), which is what keeps the nullable-parent children
+    (`inv.receipts.load_id`, the DSD half of `short_ship_events`) from holding
+    anything.
+    """
+    edges = full_reload_hold_edges(rel, edges)
+    if not edges:
+        return None
+    name = temp_table or ("_hold_" + rel.replace(".", "_"))
+    with conn.cursor() as cur:
+        present = []
+        for edge in edges:
+            cur.execute("SELECT to_regclass(%s)", (edge["child"],))
+            if cur.fetchone()[0] is None:
+                continue
+            present.append(edge)
+        if not present:
+            return None
+        cond = " OR ".join(
+            f"EXISTS (SELECT 1 FROM {_q_rel(e['child'])} c "
+            f"WHERE c.\"{e['fk_col']}\" = p.\"{e['parent_key']}\")"
+            for e in present
+        )
+        cur.execute(f'DROP TABLE IF EXISTS "{name}"')
+        cur.execute(
+            f'CREATE TEMP TABLE "{name}" AS '
+            f'SELECT p.* FROM {_q_rel(rel)} p WHERE {cond}'
+        )
+        cur.execute(f'SELECT count(*) FROM "{name}"')
+        rows = cur.fetchone()[0]
+        if not rows:
+            cur.execute(f'DROP TABLE IF EXISTS "{name}"')
+    conn.commit()
+    if not rows:
+        return None
+    children = sorted({e["child"] for e in present})
+    log(f"  holding {rows} row(s) of {rel} a surviving child still names "
+        f"({', '.join(children)}) — the full reload will keep them if the source "
+        f"no longer serves them (t_2fa53569)")
+    return {"table": name, "rows": rows, "children": children}
+
+
+def restore_held_parents(conn, rel: str, held: dict | None, pk_col,
+                         log=print) -> int:
+    """Put back the held rows a `full` reload did not land (by primary key).
+
+    Called AFTER the pages are loaded. Rows the source served are already in the
+    table (the PK check skips them); the rest are re-inserted with the columns both
+    the temp table and the raw table carry — a column a mid-load schema-drift ALTER
+    added stays NULL on a held row rather than failing the insert. `_sdc_*` audit
+    columns come back with their ORIGINAL values: the row came from that earlier
+    extraction, and rewriting the clock would be a lie about when it was read.
+
+    Returns the number of rows re-inserted.
+    """
+    if not held:
+        return 0
+    name = held["table"]
+    pks = [pk_col] if isinstance(pk_col, str) else list(pk_col)
+    with conn.cursor() as cur:
+        cur.execute(f'SELECT * FROM "{name}" LIMIT 0')
+        temp_order = [d[0] for d in cur.description]
+        schema, table = rel.split(".", 1)
+        cur.execute(
+            "SELECT column_name FROM information_schema.columns "
+            " WHERE table_schema = %s AND table_name = %s",
+            (schema, table),
+        )
+        raw_cols = {r[0] for r in cur.fetchall()}
+        # Every temp-table column the raw table also carries, in temp order.
+        cols = [c for c in temp_order if c in raw_cols]
+        missing = [c for c in pks if c not in cols]
+        if missing:
+            raise RuntimeError(
+                f"cannot restore held rows of {rel}: primary key column(s) "
+                f"{missing} are not in the hold table ({name})"
+            )
+        col_sql = ", ".join(f'"{c}"' for c in cols)
+        sel_sql = ", ".join(f'h."{c}"' for c in cols)
+        key_match = " AND ".join(f'r."{c}" = h."{c}"' for c in pks)
+        cur.execute(
+            f'INSERT INTO {_q_rel(rel)} ({col_sql}) '
+            f'SELECT {sel_sql} FROM "{name}" h '
+            f'WHERE NOT EXISTS (SELECT 1 FROM {_q_rel(rel)} r WHERE {key_match}) '
+            f'ON CONFLICT DO NOTHING'
+        )
+        restored = cur.rowcount
+        cur.execute(f'DROP TABLE IF EXISTS "{name}"')
+    conn.commit()
+    if restored:
+        log(f"  restored {restored} held row(s) of {rel} the full reload could not "
+            f"serve (kept for the children that name them — t_2fa53569)")
+    return restored
+
+
 def preflight_source_columns(conn, registry: list[dict]) -> list[str]:
     """Every table/column this registry will reference, checked against the DB.
 

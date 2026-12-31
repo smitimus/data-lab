@@ -242,6 +242,53 @@ If `prune_orphans` in the pipeline ever refuses (`--max-rows`, 5M by default) or
 fails, the transform does not run: a load defect is not something dbt should paper
 over with a rebuild.
 
+### The full mirror holds a parent a surviving child names (t_2fa53569)
+
+Measured on test/107, 2026-12-31, the seam was the RELOAD, not the test and not the
+prune:
+
+* the 00:00 EST EDW retention run held `raw_fulfillment.orders` below its cutoff
+  (planned 8 / deleted 0) — 3 of the 8 because 120 surviving
+  `raw_inv.short_ship_events` rows named them;
+* the 00:02 EST source retention half (31 days against the EDW's 32) deleted
+  those 3 parents (`ops.retention_runs` in the source DB: `fulfillment.orders`
+  planned 11 / deleted 3), and the 00:24 `full` reload of `fulfillment.orders`
+  TRUNCATEd the raw table and reloaded what the source still served: 6015 rows, the
+  3 parents gone;
+* the 120 children went dangling, both
+  `relationships_stg_inv_short_ship_events_*` tests (error severity) reported
+  FAIL 120, and the pipeline's `prune_orphans` at 01:02 deleted the 120 children
+  plus 30 `raw_inv.supplier_credit_memos` (`ops.retention_runs` window_days = 0,
+  rows_planned 120 / 30).
+
+A `full` load is a mirror of what the SOURCE serves, but it is not a second
+retention policy: it must not drop a row a surviving raw child names, which is
+exactly the condition `blocking_children_sql` holds a parent on. So
+`grocery_ingest_api.ingest_table`'s full branch now copies those rows into a
+session temp table before its TRUNCATE
+(`apply_retention.hold_referenced_parents`, over `RAW_FK_EDGES`) and puts the ones
+the reload did not serve back after the pages
+(`apply_retention.restore_held_parents`, by primary key). A source-absent row
+NOTHING references is still dropped, so the mirror keeps its job, and `prune_orphans`
+keeps its place between the load and the transform as the repair for what already
+exists. The five `full` relations an edge makes a parent are the whole exposure:
+`raw_fulfillment.orders`, `raw_fulfillment.items`, `raw_ordering.store_orders`,
+`raw_transport.loads` and `raw_pricing.weekly_ads`.
+
+The staging `relationships` tests stay at `error` severity — the seam is not a test
+exception. A genuinely dangling FK (a child whose parent was deleted by the EDW
+policy itself, or a source rewrite inside the retained window) still fails the run;
+the live suite's scratch-schema case proves the control (with the hold disabled the
+orphan count is 1 and the FK query finds it). What the hold does NOT do is keep a row
+the source pruned merely because the family rule held it with no children naming it:
+nothing references it, so no FK is broken and no dbt test can see the difference.
+
+Prod/109 was measured before deciding (2026-12-31, morning EST): its
+`raw_fulfillment.orders` is 789 rows from 2026-12-02 and `raw_inv.short_ship_events`
+6547 from 2026-12-02, all inside both windows (`ops.retention_runs` planned 0), 0
+orphans on all 23 edges — the class has not bitten it yet and lands when its oldest
+rows cross the source window (2027-01-02 onwards), so the fix ships to both slots.
+
 ## Verification (how to know it worked)
 
 `ops.retention_runs` is the audit trail — one row per relation per run, written from

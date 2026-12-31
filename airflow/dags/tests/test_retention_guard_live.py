@@ -1835,6 +1835,146 @@ def check_day_hold(ar, r: Result, target: str) -> None:
         conn.close()
 
 
+FHR = "fullhold_selftest"
+
+
+def check_full_reload_hold(ar, r: Result) -> None:
+    """A full reload keeps a parent a surviving child still names (t_2fa53569).
+
+    The measured shape (test/107, 2026-12-31): the EDW retention held
+    `raw_fulfillment.orders` rows below its cutoff because 120 surviving
+    `raw_inv.short_ship_events` rows named them; the source's narrower window
+    (31 days against 32) had deleted those parents, and the next `full` reload
+    TRUNCATEd the raw table and reloaded only what the source served. The 120
+    children went dangling -> both `relationships_stg_inv_short_ship_events_*`
+    tests (error severity) reported FAIL 120 and the pipeline's `prune_orphans`
+    then deleted the children and 30 credit memos.
+
+    This drives the same steps through the real helpers on a scratch parent/child
+    pair, with the CONTROL the seam needs:
+
+      1. the hold copies the row the child names BEFORE the TRUNCATE and the
+         restore puts it back after a reload that does NOT serve it — with its own
+         payload and `_sdc_extracted_at` clock;
+      2. a parent NOTHING names is dropped by the same reload, so the mirror keeps
+         its job;
+      3. without the hold the same reload leaves the child naming a parent that
+         exists nowhere, and the exact `NOT EXISTS` query the staging
+         `relationships` test runs reports 1 — a live dangling FK still fires.
+    """
+    try:
+        conn = ar.connect(profiles_dir=ar.PROFILES_DIR, profile_name=ar.PROFILE_NAME)
+    except Exception as exc:                              # noqa: BLE001 - diagnostic
+        print(f"  SKIP  full-reload hold — no EDW connection here ({type(exc).__name__})")
+        return
+    conn.autocommit = False
+    parent, child = f"{FHR}.orders", f"{FHR}.short_ships"
+    edge = {"child": child, "fk_col": "fulfillment_id",
+            "parent": parent, "parent_key": "fulfillment_id"}
+    orphan_sql = (
+        f"SELECT count(*) FROM {child} c "
+        f"WHERE c.fulfillment_id IS NOT NULL AND c.fulfillment_id <> '' "
+        f"AND NOT EXISTS (SELECT 1 FROM {parent} p "
+        f"WHERE p.fulfillment_id = c.fulfillment_id)")
+
+    def reload(held_parents: bool) -> dict | None:
+        """TRUNCATE + reload that serves NEITHER parent (the source pruned them)."""
+        held = (ar.hold_referenced_parents(conn, parent, log=lambda *_: None,
+                                           edges=[edge])
+                if held_parents else None)
+        with conn.cursor() as cur:
+            cur.execute(f'TRUNCATE "{FHR}"."orders"')
+            cur.execute(f"INSERT INTO {parent} VALUES ('p-served', %s, '1', %s)",
+                        [stamp(1), "2026-12-31T12:00:00Z"])
+        conn.commit()
+        if held_parents:
+            ar.restore_held_parents(conn, parent, held, "fulfillment_id",
+                                    log=lambda *_: None)
+        return held
+
+    old = stamp(34)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"DROP SCHEMA IF EXISTS {FHR} CASCADE")
+            cur.execute(f"CREATE SCHEMA {FHR}")
+            cur.execute(f"CREATE TABLE {parent} (fulfillment_id text PRIMARY KEY, "
+                        f"created_at text, lines_picked text, "
+                        f"_sdc_extracted_at text)")
+            cur.execute(f"CREATE TABLE {child} (short_ship_id text PRIMARY KEY, "
+                        f"fulfillment_id text, _sdc_extracted_at text)")
+            cur.execute(f"INSERT INTO {parent} VALUES "
+                        f"('p-held', %s, '0', '2026-12-13T23:06:20Z'), "
+                        f"('p-unref', %s, '0', '2026-12-13T23:06:20Z')",
+                        [old, old])
+            cur.execute(f"INSERT INTO {child} VALUES "
+                        f"('s-live', 'p-held', '2026-12-13T23:06:20Z')")
+        conn.commit()
+        print(f"  full-reload hold — scratch schema {FHR}")
+
+        # 1. hold BEFORE the truncate: only the row a surviving child names.
+        held = reload(held_parents=True)
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT fulfillment_id, created_at, _sdc_extracted_at "
+                        f"FROM {parent} ORDER BY 2, 1")
+            rows = cur.fetchall()
+        keys = [row[0] for row in rows]
+        held_ok = (held is not None and held.get("rows") == 1
+                   and held.get("children") == [child])
+        if not held_ok:
+            r.fail("the full reload holds the parent a surviving child names",
+                   f"hold={held!r} — expected 1 row over {child}")
+        elif keys != ["p-held", "p-served"]:
+            r.fail("the restore puts back only what the source no longer serves",
+                   f"keys={keys} — expected p-held (restored) and p-served "
+                   "(this reload); p-unref names no child and must be gone")
+        else:
+            held_row = next(row for row in rows if row[0] == "p-held")
+            if (held_row[1] != old
+                    or held_row[2] != "2026-12-13T23:06:20Z"):
+                r.fail("a held row keeps its own payload and extraction clock",
+                       f"p-held came back as {held_row!r}")
+            else:
+                r.ok("the full reload holds the parent a surviving child names",
+                     f"hold=1 (p-held, by {child}); p-unref dropped; p-served "
+                     "from the reload; the held row kept its own payload and "
+                     "_sdc_extracted_at clock")
+        with conn.cursor() as cur:
+            cur.execute(orphan_sql)
+            orphans = cur.fetchone()[0]
+        if orphans != 0:
+            r.fail("with the hold the child's parent still resolves",
+                   f"orphan query returned {orphans}")
+        else:
+            r.ok("with the hold the child's parent still resolves",
+                 f"0 rows of {child} name a missing {parent}")
+
+        # 2. the CONTROL: the same reload WITH the hold skipped leaves the child
+        #    dangling. This is the relationships test's own NOT EXISTS query, so it
+        #    proves the guard still fires on a live dangling FK (the seam fixed the
+        #    mirror; it did NOT weaken the test).
+        reload(held_parents=False)
+        with conn.cursor() as cur:
+            cur.execute(orphan_sql)
+            control = cur.fetchone()[0]
+        if control != 1:
+            r.fail("the control: without the hold a live dangling FK is reported",
+                   f"orphan query returned {control} — expected 1 "
+                   "(p-held dropped by the reload, s-live names it)")
+        else:
+            r.ok("the control: without the hold a live dangling FK is reported",
+                 f"hold skipped -> {child}.fulfillment_id='p-held' names no row "
+                 f"in {parent}: orphan=1, the same predicate the error-severity "
+                 "relationships test runs")
+    finally:
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"DROP SCHEMA IF EXISTS {FHR} CASCADE")
+            conn.commit()
+        except Exception as exc:                          # noqa: BLE001 - diagnostic
+            print(f"cleanup: could not drop {FHR} ({exc})")
+        conn.close()
+
+
 def main() -> int:
     ar = load_tool()
     try:
@@ -2019,6 +2159,9 @@ def main() -> int:
     # ── 9. a punch day is HELD WITH its trading day (t_f87dd254; SEMA-35) ─────
     check_day_hold(ar, r, "edw")
     check_day_hold(ar, r, "source")
+
+    # ── 10. a full reload holds a parent a surviving child names (t_2fa53569) ────
+    check_full_reload_hold(ar, r)
 
     print()
     if r.failures:
