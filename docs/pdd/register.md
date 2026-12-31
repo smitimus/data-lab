@@ -169,7 +169,7 @@ coverage OK (7 dashboards / 27 pairs), dataset metadata OK (50 mart datasets mat
 EDW-only marts noted). Reach map re-rendered: `PASS reach-map: 55 sources (47 reach visual, 8 gap); 76 models (24 gap);
 77 datasets, 141 charts; 7 gap cards` rc 0; `t_3927c122` removed from `gap_cards`. No wipe; support stack untouched.
 
-**Update 2026-12-30 — t_7154d311 landed (`e008a71`, base `8acb058`), PDD D2 gap closed (2 of 8).** Decision desk
+**Update 2026-12-30 — t_7154d311 landed (`e008a71`, base `8ad3b50`), PDD D2 gap closed (2 of 8).** Decision desk
 option 1 (register one dataset and chart the mart with two inventory tiles). `create_missing_dashboards.py` registers
 dataset `mart.mart_lost_sales_safety_stock` (`main_dttm_col` `demand_date` — grain is
 `(location_id, product_id, demand_date)`) and builds two `bar` tiles on `store_inventory_shrinkage`: "Lost Sales Value
