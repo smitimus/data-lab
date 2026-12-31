@@ -1,21 +1,33 @@
 #!/usr/bin/env bash
 # Offline tests for the full-cycle.sh "at-rest" guard and its mart measurement.
 #
-# The guard's own docker calls (its two dag_run queries and the superset-setup
-# inspect) are stubbed, and so are the two EDW measurements that decide what the
-# raw and mart layers hold — in EVERY case, the at-rest control included. Each
-# case therefore STATES the platform it tests (at rest and loaded, mid-rebuild,
+# Every docker call is answered by the stub below and NO CALL falls through to
+# the host's real docker binary: a call with no fixture answers non-zero, the
+# same outcome a workstation with no daemon gets. That matters on a ROOT SLOT
+# HOST (t_da0c28a0): the real daemon is reachable there, and a fall-through
+# would probe — and for `full-cycle.sh --verify` potentially touch — the live
+# slot. The stub's two dag_run queries and its superset-setup inspect are
+# stubbed, and so are the two EDW measurements that decide what the raw and
+# mart layers hold — in EVERY case, the at-rest control included. Each case
+# therefore STATES the platform it tests (at rest and loaded, mid-rebuild,
 # empty, one stray empty mart, a partial mart set, an unreadable mart schema)
-# instead of inheriting whatever EDW the host happens to have. That matters: the
-# control used to fall through to the real binary for both measurements, so it
-# read whatever the runner's EDW held and, on a host with no stack, refused with
-# "no load has succeeded yet" — 4 of 36 assertions red on a clean origin/main
-# worktree (t_fdab5032). A canned healthy layer makes the test deterministic and
-# keeps a verdict from flipping with ambient data. Measuring a REAL EDW is
-# test-mart-probe.sh's job; this file measures the script's control flow. Every
-# other docker call falls through to the real binary, so that control flow is
-# genuinely exercised. No Airflow state is written: the stub is the only thing
-# that lies about it.
+# instead of inheriting whatever EDW the host happens to have. That matters:
+# the control used to fall through to the real binary for both measurements, so
+# it read whatever the runner's EDW held and, on a host with no stack, refused
+# with "no load has succeeded yet" — 4 of 36 assertions red on a clean
+# origin/main worktree (t_fdab5032). A canned healthy layer makes the test
+# deterministic and keeps a verdict from flipping with ambient data. Measuring
+# a REAL EDW is test-mart-probe.sh's job; this file measures the script's
+# control flow. No Airflow state is written: the stub is the only thing that
+# lies about it.
+#
+# Slot identity is a fixture too (t_da0c28a0): full-cycle.sh's slot-policy gate
+# reads /var/lib/data-lab/slot.json unless SLOT_STATE_FILE names another file.
+# On prod/109 that file says role=prod, e2e=false, so every case was refused
+# exit 2 before the stubbed cases ran (22 of 75 assertions failed). The cases
+# below run against $STUB/slot.json (role=test, e2e=true), with SLOT_E2E /
+# SLOT_ROLE / SLOT_NAME cleared and DATALAB pointed at a non-existent path so
+# nothing ever reads the host's live tree.
 #
 # usage: bash test-full-cycle-guard.sh [path/to/full-cycle.sh]
 set -uo pipefail
@@ -25,6 +37,13 @@ SCRIPT="${1:-$HERE/full-cycle.sh}"
 STUB="$HERE/stub"
 LOGS="$HERE/logs"
 rm -rf "$STUB" "$LOGS"; mkdir -p "$STUB" "$LOGS"
+
+# Fixture slot identity (t_da0c28a0): full-cycle.sh reads
+# ${SLOT_STATE_FILE:-/var/lib/data-lab/slot.json}; a root slot host's real file
+# refuses every case exit 2. Always use this fixture instead.
+SLOT_FIXTURE="$STUB/slot.json"
+printf '%s\n' '{"vmid": 0, "name": "fc-guard-fixture", "role": "test", "e2e": true, "ip": "127.0.0.1"}' > "$SLOT_FIXTURE"
+DATALAB_FIXTURE="$LOGS/no-stack"
 
 # The mart gate's floor, read out of the script under test rather than copied
 # here. It is a LOWER BOUND ("the mart layer is built"), never the model count:
@@ -38,9 +57,6 @@ if [ -z "$MART_MIN" ]; then
   exit 1
 fi
 
-export REAL_DOCKER="$(command -v -p docker)"
-# The 8c endpoint-sweep / Marmot-catalog cases (DEF-06) need a canned HTTP stub;
-# capture the real binary before the stub directory shadows it on PATH.
 export REAL_CURL="$(command -v -p curl)"
 # The stub derives its canned mart counts from the same floor, so a moved bar
 # does not silently turn the partially-built-mart cases into "healthy".
@@ -62,8 +78,10 @@ cat > "$STUB/docker" <<'EOS'
 # answer an empty raw layer with the last load's outcome varied; and the marts-*
 # modes answer the same two measurements differently, to pin the mart verdict
 # itself: one stray empty mart relation (marts-empty-rel), a partially built set
-# (marts-partial), and a probe that read nothing at all (marts-unreadable). Every
-# other call falls through to the real docker binary.
+# (marts-partial), and a probe that read nothing at all (marts-unreadable). A
+# call with NO fixture fails closed (exit 2) instead of reaching the host's
+# real docker binary — so the result is identical on a workstation with no
+# daemon and on a root slot host where one runs (t_da0c28a0).
 MODE="${FC_TEST_MODE:-atrest}"
 case "$1" in
   exec)
@@ -111,19 +129,25 @@ case "$1" in
           marts-unreadable) echo "psql: error: permission denied for schema mart" >&2; exit 2 ;;
           *) echo "stub: no mart-probe fixture for FC_TEST_MODE=$MODE" >&2; exit 2 ;;
         esac ;;
-    esac ;;
+    esac
+    echo "stub: no exec fixture for docker $*" >&2
+    exit 2 ;;
   inspect)
     if [ "${2:-}" = "superset-setup" ]; then
       case "$MODE" in
         seeding) echo "running"; exit 0 ;;
         *)       echo "exited";  exit 0 ;;
       esac
-    fi ;;
+    fi
+    echo "stub: no inspect fixture for docker $*" >&2
+    exit 2 ;;
+  *)
+    echo "stub: no fixture for docker $*" >&2
+    exit 2 ;;
 esac
-exec "${REAL_DOCKER:-/usr/bin/docker}" "$@"
 EOS
 chmod +x "$STUB/docker"
-echo "stub installed: $STUB/docker (real docker = $REAL_DOCKER)"
+echo "stub installed: $STUB/docker (no fall-through to the host daemon)"
 
 cat > "$STUB/curl" <<'EOS'
 #!/usr/bin/env bash
@@ -249,7 +273,12 @@ run_case() {  # run_case <name> <mode> <want_exit> <expect_substr> <forbid_subst
   # The cases below assert a non-zero exit for the refusal shapes; capture the
   # status in an `if`, because an assignment would adopt it and abort the run
   # under an inherited `set -e` (GitHub's `run:` shell) before `rc` is read.
+  # fixture slot identity + a no-stack DATALAB: the host's /var/lib/data-lab/slot.json
+  # (prod: role=prod e2e=false) would refuse every case exit 2, and the host's
+  # /opt/data-lab tree must never be read or exercised (t_da0c28a0).
   if out=$(FC_TEST_MODE="$mode" CONTROL_BATTERY=0 PATH="$STUB:$PATH" LOG_DIR="$LOGS/$name" \
+        SLOT_STATE_FILE="$SLOT_FIXTURE" SLOT_E2E= SLOT_ROLE= SLOT_NAME= \
+        DATALAB="$DATALAB_FIXTURE" \
         timeout 900 bash "$SCRIPT" --verify 2>&1); then
     rc=0
   else

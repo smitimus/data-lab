@@ -34,11 +34,17 @@ fresh-wipe test including this script's data checks. Run it only when
 explicitly requested; see the Hermes skill `e2e-testing` for the run protocol
 and pass-invalidation rules.
 
-**No slot to hand?** For a quick, non-destructive proof of a checkout (no docker,
-no slot, no wipe) run `bash scripts/verify-all.sh` from the repo root (or
+**No slot to hand?** For a quick, non-destructive proof of a checkout (no docker
+daemon, no slot, no wipe) run `bash scripts/verify-all.sh` from the repo root (or
 `bash ../scripts/verify-all.sh` from `e2e-testing/`) — it composes the offline
 checks below and the `dags/tests` static battery in one command (~5.5 min) and is
-documented in the root `README.md`, "Verify a Checkout".
+documented in the root `README.md`, "Verify a Checkout". It also runs safely on a
+**root slot host** (prod/109): it prints a `NOTE  slot host detected` line and
+exports `DOCKER_HOST` to a non-existent socket for every check, so no fixture can
+reach the real daemon (t_da0c28a0 — `test-secret-defaults.sh` part 9 once recreated
+prod/109's `superset` through the `superset-secret-key.sh` seam). It needs
+`python3` with PyYAML; prod/109 has neither PyYAML nor pip, so stage a
+pure-python `yaml` package and set `PYTHONPATH` for that run.
 
 ### What `--no-wipe` may and may not touch
 
@@ -142,14 +148,22 @@ bash test-full-cycle-guard.sh  # offline tests for the at-rest guard, the raw-la
                                 # recovery window, the mart verdict and (DEF-06,
                                 # t_15900a17) the 8c endpoint sweep + Marmot catalog
                                 # gate. `docker` is
-                                # stubbed for the guard's metadata reads AND for both
-                                # EDW measurements in every case, so the at-rest control
-                                # states the platform it tests (loaded, every mart
-                                # populated, last load succeeded) instead of reading
-                                # whatever EDW the runner has. Green on a host with no
-                                # stack — where it used to refuse ("no load has
-                                # succeeded yet") and go 4-red (t_fdab5032); measuring a
-                                # REAL EDW is test-mart-probe.sh's job. The mart
+                                # stubbed for EVERY call (no fall-through to the
+                                # host daemon — an unfixtured call exits 2), for
+                                # the guard's metadata reads AND for both EDW
+                                # measurements in every case, and the slot
+                                # identity is a fixture ($STUB/slot.json, with
+                                # DATALAB pointed at a no-stack path) rather
+                                # than the host's /var/lib/data-lab/slot.json, so
+                                # the at-rest control states the platform it tests
+                                # (loaded, every mart populated, last load
+                                # succeeded) instead of reading whatever EDW or
+                                # slot role the runner has (t_da0c28a0). Green on
+                                # a host with no stack — where it used to refuse
+                                # ("no load has succeeded yet") and go 4-red
+                                # (t_fdab5032) — and on a root slot host.
+                                # Measuring a REAL EDW is test-mart-probe.sh's job.
+                                # The mart
                                 # assertions derive the bar from full-cycle.sh's
                                 # MART_RELS_MIN and the counts from the same stub, so
                                 # adding a mart model needs no edit here (t_edf6010d).
@@ -520,7 +534,8 @@ bash test-secret-defaults.sh    # offline tests for global.env's shipped secret 
                                 # (t_5377b572, t_e4d8ed68 Option B).
                                 # Part 10 is the only part that needs docker: it
                                 # resolves airflow/compose.yaml with `docker compose
-                                # config` and requires every service on the shared
+                                # config` (the client-side resolver — no daemon) and
+                                # requires every service on the shared
                                 # x-airflow-common anchor to actually RECEIVE
                                 # SUPERSET_ADMIN_PASSWORD / AIRFLOW_WWW_USER_PASSWORD
                                 # (a key in .env is interpolation only — the round-1
@@ -528,7 +543,14 @@ bash test-secret-defaults.sh    # offline tests for global.env's shipped secret 
                                 # back to the published `admin`). Without docker
                                 # compose it reports a failure rather than a skip, so
                                 # a wired-looking tree cannot pass on a host that
-                                # cannot prove the merge. Same part pins the Dockhand
+                                # cannot prove the merge. The fixtures that run
+                                # generate-secrets.sh export DOCKER_CMD at a recording
+                                # stub that answers nothing (scripts/superset-secret-key.sh
+                                # reads it), so no fixture can reach a real daemon and
+                                # part 13 asserts the stub log holds no compose /
+                                # force-recreate call (t_da0c28a0: part 9's fixture once
+                                # recreated prod/109's running `superset` container).
+                                # Same part pins the Dockhand
                                 # decision (setup.sh takes DOCKHAND_* from the
                                 # environment; the banner no longer prints the pair).
                                 # Slot-aware: run in place on a live slot it asserts the

@@ -14,11 +14,28 @@
 # contract and the D2 reach map — from a plain checkout, with no database, no
 # container, no network and no change to any tracked file.
 #
-# What it needs: bash 4+, python3 with PyYAML (pip install pyyaml), git, and a
-# git checkout of this repo. Nothing else — no docker, no dbt binary, no EDW,
-# no slot, no credentials. It leaves gitignored outputs (`__pycache__/` dirs,
-# `e2e-testing/{logs,logs-reset,stub,stub-reset}/`); `git status --porcelain`
-# stays clean.
+# What it needs: bash 4+, python3 with PyYAML (pip install pyyaml — on a host
+# with no pip, stage a pure-python `yaml` package and set PYTHONPATH; prod/109's
+# python3 3.13.5 has no PyYAML), git, and a git checkout of this repo. Nothing
+# else — no dbt binary, no EDW, no credentials, and no docker DAEMON. It leaves
+# gitignored outputs (`__pycache__/` dirs, `e2e-testing/{logs,logs-reset,stub,stub-reset}/`);
+# `git status --porcelain` stays clean.
+#
+# ON A ROOT SLOT HOST (docker daemon reachable, /var/lib/data-lab/slot.json
+# present — e.g. prod/109 as root): the checks are still safe, but for a
+# reason worth stating. A few checks use the client-side `docker compose
+# config` resolver (no daemon), and every fixture that would touch a container
+# uses its own DOCKER_CMD / PATH stub. Defense in depth: when a slot host is
+# detected this script exports DOCKER_HOST=unix:///nonexistent/verify-all.sock
+# for every check, so any daemon call fails closed ("cannot connect") and
+# cannot see or replace a slot container while `docker compose config` keeps
+# working. That is the guard against the t_da0c28a0 incident, where
+# e2e/test-secret-defaults.sh part 9 reached the real daemon through the
+# superset-secret-key.sh seam and recreated prod/109's running `superset`
+# container (`docker compose ... up -d --force-recreate superset`). Two
+# consequences on a slot host: the data-rules guard (`column-profile-rules-
+# guard`) reports SKIP unless host postgres server binaries exist, and the
+# run prints one `NOTE  slot host detected` line saying daemon access is off.
 #
 # What it does NOT cover — three CI static-job blocking steps that need a tool
 # this command does not require, then everything needing a live slot/warehouse:
@@ -196,7 +213,8 @@ if ! command -v git >/dev/null 2>&1; then
   exit 2
 fi
 if ! python3 -c 'import yaml' >/dev/null 2>&1; then
-  echo "verify-all: PyYAML is required for the static dbt/contract battery (pip install pyyaml)" >&2
+  echo "verify-all: PyYAML is required for the static dbt/contract battery" >&2
+  echo "  (pip install pyyaml; with no pip, stage a pure-python yaml package and set PYTHONPATH — prod/109 has no PyYAML)" >&2
   exit 2
 fi
 if [ ! -e "$ROOT/.git" ]; then
@@ -215,6 +233,26 @@ human() {  # human <milliseconds> -> "1m 23s" or "4.2s"
 
 cd "$ROOT" || { echo "verify-all: cannot cd into $ROOT" >&2; exit 2; }
 
+# --- slot-host safety (t_da0c28a0) -------------------------------------------
+# Detect a root slot host: its /var/lib/data-lab/slot.json, or a reachable docker
+# daemon (root). The checks are written against a checkout and docker STUBS, but
+# the real daemon's presence is a hazard: an un-isolated fixture calling
+# `docker compose up --force-recreate` can remove a slot container. Pointing
+# DOCKER_HOST at a nonexistent socket makes every daemon call fail closed while
+# the client-side `docker compose config` resolution still works; fixtures with
+# their own DOCKER_CMD/PATH stubs are unaffected.
+SLOT_HOST=""
+if [ -f /var/lib/data-lab/slot.json ]; then
+  SLOT_HOST="/var/lib/data-lab/slot.json present"
+elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  SLOT_HOST="docker daemon reachable"
+fi
+SLOT_HOST_NOTE=""
+if [ -n "$SLOT_HOST" ]; then
+  export DOCKER_HOST="unix:///nonexistent/verify-all.sock"
+  SLOT_HOST_NOTE="NOTE  slot host detected ($SLOT_HOST) — docker daemon access is DISABLED for this run (DOCKER_HOST=$DOCKER_HOST); checks run against stubs / the client-side compose resolver only, no slot container is touched"
+fi
+
 PASS=0
 FAIL=0
 SKIP=0
@@ -223,7 +261,9 @@ SKIPPED_NAMES=()
 START_NS=$(date +%s%N)
 
 printf 'verify-all — %s\n' "$ROOT"
-printf '%d checks | logs: %s\n\n' "${#CHECK_NAMES[@]}" "$LOG_DIR"
+printf '%d checks | logs: %s\n' "${#CHECK_NAMES[@]}" "$LOG_DIR"
+if [ -n "$SLOT_HOST_NOTE" ]; then printf '%s\n' "$SLOT_HOST_NOTE"; fi
+printf '\n'
 
 idx=0
 for name in "${CHECK_NAMES[@]}"; do

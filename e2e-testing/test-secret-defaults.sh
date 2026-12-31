@@ -108,6 +108,22 @@
 # Nothing here WRITES to the tree it asserts: the whole test runs on copies in a
 # temp dir, so it is safe to run in place on a live slot.
 #
+# DOCKER ISOLATION (t_da0c28a0). The fixtures below run generate-secrets.sh,
+# which hands a SUPERSET_SECRET_KEY rotation to scripts/superset-secret-key.sh.
+# That tool's container probes default to the real `docker` binary. On a ROOT
+# SLOT HOST (docker reachable, as root on prod/109) the fixture's global
+# container name (`superset`) collides with the SLOT's running container:
+# `container_running superset` saw the live container, saw its key differ from
+# the fixture's new one, and `finish` ran
+#   docker compose -f <tmp fixture>/superset/compose.yaml up -d --force-recreate superset
+# which REMOVED prod's `superset` and replaced it with one built from the temp
+# fixture (2026-12-31 12:36:41Z, 8 min outage). This suite is offline by
+# contract, so every generate-secrets.sh invocation inherits DOCKER_CMD pointed
+# at a recording stub (the seam scripts/superset-secret-key.sh already reads):
+# the stub answers nothing — every probe reads "cannot tell"/"not running" —
+# logs each call, and NEVER reaches a real daemon. The last two assertions
+# check the stub's log holds no compose/recreate call.
+#
 # WHICH global.env IS ASSERTED (t_5807e8f9)
 #
 # global.env is the one file that is legitimately host-local: on a live slot the
@@ -172,6 +188,29 @@ GEN="$ROOT/generate-secrets.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/committed"
+
+# Docker isolation (t_da0c28a0): a fixture docker that records every argv and
+# answers nothing (exit 1). Exported as DOCKER_CMD for the life of this script,
+# so every `bash generate-secrets.sh` below passes it down to
+# scripts/superset-secret-key.sh: has_docker() is true (the stub is executable),
+# every probe reads as "not running"/"cannot tell", no `compose up` is ever
+# issued, and the real daemon is unreachable even when it exists on the host.
+FIXTURE_DOCKER_LOG="$WORK/docker-calls.log"
+export FIXTURE_DOCKER_LOG
+cat > "$WORK/fixture-docker" <<'EOS'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FIXTURE_DOCKER_LOG"
+exit 1
+EOS
+chmod +x "$WORK/fixture-docker"
+export DOCKER_CMD="$WORK/fixture-docker"
+# The one literal `docker` call left is inside install.sh's extracted global.env
+# block (`PG_ROTATING=true && docker inspect ... postgres`, part 8) — a
+# read-only probe. Point DOCKER_HOST at a socket that does not exist so it fails
+# closed exactly as it does on a workstation with no daemon; the client-side
+# `docker compose config` resolver in part 10 still works without a daemon
+# (measured: `docker compose version` / `config` succeed, `docker inspect` fails).
+export DOCKER_HOST="unix:///nonexistent/fixture-no-daemon.sock"
 
 FAILS=0
 CHECKS=0
@@ -1837,6 +1876,19 @@ check_eq "RED CONTROL: …and the REPLACE_ME identities survive too" \
   "$(env_value "$P12/red/e2e-testing/.env" AIRFLOW_USER)" REPLACE_ME
 check_eq "RED CONTROL: …and the file is not even mode-repaired" \
   "$(mode_of "$P12/red/e2e-testing/.env")" 644
+echo
+
+# --- part 13: the fixture docker seam never composes/recreates a container ---
+# The regression behind t_da0c28a0: on a root docker host the fixture's
+# superset-secret-key.sh probes saw the SLOT's running `superset` container and
+# `finish` recreated it from the temp fixture. Every fixture generate-secrets.sh
+# run above inherits the recording stub (DOCKER_CMD), so its call log proves
+# what the tool actually asked of docker: only inspect probes, never `compose`.
+echo "part 13 — the fixture docker seam never reaches a real container"
+check "the docker seam was actually exercised by the generator runs" \
+  "$([ -s "$FIXTURE_DOCKER_LOG" ] && echo 0 || echo 1)"
+check_eq "no fixture docker call asked compose to recreate a container" \
+  "$(grep -cE '(^| )compose |--force-recreate|(^| )run ' "$FIXTURE_DOCKER_LOG" 2>/dev/null; true)" 0
 echo
 
 if [ "$FAILS" = 0 ]; then

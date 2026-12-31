@@ -251,7 +251,22 @@ outputs are left inside the checkout (`git status --porcelain` stays empty).
 `--root` points the same checks at another checkout.
 
 **Needs:** `bash`, `python3` with PyYAML (`pip install pyyaml`), `git`, and a git
-checkout. No docker, no dbt binary, no EDW, no slot and no credentials.
+checkout. No dbt binary, no EDW, no slot and no credentials.
+
+**No docker daemon needed — and safe on a root slot host.** A handful of checks use
+the client-side `docker compose config` resolver (it never contacts a daemon), and
+every fixture that would talk to docker uses its own `DOCKER_CMD` / `PATH` stub.
+When `verify-all.sh` runs on a **root slot host** — docker daemon reachable and/or
+`/var/lib/data-lab/slot.json` present, as on prod/109 as root — it prints one
+`NOTE  slot host detected` line and exports `DOCKER_HOST` to a non-existent socket
+for every check, so any daemon call fails closed while `docker compose config`
+keeps working; the data-rules guard (`column-profile-rules-guard`) then reports
+`SKIP` unless host postgres server binaries exist. **No slot container is created,
+recreated or removed** by the run — the guard against the `t_da0c28a0` incident,
+where `e2e-testing/test-secret-defaults.sh` part 9 reached the real daemon through
+`scripts/superset-secret-key.sh` and recreated prod/109's `superset` container.
+`python3` on prod/109 has no PyYAML and no pip: stage a pure-python `yaml` package
+and run with `PYTHONPATH=/path/to/that` (verified 2026-12-31 on prod/109).
 
 **What it covers** — the CI static-job blocking checks that need nothing but `bash`,
 `python3` + PyYAML and `git`, plus the docs-counts guard and the data-rules contract:
