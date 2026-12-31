@@ -31,10 +31,13 @@
 --      zeroes per category.
 --
 -- The price series used here is `new_price` ordered by (changed_at,
--- price_history_id) — NEVER `old_price`, which is sign-inverted on the
--- generator's two historical seed batches (2026-11-30, 2026-12-07) and equal
--- to the row's own new_price on the seed day (2026-12-13) (measured at the
--- source 2026-12-30; see the mart header).
+-- price_history_id) — NEVER `old_price`. Up to verisim 1.3.23 the seeded
+-- backfill wrote old_price = lead(new_price) (sign-inverted; the seed day's
+-- newest point self-referenced); verisim 1.3.24 (t_111f0462, 2026-12-31) fixed
+-- the seed walk to the PREVIOUS (older) point, oldest self-referencing, so
+-- seeded rows chain old_price = lag(new_price) like realtime rows. Rows seeded
+-- by an older build are not rewritten until a fresh bootstrap/reseed. See the
+-- mart header.
 --
 -- Returns offending rows; a passing test returns 0 rows.
 

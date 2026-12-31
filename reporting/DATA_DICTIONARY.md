@@ -14,7 +14,7 @@ questions those marts answer. All marts live in the `mart` schema of the
 | `mart_product_price_elasticity` | Units vs price over time (data-starved; see Verisim#15) |
 | `mart_returns_analysis` | Refunds vs net sales by day/store/department/category (same-day activity ratio) |
 | `mart_department_returns` | All-time weighted return rate, units and restock rate per department |
-| `mart_category_price_changes` | Shelf-price change activity per category: SKUs re-priced, up/down events, mean step size and mean net drift (from `stg_pos_price_history`, never its `old_price`) |
+| `mart_category_price_changes` | Shelf-price change activity per category: SKUs re-priced, up/down events, mean step size and mean net drift (from the recorded `new_price` series in `stg_pos_price_history`, never its `old_price` — sign-inverted on history seeded by verisim < 1.3.24, fixed at the source in verisim 1.3.24, t_111f0462) |
 
 ## Inventory & Shrinkage (`store_inventory_shrinkage`)
 | Mart | Answers |

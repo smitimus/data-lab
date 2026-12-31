@@ -5775,19 +5775,20 @@ models:
     much (t_94abe5ec).
 
     THE PRICE SERIES IS `new_price` ORDERED BY (changed_at, price_history_id),
-    NEVER `old_price`. Measured at the source and in staging (2026-12-30) on
-    the generator's seeded backfill rows: the two historical seed batches
-    (2026-11-30 and 2026-12-07, 495 rows each) carry `old_price` = the
-    FOLLOWING (newer) point's price (old_price = lead(new_price) on all 495
-    rows of each batch), so (new_price - old_price) is sign-INVERTED there.
-    The seed walk's NEWEST point (2026-12-13, the seed day) carries its OWN
-    new_price (old_price = new_price on all 495 rows; elasticity.py sets the
-    last point's old_price to its own price), so (new_price - old_price) is 0
-    there, not inverted. Realtime rows carry the true PREVIOUS level (old_price
-    = lag(new_price), 1,623/1,623). No single `old_price` convention holds
-    across the three regimes, so never read it. The recorded level chain is
-    correct in every regime, so this mart derives every measure from it. Filed
-    for Verisim Dev; nothing here depends on the fix.
+    NEVER `old_price`. Up to verisim 1.3.23 the generator's seeded backfill
+    wrote `old_price` = the FOLLOWING (newer) point's price (old_price =
+    lead(new_price) on the 2026-11-30 and 2026-12-07 seed batches, 495 rows
+    each), so (new_price - old_price) was sign-INVERTED there; the seed day's
+    newest point self-referenced (old_price = new_price, difference 0) and
+    realtime rows carried the true PREVIOUS level (old_price = lag(new_price)).
+    Verisim 1.3.24 (t_111f0462, 2026-12-31) fixed the seed walk: seeded rows
+    now carry the PREVIOUS (older) point's price, oldest point
+    self-referencing, chaining old_price = lag(new_price) like realtime rows.
+    Existing rows are NOT rewritten by the image move (`seed_price_history`
+    only runs while pos.price_history is empty), so a slot seeded by an older
+    build keeps the inverted `old_price` until a fresh bootstrap or a
+    wipe-and-reseed. The recorded `new_price` chain is correct in every regime,
+    so this mart derives every measure from it and never reads `old_price`.
 
     A "change" is one recorded row whose new_price differs from the SKU's
     previous recorded level. Each SKU's first recorded row is its OPENING level

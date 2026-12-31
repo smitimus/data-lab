@@ -1036,19 +1036,23 @@ models:
       two disagreed on 0.52% of product-days and the realised price is what the
       till actually charged.
 
-      READ THE RECORDED LEVEL (`new_price`, ordered by changed_at) — NEVER
-      `old_price`. Measured at the source (verisim pos.price_history, 2026-12-30):
-      the generator's two historical seed batches (2026-11-30 and 2026-12-07,
-      495 rows each) carry `old_price` = the FOLLOWING, newer point's price
-      (old_price = lead(new_price) on all 495 rows of each batch), so
-      (new_price - old_price) is sign-inverted there; the seed walk's NEWEST
-      point (2026-12-13, the seed day) carries its OWN new_price
-      (old_price = new_price on all 495 rows), so (new_price - old_price) is 0
-      there, not inverted; realtime rows carry the true PREVIOUS price
-      (old_price = lag(new_price), 1,623/1,623). No single `old_price` convention
-      holds, so never read it. The `new_price` chain is correct in every regime;
-      mart_category_price_changes derives every measure from it. Filed for
-      Verisim Dev.
+      READ THE RECORDED LEVEL (`new_price`, ordered by (changed_at,
+      price_history_id)) — NEVER `old_price`. Up to verisim 1.3.23 the
+      generator's seeded backfill wrote `old_price` = the FOLLOWING, newer
+      point's price (old_price = lead(new_price) on the 2026-11-30 and
+      2026-12-07 seed batches, 495 rows each), so (new_price - old_price) was
+      sign-inverted there, while the seed walk's newest point (the seed day)
+      self-referenced (old_price = new_price, so the difference was 0) and
+      realtime rows carried the true previous price (old_price =
+      lag(new_price)). Verisim 1.3.24 (t_111f0462, 2026-12-31) fixed the seed
+      walk: seeded rows now carry the PREVIOUS (older) point's price, with the
+      oldest point self-referencing, so they chain old_price = lag(new_price)
+      like realtime rows. Existing rows are NOT rewritten by the image move
+      (`seed_price_history` only runs while pos.price_history is empty), so a
+      slot seeded by an older build keeps the inverted `old_price` until a
+      fresh bootstrap or a wipe-and-reseed. The recorded `new_price` chain is
+      correct in every regime; mart_category_price_changes derives every
+      measure from it and never reads `old_price`.
     config:
       meta:
         grain: one row per pos.price_history.price_history_id

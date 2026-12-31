@@ -13,23 +13,23 @@
 -- shelf price being re-priced, in which direction, and by how much — by category.
 --
 -- THE PRICE SERIES IS `new_price` ORDERED BY (changed_at, price_history_id),
--- NEVER `old_price`. Measured at the source (verisim pos.price_history,
--- 2026-12-30) and in staging on the generator's seeded backfill rows (the
--- midnight-stamped points seed_price_history writes over its historical
--- window): the two historical seed batches (2026-11-30 and 2026-12-07, 495
--- rows each) carry `old_price` = the FOLLOWING, NEWER point's price
--- (old_price = lead(new_price) on all 495 rows of each batch), so
--- (new_price - old_price) is sign-INVERTED there. The seed walk's NEWEST
--- point (2026-12-13, the seed day, days_ago = 0) instead carries its OWN
--- new_price (old_price = new_price on all 495 rows — elasticity.py's
--- sample_price_paths sets the last point's old_price to its own price), so
--- (new_price - old_price) is 0 there, not inverted. Realtime rows carry the
--- true PREVIOUS level (old_price = lag(new_price), 1,623/1,623). No single
--- `old_price` convention holds across the three regimes, so never read it.
--- Ordered by changed_at, the recorded level `new_price` chains correctly in
--- every regime — measured on test/107 2026-12-30: 2515 real change events
--- across 495 SKUs in 26 categories over 2026-11-30..2026-12-30. Filed for
--- Verisim Dev; this mart does not depend on the columns being fixed.
+-- NEVER `old_price`. Up to verisim 1.3.23 the generator's seeded backfill
+-- wrote `old_price` = the FOLLOWING, NEWER point's price (old_price =
+-- lead(new_price) on the 2026-11-30 and 2026-12-07 seed batches, 495 rows
+-- each), so (new_price - old_price) was sign-INVERTED there; the seed walk's
+-- NEWEST point (the seed day, days_ago = 0) self-referenced (old_price =
+-- new_price, difference 0) and realtime rows carried the true PREVIOUS level
+-- (old_price = lag(new_price)). Verisim 1.3.24 (t_111f0462, 2026-12-31) fixed
+-- the seed walk (elasticity.py sample_price_paths): seeded rows now carry the
+-- PREVIOUS (older) point's price, oldest point self-referencing, so they
+-- chain old_price = lag(new_price) like realtime rows. Existing rows are NOT
+-- rewritten by the image move (`seed_price_history` only runs while
+-- pos.price_history is empty), so a slot seeded by an older build keeps the
+-- inverted `old_price` until a fresh bootstrap or a wipe-and-reseed. Ordered
+-- by changed_at, the recorded level `new_price` chains correctly in every
+-- regime — measured on test/107 2026-12-30: 2515 real change events across 495
+-- SKUs in 26 categories over 2026-11-30..2026-12-30 — so this mart never reads
+-- `old_price` and does not depend on that column.
 --
 -- WHAT A "CHANGE" IS HERE. One event per recorded row whose `new_price` differs
 -- from the SKU's PREVIOUS recorded level (lag over changed_at). Rows that
