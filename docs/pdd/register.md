@@ -408,7 +408,9 @@ dbt change:
 * **`mart_fulfillment_operations`** (`mart.mart_fulfillment_operations`, dataset 66) →
   **"Fulfillment Status Breakdown"** (`pie`, `COUNT(fulfillment_id)` by `fulfillment_status`) —
   **4 rows** on test/107 (delivered 5,511 / shipped 326 / received 32 / picking 3).
-* **`mart_inventory_summary`** (`mart.mart_inventory_summary`, dataset 5, dateless snapshot) →
+* **`mart_inventory_summary`** (`mart.mart_inventory_summary`, dataset 5, current-state snapshot —
+  one row per product per location, `main_dttm_col='last_receipt_dt'`, non-null on 1,215 of 1,485
+  rows) →
   **"Stock Status Breakdown"** (`pie`, `COUNT(stock_id)` by `stock_status`) — **3 rows**
   (OK 1,082 / OUT_OF_STOCK 398 / REORDER 5).
 * **`mart_labor_cost_as_of`** (`mart.mart_labor_cost_as_of`, **new dataset id 91**, 26 columns,

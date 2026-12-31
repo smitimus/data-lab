@@ -353,8 +353,12 @@ SECTIONS = [
     #   * "Fulfillment Status Breakdown" — one row per fulfillment_id in
     #     `mart_fulfillment_operations`; the fulfillment_status mix of those rows.
     #   * "Stock Status Breakdown" — `mart_inventory_summary` is a current-state
-    #     snapshot (one row per product per location, no date column); the
-    #     stock_status mix (OK / REORDER / OUT_OF_STOCK) of those rows.
+    #     snapshot (one row per product per location); the stock_status mix
+    #     (OK / REORDER / OUT_OF_STOCK) of those rows. A `pie` is the shape for
+    #     the mix over a COUNT, not a time-series reading: the tile groups by
+    #     stock_status, never by date (the dataset is temporal — live dataset 5
+    #     carries main_dttm_col='last_receipt_dt', the mart's last_receipt_dt is
+    #     non-null on 1,215 of 1,485 rows).
     #   * "Labor Cost Rate Basis" — `mart_labor_cost_as_of` is one row per
     #     (employee_id, scheduled_date); `rate_source` is `asof` when an
     #     `snap_employees` version covers the day and `current_only` when none
@@ -363,9 +367,13 @@ SECTIONS = [
     #     would be NULL there; the basis mix is the honest reading on BOTH states
     #     and is the column the mart's own description says to filter on.
     #
-    # None of the three is time-series: `mart_inventory_summary` has no
-    # main_dttm_col at all, and a time-series viz on a dateless dataset is the
-    # 400-in-the-browser shape resolve_viz_type() exists to rewrite.
+    # None of the three is time-series: Stock Status Breakdown is a mix over a
+    # COUNT on a current-state snapshot (one row per product per location), not
+    # a trend, and its tile never groups by date even though the dataset is
+    # temporal (main_dttm_col='last_receipt_dt'). The two dated marts chart a
+    # status/basis mix for the same reason. A time-series viz on a dataset with
+    # no main_dttm_col is the 400-in-the-browser shape resolve_viz_type() exists
+    # to rewrite.
     {
         "key": "mart_fulfillment_operations",
         "name": "Fulfillment Status Breakdown",
