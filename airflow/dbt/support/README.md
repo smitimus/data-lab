@@ -372,7 +372,10 @@ and the inbound-only ACD queue SLA is ADDITIVE — seven `_inbound` columns over
 | `resolution_pct_inbound` | `(resolved + follow_up_ticket) / calls_answered_inbound` |
 | `strict_resolution_pct_inbound` | `resolved / calls_answered_inbound` |
 
-Each is NULL when its own denominator is empty. `tests/assert_support_voice_inbound_sla_recomputes.sql`
+The six rate and average columns are NULL when their own denominator is empty;
+`calls_answered_inbound` is a count, has no denominator, and reads 0 when the
+row has no connected inbound call (including a day/queue row whose calls are
+all outbound). `tests/assert_support_voice_inbound_sla_recomputes.sql`
 (added with the columns) recomputes all seven from `stg_support_voice_calls` row by
 row, so the additive columns cannot drift from the source filter. The Contact
 Center Operations dashboard renders BOTH populations: each ACD SLA tile carries the

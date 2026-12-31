@@ -271,9 +271,12 @@ models:
       columns over direction = 'inbound' only: calls_answered_inbound,
       abandonment_pct_inbound, avg_speed_of_answer_seconds_inbound,
       avg_speed_of_answer_offered_seconds_inbound, avg_queue_wait_seconds_inbound,
-      resolution_pct_inbound and strict_resolution_pct_inbound. Each is NULL when
-      its own denominator is empty (no inbound offer in the row, or no connected
-      inbound call for the answered-population measures).
+      resolution_pct_inbound and strict_resolution_pct_inbound. The six rate and
+      average columns are NULL when their own denominator is empty (no inbound
+      offer in the row, or no connected inbound call for the answered-population
+      measures); calls_answered_inbound is a count, has no denominator, and
+      reads 0 when the row has no connected inbound call (including a row whose
+      calls are all outbound).
       `tests/assert_support_voice_inbound_sla_recomputes.sql` recomputes all seven
       from stg_support_voice_calls row by row. The Contact Center Operations ACD
       tiles render both populations. The source contract of record is verisim

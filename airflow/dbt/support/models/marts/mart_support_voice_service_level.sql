@@ -129,10 +129,16 @@
 --      strict_resolution_pct_inbound               resolved /
 --                                                  calls_answered_inbound
 --
---    Each `_inbound` column is NULL when its own denominator is empty: no inbound
---    offers in the row, or no connected inbound call for the answered-population
---    measures. `tests/assert_support_voice_inbound_sla_recomputes.sql` pins all
---    seven against the staging source, row by row.
+--    NULL DISCIPLINE: the six rate and average columns above read NULL when
+--    their own population is empty — no inbound offers in the row for
+--    abandonment_pct_inbound, avg_speed_of_answer_offered_seconds_inbound and
+--    avg_queue_wait_seconds_inbound; no connected inbound call for
+--    avg_speed_of_answer_seconds_inbound, resolution_pct_inbound and
+--    strict_resolution_pct_inbound. calls_answered_inbound is a COUNT, not a
+--    rate: it has no denominator and reads 0 when the row has no connected
+--    inbound call, including a (day, queue) row whose calls are all outbound.
+--    `tests/assert_support_voice_inbound_sla_recomputes.sql` pins all seven
+--    against the staging source, row by row.
 
 with calls as (
     select
@@ -290,7 +296,9 @@ select
           / nullif(d.calls_answered, 0), 2)                 as strict_resolution_pct,
     -- Inbound-only ACD queue SLA — additive, decision t_48812cac. The blended
     -- columns above are unchanged; these restrict the SAME measures to
-    -- direction = 'inbound'. NULL when the column's own denominator is empty.
+    -- direction = 'inbound'. The six rate and average columns are NULL when
+    -- their own denominator is empty; calls_answered_inbound is a count, has
+    -- no denominator, and reads 0 when the row has no connected inbound call.
     d.calls_answered_inbound,
     d.abandonment_pct_inbound,
     d.avg_speed_of_answer_seconds_inbound,

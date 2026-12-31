@@ -22,11 +22,15 @@
 --   strict_resolution_pct_inbound                 round(100 * resolved / calls_answered_inbound, 2)
 --
 -- NULL discipline: a rate or average is NULL when its own denominator is empty
--- (no inbound offer in the row, or no connected inbound call). The comparison
--- uses IS DISTINCT FROM so a NULL-vs-number disagreement still fails; a mart
--- row whose (day, queue) has no inbound offer at all (calls_inbound = 0, only
--- outbound callbacks) must read NULL on all seven, and an inbound group that
--- has vanished from the mart is reported too.
+-- (no inbound offer in the row, or no connected inbound call).
+-- calls_answered_inbound is a COUNT, not a rate: it has no denominator and reads
+-- 0 when the row has no connected inbound call, including a (day, queue) row
+-- whose calls are all outbound. The comparison uses IS DISTINCT FROM so a
+-- NULL-vs-number disagreement still fails. `expected` covers EVERY (day, queue)
+-- group in staging — the direction = 'inbound' restriction sits inside the
+-- aggregates, exactly as in the mart — so an all-outbound group is compared as
+-- 0 on calls_answered_inbound and NULL on the other six rather than being
+-- absent from expected; a (day, queue) group with no mart row is reported too.
 --
 -- The blended columns (abandonment_pct, avg_speed_of_answer_seconds, ...) are a
 -- published contract of their own and are deliberately NOT recomputed here:
@@ -39,6 +43,7 @@ with source as (
     select
         offered_date,
         queue_id,
+        direction,
         was_connected,
         abandoned,
         disposition,
@@ -49,26 +54,36 @@ with source as (
             else extract(epoch from (connect_dt - offered_dt))
         end as offered_to_contact_seconds
     from {{ ref('stg_support_voice_calls') }}
-    where direction = 'inbound'
 ),
 
 expected as (
     select
         offered_date,
         queue_id,
-        count(*)                                                        as calls_inbound,
-        count(*) filter (where was_connected)                           as calls_answered_inbound,
-        round(100.0 * count(*) filter (where abandoned)
-              / nullif(count(*), 0), 2)                                 as abandonment_pct_inbound,
+        count(*) filter (where direction = 'inbound')                  as calls_inbound,
+        count(*) filter (where was_connected and direction = 'inbound')
+                                                                        as calls_answered_inbound,
+        round(100.0 * count(*) filter (where abandoned and direction = 'inbound')
+              / nullif(count(*) filter (where direction = 'inbound'), 0), 2)
+                                                                        as abandonment_pct_inbound,
         round(avg(speed_of_answer_seconds)
-              filter (where speed_of_answer_seconds is not null)::numeric, 1)
+              filter (where direction = 'inbound'
+                        and speed_of_answer_seconds is not null)::numeric, 1)
                                                                         as avg_speed_of_answer_seconds_inbound,
-        round(avg(offered_to_contact_seconds)::numeric, 1)              as avg_speed_of_answer_offered_seconds_inbound,
-        round(avg(wait_seconds)::numeric, 1)                            as avg_queue_wait_seconds_inbound,
-        round(100.0 * count(*) filter (where disposition in ('resolved', 'follow_up_ticket'))
-              / nullif(count(*) filter (where was_connected), 0), 2)    as resolution_pct_inbound,
-        round(100.0 * count(*) filter (where disposition = 'resolved')
-              / nullif(count(*) filter (where was_connected), 0), 2)    as strict_resolution_pct_inbound
+        round(avg(offered_to_contact_seconds)
+              filter (where direction = 'inbound')::numeric, 1)        as avg_speed_of_answer_offered_seconds_inbound,
+        round(avg(wait_seconds)
+              filter (where direction = 'inbound')::numeric, 1)        as avg_queue_wait_seconds_inbound,
+        round(100.0 * count(*) filter (where direction = 'inbound'
+                                         and disposition in ('resolved', 'follow_up_ticket'))
+              / nullif(count(*) filter (where was_connected
+                                          and direction = 'inbound'), 0), 2)
+                                                                        as resolution_pct_inbound,
+        round(100.0 * count(*) filter (where direction = 'inbound'
+                                         and disposition = 'resolved')
+              / nullif(count(*) filter (where was_connected
+                                          and direction = 'inbound'), 0), 2)
+                                                                        as strict_resolution_pct_inbound
     from source
     group by 1, 2
 ),
@@ -136,7 +151,7 @@ select
     e.resolution_pct_inbound,
     null::numeric,
     e.strict_resolution_pct_inbound,
-    'inbound (day, queue) group has no mart row'
+    '`(day, queue)` group has no mart row'
 from expected e
 left join mart m
   on m.offered_date = e.offered_date
