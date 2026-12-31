@@ -3,9 +3,9 @@
  "generated_at": "2026-12-30",
  "source": {
   "slot": "test/107 (192.168.3.7)",
-  "slot_tree": "88cf952",
-  "dbt_tree_vs_repo_main": "t_474c3b27: two dateless support marts mart_support_category_mix, mart_support_customer_value and their singular tests, plus the intermediate + marts rebuild, on test/107; every support relation re-measured 2026-12-30 17:32 EST",
-  "stats_measured": "2026-12-30, test_dbt_test_coverage.py --refresh --host 192.168.3.7 (read-only) against the EDW on test/107 after the dbt run of intermediate + marts",
+  "slot_tree": "190e566",
+  "dbt_tree_vs_repo_main": "slot HEAD 190e566 vs repo main 1146549: two commits ahead, both documentation/comment plus one singular-test change (ccfcb7b superset + register docs; 1146549 voice-mart comments and assert_support_voice_inbound_sla_recomputes covered all-outbound groups) - no model column or YAML test change; 22 support relations re-measured 2026-12-30 23:50 EST after the 23:01 EST support_ingest_api + support_dbt run (verisim-support 1.3.21, 13,691 tickets / 363 training-compliance rows, 4 not_assigned)",
+  "stats_measured": "2026-12-30 23:50 EST, test_dbt_test_coverage.py --refresh --host 192.168.3.7 (read-only) against the EDW on test/107 after the 23:01 EST support_ingest_api + support_dbt run",
   "what_it_is": "model -> column -> type + measured nullfraction/distinct/min/max; the policy gate compares this against every dbt test"
  },
  "relations": {
@@ -14,7 +14,7 @@
    "schema": "intermediate",
    "resource": "model",
    "path": "models/intermediate/int_support_interactions.sql",
-   "rows": 49251,
+   "rows": 50158,
    "columns": [
     {
      "name": "interaction_id",
@@ -22,7 +22,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 49251
+     "distinct": 50158
     },
     {
      "name": "interaction_type",
@@ -40,9 +40,9 @@
      "nullable": true,
      "position": 3,
      "nulls": 0,
-     "distinct": 34380,
+     "distinct": 35281,
      "min": "2026-11-29 23:46:50",
-     "max": "2026-12-30 13:24:07.981886"
+     "max": "2026-12-30 22:58:48.266891"
     },
     {
      "name": "interaction_date",
@@ -59,8 +59,8 @@
      "type": "uuid",
      "nullable": true,
      "position": 5,
-     "nulls": 6562,
-     "distinct": 16105
+     "nulls": 6680,
+     "distinct": 16192
     },
     {
      "name": "queue_id",
@@ -85,16 +85,16 @@
      "type": "uuid",
      "nullable": true,
      "position": 8,
-     "nulls": 2603,
-     "distinct": 92
+     "nulls": 2665,
+     "distinct": 93
     },
     {
      "name": "response_seconds",
      "type": "numeric",
      "nullable": true,
      "position": 9,
-     "nulls": 3367,
-     "distinct": 572,
+     "nulls": 3434,
+     "distinct": 594,
      "min": "0.291812",
      "max": "227242.779311"
     },
@@ -103,18 +103,18 @@
      "type": "numeric",
      "nullable": true,
      "position": 10,
-     "nulls": 2452,
-     "distinct": 2739,
+     "nulls": 2506,
+     "distinct": 3036,
      "min": "5.000000",
-     "max": "285787.615739"
+     "max": "319699.017187"
     },
     {
      "name": "hold_seconds",
      "type": "double precision",
      "nullable": true,
      "position": 11,
-     "nulls": 21997,
-     "distinct": 291,
+     "nulls": 22367,
+     "distinct": 292,
      "min": "0",
      "max": "346"
     },
@@ -123,20 +123,20 @@
      "type": "integer",
      "nullable": true,
      "position": 12,
-     "nulls": 35771,
-     "distinct": 89,
-     "min": "1",
-     "max": "89"
+     "nulls": 36467,
+     "distinct": 251,
+     "min": "2",
+     "max": "273"
     },
     {
      "name": "reopen_count",
      "type": "integer",
      "nullable": true,
      "position": 13,
-     "nulls": 35771,
-     "distinct": 35,
+     "nulls": 36467,
+     "distinct": 107,
      "min": "0",
-     "max": "34"
+     "max": "108"
     },
     {
      "name": "handoff_count",
@@ -144,9 +144,9 @@
      "nullable": true,
      "position": 14,
      "nulls": 0,
-     "distinct": 14,
+     "distinct": 28,
      "min": "0",
-     "max": "13"
+     "max": "27"
     },
     {
      "name": "sla_breach_count",
@@ -173,7 +173,7 @@
      "type": "text",
      "nullable": true,
      "position": 17,
-     "nulls": 35771,
+     "nulls": 36467,
      "distinct": 4,
      "min": "high",
      "max": "urgent"
@@ -203,7 +203,7 @@
      "type": "text",
      "nullable": true,
      "position": 20,
-     "nulls": 35771,
+     "nulls": 36467,
      "distinct": 3,
      "min": "negative",
      "max": "positive"
@@ -213,7 +213,7 @@
      "type": "uuid",
      "nullable": true,
      "position": 21,
-     "nulls": 35771,
+     "nulls": 36467,
      "distinct": 30
     },
     {
@@ -265,7 +265,7 @@
    "schema": "mart",
    "resource": "model",
    "path": "models/marts/mart_support_agent_scorecard.sql",
-   "rows": 2851,
+   "rows": 2854,
    "columns": [
     {
      "name": "agent_id",
@@ -273,7 +273,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 92
+     "distinct": 93
     },
     {
      "name": "full_name",
@@ -281,7 +281,7 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 92,
+     "distinct": 93,
      "min": "Adam Castro",
      "max": "William Gilmore"
     },
@@ -329,7 +329,7 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 88,
+     "distinct": 89,
      "min": "16.02",
      "max": "33.26"
     },
@@ -351,7 +351,7 @@
      "nulls": 0,
      "distinct": 91,
      "min": "1",
-     "max": "101"
+     "max": "102"
     },
     {
      "name": "interactions_answered",
@@ -359,9 +359,9 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 87,
+     "distinct": 90,
      "min": "1",
-     "max": "100"
+     "max": "101"
     },
     {
      "name": "interactions_resolved",
@@ -369,9 +369,9 @@
      "nullable": true,
      "position": 11,
      "nulls": 0,
-     "distinct": 89,
+     "distinct": 90,
      "min": "0",
-     "max": "99"
+     "max": "100"
     },
     {
      "name": "tickets_owned",
@@ -379,9 +379,9 @@
      "nullable": true,
      "position": 12,
      "nulls": 0,
-     "distinct": 30,
+     "distinct": 32,
      "min": "0",
-     "max": "33"
+     "max": "34"
     },
     {
      "name": "calls_handled",
@@ -419,9 +419,9 @@
      "nullable": true,
      "position": 16,
      "nulls": 0,
-     "distinct": 173,
+     "distinct": 187,
      "min": "0",
-     "max": "1198"
+     "max": "3860"
     },
     {
      "name": "handoffs_made",
@@ -429,9 +429,9 @@
      "nullable": true,
      "position": 17,
      "nulls": 0,
-     "distinct": 44,
+     "distinct": 74,
      "min": "0",
-     "max": "70"
+     "max": "219"
     },
     {
      "name": "comments_written",
@@ -439,9 +439,9 @@
      "nullable": true,
      "position": 18,
      "nulls": 0,
-     "distinct": 138,
+     "distinct": 161,
      "min": "0",
-     "max": "670"
+     "max": "2201"
     },
     {
      "name": "internal_notes_written",
@@ -449,9 +449,9 @@
      "nullable": true,
      "position": 19,
      "nulls": 0,
-     "distinct": 48,
+     "distinct": 77,
      "min": "0",
-     "max": "78"
+     "max": "224"
     },
     {
      "name": "customer_replies_written",
@@ -459,9 +459,9 @@
      "nullable": true,
      "position": 20,
      "nulls": 0,
-     "distinct": 128,
+     "distinct": 154,
      "min": "0",
-     "max": "592"
+     "max": "1986"
     },
     {
      "name": "handle_minutes",
@@ -469,9 +469,9 @@
      "nullable": true,
      "position": 21,
      "nulls": 0,
-     "distinct": 2723,
+     "distinct": 2739,
      "min": "0.9",
-     "max": "54961.7"
+     "max": "73565.4"
     },
     {
      "name": "avg_response_seconds",
@@ -479,9 +479,9 @@
      "nullable": true,
      "position": 22,
      "nulls": 0,
-     "distinct": 2634,
+     "distinct": 2646,
      "min": "19.0",
-     "max": "29921.2"
+     "max": "25792.5"
     },
     {
      "name": "avg_handle_seconds",
@@ -489,9 +489,9 @@
      "nullable": true,
      "position": 23,
      "nulls": 0,
-     "distinct": 2819,
+     "distinct": 2828,
      "min": "54.0",
-     "max": "129058.4"
+     "max": "276619.6"
     },
     {
      "name": "median_agent_handle_seconds",
@@ -501,7 +501,7 @@
      "nulls": 0,
      "distinct": 32,
      "min": "327.5",
-     "max": "34027"
+     "max": "39525.8"
     },
     {
      "name": "handle_seconds_vs_typical",
@@ -509,9 +509,9 @@
      "nullable": true,
      "position": 25,
      "nulls": 0,
-     "distinct": 2824,
-     "min": "-33743.4",
-     "max": "95031.4"
+     "distinct": 2825,
+     "min": "-39242.2",
+     "max": "267409.4"
     },
     {
      "name": "handoff_ratio",
@@ -519,7 +519,7 @@
      "nullable": true,
      "position": 26,
      "nulls": 0,
-     "distinct": 240,
+     "distinct": 257,
      "min": "0.00",
      "max": "100.00"
     },
@@ -529,7 +529,7 @@
      "nullable": true,
      "position": 27,
      "nulls": 0,
-     "distinct": 295,
+     "distinct": 311,
      "min": "0.00",
      "max": "100.00"
     },
@@ -539,7 +539,7 @@
      "nullable": true,
      "position": 28,
      "nulls": 0,
-     "distinct": 92,
+     "distinct": 94,
      "min": "0.00",
      "max": "66.67"
     },
@@ -549,9 +549,9 @@
      "nullable": true,
      "position": 29,
      "nulls": 0,
-     "distinct": 82,
+     "distinct": 85,
      "min": "0",
-     "max": "91"
+     "max": "92"
     },
     {
      "name": "promoters",
@@ -578,8 +578,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 32,
-     "nulls": 110,
-     "distinct": 313,
+     "nulls": 35,
+     "distinct": 316,
      "min": "-100.00",
      "max": "100.00"
     },
@@ -588,8 +588,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 33,
-     "nulls": 345,
-     "distinct": 164,
+     "nulls": 309,
+     "distinct": 168,
      "min": "1.00",
      "max": "5.00"
     },
@@ -599,9 +599,9 @@
      "nullable": true,
      "position": 34,
      "nulls": 0,
-     "distinct": 21,
+     "distinct": 22,
      "min": "0",
-     "max": "23"
+     "max": "25"
     }
    ]
   },
@@ -664,9 +664,9 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 26,
-     "min": "155",
-     "max": "767"
+     "distinct": 29,
+     "min": "158",
+     "max": "778"
     },
     {
      "name": "ticket_share_pct",
@@ -674,9 +674,9 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 26,
+     "distinct": 29,
      "min": "1.15",
-     "max": "5.69"
+     "max": "5.68"
     },
     {
      "name": "tickets_resolved",
@@ -685,8 +685,8 @@
      "position": 8,
      "nulls": 0,
      "distinct": 29,
-     "min": "152",
-     "max": "756"
+     "min": "154",
+     "max": "768"
     },
     {
      "name": "tickets_open",
@@ -694,7 +694,7 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 14,
+     "distinct": 15,
      "min": "0",
      "max": "15"
     },
@@ -704,9 +704,9 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 30,
-     "min": "151",
-     "max": "755"
+     "distinct": 27,
+     "min": "154",
+     "max": "766"
     },
     {
      "name": "tickets_unanswered",
@@ -724,9 +724,9 @@
      "nullable": true,
      "position": 12,
      "nulls": 0,
-     "distinct": 28,
+     "distinct": 29,
      "min": "123",
-     "max": "696"
+     "max": "697"
     },
     {
      "name": "first_contact_resolution_pct",
@@ -734,9 +734,9 @@
      "nullable": true,
      "position": 13,
      "nulls": 0,
-     "distinct": 29,
-     "min": "77.16",
-     "max": "92.08"
+     "distinct": 30,
+     "min": "76.69",
+     "max": "90.67"
     },
     {
      "name": "reopened_tickets",
@@ -745,8 +745,8 @@
      "position": 14,
      "nulls": 0,
      "distinct": 22,
-     "min": "7",
-     "max": "46"
+     "min": "8",
+     "max": "57"
     },
     {
      "name": "reopen_pct",
@@ -754,9 +754,9 @@
      "nullable": true,
      "position": 15,
      "nulls": 0,
-     "distinct": 30,
-     "min": "2.92",
-     "max": "7.89"
+     "distinct": 28,
+     "min": "4.05",
+     "max": "9.74"
     },
     {
      "name": "avg_first_response_seconds",
@@ -765,8 +765,8 @@
      "position": 16,
      "nulls": 0,
      "distinct": 30,
-     "min": "3747.1",
-     "max": "5550.6"
+     "min": "3738.0",
+     "max": "5513.5"
     },
     {
      "name": "avg_resolve_seconds",
@@ -775,8 +775,8 @@
      "position": 17,
      "nulls": 0,
      "distinct": 30,
-     "min": "32528.5",
-     "max": "44844.9"
+     "min": "34763.9",
+     "max": "45679.3"
     }
    ]
   },
@@ -844,8 +844,8 @@
      "position": 6,
      "nulls": 0,
      "distinct": 4,
-     "min": "501",
-     "max": "10639"
+     "min": "504",
+     "max": "10700"
     },
     {
      "name": "contact_rate_pct",
@@ -854,8 +854,8 @@
      "position": 7,
      "nulls": 0,
      "distinct": 4,
-     "min": "88.48",
-     "max": "93.47"
+     "min": "88.89",
+     "max": "94.03"
     },
     {
      "name": "contacts",
@@ -864,8 +864,8 @@
      "position": 8,
      "nulls": 0,
      "distinct": 4,
-     "min": "1335",
-     "max": "28176"
+     "min": "1357",
+     "max": "28704"
     },
     {
      "name": "contacts_share_pct",
@@ -874,8 +874,8 @@
      "position": 9,
      "nulls": 0,
      "distinct": 4,
-     "min": "3.13",
-     "max": "66.00"
+     "min": "3.12",
+     "max": "66.02"
     },
     {
      "name": "contacts_per_contacted_customer",
@@ -884,8 +884,8 @@
      "position": 10,
      "nulls": 0,
      "distinct": 4,
-     "min": "2.64",
-     "max": "2.69"
+     "min": "2.67",
+     "max": "2.73"
     },
     {
      "name": "repeat_customers",
@@ -894,8 +894,8 @@
      "position": 11,
      "nulls": 0,
      "distinct": 4,
-     "min": "386",
-     "max": "8034"
+     "min": "390",
+     "max": "8147"
     },
     {
      "name": "repeat_contact_pct",
@@ -904,8 +904,8 @@
      "position": 12,
      "nulls": 0,
      "distinct": 4,
-     "min": "75.51",
-     "max": "77.05"
+     "min": "76.14",
+     "max": "77.38"
     },
     {
      "name": "tickets",
@@ -914,8 +914,8 @@
      "position": 13,
      "nulls": 0,
      "distinct": 4,
-     "min": "416",
-     "max": "8856"
+     "min": "422",
+     "max": "9007"
     },
     {
      "name": "voice_contacts",
@@ -924,8 +924,8 @@
      "position": 14,
      "nulls": 0,
      "distinct": 4,
-     "min": "655",
-     "max": "13733"
+     "min": "666",
+     "max": "14006"
     },
     {
      "name": "chat_contacts",
@@ -934,8 +934,8 @@
      "position": 15,
      "nulls": 0,
      "distinct": 4,
-     "min": "264",
-     "max": "5587"
+     "min": "269",
+     "max": "5691"
     },
     {
      "name": "contacts_resolved",
@@ -944,8 +944,8 @@
      "position": 16,
      "nulls": 0,
      "distinct": 4,
-     "min": "1247",
-     "max": "26129"
+     "min": "1261",
+     "max": "26614"
     },
     {
      "name": "resolution_pct",
@@ -954,8 +954,8 @@
      "position": 17,
      "nulls": 0,
      "distinct": 4,
-     "min": "92.73",
-     "max": "93.41"
+     "min": "92.72",
+     "max": "93.20"
     },
     {
      "name": "contacts_first_contact_resolved",
@@ -964,8 +964,8 @@
      "position": 18,
      "nulls": 0,
      "distinct": 4,
-     "min": "1024",
-     "max": "21839"
+     "min": "1036",
+     "max": "22117"
     },
     {
      "name": "first_contact_resolution_pct",
@@ -974,8 +974,8 @@
      "position": 19,
      "nulls": 0,
      "distinct": 4,
-     "min": "76.70",
-     "max": "77.90"
+     "min": "76.34",
+     "max": "77.27"
     }
    ]
   },
@@ -1022,7 +1022,7 @@
      "nullable": true,
      "position": 4,
      "nulls": 0,
-     "distinct": 87,
+     "distinct": 86,
      "min": "2",
      "max": "1573"
     },
@@ -1032,7 +1032,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 74,
+     "distinct": 73,
      "min": "0",
      "max": "492"
     },
@@ -1070,7 +1070,7 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 74,
+     "distinct": 73,
      "min": "0",
      "max": "492"
     },
@@ -1080,7 +1080,7 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 74,
+     "distinct": 73,
      "min": "0",
      "max": "492"
     },
@@ -1090,7 +1090,7 @@
      "nullable": true,
      "position": 11,
      "nulls": 0,
-     "distinct": 59,
+     "distinct": 58,
      "min": "0",
      "max": "170"
     },
@@ -1110,9 +1110,9 @@
      "nullable": true,
      "position": 13,
      "nulls": 0,
-     "distinct": 63,
+     "distinct": 62,
      "min": "0",
-     "max": "219"
+     "max": "234"
     },
     {
      "name": "promoter_pct",
@@ -1120,7 +1120,7 @@
      "nullable": true,
      "position": 14,
      "nulls": 1,
-     "distinct": 88,
+     "distinct": 89,
      "min": "0.00",
      "max": "48.26"
     },
@@ -1140,7 +1140,7 @@
      "nullable": true,
      "position": 16,
      "nulls": 1,
-     "distinct": 86,
+     "distinct": 85,
      "min": "-100.00",
      "max": "16.67"
     },
@@ -1160,7 +1160,7 @@
      "nullable": true,
      "position": 18,
      "nulls": 1,
-     "distinct": 55,
+     "distinct": 56,
      "min": "2.66",
      "max": "3.62"
     },
@@ -1247,9 +1247,9 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 101,
+     "distinct": 98,
      "min": "9",
-     "max": "226"
+     "max": "230"
     },
     {
      "name": "tickets_answered",
@@ -1259,7 +1259,7 @@
      "nulls": 0,
      "distinct": 98,
      "min": "9",
-     "max": "226"
+     "max": "230"
     },
     {
      "name": "tickets_unanswered",
@@ -1277,7 +1277,7 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 103,
+     "distinct": 100,
      "min": "9",
      "max": "215"
     },
@@ -1287,9 +1287,9 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 12,
+     "distinct": 11,
      "min": "0",
-     "max": "46"
+     "max": "42"
     },
     {
      "name": "tickets_within_sla",
@@ -1297,7 +1297,7 @@
      "nullable": true,
      "position": 11,
      "nulls": 0,
-     "distinct": 104,
+     "distinct": 105,
      "min": "3",
      "max": "213"
     },
@@ -1309,7 +1309,7 @@
      "nulls": 0,
      "distinct": 33,
      "min": "0",
-     "max": "170"
+     "max": "191"
     },
     {
      "name": "sla_compliance_pct",
@@ -1317,8 +1317,8 @@
      "nullable": true,
      "position": 13,
      "nulls": 0,
-     "distinct": 102,
-     "min": "5.56",
+     "distinct": 104,
+     "min": "4.98",
      "max": "100.00"
     },
     {
@@ -1327,9 +1327,9 @@
      "nullable": true,
      "position": 14,
      "nulls": 0,
-     "distinct": 102,
+     "distinct": 104,
      "min": "0.00",
-     "max": "94.44"
+     "max": "95.02"
     },
     {
      "name": "avg_first_response_seconds",
@@ -1338,8 +1338,8 @@
      "position": 15,
      "nulls": 0,
      "distinct": 184,
-     "min": "2407.1",
-     "max": "10265.6"
+     "min": "2272.2",
+     "max": "11713.8"
     },
     {
      "name": "p50_first_response_seconds",
@@ -1368,8 +1368,8 @@
      "position": 18,
      "nulls": 0,
      "distinct": 183,
-     "min": "6963.6",
-     "max": "165628.7"
+     "min": "18361.1",
+     "max": "186113.7"
     },
     {
      "name": "p90_resolve_seconds",
@@ -1377,9 +1377,9 @@
      "nullable": true,
      "position": 19,
      "nulls": 0,
-     "distinct": 82,
-     "min": "11700.9",
-     "max": "250580.0"
+     "distinct": 83,
+     "min": "38490.5",
+     "max": "278011.4"
     },
     {
      "name": "avg_close_seconds",
@@ -1387,8 +1387,8 @@
      "nullable": true,
      "position": 20,
      "nulls": 12,
-     "distinct": 170,
-     "min": "176400.0",
+     "distinct": 171,
+     "min": "183600.0",
      "max": "222670.6"
     },
     {
@@ -1409,7 +1409,7 @@
      "nulls": 0,
      "distinct": 17,
      "min": "0",
-     "max": "209"
+     "max": "213"
     },
     {
      "name": "reopen_pct",
@@ -1419,7 +1419,7 @@
      "nulls": 0,
      "distinct": 19,
      "min": "0.00",
-     "max": "92.48"
+     "max": "92.61"
     },
     {
      "name": "reopen_count_mismatch",
@@ -1449,7 +1449,7 @@
      "nulls": 0,
      "distinct": 155,
      "min": "38",
-     "max": "10796"
+     "max": "26579"
     },
     {
      "name": "avg_touch_count",
@@ -1457,9 +1457,9 @@
      "nullable": true,
      "position": 27,
      "nulls": 0,
-     "distinct": 91,
+     "distinct": 92,
      "min": "3.65",
-     "max": "47.77"
+     "max": "116.54"
     },
     {
      "name": "source_sla_breach_events",
@@ -1467,9 +1467,9 @@
      "nullable": true,
      "position": 28,
      "nulls": 0,
-     "distinct": 23,
+     "distinct": 26,
      "min": "0",
-     "max": "215"
+     "max": "219"
     },
     {
      "name": "fcr_interactions",
@@ -1477,9 +1477,9 @@
      "nullable": true,
      "position": 29,
      "nulls": 0,
-     "distinct": 101,
+     "distinct": 98,
      "min": "9",
-     "max": "226"
+     "max": "230"
     },
     {
      "name": "fcr_resolved_first_contact",
@@ -1498,7 +1498,7 @@
      "position": 31,
      "nulls": 0,
      "distinct": 141,
-     "min": "6.19",
+     "min": "5.63",
      "max": "100.00"
     }
    ]
@@ -1508,7 +1508,7 @@
    "schema": "mart",
    "resource": "model",
    "path": "models/marts/mart_support_training_compliance.sql",
-   "rows": 359,
+   "rows": 363,
    "columns": [
     {
      "name": "agent_id",
@@ -1516,7 +1516,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 107
+     "distinct": 108
     },
     {
      "name": "full_name",
@@ -1524,7 +1524,7 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 107,
+     "distinct": 108,
      "min": "Adam Castro",
      "max": "William Gilmore"
     },
@@ -1552,7 +1552,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 107,
+     "distinct": 108,
      "min": "2015-04-09",
      "max": "2026-12-18"
     },
@@ -1562,7 +1562,7 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 107,
+     "distinct": 108,
      "min": "12",
      "max": "4283"
     },
@@ -1640,14 +1640,14 @@
      "nullable": true,
      "position": 14,
      "nulls": 0,
-     "distinct": 1
+     "distinct": 2
     },
     {
      "name": "assignment_id",
      "type": "uuid",
      "nullable": true,
      "position": 15,
-     "nulls": 0,
+     "nulls": 4,
      "distinct": 359
     },
     {
@@ -1655,7 +1655,7 @@
      "type": "text",
      "nullable": true,
      "position": 16,
-     "nulls": 0,
+     "nulls": 4,
      "distinct": 4,
      "min": "assigned",
      "max": "overdue"
@@ -1665,7 +1665,7 @@
      "type": "timestamp without time zone",
      "nullable": true,
      "position": 17,
-     "nulls": 0,
+     "nulls": 4,
      "distinct": 358,
      "min": "2026-11-30 13:31:23.696266",
      "max": "2026-12-30 04:54:03.559997"
@@ -1675,7 +1675,7 @@
      "type": "timestamp without time zone",
      "nullable": true,
      "position": 18,
-     "nulls": 0,
+     "nulls": 4,
      "distinct": 359,
      "min": "2026-12-07 13:31:23.696266",
      "max": "2027-01-20 04:54:03.559997"
@@ -1685,28 +1685,28 @@
      "type": "timestamp without time zone",
      "nullable": true,
      "position": 19,
-     "nulls": 26,
-     "distinct": 263,
+     "nulls": 28,
+     "distinct": 265,
      "min": "2026-12-01 08:00:00",
-     "max": "2026-12-30 13:16:35.148538"
+     "max": "2026-12-30 19:31:45.303122"
     },
     {
      "name": "completed_dt",
      "type": "timestamp without time zone",
      "nullable": true,
      "position": 20,
-     "nulls": 83,
-     "distinct": 222,
+     "nulls": 81,
+     "distinct": 228,
      "min": "2026-12-01 20:00:00",
-     "max": "2026-12-30 10:08:53.253274"
+     "max": "2026-12-30 21:38:32.611017"
     },
     {
      "name": "score_pct",
      "type": "numeric",
      "nullable": true,
      "position": 21,
-     "nulls": 56,
-     "distinct": 193,
+     "nulls": 53,
+     "distinct": 197,
      "min": "46.50",
      "max": "100.00"
     },
@@ -1715,7 +1715,7 @@
      "type": "integer",
      "nullable": true,
      "position": 22,
-     "nulls": 0,
+     "nulls": 4,
      "distinct": 4,
      "min": "0",
      "max": "3"
@@ -1725,7 +1725,7 @@
      "type": "text",
      "nullable": true,
      "position": 23,
-     "nulls": 0,
+     "nulls": 4,
      "distinct": 2,
      "min": "onboarding",
      "max": "scheduled"
@@ -1735,7 +1735,7 @@
      "type": "boolean",
      "nullable": true,
      "position": 24,
-     "nulls": 0,
+     "nulls": 4,
      "distinct": 2
     },
     {
@@ -1743,7 +1743,7 @@
      "type": "boolean",
      "nullable": true,
      "position": 25,
-     "nulls": 83,
+     "nulls": 81,
      "distinct": 2
     },
     {
@@ -1751,7 +1751,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 26,
-     "nulls": 83,
+     "nulls": 81,
      "distinct": 17,
      "min": "0",
      "max": "17"
@@ -1762,7 +1762,7 @@
      "nullable": true,
      "position": 27,
      "nulls": 0,
-     "distinct": 6,
+     "distinct": 7,
      "min": "compliant",
      "max": "overdue"
     },
@@ -1771,7 +1771,7 @@
      "type": "boolean",
      "nullable": true,
      "position": 28,
-     "nulls": 0,
+     "nulls": 4,
      "distinct": 2
     },
     {
@@ -1833,7 +1833,7 @@
      "nullable": true,
      "position": 4,
      "nulls": 0,
-     "distinct": 137,
+     "distinct": 135,
      "min": "1",
      "max": "494"
     },
@@ -1843,7 +1843,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 132,
+     "distinct": 133,
      "min": "1",
      "max": "477"
     },
@@ -1863,7 +1863,7 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 127,
+     "distinct": 126,
      "min": "1",
      "max": "457"
     },
@@ -1873,7 +1873,7 @@
      "nullable": true,
      "position": 8,
      "nulls": 0,
-     "distinct": 29,
+     "distinct": 30,
      "min": "0",
      "max": "35"
     },
@@ -1883,7 +1883,7 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 159,
+     "distinct": 158,
      "min": "0.00",
      "max": "33.33"
     },
@@ -1893,7 +1893,7 @@
      "nullable": true,
      "position": 10,
      "nulls": 0,
-     "distinct": 159,
+     "distinct": 162,
      "min": "21.0",
      "max": "136.8"
     },
@@ -1913,7 +1913,7 @@
      "nullable": true,
      "position": 12,
      "nulls": 0,
-     "distinct": 152,
+     "distinct": 151,
      "min": "21.0",
      "max": "209.0"
     },
@@ -1923,7 +1923,7 @@
      "nullable": true,
      "position": 13,
      "nulls": 0,
-     "distinct": 161,
+     "distinct": 162,
      "min": "1.0",
      "max": "117.3"
     },
@@ -1943,7 +1943,7 @@
      "nullable": true,
      "position": 15,
      "nulls": 0,
-     "distinct": 85,
+     "distinct": 84,
      "min": "-33.5",
      "max": "29.7"
     },
@@ -1973,7 +1973,7 @@
      "nullable": true,
      "position": 18,
      "nulls": 0,
-     "distinct": 97,
+     "distinct": 95,
      "min": "35.9",
      "max": "55.0"
     },
@@ -2013,7 +2013,7 @@
      "nullable": true,
      "position": 22,
      "nulls": 0,
-     "distinct": 123,
+     "distinct": 121,
      "min": "1",
      "max": "347"
     },
@@ -2043,7 +2043,7 @@
      "nullable": true,
      "position": 25,
      "nulls": 0,
-     "distinct": 28,
+     "distinct": 29,
      "min": "0",
      "max": "32"
     },
@@ -2053,7 +2053,7 @@
      "nullable": true,
      "position": 26,
      "nulls": 0,
-     "distinct": 29,
+     "distinct": 30,
      "min": "0",
      "max": "35"
     },
@@ -2073,7 +2073,7 @@
      "nullable": true,
      "position": 28,
      "nulls": 0,
-     "distinct": 61,
+     "distinct": 63,
      "min": "0",
      "max": "115"
     },
@@ -2093,7 +2093,7 @@
      "nullable": true,
      "position": 30,
      "nulls": 0,
-     "distinct": 171,
+     "distinct": 173,
      "min": "50.00",
      "max": "100.00"
     },
@@ -2113,7 +2113,7 @@
      "nullable": true,
      "position": 32,
      "nulls": 0,
-     "distinct": 157,
+     "distinct": 158,
      "min": "0.00",
      "max": "50.00"
     },
@@ -2143,7 +2143,7 @@
      "nullable": true,
      "position": 35,
      "nulls": 0,
-     "distinct": 161,
+     "distinct": 164,
      "min": "1.0",
      "max": "124.5"
     },
@@ -2153,7 +2153,7 @@
      "nullable": true,
      "position": 36,
      "nulls": 0,
-     "distinct": 160,
+     "distinct": 161,
      "min": "50.00",
      "max": "100.00"
     },
@@ -2237,8 +2237,8 @@
      "position": 7,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30 18:25:30.917646",
-     "max": "2026-12-30 18:25:30.917646"
+     "min": "2026-12-31 04:00:56.172744",
+     "max": "2026-12-31 04:00:56.172744"
     }
    ]
   },
@@ -2247,7 +2247,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_support_chat_messages.sql",
-   "rows": 76164,
+   "rows": 77612,
    "columns": [
     {
      "name": "message_id",
@@ -2255,7 +2255,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 76164
+     "distinct": 77612
     },
     {
      "name": "session_id",
@@ -2263,7 +2263,7 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 7655
+     "distinct": 7795
     },
     {
      "name": "sender_type",
@@ -2280,7 +2280,7 @@
      "type": "uuid",
      "nullable": true,
      "position": 4,
-     "nulls": 42025,
+     "nulls": 42823,
      "distinct": 92
     },
     {
@@ -2289,7 +2289,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 5224,
+     "distinct": 5339,
      "min": "All set on my end \u2014 feel free to reach out again.",
      "max": "Why was I charged twice?"
     },
@@ -2299,9 +2299,9 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 70479,
+     "distinct": 71927,
      "min": "2026-11-29 23:49:36",
-     "max": "2026-12-30 13:23:02.646019"
+     "max": "2026-12-30 23:03:37.266891"
     },
     {
      "name": "is_conversation_message",
@@ -2343,9 +2343,9 @@
      "nullable": true,
      "position": 11,
      "nulls": 0,
-     "distinct": 2,
+     "distinct": 3,
      "min": "2026-12-30 14:56:14.857557",
-     "max": "2026-12-30 18:25:23.08226"
+     "max": "2026-12-31 04:00:47.917543"
     }
    ]
   },
@@ -2354,7 +2354,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_support_chat_sessions.sql",
-   "rows": 8517,
+   "rows": 8676,
    "columns": [
     {
      "name": "session_id",
@@ -2362,7 +2362,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 8517
+     "distinct": 8676
     },
     {
      "name": "queue_id",
@@ -2388,14 +2388,14 @@
      "nullable": true,
      "position": 4,
      "nulls": 0,
-     "distinct": 6791
+     "distinct": 6890
     },
     {
      "name": "agent_id",
      "type": "uuid",
      "nullable": true,
      "position": 5,
-     "nulls": 862,
+     "nulls": 881,
      "distinct": 92
     },
     {
@@ -2404,19 +2404,19 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 8426,
+     "distinct": 8585,
      "min": "2026-11-29 23:49:20",
-     "max": "2026-12-30 13:06:06.646019"
+     "max": "2026-12-30 22:58:48.266891"
     },
     {
      "name": "first_response_dt",
      "type": "timestamp without time zone",
      "nullable": true,
      "position": 7,
-     "nulls": 862,
-     "distinct": 7573,
+     "nulls": 881,
+     "distinct": 7713,
      "min": "2026-11-29 23:49:36",
-     "max": "2026-12-30 13:06:38.92992"
+     "max": "2026-12-30 22:59:10.266891"
     },
     {
      "name": "ended_dt",
@@ -2424,9 +2424,9 @@
      "nullable": true,
      "position": 8,
      "nulls": 0,
-     "distinct": 8438,
+     "distinct": 8597,
      "min": "2026-11-29 23:52:32",
-     "max": "2026-12-30 13:23:12.646019"
+     "max": "2026-12-30 23:03:47.266891"
     },
     {
      "name": "status",
@@ -2482,7 +2482,7 @@
      "nullable": true,
      "position": 14,
      "nulls": 0,
-     "distinct": 991,
+     "distinct": 992,
      "min": "0",
      "max": "1240"
     },
@@ -2525,7 +2525,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 19,
-     "nulls": 862,
+     "nulls": 881,
      "distinct": 151,
      "min": "5.000000",
      "max": "222.000000"
@@ -2536,7 +2536,7 @@
      "nullable": true,
      "position": 20,
      "nulls": 0,
-     "distinct": 1075,
+     "distinct": 1076,
      "min": "5.000000",
      "max": "1250.000000"
     },
@@ -2556,9 +2556,9 @@
      "nullable": true,
      "position": 22,
      "nulls": 0,
-     "distinct": 2,
+     "distinct": 3,
      "min": "2026-12-30 14:56:35.005745",
-     "max": "2026-12-30 18:25:28.615483"
+     "max": "2026-12-31 04:00:52.532063"
     }
    ]
   },
@@ -2664,8 +2664,8 @@
      "position": 10,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30 18:25:32.078018",
-     "max": "2026-12-30 18:25:32.078018"
+     "min": "2026-12-31 04:00:57.379901",
+     "max": "2026-12-31 04:00:57.379901"
     }
    ]
   },
@@ -2674,7 +2674,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_support_hr_employees.sql",
-   "rows": 149,
+   "rows": 150,
    "columns": [
     {
      "name": "employee_id",
@@ -2682,7 +2682,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 149
+     "distinct": 150
     },
     {
      "name": "location_id",
@@ -2698,7 +2698,7 @@
      "nullable": true,
      "position": 3,
      "nulls": 0,
-     "distinct": 111,
+     "distinct": 112,
      "min": "Adam",
      "max": "William"
     },
@@ -2708,7 +2708,7 @@
      "nullable": true,
      "position": 4,
      "nulls": 0,
-     "distinct": 122,
+     "distinct": 123,
      "min": "Aguirre",
      "max": "Zamora"
     },
@@ -2718,7 +2718,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 149,
+     "distinct": 150,
      "min": "Adam Castro",
      "max": "William Gilmore"
     },
@@ -2728,7 +2728,7 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 149,
+     "distinct": 150,
      "min": "adam.castro217@example-carepoint.com",
      "max": "william.gilmore355@example-carepoint.com"
     },
@@ -2738,7 +2738,7 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 147,
+     "distinct": 148,
      "min": "2015-03-02",
      "max": "2026-12-18"
     },
@@ -2747,7 +2747,7 @@
      "type": "date",
      "nullable": true,
      "position": 8,
-     "nulls": 140,
+     "nulls": 141,
      "distinct": 9,
      "min": "2026-12-14",
      "max": "2026-12-29"
@@ -2778,7 +2778,7 @@
      "nullable": true,
      "position": 11,
      "nulls": 0,
-     "distinct": 145,
+     "distinct": 146,
      "min": "16.02",
      "max": "62.81"
     },
@@ -2826,7 +2826,7 @@
      "nullable": true,
      "position": 16,
      "nulls": 0,
-     "distinct": 42,
+     "distinct": 43,
      "min": "0.810",
      "max": "1.340"
     },
@@ -2845,8 +2845,8 @@
      "position": 18,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30 18:25:29.764113",
-     "max": "2026-12-30 18:25:29.764113"
+     "min": "2026-12-31 04:00:55.005821",
+     "max": "2026-12-31 04:00:55.005821"
     }
    ]
   },
@@ -2980,8 +2980,8 @@
      "position": 13,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30 18:25:35.922595",
-     "max": "2026-12-30 18:25:35.922595"
+     "min": "2026-12-31 04:01:01.844589",
+     "max": "2026-12-31 04:01:01.844589"
     }
    ]
   },
@@ -3065,8 +3065,8 @@
      "position": 8,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30 18:25:36.191065",
-     "max": "2026-12-30 18:25:36.191065"
+     "min": "2026-12-31 04:01:00.695486",
+     "max": "2026-12-31 04:01:00.695486"
     }
    ]
   },
@@ -3075,7 +3075,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_support_surveys.sql",
-   "rows": 46506,
+   "rows": 47753,
    "columns": [
     {
      "name": "survey_id",
@@ -3083,7 +3083,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 46506
+     "distinct": 47753
     },
     {
      "name": "channel",
@@ -3101,22 +3101,22 @@
      "nullable": true,
      "position": 3,
      "nulls": 0,
-     "distinct": 46506
+     "distinct": 47753
     },
     {
      "name": "customer_id",
      "type": "uuid",
      "nullable": true,
      "position": 4,
-     "nulls": 6209,
-     "distinct": 15854
+     "nulls": 6383,
+     "distinct": 15962
     },
     {
      "name": "agent_id",
      "type": "uuid",
      "nullable": true,
      "position": 5,
-     "nulls": 2470,
+     "nulls": 2530,
      "distinct": 92
     },
     {
@@ -3125,26 +3125,26 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 33794,
+     "distinct": 34599,
      "min": "2026-11-30 00:52:32",
-     "max": "2026-12-29 19:16:14"
+     "max": "2026-12-30 05:00:00"
     },
     {
      "name": "responded_dt",
      "type": "timestamp without time zone",
      "nullable": true,
      "position": 7,
-     "nulls": 32345,
-     "distinct": 14029,
+     "nulls": 33221,
+     "distinct": 14392,
      "min": "2026-11-30 06:51:29",
-     "max": "2026-12-30 12:21:15"
+     "max": "2026-12-30 21:37:00"
     },
     {
      "name": "nps_score",
      "type": "integer",
      "nullable": true,
      "position": 8,
-     "nulls": 32345,
+     "nulls": 33221,
      "distinct": 11,
      "min": "0",
      "max": "10"
@@ -3154,7 +3154,7 @@
      "type": "integer",
      "nullable": true,
      "position": 9,
-     "nulls": 32345,
+     "nulls": 33221,
      "distinct": 5,
      "min": "1",
      "max": "5"
@@ -3164,7 +3164,7 @@
      "type": "text",
      "nullable": true,
      "position": 10,
-     "nulls": 32345,
+     "nulls": 33221,
      "distinct": 16,
      "min": "Above and beyond",
      "max": "Transferred too many times"
@@ -3174,7 +3174,7 @@
      "type": "text",
      "nullable": true,
      "position": 11,
-     "nulls": 40771,
+     "nulls": 41861,
      "distinct": 10,
      "min": "Agent clearly didn't know the product.",
      "max": "Your agent was fantastic \u2014 fixed everything in one call!"
@@ -3208,7 +3208,7 @@
      "type": "text",
      "nullable": true,
      "position": 15,
-     "nulls": 32345,
+     "nulls": 33221,
      "distinct": 3,
      "min": "detractor",
      "max": "promoter"
@@ -3218,7 +3218,7 @@
      "type": "numeric",
      "nullable": true,
      "position": 16,
-     "nulls": 32345,
+     "nulls": 33221,
      "distinct": 1558,
      "min": "7200.000000",
      "max": "134580.000000"
@@ -3229,9 +3229,9 @@
      "nullable": true,
      "position": 17,
      "nulls": 0,
-     "distinct": 30,
+     "distinct": 31,
      "min": "2026-11-30",
-     "max": "2026-12-29"
+     "max": "2026-12-30"
     },
     {
      "name": "created_at",
@@ -3239,9 +3239,9 @@
      "nullable": true,
      "position": 18,
      "nulls": 0,
-     "distinct": 907,
+     "distinct": 1277,
      "min": "2026-12-30 09:52:17.807506-05",
-     "max": "2026-12-30 13:25:08.36698-05"
+     "max": "2026-12-30 23:00:22.339226-05"
     },
     {
      "name": "updated_at",
@@ -3249,9 +3249,9 @@
      "nullable": true,
      "position": 19,
      "nulls": 0,
-     "distinct": 914,
+     "distinct": 1294,
      "min": "2026-12-30 09:52:17.807506-05",
-     "max": "2026-12-30 13:25:08.36698-05"
+     "max": "2026-12-30 23:00:22.339226-05"
     },
     {
      "name": "_extracted_at",
@@ -3259,9 +3259,9 @@
      "nullable": true,
      "position": 20,
      "nulls": 0,
-     "distinct": 2,
+     "distinct": 3,
      "min": "2026-12-30 14:56:24.95995",
-     "max": "2026-12-30 18:25:26.137493"
+     "max": "2026-12-31 04:00:51.306304"
     }
    ]
   },
@@ -3270,7 +3270,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_support_ticket_actions.sql",
-   "rows": 80706,
+   "rows": 163904,
    "columns": [
     {
      "name": "action_id",
@@ -3278,7 +3278,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 80706
+     "distinct": 163904
     },
     {
      "name": "ticket_id",
@@ -3286,7 +3286,7 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 13480
+     "distinct": 13691
     },
     {
      "name": "action_type",
@@ -3303,8 +3303,8 @@
      "type": "text",
      "nullable": true,
      "position": 4,
-     "nulls": 27979,
-     "distinct": 102,
+     "nulls": 28435,
+     "distinct": 104,
      "min": "00000eb8-14e4-4814-8fa2-3c7d4e6f2263",
      "max": "urgent"
     },
@@ -3314,7 +3314,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 110,
+     "distinct": 111,
      "min": "00000eb8-14e4-4814-8fa2-3c7d4e6f2263",
      "max": "VIP tier"
     },
@@ -3324,7 +3324,7 @@
      "nullable": true,
      "position": 6,
      "nulls": 279,
-     "distinct": 92
+     "distinct": 93
     },
     {
      "name": "created_dt",
@@ -3332,9 +3332,9 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 1152,
+     "distinct": 2239,
      "min": "2026-11-30 00:00:00",
-     "max": "2026-12-30 13:25:08.310585"
+     "max": "2026-12-30 23:00:22.266891"
     },
     {
      "name": "is_handoff",
@@ -3367,8 +3367,8 @@
      "position": 11,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30 18:25:11.409158",
-     "max": "2026-12-30 18:25:11.409158"
+     "min": "2026-12-31 04:00:23.392951",
+     "max": "2026-12-31 04:00:23.392951"
     }
    ]
   },
@@ -3377,7 +3377,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_support_ticket_comments.sql",
-   "rows": 84737,
+   "rows": 169962,
    "columns": [
     {
      "name": "comment_id",
@@ -3385,7 +3385,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 84737
+     "distinct": 169962
     },
     {
      "name": "ticket_id",
@@ -3393,7 +3393,7 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 13480
+     "distinct": 13691
     },
     {
      "name": "author_type",
@@ -3410,8 +3410,8 @@
      "type": "uuid",
      "nullable": true,
      "position": 4,
-     "nulls": 30446,
-     "distinct": 92
+     "nulls": 68366,
+     "distinct": 93
     },
     {
      "name": "body",
@@ -3419,7 +3419,7 @@
      "nullable": true,
      "position": 5,
      "nulls": 0,
-     "distinct": 14886,
+     "distinct": 15125,
      "min": "Added a one-time goodwill credit of $100.13 to the account.",
      "max": "Yes it's fixed now. Appreciate the quick turnaround."
     },
@@ -3437,9 +3437,9 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 13149,
+     "distinct": 14516,
      "min": "2026-11-30 00:00:00",
-     "max": "2026-12-30 14:46:32.432067"
+     "max": "2026-12-31 00:30:49.217234"
     },
     {
      "name": "is_from_agent",
@@ -3464,8 +3464,8 @@
      "position": 10,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30 18:24:57.012063",
-     "max": "2026-12-30 18:24:57.012063"
+     "min": "2026-12-31 04:00:02.119348",
+     "max": "2026-12-31 04:00:02.119348"
     }
    ]
   },
@@ -3474,7 +3474,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_support_tickets.sql",
-   "rows": 13480,
+   "rows": 13691,
    "columns": [
     {
      "name": "ticket_id",
@@ -3482,7 +3482,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 13480
+     "distinct": 13691
     },
     {
      "name": "ticket_number",
@@ -3490,9 +3490,9 @@
      "nullable": true,
      "position": 2,
      "nulls": 0,
-     "distinct": 13480,
+     "distinct": 13691,
      "min": "33535",
-     "max": "47014"
+     "max": "47225"
     },
     {
      "name": "customer_id",
@@ -3500,7 +3500,7 @@
      "nullable": true,
      "position": 3,
      "nulls": 0,
-     "distinct": 9481
+     "distinct": 9572
     },
     {
      "name": "queue_id",
@@ -3526,7 +3526,7 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 92
+     "distinct": 93
     },
     {
      "name": "subject",
@@ -3534,7 +3534,7 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 4647,
+     "distinct": 4700,
      "min": "App crashes when I open checkout",
      "max": "Wrong size delivered, order 997796"
     },
@@ -3552,7 +3552,7 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 5023,
+     "distinct": 5077,
      "min": "Customer contacted via chat. Reported: app crashes when i open checkout.",
      "max": "Customer contacted via web. Reported: wrong size delivered, order 961622."
     },
@@ -3602,9 +3602,9 @@
      "nullable": true,
      "position": 14,
      "nulls": 0,
-     "distinct": 864,
+     "distinct": 1071,
      "min": "2026-11-30 00:00:00",
-     "max": "2026-12-30 13:24:07.981886"
+     "max": "2026-12-30 22:51:19.891655"
     },
     {
      "name": "first_response_dt",
@@ -3612,29 +3612,29 @@
      "nullable": true,
      "position": 15,
      "nulls": 263,
-     "distinct": 9845,
+     "distinct": 10056,
      "min": "2026-11-30 00:27:00",
-     "max": "2026-12-30 14:35:05.325505"
+     "max": "2026-12-30 23:52:16.964632"
     },
     {
      "name": "resolved_dt",
      "type": "timestamp without time zone",
      "nullable": true,
      "position": 16,
-     "nulls": 210,
-     "distinct": 920,
+     "nulls": 216,
+     "distinct": 1131,
      "min": "2026-11-30 02:00:00",
-     "max": "2026-12-30 13:25:08.310585"
+     "max": "2026-12-30 23:00:22.266891"
     },
     {
      "name": "closed_dt",
      "type": "timestamp without time zone",
      "nullable": true,
      "position": 17,
-     "nulls": 1835,
-     "distinct": 679,
+     "nulls": 1963,
+     "distinct": 687,
      "min": "2026-12-02 02:00:00",
-     "max": "2026-12-30 10:00:00"
+     "max": "2026-12-30 23:00:00"
     },
     {
      "name": "reopen_count",
@@ -3642,9 +3642,9 @@
      "nullable": true,
      "position": 18,
      "nulls": 0,
-     "distinct": 35,
+     "distinct": 107,
      "min": "0",
-     "max": "34"
+     "max": "108"
     },
     {
      "name": "touch_count",
@@ -3652,9 +3652,9 @@
      "nullable": true,
      "position": 19,
      "nulls": 0,
-     "distinct": 89,
-     "min": "1",
-     "max": "89"
+     "distinct": 251,
+     "min": "2",
+     "max": "273"
     },
     {
      "name": "scenario_tag",
@@ -3704,7 +3704,7 @@
      "nullable": true,
      "position": 25,
      "nulls": 263,
-     "distinct": 149,
+     "distinct": 168,
      "min": "0.291812",
      "max": "227242.779311"
     },
@@ -3713,17 +3713,17 @@
      "type": "numeric",
      "nullable": true,
      "position": 26,
-     "nulls": 210,
-     "distinct": 598,
-     "min": "30.170648",
-     "max": "285787.615739"
+     "nulls": 216,
+     "distinct": 880,
+     "min": "90.857722",
+     "max": "319699.017187"
     },
     {
      "name": "close_seconds",
      "type": "numeric",
      "nullable": true,
      "position": 27,
-     "nulls": 1835,
+     "nulls": 1963,
      "distinct": 46,
      "min": "176400.000000",
      "max": "410400.000000"
@@ -3744,9 +3744,9 @@
      "nullable": true,
      "position": 29,
      "nulls": 0,
-     "distinct": 864,
+     "distinct": 1071,
      "min": "2026-12-30 09:52:16.356553-05",
-     "max": "2026-12-30 13:24:07.991291-05"
+     "max": "2026-12-30 22:51:19.904859-05"
     },
     {
      "name": "updated_at",
@@ -3754,9 +3754,9 @@
      "nullable": true,
      "position": 30,
      "nulls": 0,
-     "distinct": 908,
+     "distinct": 1118,
      "min": "2026-12-30 09:52:19.467378-05",
-     "max": "2026-12-30 13:25:08.480173-05"
+     "max": "2026-12-30 23:00:22.521847-05"
     },
     {
      "name": "_extracted_at",
@@ -3764,9 +3764,9 @@
      "nullable": true,
      "position": 31,
      "nulls": 0,
-     "distinct": 2,
+     "distinct": 3,
      "min": "2026-12-30 14:56:10.30945",
-     "max": "2026-12-30 18:25:24.264825"
+     "max": "2026-12-31 04:00:49.028844"
     }
    ]
   },
@@ -3775,7 +3775,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_support_training_assignments.sql",
-   "rows": 382,
+   "rows": 420,
    "columns": [
     {
      "name": "assignment_id",
@@ -3783,7 +3783,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 382
+     "distinct": 420
     },
     {
      "name": "agent_id",
@@ -3827,9 +3827,9 @@
      "nullable": true,
      "position": 6,
      "nulls": 0,
-     "distinct": 381,
+     "distinct": 419,
      "min": "2026-11-30 13:31:23.696266",
-     "max": "2026-12-30 09:59:20.513089"
+     "max": "2026-12-30 15:58:02.697792"
     },
     {
      "name": "due_dt",
@@ -3837,7 +3837,7 @@
      "nullable": true,
      "position": 7,
      "nulls": 0,
-     "distinct": 382,
+     "distinct": 420,
      "min": "2026-12-07 13:31:23.696266",
      "max": "2027-01-20 04:54:03.559997"
     },
@@ -3846,20 +3846,20 @@
      "type": "timestamp without time zone",
      "nullable": true,
      "position": 8,
-     "nulls": 32,
-     "distinct": 276,
+     "nulls": 59,
+     "distinct": 287,
      "min": "2026-12-01 08:00:00",
-     "max": "2026-12-30 13:16:35.148538"
+     "max": "2026-12-30 22:20:42.344327"
     },
     {
      "name": "completed_dt",
      "type": "timestamp without time zone",
      "nullable": true,
      "position": 9,
-     "nulls": 93,
-     "distinct": 231,
+     "nulls": 125,
+     "distinct": 237,
      "min": "2026-12-01 20:00:00",
-     "max": "2026-12-30 10:08:53.253274"
+     "max": "2026-12-30 21:38:32.611017"
     },
     {
      "name": "status",
@@ -3876,8 +3876,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 11,
-     "nulls": 63,
-     "distinct": 203,
+     "nulls": 93,
+     "distinct": 207,
      "min": "42.20",
      "max": "100.00"
     },
@@ -3946,8 +3946,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 19,
-     "nulls": 93,
-     "distinct": 289,
+     "nulls": 125,
+     "distinct": 295,
      "min": "9310.902301",
      "max": "1486154.409069"
     },
@@ -3967,9 +3967,9 @@
      "nullable": true,
      "position": 21,
      "nulls": 0,
-     "distinct": 24,
+     "distinct": 62,
      "min": "2026-12-30 09:52:16.179683-05",
-     "max": "2026-12-30 09:59:20.608229-05"
+     "max": "2026-12-30 15:58:02.784093-05"
     },
     {
      "name": "updated_at",
@@ -3977,9 +3977,9 @@
      "nullable": true,
      "position": 22,
      "nulls": 0,
-     "distinct": 272,
+     "distinct": 324,
      "min": "2026-12-30 09:52:16.179683-05",
-     "max": "2026-12-30 13:16:35.281314-05"
+     "max": "2026-12-30 22:29:14.397917-05"
     },
     {
      "name": "_extracted_at",
@@ -3987,9 +3987,9 @@
      "nullable": true,
      "position": 23,
      "nulls": 0,
-     "distinct": 2,
+     "distinct": 3,
      "min": "2026-12-30 14:56:37.185635",
-     "max": "2026-12-30 18:25:27.467595"
+     "max": "2026-12-31 04:00:53.715191"
     }
    ]
   },
@@ -4091,8 +4091,8 @@
      "position": 10,
      "nulls": 0,
      "distinct": 1,
-     "min": "2026-12-30 18:25:37.333117",
-     "max": "2026-12-30 18:25:37.333117"
+     "min": "2026-12-31 04:01:02.706015",
+     "max": "2026-12-31 04:01:02.706015"
     }
    ]
   },
@@ -4101,7 +4101,7 @@
    "schema": "staging",
    "resource": "model",
    "path": "models/staging/stg_support_voice_calls.sql",
-   "rows": 27254,
+   "rows": 27791,
    "columns": [
     {
      "name": "call_id",
@@ -4109,7 +4109,7 @@
      "nullable": true,
      "position": 1,
      "nulls": 0,
-     "distinct": 27254
+     "distinct": 27791
     },
     {
      "name": "queue_id",
@@ -4134,23 +4134,23 @@
      "type": "uuid",
      "nullable": true,
      "position": 4,
-     "nulls": 6562,
-     "distinct": 11858
+     "nulls": 6680,
+     "distinct": 12000
     },
     {
      "name": "agent_id",
      "type": "uuid",
      "nullable": true,
      "position": 5,
-     "nulls": 1741,
-     "distinct": 92
+     "nulls": 1784,
+     "distinct": 93
     },
     {
      "name": "transferred_to_queue_id",
      "type": "uuid",
      "nullable": true,
      "position": 6,
-     "nulls": 23722,
+     "nulls": 24197,
      "distinct": 5
     },
     {
@@ -4169,9 +4169,9 @@
      "nullable": true,
      "position": 8,
      "nulls": 0,
-     "distinct": 25992,
+     "distinct": 26529,
      "min": "2026-11-29 23:46:50",
-     "max": "2026-12-30 13:21:08.433175"
+     "max": "2026-12-30 22:50:34.909282"
     },
     {
      "name": "queued_dt",
@@ -4179,29 +4179,29 @@
      "nullable": true,
      "position": 9,
      "nulls": 0,
-     "distinct": 26169,
+     "distinct": 26706,
      "min": "2026-11-29 23:48:34",
-     "max": "2026-12-30 13:23:03.433175"
+     "max": "2026-12-30 22:53:26.909282"
     },
     {
      "name": "ring_dt",
      "type": "timestamp without time zone",
      "nullable": true,
      "position": 10,
-     "nulls": 1741,
-     "distinct": 24588,
+     "nulls": 1784,
+     "distinct": 25082,
      "min": "2026-11-29 23:48:49",
-     "max": "2026-12-30 13:23:11.433175"
+     "max": "2026-12-30 22:53:36.909282"
     },
     {
      "name": "connect_dt",
      "type": "timestamp without time zone",
      "nullable": true,
      "position": 11,
-     "nulls": 2242,
-     "distinct": 24170,
+     "nulls": 2290,
+     "distinct": 24659,
      "min": "2026-11-29 23:49:05",
-     "max": "2026-12-30 13:23:14.433175"
+     "max": "2026-12-30 22:53:58.909282"
     },
     {
      "name": "end_dt",
@@ -4209,9 +4209,9 @@
      "nullable": true,
      "position": 12,
      "nulls": 0,
-     "distinct": 26626,
+     "distinct": 27163,
      "min": "2026-11-29 23:50:23",
-     "max": "2026-12-30 13:38:25.433175"
+     "max": "2026-12-30 23:05:16.766099"
     },
     {
      "name": "wait_seconds",
@@ -4219,7 +4219,7 @@
      "nullable": true,
      "position": 13,
      "nulls": 0,
-     "distinct": 432,
+     "distinct": 434,
      "min": "1",
      "max": "798"
     },
@@ -4229,7 +4229,7 @@
      "nullable": true,
      "position": 14,
      "nulls": 0,
-     "distinct": 2029,
+     "distinct": 2038,
      "min": "0",
      "max": "7013"
     },
@@ -4239,7 +4239,7 @@
      "nullable": true,
      "position": 15,
      "nulls": 0,
-     "distinct": 291,
+     "distinct": 292,
      "min": "0",
      "max": "346"
     },
@@ -4294,8 +4294,8 @@
      "type": "text",
      "nullable": true,
      "position": 21,
-     "nulls": 12685,
-     "distinct": 14569,
+     "nulls": 12939,
+     "distinct": 14852,
      "min": "/recordings/2026/11/00eef1e173e2.wav",
      "max": "/recordings/2026/12/fffdba8b28bd.wav"
     },
@@ -4346,8 +4346,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 27,
-     "nulls": 2242,
-     "distinct": 428,
+     "nulls": 2290,
+     "distinct": 431,
      "min": "3.000000",
      "max": "717.000000"
     },
@@ -4356,8 +4356,8 @@
      "type": "numeric",
      "nullable": true,
      "position": 28,
-     "nulls": 2242,
-     "distinct": 2106,
+     "nulls": 2290,
+     "distinct": 2121,
      "min": "40.000000",
      "max": "7096.000000"
     },
@@ -4377,9 +4377,9 @@
      "nullable": true,
      "position": 30,
      "nulls": 0,
-     "distinct": 2,
+     "distinct": 3,
      "min": "2026-12-30 14:56:38.316283",
-     "max": "2026-12-30 18:25:25.335369"
+     "max": "2026-12-31 04:00:50.173383"
     }
    ]
   }

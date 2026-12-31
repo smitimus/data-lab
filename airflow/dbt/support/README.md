@@ -507,6 +507,21 @@ contacted at least once. Resolution and FCR come from
 `int_support_interactions`' own definitions, with every attributed contact of the
 tier in both denominators (matching `mart_support_ticket_sla`).
 
+**`has_assignment` is constant true in the steady state — and the `not_assigned`
+state is still real (`t_9c85e1bf`).** `mart_support_training_compliance.has_assignment`
+is derived as `assignment_id is not null`; it is not a source column. The five
+assignment-derived columns (`assignment_id`, `assigned_dt`, `due_dt`, `passed`,
+`is_compliant`) are NULL exactly on the `not_assigned` rows, and `marts.yml`
+covers them with conditional not-null tests (`row_condition: "has_assignment"`),
+not a `nullable_by_design` exemption (it expires when every obligation is
+assigned) and not a bare `not_null` (it would forbid the surfaced state): the
+invariant asserted is `has_assignment => column not null`. The state is not dead:
+verisim-support assigns a new active employee's mandatory courses in the daily
+`sim_dt.hour == 0` sweep (`training.assign_missing_mandatory`), so a hire created
+between sweeps carries `not_assigned` obligations until the next one. Measured on
+test/107 2026-12-30: 0 of 359 at 17:32 EST, 4 of 363 at 23:50 EST (one hire
+created 19:18 EST, 4 mandatory courses).
+
 ## Verification status
 
 Verified end to end on dev CT106 against a live support source stood up from

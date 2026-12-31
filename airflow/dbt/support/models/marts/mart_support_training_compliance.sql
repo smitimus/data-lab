@@ -40,6 +40,29 @@
 -- pass_score is PER COURSE (measured 75-95 across the catalogue), so `passed`
 -- compares score_pct against ITS OWN course's bar. A single hard-coded 80 would
 -- fail every 90-bar course and pass every 75-bar one.
+--
+-- NULLS AND THE not_assigned STATE
+-- `has_assignment` is derived HERE as (assignment_id is not null); it is not a
+-- source column. assignment_id, assignment_status, assigned_dt, due_dt,
+-- attempts, trigger_reason, passed and is_compliant are NULL exactly on the
+-- not_assigned rows (the LEFT JOIN miss); the progress columns started_dt,
+-- score_pct, completed_dt, completed_late and days_to_complete are NULL until
+-- the assignment reaches that stage (started, scored, completed).
+-- The not_assigned state is real but population-dependent: verisim-support
+-- assigns a new active employee's mandatory courses in the daily
+-- `sim_dt.hour == 0` sweep (`training.assign_missing_mandatory` in
+-- models/training.py, one assignment per (employee, course)), so an employee
+-- hired between sweeps carries not_assigned obligations until the next one.
+-- Measured on test/107 2026-12-30: 0 of 359 at 17:32 EST, 4 of 363 at 23:50 EST
+-- (one hire created 19:18 EST, 4 mandatory courses).
+-- Because the NULL count of the assignment-derived columns depends on that
+-- timing, marts.yml covers them with conditional not-null tests
+-- (dbt_expectations.expect_column_values_to_not_be_null, row_condition:
+-- "has_assignment"), NOT a nullable_by_design exemption (one expires whenever
+-- every obligation is assigned) and NOT a bare not_null (it would forbid the
+-- surfaced not_assigned state). The invariant asserted is
+-- "has_assignment => every assignment-derived column present"; has_assignment
+-- itself is not_null.
 
 with obligation as (
     -- Every (agent, mandatory course) pair the agent SHOULD have.

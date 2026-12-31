@@ -202,7 +202,7 @@
     },
     {
       "column": "mart.mart_support_training_compliance.has_assignment",
-      "why": "Derived as (assignment_id is not null): true on every obligation by construction once the verisim-support 1.3.20 generator assigns every active employee each mandatory course targeting their department (0 missing mandatory obligations measured on test/107 2026-12-30; 357/357 compliance rows true). Constant-true is the healthy state — a false here is a real defect (a mandatory obligation the source never assigned), which is exactly what the model's LEFT JOIN surfaces."
+      "why": "Derived in the mart as (assignment_id is not null), not a source column. True in the healthy steady state: verisim-support assigns every active employee each mandatory course targeting their department in the daily sim_dt.hour == 0 sweep (training.assign_missing_mandatory), so every obligation carries an assignment between sweeps (0 not_assigned of 359 obligations on test/107 2026-12-30 17:32 EST). A false row is the surfaced not_assigned state the mart's LEFT JOIN exists for, NOT a pathology to hide: a hire created between sweeps legitimately carries it until the next sweep (measured test/107 2026-12-30 23:50 EST: 4 of 363 obligations, one hire created 19:18 EST, 4 mandatory courses). The allow entry stays so a constant-true measurement is not judged as an unexplained degeneracy."
     },
     {
       "column": "semantic.*.metric_time__*",
