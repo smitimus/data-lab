@@ -1313,6 +1313,19 @@ So `generate_raw_fixture.py` **generates** it, from the contract:
   it failed the `accepted_values` test in `marts.yml` and, worse, made the supply
   chain marts' own status filters dead in CI (`fulfilled_count` counted 0 and the
   funnel's FULFILLED_PENDING_DELIVERY branch could never fire).
+* the IN-FLIGHT store order `SOINFLIGHT` (t_489e478a) is the control for the
+  three `not_null(fulfillment_id)` tests' in-flight allowance: one
+  `ordering.store_orders` row at `status='approved'` with NO
+  `fulfillment.orders` row — the state an ingest cut lands in between a store
+  order's approval and the warehouse pick pass that creates the fulfillment row
+  and moves the order to `picking` in the same pass. The marts
+  `int_fulfillment_enriched`, `mart_order_fulfillment_funnel` and
+  `mart_supply_chain_summary` carry
+  `config.where: order_status is null or order_status not in ('pending', 'approved', 'cancelled')`
+  (error severity kept; a NULL status stays in scope, and `picking` onward still
+  has to resolve). Without the allowance all three tests fail 1 row each on
+  `SOINFLIGHT`; with the control's status switched to `picking` they must fail
+  again.
 
 Deterministic: seeded (`SEED = 20260930`), dates relative to `--anchor-date`
 (default today). Same inputs, same rows, every run.

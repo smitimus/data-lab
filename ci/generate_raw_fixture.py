@@ -944,6 +944,37 @@ def build(fx: Fixture) -> None:
                     "product_id": prod_ids[(j * 5 + k) % N_PRODUCTS],
                     "quantity_requested": "10", "quantity_approved": "10", "notes": None,
                 })
+    # ---- the IN-FLIGHT store order (t_489e478a) --------------------------
+    # One store order that is still `approved`: the warehouse pick pass has not
+    # run yet, so fulfillment.orders holds NO row for it. That is the source's
+    # contract, not an ingest defect — fulfillment.process_pending_orders
+    # creates the fulfillment row and moves the store order to `picking` in the
+    # same pass — and it is the state an ingest cut lands in whenever it runs
+    # inside the generator's ordering hour: on test/107 2026-12-31 the three
+    # `not_null` tests on fulfillment_id failed 3 rows (6 -> 3 -> 3 across the
+    # 00:24, 00:36 and 00:51 EST runs), each an `approved` order whose
+    # fulfillment row the cut had not seen.
+    # The three marts carry an in-flight allowance for `pending`/`approved`/
+    # `cancelled`; every other order is still checked, so a post-pick order with
+    # no fulfillment row still FAILS. This row is the control that keeps the
+    # allowance honest — drop it and the allowance is never exercised; turn it
+    # into a `picking` order and the test must fire.
+    inflight_oid = "SOINFLIGHT"
+    so.append({
+        "order_id": inflight_oid, "store_location_id": loc_ids[0],
+        "warehouse_location_id": loc_ids[1],
+        "created_by": emp_ids[0], "order_dt": fx.ts(N_DAYS - 1, 7),
+        "requested_delivery_dt": fx.ts(N_DAYS, 7), "approved_by": emp_ids[0],
+        "approved_dt": fx.ts(N_DAYS - 1, 8), "status": "approved", "notes": None,
+        "created_at": fx.ts(N_DAYS - 1, 7), "updated_at": fx.ts(N_DAYS - 1, 8),
+        "store_name": "Store", "warehouse_name": "Warehouse",
+        "line_items": "1",
+    })
+    soi.append({
+        "item_id": f"SOI{inflight_oid}0", "order_id": inflight_oid,
+        "product_id": prod_ids[0],
+        "quantity_requested": "10", "quantity_approved": "10", "notes": None,
+    })
     fx.write("raw_ordering", "store_orders", so)
     fx.write("raw_ordering", "store_order_items", soi)
 

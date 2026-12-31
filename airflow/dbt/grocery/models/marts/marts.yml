@@ -1923,9 +1923,19 @@ models:
         column_name: fulfillment_id
         to: ref('stg_fulfillment_orders')
         field: fulfillment_id
+  # In-flight allowance (t_489e478a): the warehouse pick pass creates the
+  # fulfillment row and moves the store order 'approved' -> 'picking' in the
+  # same pass, so the pre-warehouse states ('pending', 'approved') have no
+  # fulfillment_id by contract and a 'cancelled' order may never get one.
+  # Error severity stays: 'picking' onward still has to resolve. A NULL
+  # order_status stays IN scope (fail closed). Not a date bound — the 207
+  # orders approved 2026-12-31 00:00-01:00 EST all carry order_dt::date
+  # 2026-12-30, so a current_date allowance would have excluded none of them.
   - not_null:
       arguments:
         column_name: fulfillment_id
+      config:
+        where: "order_status is null or order_status not in ('pending', 'approved', 'cancelled')"
   - accepted_values:
       arguments:
         column_name: fulfillment_status
@@ -2915,9 +2925,19 @@ models:
         column_name: fulfillment_id
         to: ref('stg_fulfillment_orders')
         field: fulfillment_id
+  # In-flight allowance (t_489e478a): the warehouse pick pass creates the
+  # fulfillment row and moves the store order 'approved' -> 'picking' in the
+  # same pass, so the pre-warehouse states ('pending', 'approved') have no
+  # fulfillment_id by contract and a 'cancelled' order may never get one.
+  # Error severity stays: 'picking' onward still has to resolve. A NULL
+  # order_status stays IN scope (fail closed). Not a date bound — the 207
+  # orders approved 2026-12-31 00:00-01:00 EST all carry order_dt::date
+  # 2026-12-30, so a current_date allowance would have excluded none of them.
   - not_null:
       arguments:
         column_name: fulfillment_id
+      config:
+        where: "order_status is null or order_status not in ('pending', 'approved', 'cancelled')"
   - accepted_values:
       arguments:
         column_name: fulfillment_status
@@ -3263,9 +3283,19 @@ models:
         column_name: fulfillment_id
         to: ref('stg_fulfillment_orders')
         field: fulfillment_id
+  # In-flight allowance (t_489e478a): the warehouse pick pass creates the
+  # fulfillment row and moves the store order 'approved' -> 'picking' in the
+  # same pass, so the pre-warehouse states ('pending', 'approved') have no
+  # fulfillment_id by contract and a 'cancelled' order may never get one.
+  # Error severity stays: 'picking' onward still has to resolve. A NULL
+  # order_status stays IN scope (fail closed). Not a date bound — the 207
+  # orders approved 2026-12-31 00:00-01:00 EST all carry order_dt::date
+  # 2026-12-30, so a current_date allowance would have excluded none of them.
   - not_null:
       arguments:
         column_name: fulfillment_id
+      config:
+        where: "order_status is null or order_status not in ('pending', 'approved', 'cancelled')"
   - dbt_expectations.expect_column_values_to_be_between:
       arguments:
         column_name: pick_qty_requested
