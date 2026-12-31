@@ -283,6 +283,30 @@
 #          arm64). Rollback 1.3.23 = a0c5cc8212e6… (still on Hub). The reviewed record
 #          and CVE clause are in docs/image-pins.lock; the dated re-scan is
 #          docs/cve-scan-20261231T1049Z.md.
+# 261231 (2) - THE FALLBACK MOVES TO 1.3.25 — SEMA-16 SCOPED TO THE ORIGINATING STORE
+#          ORDER'S WRITE CLOCK (t_94c91ede; verisim card t_d51fc2ca). 1.3.25 = Gitea main
+#          4d368fa (release commit over 7fa7416 = squash of branch
+#          t_d51fc2ca-sema16-epoch @ b7b41c1 over 9cb3a27; VERSION/pyproject 1.3.25).
+#          grocery/generator/sql/check_cross_schema_integrity.sql is regenerated (88
+#          assertions): SEMA-16 gains `AND COALESCE(so.created_at, se.created_at) >=
+#          ip.supplier_assigned_at`, joining inv.products ip, LEFT JOIN fulfillment.orders
+#          fo, LEFT JOIN ordering.store_orders so — a receiving short is scoped by its
+#          store order's write clock, a dsd_delivery short by its own (no fulfillment
+#          parent, CHECK). vs the 1.3.24 bytes the SQL moved (7a8e09a8…, was d72cf887…)
+#          and the integrity spec (af8d5d7a…, was b85038b6…), test_supplier_assignment_
+#          stability.py (c0fce1c1…, was bf0d69b8…) and cross_schema_relationship_map.md
+#          (75f5f19a…, was 978471c2…) moved; api/main.py 6c9beca8…, ui/app.py 448e5030…,
+#          generator/main.py d55c31c9…, entrypoint.sh 11093095…, config.yaml b750ce05…,
+#          schema.sql 9350e7aa…, elasticity.py cdfb3899…, migrations 001-009 and the
+#          package set unchanged. No schema DDL or API route change; existing slots'
+#          inv.short_ship_events rows are lawful history and are not deleted. Published
+#          by GitHub Actions `Verisim Grocery CI/CD` run 52979796267 (push 4d368fa,
+#          success 2026-12-31T14:23Z): tags `1.3.25` / `latest` (OCI labels version=1.3.25
+#          / revision=4d368fac5d6686470872bb6d4a5cf89ba1bba167; no bare-SHA tag, PR #123)
+#          answer index sha256:64bae740845b… (amd64 child 1332019f0c0c…, plus one
+#          unknown/unknown attestation 94eb743ab7cf… — no arm64). Rollback 1.3.24 =
+#          5c0db07d897b… (still on Hub). The reviewed record and CVE clause are in
+#          docs/image-pins.lock; the dated re-scan is docs/cve-scan-20261231T1436Z.md.
 
 services:
 
@@ -409,18 +433,20 @@ services:
     # actually run; do not infer it from this file.
     #
     # The default below is the last digest THIS REPO published and verified
-    # (verisim 9cb3a27 / release 1.3.24, 2026-12-31 — see the 261231 note at the
-    # top of this file). 1.3.24 is the CI-published release whose seeded
-    # pos.price_history rows write old_price as the price BEFORE the change
-    # (points[i-1]; the oldest recorded point self-references — verisim t_111f0462)
-    # instead of the newer point (points[i+1]), which had inverted the sign of
-    # (new_price - old_price) for the whole seeded window: vs the 1.3.23 bytes
-    # /app/generator/elasticity.py is cdfb3899… (was ddddf38d…) and
-    # /app/generator/tests/test_price_walk.py 30b33098…; /app/api/main.py 6c9beca8…,
-    # /app/ui/app.py 448e5030…, /app/generator/main.py d55c31c9…, /entrypoint.sh
-    # 11093095…, /app/config.yaml b750ce05…, /app/generator/schema.sql 9350e7aa…,
-    # /app/migrations 001-009 and the package set unchanged — every contract
-    # property 1.3.9/1.3.10 introduced is unchanged.
+    # (verisim 4d368fa / release 1.3.25, 2026-12-31 — see the 261231 (2) note at the
+    # top of this file). 1.3.25 is the CI-published release whose SEMA-16 assertion is
+    # scoped to the originating store order's write clock — COALESCE(so.created_at,
+    # se.created_at) >= ip.supplier_assigned_at (joins inv.products ip, LEFT JOIN
+    # fulfillment.orders fo, LEFT JOIN ordering.store_orders so; verisim t_d51fc2ca):
+    # vs the 1.3.24 bytes /app/generator/sql/check_cross_schema_integrity.sql is
+    # 7a8e09a8… (was d72cf887…) and the integrity spec af8d5d7a… (was b85038b6…),
+    # test_supplier_assignment_stability.py c0fce1c1… (was bf0d69b8…), and
+    # cross_schema_relationship_map.md 75f5f19a… (was 978471c2…) moved; /app/api/main.py
+    # 6c9beca8…, /app/ui/app.py 448e5030…, /app/generator/main.py d55c31c9…,
+    # /entrypoint.sh 11093095…, /app/config.yaml b750ce05…, /app/generator/schema.sql
+    # 9350e7aa…, /app/generator/elasticity.py cdfb3899…, /app/migrations 001-009 and the
+    # package set unchanged — every contract property 1.3.9/1.3.10 introduced is
+    # unchanged.
     # It is what a clone
     # with no `.env` pin runs, so a fresh slot
     # still comes up on real, pullable bytes instead of failing at `compose config`.
@@ -436,7 +462,7 @@ services:
     # 41 TABLE_CONFIGS routes, and it carries 160c473 / 5849c64 / 76aae63 — the three
     # fixes that made the site-local override on dev/106 necessary in the first
     # place (t_b3be20ca), so that override has no reason to exist any more.
-    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:5c0db07d897b6ed57671904ed38b782196c505ffa51438313c3698456eb6ef15}
+    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:64bae740845b22663e09fc7176a58e5e46272cc4fb20ca855fd17d107d88babb}
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
     # on a host that already holds the pinned image. A host that does NOT hold them

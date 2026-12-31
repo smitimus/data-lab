@@ -18,13 +18,13 @@ Standalone grocery store mock data generator. Runs the verisim-grocery image as 
 `compose.yaml` interpolates that variable and carries only a fallback, so a clone with no `.env`
 pin still comes up on real, pullable bytes:
 
-    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:5c0db07d897b…}
+    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:64bae740845b…}
 
-The fallback is `sha256:5c0db07d897b…` — release **1.3.24** (2026-12-31), grocery CI publishing
-the seeded pos.price_history `old_price` fix (the price BEFORE the change; verisim `t_111f0462`),
-published to Docker Hub by GitHub Actions
-`Verisim Grocery CI/CD` run 52949027939 (tags `1.3.24` + `latest` with OCI labels version=1.3.24 /
-revision=9cb3a27; rollback 1.3.23 = `a0c5cc8212e6…`, still on Hub) and recorded with its
+The fallback is `sha256:64bae740845b…` — release **1.3.25** (2026-12-31), grocery CI publishing
+SEMA-16 scoped to the originating store order's write clock (verisim `t_d51fc2ca`), published to
+Docker Hub by GitHub Actions
+`Verisim Grocery CI/CD` run 52979796267 (tags `1.3.25` + `latest` with OCI labels version=1.3.25 /
+revision=4d368fa; rollback 1.3.24 = `5c0db07d897b…`, still on Hub) and recorded with its
 measurements in `docs/image-pins.lock`. The registry is
 pinned to Docker Hub (`docker.io/smiti`): the estate registry lane was retired 2026-12-19
 (`t_18b938c5`), so no slot can point the pull at another registry. A deployed slot normally pins
@@ -92,7 +92,21 @@ is per-slot, in `.env`.
   `c7c13683…` byte-identical); the 2026-12-29 re-scan (`docs/cve-scan-2026-12-29T0551Z.md`)
   reads 1 / 113 / 269 against 1.3.14's 1 / 118 / 286. 1.3.14 (`a92f69ad110a…`) stays on Hub
   for rollback.
-- **2026-12-31** — the fallback moved to **1.3.24** (`5c0db07d897b…`), CI-published
+- **2026-12-31 (2)** — the fallback moved to **1.3.25** (`64bae740845b…`), CI-published
+  after SEMA-16 is scoped to the originating store order's write clock (verisim `t_d51fc2ca`:
+  `AND COALESCE(so.created_at, se.created_at) >= ip.supplier_assigned_at`, joining
+  `inv.products ip`, `LEFT JOIN fulfillment.orders fo`, `LEFT JOIN ordering.store_orders so`, so
+  a receiving short is scoped by its store order's write clock and a `dsd_delivery` short by its
+  own — no fulfillment parent, CHECK). vs 1.3.24
+  `/app/generator/sql/check_cross_schema_integrity.sql` moved (`7a8e09a8…`, was `d72cf887…`),
+  the integrity spec moved (`af8d5d7a…`, was `b85038b6…`), and
+  `test_supplier_assignment_stability.py` (`c0fce1c1…`) and
+  `cross_schema_relationship_map.md` (`75f5f19a…`) moved; API/UI/generator-main/config/schema/
+  migrations/packages unchanged. The 20261231T1436Z re-scan
+  (`docs/cve-scan-20261231T1436Z.md`) reads 1 CRITICAL / 114 HIGH / 293 MEDIUM, the same
+  package set and counts as 1.3.24. 1.3.24 (`5c0db07d897b…`) stays on Hub for rollback. The
+  existing slots' `inv.short_ship_events` rows are lawful history and are not deleted.
+- **2026-12-31 (1)** — the fallback moved to **1.3.24** (`5c0db07d897b…`), CI-published
   after the seeded pos.price_history `old_price` fix (verisim `t_111f0462`:
   `sample_price_paths` took `points[i+1]` (the newer point) as `old_price`, so the seeded
   window had `old_price = lead(new_price)` and an inverted `(new_price - old_price)` sign;
@@ -141,7 +155,7 @@ On first start, the generator auto-backfills 30 days of transaction history, the
 
 ## Key Config Files
 - `verisim-grocery/compose.yaml` — its `image:` line interpolates
-  `docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:5c0db07d897b…}`
+  `docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:64bae740845b…}`
   and exposes ports 5499, 8010, 8501. The live pin is `verisim-grocery/.env`, moved with
   `pin-image.sh` (see above) — the default here is only the fallback. The registry is
   pinned to `docker.io/smiti` (estate registry lane retired 2026-12-19, t_18b938c5).
