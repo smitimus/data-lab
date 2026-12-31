@@ -14,7 +14,11 @@ What it proves, and why each part is load-bearing:
   1. Configuration. `grocery_ingest_api` and `grocery_complete_pipeline` both
      declare `max_active_runs=1`, and the pipeline's `ingest`/`transform` steps
      wait for the child run. Two runs of either DAG in flight means two loads in
-     flight, which is what destroyed the dev slot on 2026-09-21.
+     flight, which is what destroyed the dev slot on 2026-09-21. The wait's
+     state poll must also outlast a metadata stall (t_4a327f5d): Airflow's
+     default 5 s timeout with its 5 attempts was exhausted by the 2026-12-31
+     07:00 run's 84.9 s postgres fsync stall, so `airflow/compose.yaml` sets
+     `AIRFLOW__WORKERS__EXECUTION_API_TIMEOUT: "120"` on `airflow-worker`.
   2. Structure. `ingest_table` takes the per-table lock *before* the DROP /
      TRUNCATE, and every callable in the DAG is a loader that does. A refactor
      that moves the acquire below the destructive statement passes every other
@@ -118,6 +122,22 @@ def main():
              for t in gcp.dag.tasks if t.task_id in ("ingest", "transform")}
     check("1c the pipeline waits for each child run",
           waits == {"ingest": True, "transform": True}, str(waits))
+
+    # The poll that watches each child run must outlast a metadata stall
+    # (t_4a327f5d): the task SDK client reads `workers.execution_api_timeout`
+    # per HTTP attempt (5.0 s by default) and retries 5 times with 1/3/7/15 s
+    # waits — ~56 s total, which the 2026-12-31 07:00 run's 84.9 s postgres
+    # fsync stall exhausted at 12:01:49 (`API_SERVER_ERROR ... ReadTimeout`)
+    # while the child ingest run went on to succeed. Pinned against the
+    # EFFECTIVE Airflow config the worker runs with, so it fails until the
+    # container has been recreated with the compose.yaml value.
+    from airflow.configuration import conf as airflow_conf
+    poll_timeout = airflow_conf.getfloat("workers", "execution_api_timeout")
+    check("1d the child-run state poll outlasts a metadata stall (t_4a327f5d)",
+          poll_timeout >= 120.0, f"workers.execution_api_timeout={poll_timeout}s")
+    poll_attempts = airflow_conf.getint("workers", "execution_api_retries")
+    check("1e the poll keeps its retry attempts",
+          poll_attempts >= 5, f"workers.execution_api_retries={poll_attempts}")
 
     # ------------------------------------------------------------------
     # 2. every ingest task goes through the locking loader

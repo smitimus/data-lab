@@ -55,6 +55,22 @@ from verisim_readiness import POKE_INTERVAL_S, READINESS_TIMEOUT_MIN, is_ready
 # `retries: 0` stays: the umbrella DAG's children are the DAGs that retry
 # themselves, and a second attempt here would re-trigger a whole 6-hourly
 # pipeline cycle. Alerting comes from `build_dag` (t_e5a0c41f).
+#
+# Do not "fix" a transient execution-API timeout by adding retries here
+# (t_4a327f5d). On airflow 3.3 a retried TriggerDagRunOperator is not
+# idempotent: `execute()` builds a NEW child run id from utcnow() on every
+# attempt (trigger_dagrun.py:264-272), so the retry starts a second
+# `grocery_ingest_api` run that sits queued behind max_active_runs=1 and then
+# reloads every raw table again; pinning `trigger_run_id` does not help either,
+# because the supervisor surfaces the 409 as DAGRUN_ALREADY_EXISTS and the task
+# fails (or goes SKIPPED with `skip_when_already_exists`, skipping its
+# downstream), and `reset_dag_run` would CLEAR a child that is still in flight.
+# A ReadTimeout in the blocking poll loop (2026-12-31 07:00: the shared postgres
+# was in an 84.9 s fsync stall and one 30 s state poll timed out while the child
+# ingest run succeeded) is answered by the client's timeout and retry budget
+# instead: `AIRFLOW__WORKERS__EXECUTION_API_TIMEOUT: "120"` on `airflow-worker`
+# in airflow/compose.yaml (airflow/dags/tests/test_ingest_serialization.py 1d
+# pins it).
 default_args = {"retries": 0}
 
 # Backfill through the umbrella (t_0149de31).

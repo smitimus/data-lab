@@ -907,6 +907,19 @@ lock behaviour:
 docker exec airflow-worker python /opt/airflow/dags/tests/test_ingest_serialization.py
 ```
 
+Case `1d` of that suite pins the timeout the pipeline's blocking
+`TriggerDagRunOperator` (`ingest`, `transform`, `serve`) polls the child run's
+state with: `airflow-worker` carries
+`AIRFLOW__WORKERS__EXECUTION_API_TIMEOUT: "120"` in `airflow/compose.yaml`, where
+Airflow's default is 5 s per attempt with 5 attempts and 1/3/7/15 s waits (~56 s
+total). A task-level retry is **not** the fix: on Airflow 3.3 a retried
+`TriggerDagRunOperator` builds a NEW child run id from `utcnow()` and would start
+a second `grocery_ingest_api` run (deterministic `trigger_run_id` does not help —
+the 409 fails or skips the task; `reset_dag_run` would clear a child that is still
+in flight). Measured 2026-12-31 (t_4a327f5d): the 07:00 `ingest` state poll died on
+`API_SERVER_ERROR ... ReadTimeout` during an 84.9 s postgres fsync stall while the
+child ingest run went on to succeed, and `transform`/`serve` were skipped.
+
 On 2026-09-21 this was the last step between the dev slot and a green run: the raw
 layer held 1,136,360 foreign `transactions` (local source: 98,477) and 1,695,504
 foreign `transaction_items` (local: 571,932), plus 49x `transport.loads` — the
