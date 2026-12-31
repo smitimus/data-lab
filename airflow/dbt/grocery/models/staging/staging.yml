@@ -2396,7 +2396,15 @@ models:
         description: >
           'receiving' = found at OUR dock (warehouse vendor); 'dsd_delivery' = the
           vendor's own truck at our shelf. Kept as a dimension because the two
-          have different claim windows and different aging.
+          have different claim windows and different aging. The value must agree
+          with the vendor's fulfillment_model — SEMA-16, asserted by
+          assert_short_ship_channel_matches_vendor_model.sql: a dsd vendor's
+          short is detected at a DSD delivery, a warehouse vendor's at receiving.
+          The mirror scopes each row to the write clock of its ORIGINATING store
+          order (this row's own created_at for a parentless dsd_delivery) since
+          the product's supplier_assigned_at (verisim t_d51fc2ca), because a
+          vendor re-point re-labels a receipt that was lawful under the old
+          vendor.
         tests:
           - not_null
           - accepted_values:

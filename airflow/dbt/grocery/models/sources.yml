@@ -469,11 +469,20 @@ sources:
       # relation yields zero rows and the test is vacuously satisfied. The
       # cross-table ones are singular tests, because a per-column expectation
       # cannot state a relationship between two tables:
+      #   SEMA-16 → assert_short_ship_channel_matches_vendor_model.sql
       #   SEMA-19 → assert_credit_memo_matches_short_ship.sql
       #   SEMA-20/21 → assert_credit_memo_timeline_is_coherent.sql
       #   SEMA-24 → assert_dsd_delivery_reconciles_with_items.sql
       #   SEMA-26 → assert_dsd_delivery_lands_on_scheduled_weekday.sql
       #   SEMA-27 → assert_inv_product_supplier_name_matches.sql
+      #
+      # SEMA-16 is the channel rule SEMA-30 prevents upstream: a short-ship's
+      # `detected_source` must be the channel its vendor (`inv.suppliers`
+      # `fulfillment_model`) actually delivers through. Its dbt mirror is scoped
+      # to the ORIGINATING store order's write clock since the product's
+      # `supplier_assigned_at` (verisim t_d51fc2ca, data-lab t_1841b946), which
+      # is why it reads `stg_ordering_store_orders.created_at` — the same
+      # column noted on raw_ordering.store_orders above.
       #
       # WHAT AN ABSENT RELATION MUST NOT BE READ AS — same trap as the stockout
       # block above: these relations only exist on a data dir bootstrapped from

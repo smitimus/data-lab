@@ -222,6 +222,16 @@ SDC_NOW = "2026-09-30 12:00:00"
 # still flagged) is pinned by ci/tests/test_sema30_epoch_gate.py, not here.
 # `raw_ordering.store_orders.created_at` has always been in the raw contract;
 # the staging model now projects it.
+#
+# SEMA-16's channel rule and its originating-store-order epoch scope (verisim
+# t_d51fc2ca, data-lab t_1841b946): `raw_inv.short_ship_events` is created
+# EMPTY by emit_missing() (no fixture writes short-ship rows), so
+# `assert_short_ship_channel_matches_vendor_model` is vacuously green here for
+# the same reason the store-order mirror is vacuous on an all-warehouse fixture.
+# Its arms — both wrong-channel channels flagged after the assignment, a
+# pre-assignment receiving short excluded through its parent store order, the
+# degraded epoch and the completed-day rule — are pinned by
+# ci/tests/test_sema16_epoch_gate.py, not here.
 VENDORS = [
     {"supplier_id": "SUP01", "supplier_name": "Acme", "supplier_code": "ACM",
      "lead_time_mean_days": "5.0", "lead_time_stddev_days": "1.0",

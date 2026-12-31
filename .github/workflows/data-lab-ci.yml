@@ -907,6 +907,80 @@ jobs:
           echo "SEMA-30 epoch harness went RED on the unscoped predicate and named I_BEFORE"
           rm -rf "$MUT"
 
+      # BLOCKING. SEMA-16's channel rule and its assignment-epoch scope
+      # (verisim t_d51fc2ca, data-lab t_1841b946):
+      # `assert_short_ship_channel_matches_vendor_model` flags a short-ship whose
+      # `detected_source` is not the channel its vendor's `fulfillment_model`
+      # delivers through, scoped to the ORIGINATING store order's write clock
+      # (`coalesce(stg_ordering_store_orders.created_at, se.created_at) >=
+      # stg_inv_products.supplier_assigned_at`). On the live slots the scoped test
+      # returns 0 rows, and on the CI fixture `raw_inv.short_ship_events` is empty
+      # (vacuous), so the arms are pinned against a fixed fixture in a scratch
+      # schema: both wrong-channel arms written AFTER the assignment must be
+      # FLAGGED, the receiving case whose store order was written BEFORE it must
+      # be EXCLUDED even though the short-ship's own dock clock is after (the
+      # Deli history class), a slot with the epoch column unavailable degrades to
+      # the UNSCOPED check, a present-but-NULL epoch / missing store-order parent
+      # stays in scope, correct-channel rows are out of scope, and a wrong-channel
+      # row whose event_dt is TODAY is excluded by the completed-day rule.
+      #
+      # Two negative controls on THROWAWAY copies: replacing the epoch comparison
+      # with `true` must go red naming S_RECV_BEFORE (the scope excludes nothing
+      # then), and replacing the coalesce with the short-ship's own clock must go
+      # red naming the same row (an own-clock-only scope leaks the pre-epoch
+      # receipt, which is the defect t_d51fc2ca fixed).
+      - name: SEMA-16 channel/epoch fixture harness + negative controls (blocking)
+        run: |
+          PSQL_CMD="psql -h $PGHOST -U $PGUSER -d $PGDATABASE"
+          python ci/tests/test_sema16_epoch_gate.py --psql-cmd "$PSQL_CMD"
+
+          SRC=airflow/dbt/grocery/tests/assert_short_ship_channel_matches_vendor_model.sql
+          grep -qF 'coalesce(so.created_at, se.created_at) >= ip.supplier_assigned_at' "$SRC" || {
+            echo "::error title=negative control drifted::the epoch comparison is" \
+                 "no longer written as 'coalesce(so.created_at, se.created_at) >= ip.supplier_assigned_at'" \
+                 "— update the mutations in this step, do not delete it"
+            exit 1
+          }
+          MUT="$(mktemp -d)"
+
+          sed 's/coalesce(so\.created_at, se\.created_at) >= ip\.supplier_assigned_at/true/' \
+            "$SRC" > "$MUT/scope.sql"
+          if python ci/tests/test_sema16_epoch_gate.py --psql-cmd "$PSQL_CMD" \
+               --file "$MUT/scope.sql" > "$MUT/scope.txt" 2>&1; then
+            echo "::error title=fixture harness did not bite::it passed with the" \
+                 "epoch comparison replaced by true, so the epoch scope excludes" \
+                 "nothing"
+            cat "$MUT/scope.txt"
+            exit 1
+          fi
+          grep -q 'S_RECV_BEFORE' "$MUT/scope.txt" || {
+            echo "::error title=fixture harness failed for the wrong reason::the" \
+                 "unscoped predicate went non-zero without naming S_RECV_BEFORE," \
+                 "the row the epoch comparison must exclude"
+            cat "$MUT/scope.txt"
+            exit 1
+          }
+          echo "SEMA-16 epoch harness went RED on the unscoped predicate and named S_RECV_BEFORE"
+
+          sed 's/coalesce(so\.created_at, se\.created_at)/se.created_at/g' \
+            "$SRC" > "$MUT/ownclock.sql"
+          if python ci/tests/test_sema16_epoch_gate.py --psql-cmd "$PSQL_CMD" \
+               --file "$MUT/ownclock.sql" > "$MUT/ownclock.txt" 2>&1; then
+            echo "::error title=fixture harness did not bite::it passed with the" \
+                 "scope reduced to the short-ship's own created_at, so scoping" \
+                 "through the originating store order excludes nothing"
+            cat "$MUT/ownclock.txt"
+            exit 1
+          fi
+          grep -q 'S_RECV_BEFORE' "$MUT/ownclock.txt" || {
+            echo "::error title=fixture harness failed for the wrong reason::the" \
+                 "own-clock-only scope went non-zero without naming S_RECV_BEFORE"
+            cat "$MUT/ownclock.txt"
+            exit 1
+          }
+          echo "SEMA-16 epoch harness went RED on the own-clock-only scope and named S_RECV_BEFORE"
+          rm -rf "$MUT"
+
       # Always tear the database down: a service container persists for the rest
       # of the job, and leaving staging/mart relations behind would let a later
       # step read a stale build instead of a failure.
@@ -914,5 +988,5 @@ jobs:
         if: always()
         run: |
           psql -h "$PGHOST" -U "$PGUSER" -d "$PGDATABASE" -c \
-            'drop schema if exists zz_elasticity_gate_tmp cascade; drop schema if exists zz_promotion_gate_tmp cascade; drop schema if exists zz_sema30_gate_tmp cascade; drop schema if exists mart cascade; drop schema if exists intermediate cascade; drop schema if exists staging cascade;' \
+            'drop schema if exists zz_elasticity_gate_tmp cascade; drop schema if exists zz_promotion_gate_tmp cascade; drop schema if exists zz_sema30_gate_tmp cascade; drop schema if exists zz_sema16_gate_tmp cascade; drop schema if exists mart cascade; drop schema if exists intermediate cascade; drop schema if exists staging cascade;' \
             || true
