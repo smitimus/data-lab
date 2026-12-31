@@ -2523,11 +2523,17 @@ models:
       - name: claim_deadline
         description: "Last day the claim could be filed. A memo past it cannot be submitted — that is how 'expired' arises."
         tests: [not_null]
-      # submitted_dt / resolved_dt are NULLABLE BY DESIGN — an open memo has
-      # neither, and that is correct. Do NOT add not_null, and do not read a NULL
-      # as a missing value. The timeline constraints (SEMA-20/21) live in
-      # assert_credit_memo_timeline_is_coherent.sql because they are RELATIONS
-      # between columns, which no per-column expectation can state.
+      # submitted_dt / resolved_dt AND their date casts (submitted_date, and
+      # resolved_date if it is ever emitted) are NULLABLE BY DESIGN — an open
+      # memo has neither, and expired / written_off memos carry neither by
+      # source CHECK (credit_terminal_has_no_vendor_resolution), so a NULL is
+      # correct and NOT a missing value. Do NOT add not_null to any of them
+      # (t_50c1d5ea removed a not_null on submitted_date that failed 6 rows on
+      # test/107 and 44 on prod). The timeline constraints (SEMA-20/21) live
+      # in assert_credit_memo_timeline_is_coherent.sql because they are
+      # RELATIONS between columns, which no per-column expectation can state;
+      # `submitted_date` is recorded as nullable_by_design in
+      # coverage/exemptions.json, credited to that same singular test.
 
     data_tests:
       - dbt_expectations.expect_column_values_to_be_between:
@@ -2547,9 +2553,6 @@ models:
       - not_null:
           arguments:
             column_name: updated_at
-      - not_null:
-          arguments:
-            column_name: submitted_date
       - not_null:
           arguments:
             column_name: claim_created_date

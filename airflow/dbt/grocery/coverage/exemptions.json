@@ -4516,6 +4516,14 @@
     "rows": 5996
    }
   },
+  "staging.stg_inv_supplier_credit_memos.submitted_date": {
+   "class": "nullable_by_design",
+   "reason": "nullable date/time attribute: 6 of 6167 rows NULL (0.1%) on test/107 \u2014 absent by design on expired/written_off memos (settled without payment), per source CHECK credit_terminal_has_no_vendor_resolution; the pair / status relation is asserted by assert_credit_memo_timeline_is_coherent.sql",
+   "measured": {
+    "nulls": 6,
+    "rows": 6167
+   }
+  },
   "staging.stg_inv_supplier_credit_memos.supplier_name": {
    "class": "free_text_dimension",
    "reason": "free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert",

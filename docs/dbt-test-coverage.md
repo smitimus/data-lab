@@ -10,11 +10,11 @@ Measured: 2026-12-30 against test/107 (192.168.3.7) EDW (slot tree `9141934`; sl
 |---|---|
 | relations (models + snapshots) | 106 |
 | columns | 1721 |
-| tested | 1130 (65.7%) |
-| untested, with recorded reason | 591 (34.3%) |
+| tested | 1129 (65.6%) |
+| untested, with recorded reason | 592 (34.4%) |
 | &nbsp;&nbsp;reason `derived_no_invariant` | 257 |
 | &nbsp;&nbsp;reason `free_text_dimension` | 235 |
-| &nbsp;&nbsp;reason `nullable_by_design` | 58 |
+| &nbsp;&nbsp;reason `nullable_by_design` | 59 |
 | &nbsp;&nbsp;reason `provenance_audit` | 41 |
 
 Policy: a column is tested when a generic test targets it (column-level, or model-level with `column_name`), or a singular test refs its model and names the column. A compound uniqueness test covers the relation grain. Every untested column has an entry in `coverage/exemptions.json`; `test_dbt_test_coverage.py` fails when one is missing, has an unknown class, lacks its measured basis, or is stale.
@@ -109,7 +109,7 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 | `staging.stg_inv_sku_demand_daily` | 15 | 8 | 53% |
 | `staging.stg_inv_stock_levels` | 15 | 9 | 60% |
 | `staging.stg_inv_stockout_events` | 24 | 20 | 83% |
-| `staging.stg_inv_supplier_credit_memos` | 41 | 27 | 66% |
+| `staging.stg_inv_supplier_credit_memos` | 41 | 26 | 63% |
 | `staging.stg_inv_supplier_delivery_schedules` | 14 | 8 | 57% |
 | `staging.stg_inv_suppliers` | 17 | 12 | 71% |
 | `staging.stg_locations` | 13 | 5 | 38% |
@@ -642,6 +642,7 @@ Policy: a column is tested when a generic test targets it (column-level, or mode
 | `staging.stg_inv_supplier_credit_memos` | `location_name` | text | free_text_dimension | free-text / dimension attribute with an open domain and no key or enum contract; no single-column invariant to assert |
 | `staging.stg_inv_supplier_credit_memos` | `resolved_by` | text | nullable_by_design | optional text attribute: 5648 of 5996 rows NULL (94.2%) on test/107 — null carries 'not set' |
 | `staging.stg_inv_supplier_credit_memos` | `days_to_claim_deadline` | integer | derived_no_invariant | computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy |
+| `staging.stg_inv_supplier_credit_memos` | `submitted_date` | date | nullable_by_design | nullable date/time attribute: 6 of 6167 rows NULL (0.1%) on test/107 — absent by design on expired/written_off memos (settled without payment), per source CHECK credit_terminal_has_no_vendor_resolution; the pair / status relation is asserted by assert_credit_memo_timeline_is_coherent.sql |
 | `staging.stg_inv_supplier_credit_memos` | `days_to_resolve` | numeric | derived_no_invariant | computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy |
 | `staging.stg_inv_supplier_credit_memos` | `days_to_submit` | integer | derived_no_invariant | computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy |
 | `staging.stg_inv_supplier_credit_memos` | `credit_window_days` | integer | derived_no_invariant | computed numeric value with no bounded domain (ratios/scores/deltas can change sign or have no floor); column_profile tracks degeneracy |
