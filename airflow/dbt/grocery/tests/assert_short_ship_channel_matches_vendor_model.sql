@@ -86,6 +86,18 @@
 -- `stg_inv_short_ship_events` degrades to a typed empty set, so this returns
 -- nothing. Stated rather than guarded — there is no short-ship book to
 -- contradict on such a slot.
+--
+-- A fixture harness pins the channel arms, the epoch class (through the
+-- originating store order), the own-clock-only leak, the degraded-epoch
+-- fallback, the fail-closed NULL clocks and the completed-day rule in CI:
+-- `ci/tests/test_sema16_epoch_gate.py`.
+--
+-- MEASURED on the slots' staging views at grocery 1.3.25 (2026-12-31): the
+-- channel predicate reads 411 offenders on test/107 and 246 on prod/109
+-- unscoped, all of them with a post-assignment dock clock — so an
+-- own-clock-only scope would flag all 411 / 246 — and 0 under the parent
+-- store-order clock on both. `dbt test --select
+-- assert_short_ship_channel_matches_vendor_model` → PASS (0 rows) on 107.
 
 with short_ships as (
     select
