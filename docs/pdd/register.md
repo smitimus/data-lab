@@ -274,12 +274,15 @@ test/107 2026-12-30 from 3,101 staging rows / 495 SKUs: 2,515 change events — 
 plus 91 unchanged records and 495 opening levels; sums reconcile exactly: `sku_count` 495 =
 3,101 − 2,515 − 91; mean per-category `avg_abs_change_pct` 1.72, mean `avg_net_change_pct` −0.49).
 **The price series is `new_price` ordered by `(changed_at, price_history_id)`, never `old_price`** —
-measured at the source `pos.price_history` (verisim) and in staging: the generator's seeded backfill
-rows (the midnight-stamped `seed_price_history` points) carry `old_price` = the FOLLOWING, newer
-point's price (`old_price = lead(new_price)` on all 495 rows of 2026-11-30 and of 2026-12-07), while
-realtime rows carry the previous one (`old_price = lag(new_price)`) — so `(new_price − old_price)` is
-sign-inverted on backfilled rows. Filed as a Verisim card with a linked data-lab follow-up; nothing
-in this mart depends on the fix. New singular test `assert_category_price_change_mart_reconciles.sql`
+measured at the source `pos.price_history` (verisim) and in staging: the generator's two historical
+seeded batches (the midnight-stamped `seed_price_history` points of 2026-11-30 and 2026-12-07, 495
+rows each) carry `old_price` = the FOLLOWING, newer point's price (`old_price = lead(new_price)` on
+all 495 rows of each batch), so `(new_price − old_price)` is sign-inverted there; the seed walk's
+newest point (2026-12-13, the seed day, `days_ago = 0`) carries its OWN `new_price` (`old_price =
+new_price` on all 495 rows — `elasticity.py` sets the last point's `old_price` to its own price), so
+`(new_price − old_price)` is 0 there, not inverted; realtime rows carry the previous one (`old_price
+= lag(new_price)`, 1,623/1,623). No single `old_price` convention holds, so never read it. Filed as
+a Verisim card with a linked data-lab follow-up; nothing in this mart depends on the fix. New singular test `assert_category_price_change_mart_reconciles.sql`
 (`post_marts`: key sets both ways vs staging ⋈ `stg_pos_products`, every published measure vs an
 independent recomputation, the identities `increase+decrease = change_count` and
 `recorded_row_count = sku_count + change_count + unchanged_record_count`, the NULL contract on the

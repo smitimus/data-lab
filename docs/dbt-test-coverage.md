@@ -2,7 +2,7 @@
 
 Generated from `airflow/dbt/grocery/coverage/column_inventory.json` + `airflow/dbt/grocery/coverage/exemptions.json` and the project's YAML/singular tests by `airflow/dags/tests/test_dbt_test_coverage.py --write-report`.
 
-Measured: 2026-12-30 against test/107 (192.168.3.7) EDW (slot tree `9141934`; slot tree at 9141934 (t_6dbe206b's docs/coverage tip; the previous refresh was measured at 30ada01); the uncommitted t_94abe5ec mart over stg_pos_price_history (mart_category_price_changes, 14 columns) and its singular test assert_category_price_change_mart_reconciles.sql were built on test/107 and every relation re-measured 2026-12-30 16:54 EST).
+Measured: 2026-12-30 against test/107 (192.168.3.7) EDW (slot tree `9141934`; slot tree at 9141934 (t_6dbe206b's docs/coverage tip; the previous refresh was measured at 30ada01); the t_94abe5ec mart over stg_pos_price_history (mart_category_price_changes, 14 columns) and its singular test assert_category_price_change_mart_reconciles.sql were built on test/107 from an uncommitted worktree (landed on Gitea main in f7a46dd) and every relation re-measured 2026-12-30 16:54 EST).
 
 ## Totals
 

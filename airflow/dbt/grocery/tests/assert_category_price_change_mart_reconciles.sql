@@ -31,8 +31,10 @@
 --      zeroes per category.
 --
 -- The price series used here is `new_price` ordered by (changed_at,
--- price_history_id) — NEVER `old_price`, which is inverted on the generator's
--- seeded backfill rows (measured at the source 2026-12-30; see the mart header).
+-- price_history_id) — NEVER `old_price`, which is sign-inverted on the
+-- generator's two historical seed batches (2026-11-30, 2026-12-07) and equal
+-- to the row's own new_price on the seed day (2026-12-13) (measured at the
+-- source 2026-12-30; see the mart header).
 --
 -- Returns offending rows; a passing test returns 0 rows.
 

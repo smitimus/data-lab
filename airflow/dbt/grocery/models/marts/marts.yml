@@ -5775,14 +5775,19 @@ models:
     much (t_94abe5ec).
 
     THE PRICE SERIES IS `new_price` ORDERED BY (changed_at, price_history_id),
-    NEVER `old_price`. Measured at the source and in staging (2026-12-30): the
-    generator's seeded backfill rows carry `old_price` = the FOLLOWING (newer)
-    point's price (old_price = lead(new_price) on all 495 rows of 2026-11-30 and
-    of 2026-12-07), while realtime rows carry the PREVIOUS price
-    (old_price = lag(new_price)) — so (new_price - old_price) is sign-INVERTED on
-    backfilled rows. The recorded level chain is correct in both regimes, so
-    this mart derives every measure from it. Filed for Verisim Dev; nothing
-    here depends on the fix.
+    NEVER `old_price`. Measured at the source and in staging (2026-12-30) on
+    the generator's seeded backfill rows: the two historical seed batches
+    (2026-11-30 and 2026-12-07, 495 rows each) carry `old_price` = the
+    FOLLOWING (newer) point's price (old_price = lead(new_price) on all 495
+    rows of each batch), so (new_price - old_price) is sign-INVERTED there.
+    The seed walk's NEWEST point (2026-12-13, the seed day) carries its OWN
+    new_price (old_price = new_price on all 495 rows; elasticity.py sets the
+    last point's old_price to its own price), so (new_price - old_price) is 0
+    there, not inverted. Realtime rows carry the true PREVIOUS level (old_price
+    = lag(new_price), 1,623/1,623). No single `old_price` convention holds
+    across the three regimes, so never read it. The recorded level chain is
+    correct in every regime, so this mart derives every measure from it. Filed
+    for Verisim Dev; nothing here depends on the fix.
 
     A "change" is one recorded row whose new_price differs from the SKU's
     previous recorded level. Each SKU's first recorded row is its OPENING level
@@ -5848,12 +5853,18 @@ models:
       2 dp. NULL (not 0) when the category has no change events.
   - name: max_increase_pct
     description: >
-      Largest single upward step in the category, in percent, rounded to 2 dp;
-      NULL when the category has no change events.
+      Maximum signed single step in the category, in percent, rounded to 2 dp —
+      round(max(change_pct), 2) over ALL change events, so it is the largest
+      upward step when the category has any increase and the smallest decrease
+      (a negative number) when every change is downward. NULL when the category
+      has no change events.
   - name: max_decrease_pct
     description: >
-      Largest single downward step in the category, in percent (a negative
-      number), rounded to 2 dp; NULL when the category has no change events.
+      Minimum signed single step in the category, in percent (a negative
+      number), rounded to 2 dp — round(min(change_pct), 2) over ALL change
+      events, so it is the largest downward step when the category has any
+      decrease and the smallest increase (a positive number) when every change
+      is upward. NULL when the category has no change events.
   - name: avg_net_change_pct
     description: >
       Equal-weight mean over the category's SKUs of

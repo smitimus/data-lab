@@ -14,16 +14,22 @@
 --
 -- THE PRICE SERIES IS `new_price` ORDERED BY (changed_at, price_history_id),
 -- NEVER `old_price`. Measured at the source (verisim pos.price_history,
--- 2026-12-30) and in staging: the generator's seeded backfill rows (the
+-- 2026-12-30) and in staging on the generator's seeded backfill rows (the
 -- midnight-stamped points seed_price_history writes over its historical
--- window) carry `old_price` = the FOLLOWING, NEWER point's price
--- (old_price = lead(new_price) on all 495 rows of 2026-11-30 and of 2026-12-07),
--- while realtime rows carry the PREVIOUS price (old_price = lag(new_price)).
--- So (new_price - old_price) has the INVERTED sign on backfilled rows. Ordered
--- by changed_at, the recorded level `new_price` chains correctly in both
--- regimes — measured on test/107 2026-12-30: 2515 real change events across
--- 495 SKUs in 26 categories over 2026-11-30..2026-12-30. Filed for Verisim
--- Dev; this mart does not depend on the columns being fixed.
+-- window): the two historical seed batches (2026-11-30 and 2026-12-07, 495
+-- rows each) carry `old_price` = the FOLLOWING, NEWER point's price
+-- (old_price = lead(new_price) on all 495 rows of each batch), so
+-- (new_price - old_price) is sign-INVERTED there. The seed walk's NEWEST
+-- point (2026-12-13, the seed day, days_ago = 0) instead carries its OWN
+-- new_price (old_price = new_price on all 495 rows — elasticity.py's
+-- sample_price_paths sets the last point's old_price to its own price), so
+-- (new_price - old_price) is 0 there, not inverted. Realtime rows carry the
+-- true PREVIOUS level (old_price = lag(new_price), 1,623/1,623). No single
+-- `old_price` convention holds across the three regimes, so never read it.
+-- Ordered by changed_at, the recorded level `new_price` chains correctly in
+-- every regime — measured on test/107 2026-12-30: 2515 real change events
+-- across 495 SKUs in 26 categories over 2026-11-30..2026-12-30. Filed for
+-- Verisim Dev; this mart does not depend on the columns being fixed.
 --
 -- WHAT A "CHANGE" IS HERE. One event per recorded row whose `new_price` differs
 -- from the SKU's PREVIOUS recorded level (lag over changed_at). Rows that

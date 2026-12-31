@@ -1038,11 +1038,15 @@ models:
 
       READ THE RECORDED LEVEL (`new_price`, ordered by changed_at) — NEVER
       `old_price`. Measured at the source (verisim pos.price_history, 2026-12-30):
-      the generator's seeded backfill rows carry `old_price` = the FOLLOWING,
-      newer point's price (old_price = lead(new_price) on all 495 rows of
-      2026-11-30 and of 2026-12-07), while realtime rows carry the PREVIOUS price
-      (old_price = lag(new_price)) — so (new_price - old_price) is sign-inverted on
-      backfilled rows. The `new_price` chain is correct in both regimes;
+      the generator's two historical seed batches (2026-11-30 and 2026-12-07,
+      495 rows each) carry `old_price` = the FOLLOWING, newer point's price
+      (old_price = lead(new_price) on all 495 rows of each batch), so
+      (new_price - old_price) is sign-inverted there; the seed walk's NEWEST
+      point (2026-12-13, the seed day) carries its OWN new_price
+      (old_price = new_price on all 495 rows), so (new_price - old_price) is 0
+      there, not inverted; realtime rows carry the true PREVIOUS price
+      (old_price = lag(new_price), 1,623/1,623). No single `old_price` convention
+      holds, so never read it. The `new_price` chain is correct in every regime;
       mart_category_price_changes derives every measure from it. Filed for
       Verisim Dev.
     config:

@@ -4,8 +4,8 @@
  "source": {
   "slot": "test/107 (192.168.3.7)",
   "slot_tree": "9141934",
-  "dbt_tree_vs_repo_main": "slot tree at 9141934 (t_6dbe206b's docs/coverage tip; the previous refresh was measured at 30ada01); the uncommitted t_94abe5ec mart over stg_pos_price_history (mart_category_price_changes, 14 columns) and its singular test assert_category_price_change_mart_reconciles.sql were built on test/107 and every relation re-measured 2026-12-30 16:54 EST",
-  "stats_measured": "2026-12-30, test_dbt_test_coverage.py --refresh --host 192.168.3.7 (read-only) against the EDW on test/107 after the 9141934 mart build",
+  "dbt_tree_vs_repo_main": "slot tree at 9141934 (t_6dbe206b's docs/coverage tip; the previous refresh was measured at 30ada01); the t_94abe5ec mart over stg_pos_price_history (mart_category_price_changes, 14 columns) and its singular test assert_category_price_change_mart_reconciles.sql were built on test/107 from an uncommitted worktree (landed on Gitea main in f7a46dd) and every relation re-measured 2026-12-30 16:54 EST",
+  "stats_measured": "2026-12-30, test_dbt_test_coverage.py --refresh --host 192.168.3.7 (read-only) against the EDW on test/107 after the mart_category_price_changes build (built from the t_94abe5ec worktree; slot tree 9141934)",
   "what_it_is": "model -> column -> type + measured nullfraction/distinct/min/max; the policy gate compares this against every dbt test"
  },
  "relations": {
