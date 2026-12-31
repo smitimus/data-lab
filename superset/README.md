@@ -204,7 +204,7 @@ processes (plus a red control that reproduces the duplicate without it).
   but not seeded cannot run on a fresh slot.
 - **The support seed has a second caller because `superset-setup` is one-shot
   and runs too early for it.** `superset-setup` starts at stack bring-up, BEFORE
-  the support chain's first run, so on a fresh slot the five `mart_support_*`
+  the support chain's first run, so on a fresh slot the `mart_support_*`
   relations do not exist and `create_support_ops_dashboard.py` DEFERs there.
   `support_complete_pipeline`'s last task `seed_support_dashboard` therefore runs
   the same script (read-only `${CONF}/superset` mount at `/opt/airflow/superset`

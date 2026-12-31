@@ -148,7 +148,7 @@ services:
     # It reads the SAME `Grocery` EDW connection as everything before it, because
     # the two industries share one EDW database and differ only by raw SCHEMA — so
     # it needs no second connection, no second credential and nothing to
-    # provision before it. What it DOES need is its five `mart_support_*`
+    # provision before it. What it DOES need is its `mart_support_*`
     # relations: where they do not exist `find_dataset_ids` cannot register the
     # datasets, no chart can bind, and the seed DEFERS — it prints
     # `DEFERRED: no support dataset resolves — the dashboard is NOT created`,
