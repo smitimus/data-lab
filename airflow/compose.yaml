@@ -405,17 +405,24 @@ services:
       # 5.0 on prod/109) and 5 attempts with 1/3/7/15 s waits — a ~56 s budget.
       # On 2026-12-31 the shared postgres was in an 84.9 s fsync stall (host
       # qmrestore): the apiserver's QueuePool (5 + overflow 10) made each state
-      # read wait 30 s, time out and answer 500, the budget ran out at 12:01:49
-      # and `ingest` died (`API_SERVER_ERROR ... ReadTimeout`) while the child
-      # ingest run went on to succeed — transform and serve were skipped and
-      # dbt never ran for that cycle.
-      # 120 s per attempt covers the measured stall in one attempt when the
-      # request is admitted, and combined with the 5 retries gives ~10 min
-      # (5 x 120 s + 26 s waits) of 30 s pool-wait 500s before the task fails.
-      # Bounded on purpose: one attempt stays under
-      # `scheduler.task_instance_heartbeat_timeout` (300 s), and the supervisor
-      # serves task requests on its own thread (`_handle_socket_comms`), so a
-      # slow call does not delay heartbeats.
+      # read wait its 30 s pool timeout. The poll never received a 500 — the
+      # 5 s client timeout is shorter than the 30 s pool wait — and failed at
+      # 12:01:49.918Z after 39.2 s: five 5 s ReadTimeouts plus the 1/3/7/15 s
+      # waits (`status_code: None, exception_type: ReadTimeout`). `ingest` died
+      # (`API_SERVER_ERROR`) while the child ingest run went on to succeed —
+      # transform and serve were skipped and dbt never ran for that cycle.
+      # 120 s per attempt covers the measured 84.9 s stall in one attempt when
+      # the request is admitted. The ceiling is not the execution-API retry
+      # budget: the supervisor handles incoming requests and heartbeats in ONE
+      # thread (`_monitor_subprocess`; `_handle_socket_comms` exists only on
+      # `InProcessTestSupervisor`), so a blocking poll stops heartbeats. The
+      # scheduler purges any RUNNING task instance whose last heartbeat is
+      # older than `scheduler.task_instance_heartbeat_timeout` (300 s default),
+      # so one 120 s attempt leaves a ~125 s heartbeat gap (safe) and a
+      # sustained stall is capped at ~300 s (about 2 attempts), failing as a
+      # heartbeat timeout rather than an exhausted API budget. A 30 s pool-wait
+      # 500 costs 30 s per attempt (server pool wait < client timeout), so the
+      # 5-attempt budget is ~150-180 s, not 600 s.
       # The apiserver's SQLAlchemy pool is deliberately NOT enlarged: the pool
       # was saturated because every connection was blocked in the same DB
       # stall, and prod's postgres allows 40 connections with 25 already in
