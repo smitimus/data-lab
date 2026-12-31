@@ -458,8 +458,8 @@ ghcr.io/gethomepage/homepage@sha256:4a82cc6e2cd63d709039a9ea8827274751a1bb04575e
 # Boot-verified on prod/109 fresh volume (t_3f34370a): healthy after ~20 s, /health 200
 # {"status":"healthy","details":{"grocery":"healthy"}}, /_stcore/health 200, 4/4 supervisord
 # programs RUNNING, first-boot settled to mode=realtime, content shas and migrations above.
-# (git history at 23e93ab, 2d3fdd8); the live record is the 1.3.23 pin line below.
-# (git history at 23e93ab); the live record is the 1.3.22 pin line below.
+# (git history at 23e93ab, 2d3fdd8, c2eab55); the live record was the 1.3.23 pin line (git history at c2eab55).
+# (git history at 23e93ab); the 1.3.22 pin line was superseded (git history at 2d3fdd8).
 # -------------------------------------------------------------------------------------------
 # --- 261230 (5): RE-PINNED TO 1.3.22 (t_e8b25599; verisim t_b5339905) — GROCERY EVERY CONFIGURED VENDOR CARRIES A DEPARTMENT ---
 # 1.3.22 = source commit 4ae72a13b3c6e1fcd08146a45343d727a895f3fc (VERSION/pyproject
@@ -556,7 +556,79 @@ ghcr.io/gethomepage/homepage@sha256:4a82cc6e2cd63d709039a9ea8827274751a1bb04575e
 # rc 0 from prod/109 before the pull (and from VM115 via registry API). Runtime shas above
 # READ OFF THE PULLED IMAGE on prod/109 (t_da717be7).
 # --- (6) pin line: provenance, children, off-host control and the CVE clause below ---
-docker.io/smiti/verisim-grocery@sha256:a0c5cc8212e63321028741269d56cd6628672cc0b56c5e1d75ae84555a76aaae	# verisim 404d0c9 / release 1.3.23 — SEMA-30 scoped to the supplier assignment epoch; the shared /{industry}/inventory/products route projects supplier_assigned_at (verisim t_6dde0c4a; card t_da717be7) for grocery, pinned by data-lab t_da717be7. source commit 404d0c99d1a6a9aec1c128945aa69f7522114c31 (VERSION/pyproject 1.3.23) = release commit over a4a86ec063fb7646743f95fd367db1957225e075 (land: squash of branch t_6dde0c4a-sema30-assignment-epoch @ dea47d2ba2eb039d7820471ef43c4007f72d9070) over 4ae72a13b3c6e1fcd08146a45343d727a895f3fc (VERSION 1.3.22); 1.3.22 superseded. Runtime vs the pinned 1.3.22 bytes: /app/api/main.py 6c9beca8bda8db359c00488078c270f029b92f53b54f69a6b58810e891fa7a0a (was ec03a6bfa14b38f74c0c50208f7e8f44ca542bad31f966693a65ac806a1017f5; /{industry}/inventory/products now projects ip.supplier_assigned_at behind _has_column(industry, "inv", "products", "supplier_assigned_at) — payload key set 11 -> 12 keys), /app/generator/sql/check_cross_schema_integrity.sql d72cf88742bbce512f15ae7eb21b43e9cbf118d7d84655934b607ea5468748cc (was 90d20e93ab8cb4ef7b898a9930f8625a905bfd2cef4a1ffed341ac54df684320; regenerated, 88 assertions, SEMA-30 gains AND so.created_at >= ip.supplier_assigned_at — the SEMA-14 assignment-epoch seam, write clock so backfilled order rows stay in scope), /app/generator/tests/cross_schema_integrity.py b85038b6… (was 3b96ecf0…), /app/generator/tests/test_supplier_assignment_stability.py bf0d69b8… (was 48537201…), /app/generator/docs/cross_schema_relationship_map.md 978471c2… (was fcbed60e…). Unchanged vs 1.3.22: /app/ui/app.py 448e5030…, /app/generator/main.py d55c31c9…, /entrypoint.sh 11093095…, /app/config.yaml b750ce05…, /app/generator/schema.sql 9350e7aa…, /app/migrations 001-009 and the Python package set (streamlit 1.69.0, fastapi 0.169.1, pillow 13.0.0, setuptools 84.2.1, starlette 1.11.2, uvicorn 0.34.0, pydantic 2.10.4). PUBLISHED TO DOCKER HUB BY GITHUB ACTIONS 2026-12-30T14:28Z — workflow run 52768731157 (`Verisim Grocery CI/CD`, push 404d0c9, created 2026-12-30T14:20:34Z) succeeded: `Generator unit tests + coverage gate` (719 passed, 190 skipped; gas-station + support 339 passed, 34 skipped), `Build standalone image + smoke + API contract tests` and `Push to Docker Hub` all success; tags `1.3.23` and `latest` (OCI labels version=1.3.23 / revision=404d0c99d1a6a9aec1c128945aa69f7522114c31; no bare-SHA tag, PR #123) both answer Docker-Content-Digest sha256:a0c5cc8212e63321028741269d56cd6628672cc0b56c5e1d75ae84555a76aaae (OCI index; amd64 child d92010937afea2c2425fc49f3e9e189102e8264be6a64d16d3135b24f59609b4, plus one unknown/unknown attestation b76ecea00b884cf7df1c085b3241d114bc3c5ad59247183958c63e6d1a5f88ca — no arm64). Off-host control: `docker manifest inspect docker.io/smiti/verisim-grocery@sha256:a0c5cc8212e63321028741269d56cd6628672cc0b56c5e1d75ae84555a76aaae` rc 0 from prod/109 before the pull (and from VM115 via registry API). CHANNEL: Hub-only pin stands (registry lane retired 261219, t_18b938c5). ROLLBACK: 1.3.22 = 5859e96b9d70a1b49bf59fa54ddc0ba0ceec81e354f30c401305a415a4f5b13f (still on Hub, source 4ae72a1); 1.3.17 = 1c0c02da5d15… also on Hub. CVE: CVE: 1 CRITICAL / 113 HIGH (273 MEDIUM) — docs/cve-scan-20261230T1432Z.md, trivy 0.77.0 on prod/109 at 2026-12-30T14:32:06Z, scanned by image id (row `verisim-grocery@a0c5cc8212e6…` of that record, source=local-id — the 1.3.23 bytes were pulled on prod/109 before the scan; all 10 pins scanned, not-scanned 0). Same package set as 1.3.22 (docs/cve-scan-2026-12-30T1207Z.md read 1 CRITICAL / 113 HIGH / 273 MEDIUM — the release changes api/main.py route code and the generator integrity SQL + tests only, no new Python package, no migration change): the residual is unchanged — 1 no-fix CRITICAL (libxml2 CVE-2026-6653), 111 Debian no-fix HIGH (both accept-with-note in docs/cve-decision-2026-12-28.md) and 2 fixable HIGH — jaraco.context 5.3.0 CVE-2026-23949 + wheel 0.45.1 CVE-2026-24049 vendored in the base image's system setuptools 79.0.1 (t_4aad7821 residual). Counts are a DATED RECORD — the Trivy DB moves daily; re-run cve-scan.sh on the next bump.
+# --- 261231: RE-PINNED TO 1.3.24 (t_ef8bebe8; verisim t_111f0462) — SEEDED pos.price_history old_price IS THE PRICE BEFORE THE CHANGE ---
+# 1.3.24 = source commit 9cb3a2790a693b4c3b6a1575f21749a62b9d080f (VERSION/pyproject
+# 1.3.24) = release commit over c0f19f2e011b6a18fbbbde2274a01326830bcf8b (land: squash of
+# branch t_111f0462-price-history-old-price @ 9f57626159d0a2561e1057214ffdbb6e9e70de9e,
+# tree 9d46f079a648e0c996bfcaf2a5798026324ce6c5 == the merge-tree prediction; 1 commit,
+# 2 files, +127/-6) over 404d0c99d1a6a9aec1c128945aa69f7522114c31 (VERSION 1.3.23). 1.3.23
+# superseded (stays on Hub as the rollback, a0c5cc8212e6…); 1.3.22 (5859e96b…) also stays.
+# What changed in the grocery image vs 1.3.23 (2 files):
+# - /app/generator/elasticity.py cdfb3899e1ba90cfa736fd509e96bf2a605dc6fa0ec9aea1deaa1ea5bbd3e8e1
+#   (was ddddf38dbfc978e5eee289607c100fd9c910991185b05e7821c04a131ec59417): sample_price_paths
+#   builds its point grid oldest-first but took points[i + 1] (the NEWER point) as old_price,
+#   so the whole seeded window had old_price = lead(new_price) and an inverted sign on
+#   (new_price - old_price). It now takes points[i - 1] (the older point), with the oldest
+#   recorded point self-referencing (no predecessor) — the same convention the realtime
+#   writer (maybe_update_product_prices) already used. new_price / days_ago / market_index
+#   are byte-identical to 1.3.23 on the same seeds; the grid stays oldest-first, today is
+#   points[-1]. No schema/API/config change.
+# - /app/generator/tests/test_price_walk.py 30b330989ac0f9fd2d9555ea8bc7bcfccfe4a26cc7aecf77a7f33e0eef51a9c6:
+#   section 5 gains 2 tests — seeded rows ordered by changed_at satisfy
+#   old_price = lag(new_price) after the first row (oldest row old == new), and seeded +
+#   realtime rows concatenated form ONE chain. Both FAIL against the 1.3.23 elasticity.py
+#   and PASS on 1.3.24; the branch's grocery/generator/tests run read 721 passed / 190 skipped
+#   (base 719/190).
+# Everything else is byte-identical to 1.3.23: /app/api/main.py 6c9beca8bda8db359c00488078c270f029b92f53b54f69a6b58810e891fa7a0a,
+# /app/ui/app.py 448e503007cf68b2b22bdd3eb45f14dfce0fe0a303017c5c29dff1081257c335,
+# /app/generator/main.py d55c31c9fc6dd2a9c684138a3e0daac342bf274078f57270484dc7f2497ad46c,
+# /entrypoint.sh 11093095d2c3d42db4db494024646c72f091be6c773713733ed7be8280502a1d,
+# /app/config.yaml b750ce05e75b27fe42939139a6d062e702478c2d3d6be901e69f1b9062954f5e,
+# /app/generator/schema.sql 9350e7aa3423f43f449b07add7ec12b7d04e3f0a40afd54f01ed84ea3c22f6f2,
+# /app/migrations 001-009 unchanged (001 70776a7e… / 002 507ee0de… / 003 8cf81e79… /
+# 004 1f82430c… / 005 ec8c03fd… / 006 28cac0d3… / 007 eeaef6a5… / 008 b1a272f9… / 009
+# d228e035…); package set unchanged (streamlit 1.69.0, fastapi 0.169.1, pillow 13.0.0,
+# setuptools 84.2.1, starlette 1.11.2, uvicorn 0.34.0, pydantic 2.10.4). No schema DDL change.
+#
+# DEPLOY CAVEAT — EXISTING SLOTS KEEP THEIR INVERTED SEEDED ROWS: pos.seed_price_history
+# runs only when pos.price_history is EMPTY (bootstrap) and nothing rewrites existing rows,
+# so test/107 and prod/109 keep the already-seeded inverted batches until a fresh bootstrap
+# or a destructive WIPE_AND_RESEED (POST /{industry}/generator/reset). Measured on the live
+# slots 2026-12-31T10:4xZ before the pin move, ordered by (changed_at, price_history_id):
+# test/107 total=3125 checked=2630 chain_breaks=923 first_row_old_ne_new=453; prod/109
+# total=3605 checked=3110 chain_breaks=1979 first_row_old_ne_new=495. Do not wipe either
+# slot without the operator's go — flagged as a needs_input decision card for Chris on
+# t_ef8bebe8 and coordinated with data-dev's t_a98b3fef.
+#
+# PUBLISHED BY GITHUB ACTIONS: the mirror sync push (GitHub main 9cb3a27) ran workflow
+# `Verisim Grocery CI/CD` as run 52949027939, created 2026-12-31T10:34:50Z, success
+# 2026-12-31T10:41:07Z; jobs `Generator unit tests + coverage gate` (721 passed, 190 skipped;
+# coverage 70.02% against the 30% floor; gas-station + support 339 passed, 34 skipped),
+# `Build standalone image + smoke + API contract tests` (300 passed, 1 skipped) and `Push
+# to Docker Hub` all success. Published tags `1.3.24` and `latest` with OCI labels
+# org.opencontainers.image.version=1.3.24 / revision=9cb3a2790a693b4c3b6a1575f21749a62b9d080f
+# → index sha256:5c0db07d897b6ed57671904ed38b782196c505ffa51438313c3698456eb6ef15 (OCI index;
+# amd64 child 772be8d8e300569228ee85962110455e0945e6639cf225b96436145704d12944, plus one
+# unknown/unknown attestation dacf60417a4d9e76b998eb255913acbec6e72cb421d9d9190f7f0381197f0270
+# — no arm64; no bare-SHA tag, PR #123; Hub lists 24 grocery tags). The same push also
+# published 1.3.24 for verisim-support (run 52949027943, success 2026-12-31T10:37:56Z) and
+# verisim-gas-station (run 52949027873, success 2026-12-31T10:39:07Z) — neither pin is
+# moved by this card.
+# Off-host control: `docker manifest inspect docker.io/smiti/verisim-grocery@sha256:5c0db07d897b…`
+# rc 0 from prod/109 before the pull (and from VM115 via the registry API, where the
+# Docker-Content-Digest header for tag 1.3.24 read 5c0db07d897b…).
+# Boot-verified on prod/109 fresh volume (t_ef8bebe8; probe container + volume removed after
+# the run): healthy after 20 s, /health 200 {"status":"healthy","details":{"grocery":"healthy"}},
+# 4/4 supervisord programs RUNNING (api, generator, postgres, ui), first-boot seed log
+# `Seeding 90 days of price_history for 495 products...` / `Seeded 6930 price_history rows`,
+# settled to mode=realtime (last_tick_at 2026-12-31 10:57:06Z) and 8013 pos.price_history
+# rows / 495 products at 10:57:58Z. Chain check on that fresh DB, ordered by
+# (changed_at, price_history_id): total=8013 checked=7518 chain_breaks=0
+# first_row_old_ne_new=0 — the oldest recorded point self-references and the seeded 6930
+# rows + realtime rows form ONE chain. Second boot (container restart): `price_history is
+# not empty; skipping bootstrap seed.`, rows unchanged at 8013 — the seed stays bootstrap-only.
+# --- (7) pin line: provenance, children, off-host control and the CVE clause below ---
+docker.io/smiti/verisim-grocery@sha256:5c0db07d897b6ed57671904ed38b782196c505ffa51438313c3698456eb6ef15	# verisim 9cb3a27 / release 1.3.24 — seeded pos.price_history old_price is the price BEFORE the change (verisim t_111f0462; card t_ef8bebe8) for grocery, pinned by data-lab t_ef8bebe8. source commit 9cb3a2790a693b4c3b6a1575f21749a62b9d080f (VERSION/pyproject 1.3.24) = release commit over c0f19f2e011b6a18fbbbde2274a01326830bcf8b (land: squash of branch t_111f0462-price-history-old-price @ 9f57626159d0a2561e1057214ffdbb6e9e70de9e) over 404d0c99d1a6a9aec1c128945aa69f7522114c31 (VERSION 1.3.23); 1.3.23 superseded. Runtime vs the pinned 1.3.23 bytes: /app/generator/elasticity.py cdfb3899e1ba90cfa736fd509e96bf2a605dc6fa0ec9aea1deaa1ea5bbd3e8e1 (was ddddf38dbfc978e5eee289607c100fd9c910991185b05e7821c04a131ec59417; sample_price_paths old_price = points[i-1] with the oldest recorded point self-referencing — was points[i+1], which inverted the sign of new_price - old_price for the whole seeded window), /app/generator/tests/test_price_walk.py 30b330989ac0f9fd2d9555ea8bc7bcfccfe4a26cc7aecf77a7f33e0eef51a9c6 (2 new chain tests in section 5). Unchanged vs 1.3.23: /app/api/main.py 6c9beca8…, /app/ui/app.py 448e5030…, /app/generator/main.py d55c31c9…, /entrypoint.sh 11093095…, /app/config.yaml b750ce05…, /app/generator/schema.sql 9350e7aa…, /app/migrations 001-009 and the Python package set (streamlit 1.69.0, fastapi 0.169.1, pillow 13.0.0, setuptools 84.2.1, starlette 1.11.2, uvicorn 0.34.0, pydantic 2.10.4). Existing data dirs are NOT rewritten: the corrected old_price appears only on a fresh bootstrap or a destructive WIPE_AND_RESEED (operator decision card on t_ef8bebe8; measured breaks 923/2630 checked on test/107, 1979/3110 on prod/109 before the pin move). PUBLISHED TO DOCKER HUB BY GITHUB ACTIONS 2026-12-31T10:41Z — workflow run 52949027939 (`Verisim Grocery CI/CD`, push 9cb3a27, created 2026-12-31T10:34:50Z) succeeded: `Generator unit tests + coverage gate` (721 passed, 190 skipped; coverage 70.02% vs the 30% floor; gas-station + support 339 passed, 34 skipped), `Build standalone image + smoke + API contract tests` (300 passed, 1 skipped) and `Push to Docker Hub` all success; tags `1.3.24` and `latest` (OCI labels version=1.3.24 / revision=9cb3a2790a693b4c3b6a1575f21749a62b9d080f; no bare-SHA tag, PR #123) both answer Docker-Content-Digest sha256:5c0db07d897b6ed57671904ed38b782196c505ffa51438313c3698456eb6ef15 (OCI index; amd64 child 772be8d8e300569228ee85962110455e0945e6639cf225b96436145704d12944, plus one unknown/unknown attestation dacf60417a4d9e76b998eb255913acbec6e72cb421d9d9190f7f0381197f0270 — no arm64). Off-host control: `docker manifest inspect docker.io/smiti/verisim-grocery@sha256:5c0db07d897b6ed57671904ed38b782196c505ffa51438313c3698456eb6ef15` rc 0 from prod/109 before the pull (and from VM115 via registry API). Boot-verified in a fresh-volume boot on prod/109 (t_ef8bebe8, probe container + volume removed after the run): healthy after 20 s, /health 200 {"status":"healthy","details":{"grocery":"healthy"}}, 4/4 supervisord RUNNING (api, generator, postgres, ui), first boot seeded `Seeding 90 days of price_history for 495 products...` / `Seeded 6930 price_history rows`, settled to mode=realtime (last_tick_at 2026-12-31 10:57:06Z), 8013 pos.price_history rows / 495 products; chain check ordered by (changed_at, price_history_id) = total 8013, checked 7518, chain_breaks 0, first_row_old_ne_new 0; restart moved nothing (`price_history is not empty; skipping bootstrap seed.`, rows unchanged). CHANNEL: Hub-only pin stands (registry lane retired 261219, t_18b938c5). ROLLBACK: 1.3.23 = a0c5cc8212e63321028741269d56cd6628672cc0b56c5e1d75ae84555a76aaae (still on Hub, source 404d0c9); 1.3.22 = 5859e96b9d70… also on Hub. CVE: 1 CRITICAL / 114 HIGH (293 MEDIUM) — docs/cve-scan-20261231T1049Z.md, trivy 0.77.0 on prod/109 at 2026-12-31T10:49:24Z, scanned by image id (row `verisim-grocery@5c0db07d897b…` of that record, source=local-id — the 1.3.24 bytes were pulled on prod/109 before the scan; all 10 pins scanned, not-scanned 0). Same package set as 1.3.23 (docs/cve-scan-20261230T1432Z.md read 1 CRITICAL / 113 HIGH / 273 MEDIUM — the delta is the Trivy DB moving, as the unchanged images moved too: dockhand 1 → 6 HIGH, homepage 26 → 30 HIGH, python:3.12-slim 53 → 54 HIGH and 92 → 112 MEDIUM, hawser 31 → 34 MEDIUM): 114 HIGH = 112 no-fix (106 Debian + 6 libxml2) + the same 2 fixable — jaraco.context 5.3.0 CVE-2026-23949 + wheel 0.45.1 CVE-2026-24049 vendored in the base image's system setuptools 79.0.1 (t_4aad7821 residual). Residual unchanged and accepted in docs/cve-decision-2026-12-28.md (1 no-fix CRITICAL libxml2 CVE-2026-6653, Debian no-fix HIGH, 2 fixable). Counts are a DATED RECORD — the Trivy DB moves daily; re-run cve-scan.sh on the next bump.
 
 # --- smiti/verisim-support — the contact-centre stack's source (t_f335d8ce; re-pin t_15842d6f; re-pin t_6b78c995; re-pin t_b575d11a; re-pin t_32e782a6) -----
 # `verisim-support/compose.yaml` named a PLACEHOLDER TAG until this record: the
