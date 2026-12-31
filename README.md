@@ -336,6 +336,17 @@ host). The `reach-map` check itself runs in 0.5 s. The 53-check tree measured 5 
 full wipe cycle is ~90 min. The slot harness is documented in
 [e2e-testing/README.md](e2e-testing/README.md); CI in [ci/README.md](ci/README.md).
 
+**Root slot host run (t_da0c28a0):** re-measured on prod/109 as root (docker daemon
+reachable) on 2026-12-31 at `c88828b`, from a staged clone with a pure-python `yaml`
+package on `PYTHONPATH`: the `NOTE  slot host detected` line printed and daemon access
+was disabled — **52 PASS / 1 FAIL / 1 SKIP in 5 m 1 s, `VERIFY-ALL: FAIL`, exit 1**
+(the one failure is `docs-counts`, the pre-existing `AGENTS.md` count drift on main;
+the SKIP is `column-profile-rules-guard`, no host postgres binaries). `e2e/test-full-cycle-guard`
+PASS (26 cases, 81 assertions) and `e2e/test-secret-defaults` PASS (276 assertions)
+there; the same `test-secret-defaults.sh` standalone: PASS (276 assertions). `docker ps`
+`{{.Names}}|{{.ID}}` and `docker inspect` `{{.Name}}|{{.Id}}|{{.State.StartedAt}}` were
+identical before and after every run — no container recreated or removed.
+
 ---
 
 ## Management
