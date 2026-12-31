@@ -153,8 +153,10 @@ PASS 0.5 s, `docs-counts` 22/0 (after `8acb058` fixed `AGENTS.md` to 59 custom t
 option 1 (chart `mart_vendor_performance` on Supply Chain and fold the DSD line feed into it). `mart_vendor_performance`
 now reads `stg_inv_dsd_delivery_items` in a supplier-grain CTE (`dsd_line_rollup`) and publishes `dsd_line_count`,
 `dsd_line_product_count`, `dsd_line_units`, `dsd_line_value`, `dsd_avg_unit_cost`, `dsd_line_feed_present`;
-`assert_vendor_performance_is_measurable` gains seven line-feed branches (header reconciliation where SEMA-24 holds,
-flag/NULL contract, product breadth, orphan lines, unit-cost ratio), so all six columns are covered without a new
+`assert_vendor_performance_is_measurable` gains six line-feed branches — `dsd_line_feed_flag_contradiction`,
+`dsd_line_products_exceed_lines`, `dsd_lines_without_deliveries`, `dsd_line_units_disagree_with_header`,
+`dsd_line_value_disagrees_with_header`, `dsd_avg_unit_cost_mismatch` (header reconciliation where SEMA-24 holds is the
+two `*_disagree_with_header` arms) — so all six columns are covered without a new
 singular test (custom tests stay 59) and the `dsd_value_delivered` exemption was removed (coverage 1,062/1,654 columns,
 `1755 passed, 0 failed`; `docs/dbt-test-coverage.md` regenerated). Superset seed `create_missing_dashboards.py` registers
 dataset `mart.mart_vendor_performance` and four dateless `pie` charts on `store_supply_chain` — "Vendor Fill Rate
