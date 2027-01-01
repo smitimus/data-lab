@@ -51,7 +51,8 @@ then fail this run (the paused-child failure in airflow/README.md).
 Schedule: daily at 04:00 UTC (`0 4 * * *`). In America/New_York that is 23:00 ET
 in EST (UTC-5) and 00:00 ET the next day in EDT (UTC-4) — the EST-only
 "23:00 America/New_York" parenthetical this line used to carry was wrong from
-November to March (EST/EDT correction t_c5eac2a1). Measured on test/107 in EST,
+March to November (EDT, UTC-4) and right from November to March (EST, UTC-5)
+(EST/EDT correction t_c5eac2a1). Measured on test/107 in EST,
 2027-01-01: `next_dagrun_logical_date` `2027-01-02 04:00:00+00:00`, and
 `scheduled__2027-01-01T04:00:00+00:00` has logical_date `2026-12-31 23:00:00-05`.
 The cron is evaluated in UTC even though global.env sets TZ=America/New_York —
