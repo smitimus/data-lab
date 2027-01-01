@@ -202,7 +202,7 @@ neither `airflow` nor `psycopg2` installed — what CI's static job gets):
   PASS  test_exec_report_export.py             21 passed, 0 failed    0.2s
   PASS  test_manifest_vs_docs.py               22 passed, 0 failed    0.1s
   PASS  test_retention_registry.py             82 passed, 0 failed    0.6s
-  PASS  test_schedule_zone_claims.py           23 passed, 0 failed    0.2s
+  PASS  test_schedule_zone_claims.py           25 passed, 0 failed    0.2s
   PASS  test_semantic_grain.py                 97 passed, 0 failed    0.1s
   PASS  test_semantic_product_key.py           31 passed, 0 failed    0.1s
   PASS  test_semantic_serve_spec.py            384 passed, 0 failed   0.3s
@@ -214,11 +214,11 @@ neither `airflow` nor `psycopg2` installed — what CI's static job gets):
 
 
 TOTAL: 15 passed, 0 failed, 0 skipped
-checks: 3085 passed, 0 failed (from 13 suite(s) that print a tally)
+checks: 3087 passed, 0 failed (from 13 suite(s) that print a tally)
 ```
 
 `--hermetic` re-runs that tier with `airflow`, `psycopg2`, `requests` and `boto3`
-made unimportable — the same **15 passed, 0 failed, 3085 checks**, which is what
+made unimportable — the same **15 passed, 0 failed, 3087 checks**, which is what
 makes "these are the CI suites" a measurement rather than a claim. A suite that
 needed one of them reddens here and gets `worker` instead.
 

@@ -52,18 +52,28 @@ Only two shapes (t_e1ba77e8):
        at `grocery_retention.py:216`, `support_complete_pipeline.py:51-56`,
        `grocery_complete_pipeline.py:20-25`, `airflow/README.md:362-365`,
        `docs/RETENTION.md:1840` and `apply_retention.py:101-108`.
-  (ii) an explicit measurement date — a full `YYYY-MM-DD` in a sentence that
-       carries the UTC token and the local phrase, and that does NOT equate
-       the two (`=` / `→`), making the local time a dated observation rather
-       than a schedule mapping (`docs/RETENTION.md:250` was written as a dated
-       2026-12-31 measurement; `grocery_freshness.py:14-21` is a dated
-       `2027-01-01 00:00Z run` report). A mapping sentence carrying a date is
-       still a claim — the pre-f5238e3 table said `… UTC = 20:00 … in
-       America/New_York` next to "(measured on both slots, 2026-09-30)" and was
-       wrong from November to March.
+  (ii) an explicit measurement date — a full `YYYY-MM-DD` anywhere in the block,
+       making the local time a dated observation rather than a schedule mapping
+       (`docs/RETENTION.md:250` was written as a dated 2026-12-31 measurement;
+       `RETENTION.md:733` is a dated replay report; `grocery_freshness.py:14-21`
+       is a dated `2027-01-01 00:00Z run` report). A date does NOT excuse a
+       block that states the schedule mapping: a claim is a claim even when the
+       paragraph carries a date. Two mappings are recognised — `=` / `→` between
+       the UTC token and the local time (the pre-f5238e3 table said `… UTC =
+       20:00 … in America/New_York` next to "(measured on both slots,
+       2026-09-30)" and was wrong from November to March) and schedule-causal
+       wording in one sentence, `it is scheduled at 05:00Z, so its cutoff lands
+       at 00:00:0x local` (the pre-0e38c5e `apply_retention.py` docstring
+       paragraph carried 2026-12-07 for a different measurement two sentences
+       earlier). Past tense (`the row landed 19:00 ET`) is still an observation,
+       not a claim.
 
-Everything else FAILS with `path:line` and the offending text. The suite runs
-its own fixture controls (temp files, the shape `test_dag_registry_guard.py`
+Everything else FAILS with `path:line` and the offending text. `line` is the
+line the offending wording sits on inside its block (a docstring paragraph can
+span ten lines); when that differs from the block's first line the finding also
+names the block's start, e.g.
+`apply_retention.py:104 — … (block begins at apply_retention.py:96)`. The suite
+runs its own fixture controls (temp files, the shape `test_dag_registry_guard.py`
 uses for throwaway repos) plus the live repo tree, so a green line means both
 "the scanner has teeth" and "the tree is clean".
 
@@ -180,13 +190,26 @@ def _local_phrase(text: str) -> bool:
     return bool(LOCAL_ZONE_RE.search(text) or LOCAL_WORD_RE.search(text))
 
 
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+# Schedule-causal wording that ties a UTC token to a local reading without `=`:
+# `it is scheduled at 05:00Z, so its cutoff lands at 00:00:0x local`, `the four
+# runs land at 00:00 UTC ... 19:00 ET`. Past tense (`the row landed 19:00 ET`)
+# reports what a run did, so it is not a cue.
+_MAPPING_CUE_RE = re.compile(
+    r"(?i)\b(?:schedul\w*|runs?|fires?|lands?|landing)\s+(?:at|on)\b")
+
+
 def is_clock_mapping(text: str) -> bool:
-    """True when the text equates a UTC schedule token with a local time —
-    `00:00 UTC = 20:00 … America/New_York`, `05:00Z = 00:00`, `0 4 * * * =
-    23:00 ET`, `UTC (= 23:00 ET)`. A mapping is a schedule claim: a nearby date
-    cannot downgrade it to an observation (the pre-f5238e3 table carried
-    "(measured on both slots, 2026-09-30)" and was still wrong from November
-    to March). An `=` outside that pairing (`end_dt=…`, `is_paused=f`,
+    """True when the text states a schedule mapping from a UTC token to a local
+    time — `00:00 UTC = 20:00 … America/New_York`, `05:00Z = 00:00`, `0 4 * * *
+    = 23:00 ET`, `UTC (= 23:00 ET)`, or schedule-causal wording in one sentence
+    (`it is scheduled at 05:00Z, so its cutoff lands at 00:00:0x local`). A
+    mapping is a schedule claim: a date elsewhere in the paragraph cannot
+    downgrade it to an observation (the pre-f5238e3 table carried "(measured on
+    both slots, 2026-09-30)" and was still wrong from November to March; the
+    pre-0e38c5e apply_retention.py paragraph carried 2026-12-07 for a different
+    measurement). An `=` outside that pairing (`end_dt=…`, `is_paused=f`,
     `raw_inv.receipts = 6,807`) is not a clock mapping."""
     for m in re.finditer(r"[=→]", text):
         before = text[max(0, m.start() - 30):m.start()]
@@ -195,13 +218,17 @@ def is_clock_mapping(text: str) -> bool:
             return True
         if _local_phrase(before) and _has_utc_token(after):
             return True
+    for sentence in _SENTENCE_SPLIT_RE.split(text):
+        if (_has_utc_token(sentence) and _local_phrase(sentence)
+                and _MAPPING_CUE_RE.search(sentence)):
+            return True
     return False
 
 
 def dated_observation(text: str) -> bool:
     """(ii) — an explicit measurement date makes a local time a dated
     observation rather than a schedule mapping, unless the same block states
-    the mapping."""
+    the mapping (in a sentence of its own or with the date attached)."""
     if not DATE_RE.search(text):
         return False
     if is_clock_mapping(text):
@@ -211,13 +238,37 @@ def dated_observation(text: str) -> bool:
 
 # ----------------------------------------------------------------- blocks --
 
-def md_blocks(text: str) -> list[tuple[int, str]]:
+class Block:
+    """One logical block of prose: the stripped source lines it was built from
+    and their space-joined text. Keeping the line pieces lets a finding name the
+    line the offending wording sits on rather than the paragraph's first line."""
+
+    __slots__ = ("parts", "start", "text")
+
+    def __init__(self, parts: list[tuple[int, str]]):
+        self.parts = parts
+        self.start = parts[0][0] if parts else 0
+        self.text = " ".join(t for _, t in parts)
+
+    def line_of(self, offset: int) -> int:
+        line = self.start
+        pos = 0
+        for line_no, piece in self.parts:
+            if pos <= offset:
+                line = line_no
+            else:
+                break
+            pos += len(piece) + 1
+        return line
+
+
+def md_blocks(text: str) -> list[Block]:
     """Markdown logical blocks: paragraphs, list items, table rows, headings.
     Fenced code is read in blank-line-separated runs (a fence is a boundary,
     not prose). Continuation lines are joined with a space so wrapped claims
     stay one block."""
     lines = text.splitlines()
-    blocks: list[tuple[int, str]] = []
+    blocks: list[Block] = []
     i = 0
     n = len(lines)
     while i < n:
@@ -228,27 +279,24 @@ def md_blocks(text: str) -> list[tuple[int, str]]:
         start = i + 1
         if stripped.startswith("```"):
             i += 1
-            run: list[str] = []
-            run_start = 0
+            run: list[tuple[int, str]] = []
             while i < n and not lines[i].strip().startswith("```"):
                 body = lines[i].strip()
                 if body:
-                    if not run:
-                        run_start = i + 1
-                    run.append(body)
+                    run.append((i + 1, body))
                 elif run:
-                    blocks.append((run_start, " ".join(run)))
+                    blocks.append(Block(run))
                     run = []
                 i += 1
             if run:
-                blocks.append((run_start, " ".join(run)))
+                blocks.append(Block(run))
             i += 1                      # closing fence
             continue
         if stripped.startswith("|") or stripped.startswith("#"):
-            blocks.append((start, stripped))
+            blocks.append(Block([(start, stripped)]))
             i += 1
             continue
-        buf = [stripped]
+        buf: list[tuple[int, str]] = [(start, stripped)]
         i += 1
         while i < n:
             nxt = lines[i].strip()
@@ -258,73 +306,67 @@ def md_blocks(text: str) -> list[tuple[int, str]]:
                 break
             if re.match(r"^([-*+]|\d+\.)\s", nxt):
                 break
-            buf.append(nxt)
+            buf.append((i + 1, nxt))
             i += 1
-        blocks.append((start, " ".join(buf)))
+        blocks.append(Block(buf))
     return blocks
 
 
-def py_blocks(text: str) -> list[tuple[int, str]]:
+def py_blocks(text: str) -> list[Block]:
     """Python logical blocks: consecutive comment lines (including a trailing
     comment and its `#` continuation lines) as one block, and each string
     literal — docstring or plain — split into blank-line paragraphs with the
     paragraph's own starting line."""
-    blocks: list[tuple[int, str]] = []
+    blocks: list[Block] = []
     try:
         toks = list(tokenize.generate_tokens(io.StringIO(text).readline))
     except (tokenize.TokenError, IndentationError, SyntaxError):
         for ln, line in enumerate(text.splitlines(), 1):
             if line.strip():
-                blocks.append((ln, line.strip()))
+                blocks.append(Block([(ln, line.strip())]))
         return blocks
 
     comments: list[tuple[int, str]] = []
-    strings: list[tuple[int, str]] = []
     for tok in toks:
         if tok.type == tokenize.COMMENT:
             comments.append((tok.start[0], tok.string.strip()))
         elif tok.type == tokenize.STRING:
-            para: list[str] = []
-            para_start = tok.start[0]
+            para: list[tuple[int, str]] = []
             for off, raw in enumerate(tok.string.splitlines()):
                 piece = raw.strip()
                 if piece:
-                    if not para:
-                        para_start = tok.start[0] + off
-                    para.append(piece)
+                    para.append((tok.start[0] + off, piece))
                 elif para:
-                    strings.append((para_start, " ".join(para)))
+                    blocks.append(Block(para))
                     para = []
             if para:
-                strings.append((para_start, " ".join(para)))
+                blocks.append(Block(para))
 
     # A trailing comment and its `#` continuation lines are ONE comment run:
     # they are adjacent by line number even though NL/NEWLINE tokens sit
     # between them. Group the comment tokens by line adjacency; a banner /
     # separator comment (`#`, `# ----`) closes the paragraph so a claim is
     # not joined to a different section of the file.
-    run_start = 0
+    run_parts: list[tuple[int, str]] = []
     run_end = 0
-    run_parts: list[str] = []
     for line_no, line in comments:
         payload = line.lstrip("#").strip()
         if not payload or re.fullmatch(r"[-=_*#~\s]+", payload):
             if run_parts:
-                blocks.append((run_start, " ".join(run_parts)))
+                blocks.append(Block(run_parts))
                 run_parts = []
             continue
         if run_parts and line_no <= run_end + 1:
-            run_parts.append(line)
+            run_parts.append((line_no, line))
             run_end = line_no
         else:
             if run_parts:
-                blocks.append((run_start, " ".join(run_parts)))
-            run_parts = [line]
-            run_start = run_end = line_no
+                blocks.append(Block(run_parts))
+            run_parts = [(line_no, line)]
+            run_end = line_no
     if run_parts:
-        blocks.append((run_start, " ".join(run_parts)))
-    blocks.extend(strings)
-    blocks.sort(key=lambda b: b[0])
+        blocks.append(Block(run_parts))
+    blocks.sort(key=lambda b: b.start)
     return blocks
 
 
@@ -338,10 +380,27 @@ SCAN_SUFFIX_GLOBS = (
 )
 
 
+def claim_offset(block: str) -> int:
+    """Character offset inside `block` of the first wording that makes it a
+    claim — a UTC schedule token, a local-zone phrase or bare `local`. Used to
+    name the line the offending wording is on inside a multi-line block."""
+    offsets: list[int] = []
+    for m in CRON_RE.finditer(block):
+        if m.group(0).count("*") >= 2:
+            offsets.append(m.start())
+    for rx in (CLOCK_UTC_RE, LOCAL_ZONE_RE, LOCAL_WORD_RE):
+        m = rx.search(block)
+        if m:
+            offsets.append(m.start())
+    return min(offsets) if offsets else 0
+
+
 def scan_text(rel_path: str, text: str, blocker) -> list[tuple[str, int, str, str]]:
-    """Findings as `(path, line, reason, excerpt)` for one file."""
+    """Findings as `(path, line, reason, excerpt)` for one file. `line` is the
+    line of the offending wording inside the block, not the block's first line."""
     findings = []
-    for line_no, block in blocker(text):
+    for blk in blocker(text):
+        block = blk.text
         if not in_scope(block):
             continue
         ok, reason = both_seasons(block)
@@ -349,11 +408,12 @@ def scan_text(rel_path: str, text: str, blocker) -> list[tuple[str, int, str, st
             continue
         if dated_observation(block):
             continue
+        line = blk.line_of(claim_offset(block))
+        reason = reason or "unqualified ET time on a UTC schedule token"
+        if line != blk.start:
+            reason += f" (block begins at {rel_path}:{blk.start})"
         excerpt = block if len(block) <= 160 else block[:157] + "..."
-        findings.append((
-            rel_path, line_no,
-            reason or "unqualified ET time on a UTC schedule token",
-            excerpt))
+        findings.append((rel_path, line, reason, excerpt))
     return findings
 
 
@@ -428,6 +488,33 @@ NEGATIVES: list[tuple[str, str, str, int]] = [
      "airflow/dags/grocery_retention.py",
      "# 05:00 UTC = 00:00 ET in EST (UTC-4), 01:00 ET in EDT (UTC-4)\n",
      1),
+
+    # Verbatim paragraph from `git show 3d716ea:airflow/dags/tools/apply_retention.py`
+    # (source lines 96-111; the claim `05:00Z, so its cutoff lands at 00:00:0x
+    # local` is on 104). The date 2026-12-07 dates the off-schedule EDW apply
+    # two sentences earlier and must NOT excuse the schedule-causal sentence.
+    ("N8 verbatim pre-0e38c5e apply_retention docstring paragraph (t_6f59d8dd)",
+     "airflow/dags/tools/apply_retention.py",
+     '"""Retention.\n'
+     '\n'
+     '…and a DAY is deleted whole, or not at all (t_b3ab4bc4). The family and chain rules\n'
+     "make a row's *neighbourhood* atomic; this one makes its *day* atomic, because the\n"
+     'cutoff used to be an instant (`now() - make_interval(days => N)`) over relations whose\n'
+     'integrity invariant is per day. Measured on dev/106, 2026-12-07: an off-schedule EDW\n'
+     'apply at 01:25:16 with the 32-day window cut `raw_timeclock.events` at\n'
+     '`2026-11-05 01:25:16-05` and deleted the two `clock_in` rows of 11-05 while their\n'
+     '`clock_out` siblings survived, which reddened `assert_timeclock_pairs` on the next run\n'
+     '(`FAIL 2`, critical tier). The nightly DAG misses this by LUCK — it is scheduled at\n'
+     '05:00Z, so its cutoff lands at `00:00:0x` local, on a day boundary (measured cutoffs\n'
+     '`00:00:03.5`…`00:00:06.9`, every one taking exactly one whole day) — and a manual run,\n'
+     'a DST shift, a scheduler slip or a day whose first punch is after the slip breaks the\n'
+     'luck. So the cutoff is now **truncated to the start of the business day**\n'
+     '(`cutoff_sql`), every registry entry declares its `grain`, and the audit row records\n'
+     'the instant each relation was actually cut at. The price is at most 23 hours of extra\n'
+     'retention per relation and it is the safe direction: the day that is kept is kept\n'
+     'whole.\n'
+     '"""\n',
+     11),
 ]
 
 POSITIVES: list[tuple[str, str, str]] = [
