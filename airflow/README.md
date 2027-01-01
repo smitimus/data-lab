@@ -2119,10 +2119,12 @@ docker cp <tree>/airflow/dags airflow-worker:/tmp/t_c033bbf2_cand
 bash e2e-testing/test-freshness-history-guard.sh
 ```
 
-Both are green as of 2026-10-04 on CT107: 23/23 property cases, and all five
-mutants (default trigger rule, recorder chained into the pipeline, loader trusting
-the report only, history keyed on `unique_id`, exit code keyed on rows inserted)
-drive the expected case red.
+Both are green as of 2027-01-01 on test/107: 30/30 property cases (the 23
+original ones plus 6a–6f for the pipeline decoupling, t_5cbddf8b), and all five
+mutants (default trigger rule, recorder chained into the pipeline, loader
+trusting the report only, history keyed on `unique_id`, exit code keyed on rows
+inserted) drive the expected case red. The 2026-10-04 snapshot of the same run
+on CT107 was 23/23 cases and `NEGATIVE CONTROL: 6 passed, 0 failed`.
 
 ## The doc counts are checked, not maintained (t_5697f5b4)
 
