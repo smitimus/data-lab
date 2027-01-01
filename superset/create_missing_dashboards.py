@@ -530,8 +530,9 @@ def _main():
     # (`list_mart_datasets` defaults to schema 'mart'), so they are listed
     # separately and merged into the same `ds` map `_bind` resolves against.
     # `setup.py` runs first in the seed chain and registers every one of them; a
-    # table absent here is recorded as a skipped chart and fails the seed above,
-    # never a dashboard quietly short a tile.
+    # table absent here is the fresh-slot state before the serve DAG has run —
+    # `_bind` prints the skip and continues rather than failing the seed, and a
+    # later seed run adds the tile (the mart sections keep the hard failure).
     semantic_tables = [
         # labor / attendance
         "metric_attendance_rate_month",
@@ -648,6 +649,17 @@ def _main():
         for sec in sections:
             ds_id = ds.get(sec["key"])
             if not ds_id:
+                if sec.get("schema") == "semantic":
+                    # A served MetricFlow table that is not materialised yet is a
+                    # legitimate fresh-slot state, not a provisioning defect: the
+                    # serve DAG runs after the marts (setup.py omits its four
+                    # Grocery Overview semantic tiles the same way — see
+                    # superset/README.md "Ordering, and what a fresh seed does").
+                    # Print it and continue; a seed run after the serve DAG
+                    # creates the tile. Mart marts keep the hard failure below.
+                    print(f"  ⏳ Skipping {sec['key']} — semantic table not "
+                          f"materialised yet ({sec['name']})")
+                    continue
                 skipped.append((sec["key"], sec["name"]))
                 continue
             c = create_chart(token, args.superset_url, ds_id, sec["name"],

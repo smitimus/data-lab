@@ -24,6 +24,7 @@ pipeline cycle.
 | `airflow/dags/semantic_serve.py` | THE writer. A declarative `SERVINGS` tuple (24 specs) is compiled with `mf query --explain` and installed with a transactional `CREATE … __build` → `DROP` → `RENAME`, so a failure leaves the previous table intact. |
 | `airflow/dags/grocery_semantic_serve.py` | The DAG (schedule `None`) that runs the writer, triggered by `grocery_complete_pipeline`'s `serve` task **after** `transform`. |
 | `superset/setup.py` | Registers each table as a dataset (`SEMANTIC_TABLES`, schema `semantic`), sets `main_dttm_col` to the spec's `metric_time__*` column, and places four tiles on **Grocery Overview**: gross margin % and fill rate (ratios), YTD revenue (a `big_number` over the day-grain cumulative) and week-over-week revenue growth (derived). |
+| `superset/create_missing_dashboards.py` | Charts the other 20 served tables on their domain dashboards (t_4b92c809): `list_mart_datasets(..., schema="semantic")` resolves the datasets `setup.py` registered (the mart lookup filters schema `mart`), then binds month-grain ratios as `table` tiles (MAX over the one served row per group), the YTD day-grain cumulatives as `big_number_total` (YTD revenue by city as a per-city `table`), and MTD revenue / DoD growth as day-series `table`s. |
 | `airflow/dags/tests/test_semantic_serve_spec.py` | The guard: specs vs the semantic YAMLs, vs `SEMANTIC_TABLES`, vs the chart specs' dataset lookups, vs the DAG wiring. Blocking in CI. |
 
 Why these tables exist at all: a ratio (`fill_rate = picked / requested`), a cumulative
@@ -130,9 +131,10 @@ seed run finish the whole cleanup — chart (this run) → dataset (this run) �
 
 **Ordering, and what a fresh seed does.** The seed runs at stack start, before any pipeline
 run, so `semantic.*` does not exist yet: registration is then SKIPPED with an explicit
-`⏳ Skipping semantic/… — not materialised yet` line per table, and the four tiles are
-omitted from the layout. After the pipeline has run the serve DAG, re-run the seed and they
-are created:
+`⏳ Skipping semantic/… — not materialised yet` line per table, and the 24 semantic tiles
+(4 on Grocery Overview from `setup.py`, 20 on the domain dashboards from
+`create_missing_dashboards.py`) are omitted from the layout. After the pipeline has run the
+serve DAG, re-run the seed and they are created:
 
 ```bash
 # on the slot (CT107), from the deployed tree's root:
