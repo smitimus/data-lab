@@ -1067,10 +1067,11 @@ relations the same way — 18 `raw_inv.stockout_events`, 16 `raw_online.order_ev
 35 `raw_online.order_items`, 3 `raw_online.orders`, 5 `raw_pos.transaction_items`,
 1 `raw_pos.transactions`, 2 `raw_timeclock.events`: 80 rows, each of them a half day.
 
-**Why the nightly run does not hit it, and why that is luck.** `grocery_retention` is
-scheduled at 05:00Z = 00:00 America/New_York, so its cutoff lands at `00:00:0x` local —
-a day boundary. The eight most recent nightly EDW cutoffs in `ops.retention_runs`
-(2026-11-30 … 2026-12-07) are
+**Why the nightly run did not hit it, and why that was luck.** `grocery_retention` is
+scheduled at 05:00 UTC (`0 5 * * *`) — the cron is evaluated in UTC here, see
+`airflow/README.md` — which is `00:00` ET in EST (UTC-5) and `01:00` ET in EDT (UTC-4).
+The eight most recent nightly EDW cutoffs in `ops.retention_runs`
+(2026-11-30 … 2026-12-07) are EST measurements:
 
 | day | cutoff | rows of `raw_timeclock.events` deleted |
 |---|---|---|
@@ -1083,12 +1084,15 @@ a day boundary. The eight most recent nightly EDW cutoffs in `ops.retention_runs
 | 12-06 | `00:00:04.938` | 296 |
 | 12-07 | `00:00:04.508` | 288 |
 
-Every one took exactly one whole day. Anything that moves the run instant inside a day
-breaks that, and four things do: a manual `--apply` (what exposed it), a DST change
-that moves the local schedule to 23:00 or 01:00, a scheduler slip larger than the gap
-to the day's first punch, and a re-run after a failure. The EDW's window is also a day
-wider than the source's, so the day being split is usually one the source has already
-dropped — the same split can then create rows that exist in neither layer's window.
+Every one took exactly one whole day — in EST, and by luck rather than by guarantee:
+the same 05:00 UTC cron lands at `01:00:0x` local in EDT (UTC-4), inside the day.
+Before the day-grain rule below, anything that moved the run instant inside a day
+broke the luck, and four things did: a manual `--apply` (what exposed it), a DST
+change that moves the local schedule from 00:00 to 01:00 (EST → EDT), a scheduler slip
+larger than the gap to the day's first punch, and a re-run after a failure. The EDW's
+window is also a day wider than the source's, so the day being split is usually one the
+source has already dropped — the same split can then create rows that exist in neither
+layer's window.
 
 **The rule.** The cutoff is truncated to the start of the business day:
 
@@ -1097,11 +1101,14 @@ date_trunc('day', (now() - make_interval(days => N)) AT TIME ZONE 'America/New_Y
   AT TIME ZONE 'America/New_York'
 ```
 
-so a run deletes whole days and only whole days, whatever instant it starts at. On a
-nightly run the two rules differ by the seconds since midnight (3.5–6.9 s above), which
-is why the change is invisible there and visible everywhere else. The zone is named
-explicitly rather than inherited, and `test_retention_guard_live.py` asserts the EDW's
-session `TimeZone` is that zone: the models group `event_dt::date` in the **session**
+so a run deletes whole days and only whole days, whatever instant it starts at: the
+whole-day property is now structural, not the schedule's luck. On an EST nightly run
+the two rules differ by the seconds since midnight (3.5–6.9 s above); in EDT the
+instant cutoff lands at 01:00 while the day cutoff still lands at 00:00, an hour apart
+— which is why the change was invisible on EST nights and visible everywhere else.
+The zone is named explicitly rather than inherited, and
+`test_retention_guard_live.py` asserts the EDW's session `TimeZone` is that zone: the
+models group `event_dt::date` in the **session**
 zone, so a session defaulting to UTC would put the truncation at 19:00 local and split
 the business day in exactly the way this section is about. The parentheses around the
 interval are load-bearing — `AT TIME ZONE` binds tighter than `-`, so the unparenthesised

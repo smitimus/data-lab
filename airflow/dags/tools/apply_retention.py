@@ -100,11 +100,14 @@ integrity invariant is per day. Measured on dev/106, 2026-12-07: an off-schedule
 apply at 01:25:16 with the 32-day window cut `raw_timeclock.events` at
 `2026-11-05 01:25:16-05` and deleted the two `clock_in` rows of 11-05 while their
 `clock_out` siblings survived, which reddened `assert_timeclock_pairs` on the next run
-(`FAIL 2`, critical tier). The nightly DAG misses this by LUCK — it is scheduled at
-05:00Z, so its cutoff lands at `00:00:0x` local, on a day boundary (measured cutoffs
-`00:00:03.5`…`00:00:06.9`, every one taking exactly one whole day) — and a manual run,
-a DST shift, a scheduler slip or a day whose first punch is after the slip breaks the
-luck. So the cutoff is now **truncated to the start of the business day**
+(`FAIL 2`, critical tier). Before the day-grain fix below the nightly DAG missed this
+only by LUCK — it is scheduled at 05:00 UTC (`0 5 * * *`, evaluated in UTC), which is
+00:00 ET in EST (UTC-5) and 01:00 ET in EDT (UTC-4), so its EST cutoffs landed at
+`00:00:0x` local, on a day boundary (measured EST cutoffs `00:00:03.5`…`00:00:06.9`,
+every one taking exactly one whole day) — while an EDT night lands at `01:00:0x`,
+inside the day; and a manual run, a DST shift from 00:00 to 01:00, a scheduler slip or
+a day whose first punch is after the slip breaks the luck. So the cutoff is now
+**truncated to the start of the business day**
 (`cutoff_sql`), every registry entry declares its `grain`, and the audit row records
 the instant each relation was actually cut at. The price is at most 23 hours of extra
 retention per relation and it is the safe direction: the day that is kept is kept
