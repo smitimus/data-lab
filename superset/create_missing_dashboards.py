@@ -523,6 +523,48 @@ def _main():
     for tbl in new_tables:
         if tbl not in ds and tbl in registered:
             ds[tbl] = registered[tbl]
+
+    # Served MetricFlow semantic tables (t_4b92c809): the 20 `semantic.metric_*`
+    # datasets registered by `setup.py` (`SEMANTIC_TABLES`) that had no chart.
+    # They live in schema `semantic`, which the mart listing above filters OUT
+    # (`list_mart_datasets` defaults to schema 'mart'), so they are listed
+    # separately and merged into the same `ds` map `_bind` resolves against.
+    # `setup.py` runs first in the seed chain and registers every one of them; a
+    # table absent here is recorded as a skipped chart and fails the seed above,
+    # never a dashboard quietly short a tile.
+    semantic_tables = [
+        # labor / attendance
+        "metric_attendance_rate_month",
+        "metric_no_show_rate_month",
+        "metric_schedule_attainment_rate_month",
+        "metric_labor_cost_variance_month",
+        "metric_ytd_labor_cost_day",
+        # sales / revenue (POS & promotions)
+        "metric_avg_transaction_value_month",
+        "metric_avg_transaction_value_location_month",
+        "metric_discount_rate_pct_month",
+        "metric_gross_margin_pct_location_month",
+        "metric_mtd_revenue_day",
+        "metric_revenue_dod_growth_day",
+        "metric_ytd_revenue_location_day",
+        # fulfillment / supply chain
+        "metric_fulfillment_completion_rate_month",
+        "metric_ytd_fulfillment_volume_day",
+        # inventory / shrink
+        "metric_ytd_shrink_value_day",
+        # loyalty
+        "metric_avg_lifetime_value_month",
+        "metric_avg_points_per_member_month",
+        "metric_avg_loyalty_transaction_value_month",
+        # transport
+        "metric_on_time_delivery_pct_month",
+        "metric_transport_completion_rate_month",
+    ]
+    semantic = list_mart_datasets(token, args.superset_url, grocery_db_id,
+                                  schema="semantic")
+    for tbl in semantic_tables:
+        if tbl in semantic:
+            ds[tbl] = semantic[tbl]
     print()
 
     # ── Step 1b: Refresh dataset column metadata ─────────────────────────────
@@ -784,6 +826,77 @@ def _main():
                 "row_limit": 20,
             },
         },
+        # ── Served MetricFlow metrics — labor (t_4b92c809) ─────────────────
+        # The 20 served `semantic.metric_*` tables that had a dataset and 0
+        # charts (reach-map gap t_4b92c809, decision desk option 1) are charted
+        # on their domain dashboard. The served table is ONE ROW PER MetricFlow
+        # group-by (`airflow/dags/semantic_serve.py` SERVINGS), so MAX over a
+        # group's single row IS that group's value and cannot multiply; `table`
+        # is a NON_TIME_VIZ, so no granularity_sqla is injected (the legacy
+        # endpoint applies its broken rolling window to one). The YTD tile is
+        # the big-number shape the Grocery Overview YTD revenue tile
+        # established: MAX of a non-decreasing day-grain cumulative is its
+        # latest value (measured 0 drops across all 31 day rows on test/107).
+        {
+            "key": "metric_attendance_rate_month",
+            "schema": "semantic",
+            "name": "Semantic Attendance Rate % (monthly)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("attendance_rate", "MAX",
+                                        label="attendance_rate")],
+                "groupby": ["metric_time__month"],
+                "row_limit": 60,
+            },
+        },
+        {
+            "key": "metric_no_show_rate_month",
+            "schema": "semantic",
+            "name": "Semantic No-Show Rate % (monthly)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("no_show_rate", "MAX",
+                                        label="no_show_rate")],
+                "groupby": ["metric_time__month"],
+                "row_limit": 60,
+            },
+        },
+        {
+            "key": "metric_schedule_attainment_rate_month",
+            "schema": "semantic",
+            "name": "Semantic Schedule Attainment Rate (monthly)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("schedule_attainment_rate", "MAX",
+                                        label="schedule_attainment_rate")],
+                "groupby": ["metric_time__month"],
+                "row_limit": 60,
+            },
+        },
+        {
+            "key": "metric_labor_cost_variance_month",
+            "schema": "semantic",
+            "name": "Semantic Labor Cost Variance (monthly)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("labor_cost_variance", "MAX",
+                                        label="labor_cost_variance")],
+                "groupby": ["metric_time__month"],
+                "row_limit": 60,
+            },
+        },
+        {
+            "key": "metric_ytd_labor_cost_day",
+            "schema": "semantic",
+            "name": "Semantic YTD Labor Cost (latest)",
+            "viz": "big_number_total",
+            "params": {
+                "metric": make_metric("ytd_labor_cost", "MAX",
+                                      label="ytd_labor_cost"),
+                "subheader": "year to date, through the latest loaded day",
+                "y_axis_format": "$,.0f",
+            },
+        },
     ]
     _bind(wf_sections, wf_charts)
 
@@ -850,6 +963,21 @@ def _main():
                 "metrics": [make_metric("total_revenue", "SUM")],
                 "groupby": ["ad_name"],
                 "row_limit": 20,
+            },
+        },
+        # Served MetricFlow metric — YTD shrink (t_4b92c809): big-number shape,
+        # MAX of the non-decreasing day-grain cumulative (397 rows on test/107,
+        # 0 drops through 12-31).
+        {
+            "key": "metric_ytd_shrink_value_day",
+            "schema": "semantic",
+            "name": "Semantic YTD Shrink Value (latest)",
+            "viz": "big_number_total",
+            "params": {
+                "metric": make_metric("ytd_shrink_value", "MAX",
+                                      label="ytd_shrink_value"),
+                "subheader": "year to date, through the latest loaded day",
+                "y_axis_format": "$,.0f",
             },
         },
     ]
@@ -1054,6 +1182,35 @@ def _main():
                 "row_limit": 15,
             },
         },
+        # ── Served MetricFlow metrics — fulfillment (t_4b92c809) ───────────
+        # Month-grain completion rate as a table (one row per month; MAX over a
+        # group's single row is its value) and the YTD volume as a big number
+        # (MAX of the non-decreasing day-grain cumulative — 401 day rows on
+        # test/107, 0 drops through 12-31).
+        {
+            "key": "metric_fulfillment_completion_rate_month",
+            "schema": "semantic",
+            "name": "Semantic Fulfillment Completion Rate % (monthly)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("fulfillment_completion_rate", "MAX",
+                                        label="fulfillment_completion_rate")],
+                "groupby": ["metric_time__month"],
+                "row_limit": 60,
+            },
+        },
+        {
+            "key": "metric_ytd_fulfillment_volume_day",
+            "schema": "semantic",
+            "name": "Semantic YTD Fulfillment Volume (latest)",
+            "viz": "big_number_total",
+            "params": {
+                "metric": make_metric("ytd_fulfillment_volume", "MAX",
+                                      label="ytd_fulfillment_volume"),
+                "subheader": "year to date, through the latest loaded day",
+                "y_axis_format": ",.0f",
+            },
+        },
     ]
     _bind(supply_sections, supply_charts)
 
@@ -1142,6 +1299,34 @@ def _main():
                 "granularity_sqla": "load_date",
                 "time_grain_sqla": "P1D",
                 "row_limit": 10000,
+            },
+        },
+        # ── Served MetricFlow metrics — transport (t_4b92c809) ─────────────
+        # Two month-grain ratios from the semantic layer: one row per
+        # `metric_time__month`, so the `table` tile groups by it and MAX is that
+        # month's value.
+        {
+            "key": "metric_on_time_delivery_pct_month",
+            "schema": "semantic",
+            "name": "Semantic On-Time Delivery % (monthly)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("on_time_delivery_pct", "MAX",
+                                        label="on_time_delivery_pct")],
+                "groupby": ["metric_time__month"],
+                "row_limit": 60,
+            },
+        },
+        {
+            "key": "metric_transport_completion_rate_month",
+            "schema": "semantic",
+            "name": "Semantic Transport Completion Rate % (monthly)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("transport_completion_rate", "MAX",
+                                        label="transport_completion_rate")],
+                "groupby": ["metric_time__month"],
+                "row_limit": 60,
             },
         },
     ]
@@ -1273,6 +1458,46 @@ def _main():
                 ],
                 "groupby": ["household_size"],
                 "row_limit": 15,
+            },
+        },
+        # ── Served MetricFlow metrics — loyalty (t_4b92c809) ───────────────
+        # Three month-grain per-member metrics over the loyalty marts: one row
+        # per `metric_time__month`, so the `table` tile groups by it and MAX of
+        # the single row is that month's value (7 months on test/107).
+        {
+            "key": "metric_avg_lifetime_value_month",
+            "schema": "semantic",
+            "name": "Semantic Avg Lifetime Value (monthly)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("avg_lifetime_value", "MAX",
+                                        label="avg_lifetime_value")],
+                "groupby": ["metric_time__month"],
+                "row_limit": 60,
+            },
+        },
+        {
+            "key": "metric_avg_points_per_member_month",
+            "schema": "semantic",
+            "name": "Semantic Avg Points per Member (monthly)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("avg_points_per_member", "MAX",
+                                        label="avg_points_per_member")],
+                "groupby": ["metric_time__month"],
+                "row_limit": 60,
+            },
+        },
+        {
+            "key": "metric_avg_loyalty_transaction_value_month",
+            "schema": "semantic",
+            "name": "Semantic Avg Loyalty Transaction Value (monthly)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("avg_loyalty_transaction_value", "MAX",
+                                        label="avg_loyalty_transaction_value")],
+                "groupby": ["metric_time__month"],
+                "row_limit": 60,
             },
         },
     ]
@@ -1427,6 +1652,106 @@ def _main():
                 ],
                 "groupby": ["department_name"],
                 "row_limit": 15,
+            },
+        },
+        # ── Served MetricFlow metrics — sales / revenue (t_4b92c809) ───────
+        # Seven served revenue tables over `mart_daily_revenue` /
+        # `mart_product_performance`:
+        #  * the month-grain metrics plot one row per month, MAX of the single
+        #    row is that month's value; the two by-city ones group by
+        #    (month, city) — 8 rows, city is the MetricFlow joined grain;
+        #  * `metric_mtd_revenue_day` is MTD so it RESETS at a month boundary —
+        #    it is a day-series `table`, never a big-number MAX (MAX would
+        #    report the month's closing total, not today's);
+        #  * `metric_revenue_dod_growth_day` is a signed day-over-day delta
+        #    (negative rows exist), so a day-series `table` shows both signs;
+        #  * `metric_ytd_revenue_location_day` groups by city and takes MAX per
+        #    city = the latest YTD for that city (cumulative is non-decreasing;
+        #    measured 0 drops through 12-31 across 3 cities / 863 rows on
+        #    test/107 — a table grouped by city, not by day, so the day series
+        #    is never truncated).
+        {
+            "key": "metric_avg_transaction_value_month",
+            "schema": "semantic",
+            "name": "Semantic Avg Transaction Value (monthly)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("avg_transaction_value", "MAX",
+                                        label="avg_transaction_value")],
+                "groupby": ["metric_time__month"],
+                "row_limit": 60,
+            },
+        },
+        {
+            "key": "metric_avg_transaction_value_location_month",
+            "schema": "semantic",
+            "name": "Semantic Avg Transaction Value by Location (monthly)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("avg_transaction_value", "MAX",
+                                        label="avg_transaction_value")],
+                "groupby": ["metric_time__month", "location__city"],
+                "row_limit": 60,
+            },
+        },
+        {
+            "key": "metric_discount_rate_pct_month",
+            "schema": "semantic",
+            "name": "Semantic Discount Rate % (monthly)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("discount_rate_pct", "MAX",
+                                        label="discount_rate_pct")],
+                "groupby": ["metric_time__month"],
+                "row_limit": 60,
+            },
+        },
+        {
+            "key": "metric_gross_margin_pct_location_month",
+            "schema": "semantic",
+            "name": "Semantic Gross Margin % by Location (monthly)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("gross_margin_pct", "MAX",
+                                        label="gross_margin_pct")],
+                "groupby": ["metric_time__month", "location__city"],
+                "row_limit": 60,
+            },
+        },
+        {
+            "key": "metric_mtd_revenue_day",
+            "schema": "semantic",
+            "name": "Semantic MTD Revenue (daily)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("mtd_revenue", "MAX",
+                                        label="mtd_revenue")],
+                "groupby": ["metric_time__day"],
+                "row_limit": 120,
+            },
+        },
+        {
+            "key": "metric_revenue_dod_growth_day",
+            "schema": "semantic",
+            "name": "Semantic Revenue DoD Growth (daily)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("revenue_dod_growth", "MAX",
+                                        label="revenue_dod_growth")],
+                "groupby": ["metric_time__day"],
+                "row_limit": 60,
+            },
+        },
+        {
+            "key": "metric_ytd_revenue_location_day",
+            "schema": "semantic",
+            "name": "Semantic YTD Revenue by Location (latest)",
+            "viz": "table",
+            "params": {
+                "metrics": [make_metric("ytd_revenue", "MAX",
+                                        label="ytd_revenue")],
+                "groupby": ["location__city"],
+                "row_limit": 20,
             },
         },
     ]

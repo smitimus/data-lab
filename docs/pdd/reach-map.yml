@@ -752,50 +752,50 @@ models:
     metric: attendance_rate
     marts: [mart_department_labor]
     datasets: [semantic.metric_attendance_rate_month]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_avg_lifetime_value_month:
     kind: semantic
     metric: avg_lifetime_value
     marts: [mart_loyalty_cohort]
     datasets: [semantic.metric_avg_lifetime_value_month]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_avg_loyalty_transaction_value_month:
     kind: semantic
     metric: avg_loyalty_transaction_value
     marts: [mart_loyalty_cohort]
     datasets: [semantic.metric_avg_loyalty_transaction_value_month]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_avg_points_per_member_month:
     kind: semantic
     metric: avg_points_per_member
     marts: [mart_loyalty_cohort]
     datasets: [semantic.metric_avg_points_per_member_month]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_avg_transaction_value_location_month:
     kind: semantic
     metric: avg_transaction_value
     marts: [mart_daily_revenue]
     datasets: [semantic.metric_avg_transaction_value_location_month]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_avg_transaction_value_month:
     kind: semantic
     metric: avg_transaction_value
     marts: [mart_daily_revenue]
     datasets: [semantic.metric_avg_transaction_value_month]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_discount_rate_pct_month:
     kind: semantic
     metric: discount_rate_pct
     marts: [mart_product_performance]
     datasets: [semantic.metric_discount_rate_pct_month]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_fill_rate_month:
     kind: semantic
     metric: fill_rate
@@ -808,15 +808,15 @@ models:
     metric: fulfillment_completion_rate
     marts: [mart_daily_fulfillment_summary]
     datasets: [semantic.metric_fulfillment_completion_rate_month]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_gross_margin_pct_location_month:
     kind: semantic
     metric: gross_margin_pct
     marts: [mart_product_performance]
     datasets: [semantic.metric_gross_margin_pct_location_month]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_gross_margin_pct_month:
     kind: semantic
     metric: gross_margin_pct
@@ -829,36 +829,36 @@ models:
     metric: labor_cost_variance
     marts: [mart_department_labor]
     datasets: [semantic.metric_labor_cost_variance_month]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_mtd_revenue_day:
     kind: semantic
     metric: mtd_revenue
     marts: [mart_daily_revenue]
     datasets: [semantic.metric_mtd_revenue_day]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_no_show_rate_month:
     kind: semantic
     metric: no_show_rate
     marts: [mart_department_labor]
     datasets: [semantic.metric_no_show_rate_month]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_on_time_delivery_pct_month:
     kind: semantic
     metric: on_time_delivery_pct
     marts: [mart_transport_daily_metrics]
     datasets: [semantic.metric_on_time_delivery_pct_month]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_revenue_dod_growth_day:
     kind: semantic
     metric: revenue_dod_growth
     marts: [mart_daily_revenue]
     datasets: [semantic.metric_revenue_dod_growth_day]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_revenue_wow_growth_week:
     kind: semantic
     metric: revenue_wow_growth
@@ -871,29 +871,29 @@ models:
     metric: schedule_attainment_rate
     marts: [mart_employee_hours_vs_schedule]
     datasets: [semantic.metric_schedule_attainment_rate_month]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_transport_completion_rate_month:
     kind: semantic
     metric: transport_completion_rate
     marts: [mart_transport_daily_metrics]
     datasets: [semantic.metric_transport_completion_rate_month]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_ytd_fulfillment_volume_day:
     kind: semantic
     metric: ytd_fulfillment_volume
     marts: [mart_daily_fulfillment_summary]
     datasets: [semantic.metric_ytd_fulfillment_volume_day]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_ytd_labor_cost_day:
     kind: semantic
     metric: ytd_labor_cost
     marts: [mart_department_labor]
     datasets: [semantic.metric_ytd_labor_cost_day]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_ytd_revenue_day:
     kind: semantic
     metric: ytd_revenue
@@ -906,15 +906,15 @@ models:
     metric: ytd_revenue
     marts: [mart_daily_revenue]
     datasets: [semantic.metric_ytd_revenue_location_day]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
   semantic.metric_ytd_shrink_value_day:
     kind: semantic
     metric: ytd_shrink_value
     marts: [mart_shrink_analysis]
     datasets: [semantic.metric_ytd_shrink_value_day]
-    status: gap
-    gap_card: t_4b92c809
+    status: reaches
+    gap_card: null
 
 datasets:
   mart.mart_attendance_compliance:
@@ -1342,63 +1342,100 @@ datasets:
       - name: "Generator Transactions per Day"
         dashboards: ["Data Quality & Operations"]
   semantic.metric_attendance_rate_month:
-    charts: []
+    charts:
+      - name: "Semantic Attendance Rate % (monthly)"
+        dashboards: ["Store — Workforce, Attendance & Labor Cost"]
   semantic.metric_avg_lifetime_value_month:
-    charts: []
+    charts:
+      - name: "Semantic Avg Lifetime Value (monthly)"
+        dashboards: ["Store — Loyalty & Retention"]
   semantic.metric_avg_loyalty_transaction_value_month:
-    charts: []
+    charts:
+      - name: "Semantic Avg Loyalty Transaction Value (monthly)"
+        dashboards: ["Store — Loyalty & Retention"]
   semantic.metric_avg_points_per_member_month:
-    charts: []
+    charts:
+      - name: "Semantic Avg Points per Member (monthly)"
+        dashboards: ["Store — Loyalty & Retention"]
   semantic.metric_avg_transaction_value_location_month:
-    charts: []
+    charts:
+      - name: "Semantic Avg Transaction Value by Location (monthly)"
+        dashboards: ["Store — Sales, Promotions & Pricing"]
   semantic.metric_avg_transaction_value_month:
-    charts: []
+    charts:
+      - name: "Semantic Avg Transaction Value (monthly)"
+        dashboards: ["Store — Sales, Promotions & Pricing"]
   semantic.metric_discount_rate_pct_month:
-    charts: []
+    charts:
+      - name: "Semantic Discount Rate % (monthly)"
+        dashboards: ["Store — Sales, Promotions & Pricing"]
   semantic.metric_fill_rate_month:
     charts:
       - name: "Semantic Fill Rate % (monthly)"
         dashboards: ["Grocery Overview"]
   semantic.metric_fulfillment_completion_rate_month:
-    charts: []
+    charts:
+      - name: "Semantic Fulfillment Completion Rate % (monthly)"
+        dashboards: ["Store — Supply Chain & Fulfillment"]
   semantic.metric_gross_margin_pct_location_month:
-    charts: []
+    charts:
+      - name: "Semantic Gross Margin % by Location (monthly)"
+        dashboards: ["Store — Sales, Promotions & Pricing"]
   semantic.metric_gross_margin_pct_month:
     charts:
       - name: "Semantic Gross Margin % (monthly)"
         dashboards: ["Grocery Overview"]
   semantic.metric_labor_cost_variance_month:
-    charts: []
+    charts:
+      - name: "Semantic Labor Cost Variance (monthly)"
+        dashboards: ["Store — Workforce, Attendance & Labor Cost"]
   semantic.metric_mtd_revenue_day:
-    charts: []
+    charts:
+      - name: "Semantic MTD Revenue (daily)"
+        dashboards: ["Store — Sales, Promotions & Pricing"]
   semantic.metric_no_show_rate_month:
-    charts: []
+    charts:
+      - name: "Semantic No-Show Rate % (monthly)"
+        dashboards: ["Store — Workforce, Attendance & Labor Cost"]
   semantic.metric_on_time_delivery_pct_month:
-    charts: []
+    charts:
+      - name: "Semantic On-Time Delivery % (monthly)"
+        dashboards: ["Store — Transport & Fleet"]
   semantic.metric_revenue_dod_growth_day:
-    charts: []
+    charts:
+      - name: "Semantic Revenue DoD Growth (daily)"
+        dashboards: ["Store — Sales, Promotions & Pricing"]
   semantic.metric_revenue_wow_growth_week:
     charts:
       - name: "Semantic Revenue WoW Growth (weekly)"
         dashboards: ["Grocery Overview"]
   semantic.metric_schedule_attainment_rate_month:
-    charts: []
+    charts:
+      - name: "Semantic Schedule Attainment Rate (monthly)"
+        dashboards: ["Store — Workforce, Attendance & Labor Cost"]
   semantic.metric_transport_completion_rate_month:
-    charts: []
+    charts:
+      - name: "Semantic Transport Completion Rate % (monthly)"
+        dashboards: ["Store — Transport & Fleet"]
   semantic.metric_ytd_fulfillment_volume_day:
-    charts: []
+    charts:
+      - name: "Semantic YTD Fulfillment Volume (latest)"
+        dashboards: ["Store — Supply Chain & Fulfillment"]
   semantic.metric_ytd_labor_cost_day:
-    charts: []
+    charts:
+      - name: "Semantic YTD Labor Cost (latest)"
+        dashboards: ["Store — Workforce, Attendance & Labor Cost"]
   semantic.metric_ytd_revenue_day:
     charts:
       - name: "Semantic YTD Revenue (latest)"
         dashboards: ["Grocery Overview"]
   semantic.metric_ytd_revenue_location_day:
-    charts: []
+    charts:
+      - name: "Semantic YTD Revenue by Location (latest)"
+        dashboards: ["Store — Sales, Promotions & Pricing"]
   semantic.metric_ytd_shrink_value_day:
-    charts: []
+    charts:
+      - name: "Semantic YTD Shrink Value (latest)"
+        dashboards: ["Shrink & Promotions"]
 
-gap_cards:
-  t_4b92c809:
-    title: "20 of 24 served MetricFlow metric tables have no Superset chart"
-    rows: [semantic.metric_attendance_rate_month, semantic.metric_avg_lifetime_value_month, semantic.metric_avg_loyalty_transaction_value_month, semantic.metric_avg_points_per_member_month, semantic.metric_avg_transaction_value_location_month, semantic.metric_avg_transaction_value_month, semantic.metric_discount_rate_pct_month, semantic.metric_fulfillment_completion_rate_month, semantic.metric_gross_margin_pct_location_month, semantic.metric_labor_cost_variance_month, semantic.metric_mtd_revenue_day, semantic.metric_no_show_rate_month, semantic.metric_on_time_delivery_pct_month, semantic.metric_revenue_dod_growth_day, semantic.metric_schedule_attainment_rate_month, semantic.metric_transport_completion_rate_month, semantic.metric_ytd_fulfillment_volume_day, semantic.metric_ytd_labor_cost_day, semantic.metric_ytd_revenue_location_day, semantic.metric_ytd_shrink_value_day]
+gap_cards: {}
