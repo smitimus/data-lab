@@ -1837,9 +1837,10 @@ cannot come back. When adding a table: use a column that is an *event* time
 
 ## Operating notes
 
-* The DAG runs daily at **05:00 UTC** (00:00 ET — Airflow's cron is UTC here, see
-  `airflow/README.md`), after the 00:00 UTC pipeline run and clear of the 06:00 one,
-  `max_active_runs=1` (retention is a writer).
+* The DAG runs daily at **05:00 UTC** (= 00:00 ET in EST, UTC-5; 01:00 ET in EDT,
+  UTC-4 — Airflow's cron is UTC here, see `airflow/README.md`), after the 00:00 UTC
+  pipeline run and clear of the 06:00 one, `max_active_runs=1` (retention is a
+  writer).
 * `--max-rows` (default 5,000,000) refuses a plan larger than it: a window typo that
   would take a whole table is a failure, not a delete. `--days 0` is refused outright.
 * Dry-run any change to the registry first:

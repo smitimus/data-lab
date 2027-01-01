@@ -213,7 +213,8 @@ with build_dag(
     description="Delete-by-date retention on the raw layer and the verisim source (docs/RETENTION.md)",
     default_args=default_args,
     start_date=datetime(2026, 11, 15),
-    schedule="0 5 * * *",          # 05:00 UTC = 00:00 ET; after the 00:00 UTC
+    schedule="0 5 * * *",          # 05:00 UTC = 00:00 ET in EST (UTC-5),
+                                    # 01:00 ET in EDT (UTC-4); after the 00:00 UTC
                                     # pipeline run and clear of the 06:00 one
                                     # (cron is UTC here — DEFAULT_TIMEZONE is unset)
     catchup=False,
