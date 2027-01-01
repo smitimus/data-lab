@@ -3,7 +3,7 @@
 run_all.py — the one entrypoint for `airflow/dags/tests` (t_bddc7add)
 =====================================================================
 
-39 suites live in this directory. Before this file, TWO of them had a caller
+40 suites live in this directory. Before this file, TWO of them had a caller
 (`.github/workflows/data-lab-ci.yml` runs `test_manifest_vs_docs.py
 --packages-only` and `test_semantic_serve_spec.py`) and the other 33 were
 documented one command at a time in `airflow/README.md`. Nothing listed them,
@@ -54,14 +54,16 @@ THE TIERS, and which of them block CI
            to a scratch schema. Run on a slot, never in CI:
            `run_all.py --tier live` (or `--all` inside the worker).
 
-TWO `static` SUITES READ THE REPO TREE, WHICH THE WORKER DOES NOT MOUNT
-----------------------------------------------------------------------
+THREE `static` SUITES READ THE REPO TREE, WHICH THE WORKER DOES NOT MOUNT
+------------------------------------------------------------------------
 `test_manifest_vs_docs.py` reads `AGENTS.md`, `docs/` and the dbt one-liners;
-`test_semantic_serve_spec.py` reads `superset/setup.py` (the seed). Neither is in
+`test_semantic_serve_spec.py` reads `superset/setup.py` (the seed);
+`test_schedule_zone_claims.py` reads `airflow/README.md` and
+`docs/RETENTION.md` (the schedule-zone docs guard). None is in
 the airflow image: `airflow-worker` mounts `<repo>/airflow/dags` at
 `/opt/airflow/dags` and `<repo>/airflow/dbt` at `/opt/airflow/dbt` and NOTHING
 else (`airflow/compose.yaml`), so the `find_repo_root()` this file mirrors from
-them finds no repo above `/opt/airflow/dags/tests`. (Four suites define that
+them finds no repo above `/opt/airflow/dags/tests`. (Five suites define that
 predicate; the other two — `test_semantic_grain.py`,
 `test_semantic_product_key.py` — fall back to the mounted dbt tree and run in the
 worker.) Measured on dev/CT106, 2026-12-07, tree at
@@ -89,7 +91,7 @@ part of its predicate) but a `.git` ancestor says this is a checkout: a tree tha
 lost its marker fails, it does not become the worker's skip. Only a directory with
 neither a repo root nor a `.git` above it is the worker mount.
 
-Running the battery from a complete checkout runs both (they resolve their own
+Running the battery from a complete checkout runs all three (they resolve their own
 paths there and need no flag — a `--superset` argument could not help, the runner
 derives its paths from this file and would be missing the identical tree), and CI
 runs each on its own step (`OWN_CI_STEP`). Passing the suite a path the CONTAINER
@@ -97,7 +99,7 @@ cannot see is not an option, so this is the whole contract.
 
 A tier whose prerequisite this environment lacks is SKIPPED with the reason and
 counted, never silently dropped — `--all` on the host prints
-`11 passed, 0 failed, 23 skipped` and says why each tier was skipped.
+`15 passed, 0 failed, 25 skipped` and says why each tier was skipped.
 
 WHY THERE IS A REGISTRY, AND WHAT KEEPS IT HONEST
 -------------------------------------------------
@@ -145,7 +147,7 @@ TIERS = ("static", "worker", "live")
 def find_repo_root(start):
     """The checkout root above `start`, or None.
 
-    The SAME predicate the two repo-tree suites use (`AGENTS.md` +
+    The SAME predicate the three repo-tree suites use (`AGENTS.md` +
     `airflow/dbt/grocery`), because the battery must decide whether a suite CAN
     run with exactly the question the suite asks itself — a different test here
     would either skip a suite that would have run, or run one that cannot.
@@ -188,7 +190,7 @@ CHECKOUT_ROOT = find_checkout_root(HERE)
 
 # Suites whose input is the REPO TREE — outside the two directories the worker
 # mounts — with the files that must exist under the repo root for them to work.
-# See "TWO `static` SUITES READ THE REPO TREE" in the module docstring: measured
+# See "THREE `static` SUITES READ THE REPO TREE" in the module docstring: measured
 # on dev/CT106 (t_4e9ae68c), running them where the tree is absent gave one
 # permanent red line (4 failed checks on /opt/data-lab/superset/setup.py, which
 # the container does not have) and one vacuous green (`SKIP no doc claims
@@ -198,6 +200,7 @@ CHECKOUT_ROOT = find_checkout_root(HERE)
 # FAILURE (a partial checkout is a defect, and the suites cannot judge it).
 REPO_TREE_FILES = {
     "test_manifest_vs_docs.py": ("AGENTS.md",),
+    "test_schedule_zone_claims.py": ("airflow/README.md", "docs/RETENTION.md"),
     "test_semantic_serve_spec.py": ("superset/setup.py",),
 }
 
@@ -277,6 +280,10 @@ SUITES = {
         "static",
         "the retention registry and its refusal logic — no DB (the live half is "
         "test_retention_guard_live.py)"),
+    "test_schedule_zone_claims.py": (
+        "static",
+        "reads airflow/dags + tools source, airflow/README.md and docs/RETENTION.md "
+        "text only — no Airflow, no DB"),
     "test_semantic_grain.py": (
         "static",
         "the MetricFlow YAMLs only — --verify-uniqueness is the warehouse half"),
