@@ -440,7 +440,7 @@ table dropped. Protected-docs handoff unchanged (`agents-counts-t_94abe5ec.patch
 pending grocery patch; `test_manifest_vs_docs.py --project airflow/dbt/grocery` still 16 passed /
 6 failed until it lands; this card adds no `AGENTS.md` count claim).
 
-**Update 2027-01-01 — t_4b92c809 landed (`839a234`, base `f6f054f`), PDD D2 gap closed (8 of 8).**
+**Update 2027-01-01 — t_4b92c809 landed (`839a234` + `cb7bb33`, base `f6f054f`), PDD D2 gap closed (8 of 8).**
 Decision desk option 1 (chart all 20 served metric tables on their domain dashboards). The reach map
 had measured 20 of the 24 served `semantic.metric_*` tables as `gap` — dataset registered, 0 charts.
 `superset/create_missing_dashboards.py` now resolves the semantic-schema datasets
@@ -493,8 +493,10 @@ sections keep the fail-loud rule.
 Seed inventory **86 datasets / 154→174 charts**. Reach map re-rendered: `PASS reach-map: 55 sources
 (55 reach visual, 0 gap); 83 models (0 gap); 86 datasets, 174 charts; 0 gap cards` rc 0; `t_4b92c809`
 removed from `gap_cards` (`gap_cards: {}`). Live test/107: slot tree refreshed
-`34f0bdc`→`839a234` (backup refs/heads/pre-refresh-20270101T102554Z; `global.env` sha256 unchanged
-`ab53e06f…`; dirty tracked files were all main content or older main revisions — `--force`),
+`34f0bdc`→`839a234`→`cb7bb33` (backups refs/heads/pre-refresh-20270101T102554Z and
+`…103523Z`; `global.env` sha256 unchanged `ab53e06f…`); `cb7bb33` added the fresh-slot deferral
+above and the second `verify_seed.sh` run on it was green again (seed exit 0 / 0 `✗` lines, all 24
+semantic charts already present and re-asserted, chart-data gate 174/174).
 `init.sh --seed-only` resynced `_conf/` (1 of 27 files differed: `_conf/superset/create_missing_dashboards.py`);
 `superset-setup` exit 0 / 0 `✗` lines → charts 167–186 created, dashboards 21 / 18 / 17 / 7 / 13 / 10
 charts; `superset/verify_seed.sh` → **every chart on 14 dashboard(s) returns data (174 chart(s))**,
@@ -672,7 +674,7 @@ differences). A row marked `reaches` names its real charts; a `gap` row
 must carry a gap card id; a missing/renamed seed chart, a stale map reference or a stale
 `reach.md` fails the check.
 
-| Reach state (measured 2027-01-01 at `839a234`) | Count |
+| Reach state (measured 2027-01-01 at `cb7bb33`) | Count |
 |---|---|
 | Ingested dbt source tables (41 grocery + 14 support) | **55** |
 | → `reaches visual` (names ≥1 Superset chart/tile) | **55** |
@@ -692,14 +694,14 @@ must carry a gap card id; a missing/renamed seed chart, a stale map reference or
 | ~~`t_94abe5ec`~~ **CLOSED** (`f7a46dd`) | price history: `mart_category_price_changes` over `stg_pos_price_history` (one row per category), charted on `store_pos_promotions` (1 `table` tile: "Price Change Activity by Category") | `raw_pos.price_history` + the mart now `reaches` (no longer listed) |
 | ~~`t_474c3b27`~~ **CLOSED** (`88cf952`) | support categories + customers: two dateless snapshot marts over `stg_support_categories` / `stg_support_customers` (`mart_support_category_mix`, one row per ticket category_id; `mart_support_customer_value`, one row per source tier), charted on Contact Center Operations (3 tiles: `table` "Ticket Mix by Category", `pie` "Support Contacts by Customer Value Band", `table` "Customer Value Band Profile") | `raw_support.categories`, `raw_support.customers` + both marts now `reaches` (no longer listed) |
 | ~~`t_7ace43a5`~~ **CLOSED** (`a1514bd`) | three unvisualised marts: `mart_fulfillment_operations` (dataset 66) 0 charts, `mart_inventory_summary` (dataset 5) 0 charts and `mart_labor_cost_as_of` with no dataset, now registered (new dataset 91, `main_dttm_col='scheduled_date'`, `NEW_MARTS`) and charted on Data Quality & Operations (3 `pie` tiles: "Fulfillment Status Breakdown" `COUNT(fulfillment_id)` by `fulfillment_status`; "Stock Status Breakdown" `COUNT(stock_id)` by `stock_status`; "Labor Cost Rate Basis" `COUNT(employee_id)` by `rate_source`; dashboard 12 15→18 charts) | all three marts now `reaches` (no longer listed); no dbt source or model change |
-| ~~`t_4b92c809`~~ **CLOSED** (`839a234`) | 20 of 24 served MetricFlow metric tables had no chart: `create_missing_dashboards.py` resolves the semantic-schema datasets (`list_mart_datasets(schema="semantic")`, registered by `setup.py` `SEMANTIC_TABLES`) and binds 20 tiles on their domain dashboards — HR & Labor 5, POS & Promotions 7, Supply Chain & Fulfillment 2, Shrink & Promotions 1, Loyalty & Retention 3, Transport & Fleet 2; month-grain ratios are `table` tiles (MAX over the single served row per group), three YTD day-grain cumulatives are `big_number_total` (MAX of the non-decreasing series), YTD revenue by city is a per-city `table`, MTD revenue and DoD growth are day-series `table`s | all 20 `semantic.metric_*` rows now `reaches` (no longer listed); no dbt source or model change |
+| ~~`t_4b92c809`~~ **CLOSED** (`839a234`, `cb7bb33`) | 20 of 24 served MetricFlow metric tables had no chart: `create_missing_dashboards.py` resolves the semantic-schema datasets (`list_mart_datasets(schema="semantic")`, registered by `setup.py` `SEMANTIC_TABLES`) and binds 20 tiles on their domain dashboards — HR & Labor 5, POS & Promotions 7, Supply Chain & Fulfillment 2, Shrink & Promotions 1, Loyalty & Retention 3, Transport & Fleet 2; month-grain ratios are `table` tiles (MAX over the single served row per group), three YTD day-grain cumulatives are `big_number_total` (MAX of the non-decreasing series), YTD revenue by city is a per-city `table`, MTD revenue and DoD growth are day-series `table`s | all 20 `semantic.metric_*` rows now `reaches` (no longer listed); no dbt source or model change |
 
 Reconciliation: no open card at filing time covered these scopes (register D2-03/DEF-01 was
 the freshness dashboard, fixed `8418c38`); the eight cards were new, created `blocked` with
 `parents=[t_c92cbb06]` because a dispatched worker cannot park `scheduled` — promote /
 schedule them when Chris scopes them. `t_3927c122` closed at `c675389`, `t_7154d311` closed at `e008a71`,
 `t_28a1142a` closed at `0316343`, `t_6dbe206b` closed at `30ada01`, `t_94abe5ec` closed at `f7a46dd`,
-`t_474c3b27` closed at `88cf952`, `t_7ace43a5` closed at `a1514bd` and `t_4b92c809` closed at `839a234`
+`t_474c3b27` closed at `88cf952`, `t_7ace43a5` closed at `a1514bd` and `t_4b92c809` closed at `839a234` + `cb7bb33`
 (2027-01-01); no gap card remains and the map's `gap_cards` is `{}`.
 `docs/pdd/reach.md` §1–§3 names every source
 row's datasets and charts (174-chart dataset → chart index) and §4 lists the gap cards.
@@ -783,13 +785,13 @@ Awaiting Chris's expansion list. Nothing is filed as runnable; no D3 card was cr
     fixed `61728e9`). `docs-counts` (`test_manifest_vs_docs.py`) was **4 failed** on `4f64521`
     (`AGENTS.md` 58 custom tests vs 59) and is fixed by `8acb058` (`t_3eb43232`): 22 passed, 0 failed.
   - (e) the reach map is complete — every data point reaches a semantic model, dataset, and a chart/graph —
-    **MET** (`839a234`, 2027-01-01): `docs/pdd/reach-map.yml` / `docs/pdd/reach.md` exist and `scripts/check_reach_map.py` passes
+    **MET** (`839a234` + `cb7bb33`, 2027-01-01): `docs/pdd/reach-map.yml` / `docs/pdd/reach.md` exist and `scripts/check_reach_map.py` passes
     (`55 sources (55 reach visual, 0 gap); 83 models (0 gap); 86 datasets, 174 charts; 0 gap cards`, register §3b);
     every one of the 55 ingested source tables reaches a visual (0 source gaps) and every one of the 83 model
     rows (59 marts + 24 served `semantic.metric_*` tables) reaches a chart (0 model gaps).
     `t_3927c122` closed at `c675389`, `t_7154d311` closed at `e008a71`, `t_28a1142a` closed at `0316343`,
     `t_6dbe206b` closed at `30ada01`, `t_94abe5ec` closed at `f7a46dd`, `t_474c3b27` closed at `88cf952`,
-    `t_7ace43a5` closed at `a1514bd` and `t_4b92c809` closed at `839a234` — no gap card remains.
+    `t_7ace43a5` closed at `a1514bd` and `t_4b92c809` closed at `839a234` + `cb7bb33` — no gap card remains.
     The D2 exit gate still reads NOT MET pending (a)–(d).
 - **D3 entry: CLOSED** — D1 and D2 exit are not met and no override is recorded on this card.
 
