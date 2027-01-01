@@ -359,9 +359,19 @@ until the seed was re-run by hand.
   the manual run it protects). `docs/RETENTION.md` §3g and §5.
 - **The cron is evaluated in UTC, not ET.** `AIRFLOW__CORE__DEFAULT_TIMEZONE` is unset,
   so `TZ=America/New_York` in `global.env` only moves the container clock. The four runs
-  land at **00:00 / 06:00 / 12:00 / 18:00 UTC = 20:00 / 02:00 / 08:00 / 14:00 in
-  America/New_York** (measured on both slots, 2026-09-30). The `grocery_complete_pipeline`
-  docstring claimed "ET" until this note.
+  land at **00:00 / 06:00 / 12:00 / 18:00 UTC** — that is
+  **19:00 / 01:00 / 07:00 / 13:00 ET in EST** (UTC-5) and
+  **20:00 / 02:00 / 08:00 / 14:00 ET in EDT** (UTC-4). Quote the UTC schedule or name
+  the zone: the 00:00 UTC run lands on the previous ET evening, so the ET clock reads an
+  hour earlier in winter and the EDT-only table is wrong from November to March.
+  Measured on test/107 in EST, 2027-01-01: `airflow dags next-execution
+  grocery_complete_pipeline` → `2027-01-01T12:00:00+00:00` (= 07:00 EST), and the
+  `dag_run` logical dates `scheduled__2027-01-01T06:00:00+00:00` → `2027-01-01
+  01:00:00-05`, `scheduled__2027-01-01T00:00:00+00:00` → `2026-12-31 19:00:00-05`,
+  `scheduled__2026-12-31T18:00:00+00:00` → `2026-12-31 13:00:00-05`. The 2026-09-30
+  snapshot this line used to quote was taken in EDT and read as plain "ET". The
+  `grocery_complete_pipeline` docstring claimed "ET" until this note (and carried the
+  EDT-only numbers until t_bfa87fa7).
 - It is **armed by provisioning, not by a human**: `infra/scripts/app-layer.sh` step 8
   (and `infra/restore.md` » "Step 5: Enable Airflow DAGs") unpause the same list on
   every slot they provision — the chain (`grocery_complete_pipeline` plus the three
