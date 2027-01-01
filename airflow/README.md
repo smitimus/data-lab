@@ -298,7 +298,7 @@ The only thing that ever runs them is `grocery_complete_pipeline`, which *is* sc
 | `grocery_ingest_api` | `None` | the parent's `ingest` task |
 | `grocery_dbt` | `None` | the parent's `transform` task |
 | `grocery_semantic_serve` | `None` | the parent's `serve` task, **after** `transform` — materialises the served MetricFlow metrics into `semantic.*` (see "Served MetricFlow metrics" below). **Must be UNPAUSED**: a paused DAG does not execute a triggered DagRun, so the parent's `serve` task would sit in `wait_for_completion` until its 20-minute `execution_timeout` and then fail the run — measured on CT107 2026-11-22 (a `queued` run 40 s after the trigger, `success` 90 s after `airflow dags unpause`). It is armed by `e2e-testing/full-cycle.sh` after a reseed **and** by the provisioning path (`infra/scripts/app-layer.sh` step 8, nine DAGs; `infra/restore.md` step 5 names the same nine) — the paused-child failure above is *why* it belongs in that list, not a reason it stays out — infra `2c6072f`, card **t_0a732573** |
-| `grocery_freshness` | `0 */6 * * *` | the scheduler, independently of the chain — armed by provisioning like the rest (`is_paused=f` on dev/106 and test/107, measured 2026-11-15) |
+| `grocery_freshness` | `30 */6 * * *` | the scheduler, independently of the chain — armed by provisioning like the rest (`is_paused=f` on dev/106 and test/107, measured 2026-11-15). **Half an hour AFTER the pipeline tick, not on it (t_5cbddf8b)**: sharing `0 */6 * * *` made the monitoring DAG read raw mid-reload (`ERROR STALE` on `raw_transport.load_items` at 19:00:05 ET 2026-12-31, between the ingest's truncate and its insert at 19:00:06.996) and made `record_source_freshness` parse a torn `target/sources.json` while `grocery_dbt` ran dbt in the same project (12-31 00:00Z run red; JSONDecodeError at the same char offset on both attempts two minutes apart). The offset is the first decoupling: the check also waits on `wait_for_loads_at_rest` (the umbrella's own metadata-DB ingest interlock) and both freshness tasks own `target/freshness/` instead of the transform's `target/` |
 | `grocery_retention` | `0 5 * * *` | the scheduler — delete-by-date retention on the raw layer **and** the verisim source DB (EDW first, then source). Two Airflow Variables: `grocery_retention_raw_days` (default 32) and `grocery_retention_source_days` (default 31, the generator's published minimum — the tool refuses below it). The EDW's MUST stay above the source's (32 vs 31): the ingest can re-read anything the source still holds, so a tighter EDW window re-creates children whose parents it deleted, and the tool refuses an EDW `--apply`/`--verify` below `min_source_retention_days + 1`. The source connection needs no DSN: it reuses the ingest's `VERISIM_DB_*`. Its **last** task, `refresh_rederived`, MIRRORS what the source prune RE-DERIVED back into raw (`docs/RETENTION.md` §3g): the repair rewrites derived columns **in place**, so a route watermarked on `created_at` can never see the change — the mirror reloads every `SOURCE_REDERIVE` relation (`raw_pos.loyalty_point_transactions` today) through that relation's own ingest route with `strategy='full'`, then re-reads the routes it references in a topological, parents-last order. It is gated behind `verify_source`, writes `/opt/airflow/data/retention-refresh.json`, and carries a 60-minute `execution_timeout`. Policy: `docs/RETENTION.md` (t_bfeb43d3, t_6bd8199e, t_6159aa95, t_dcc91646, t_228c84fa, t_ede10b7c, t_7182a9d9) |
 | `grocery_ops_volume` | `35 * * * *` | the scheduler, independently of the chain (t_5a0dbd70) |
 | `airflow_metadata_maintenance` | `45 3 * * *` | the scheduler — bounded retention for Airflow's own version tables: `dag_version` rows older than 14 days, keeping the newest version per `dag_id` and skipping any version a `task_instance` still references (that version is run history). `serialized_dag`/`dag_code` cascade from it and are never deleted directly. Dry run by default; the DAG passes `--apply`. **Airflow 3 blocks the metastore from task code** (`supervisor.py:block_orm_access` rewrites `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN` to `airflow-db-not-allowed:///`), so this task re-exports the DSN from `AIRFLOW_METADATA_DSN` — carried by `airflow/compose.yaml` from `global.env` under a name the scrub leaves alone — inside its own shell. Without that the run fails in ~1 s with `UNAVAILABLE: cannot reach the Airflow metadata DB` while a `docker exec … ` run of the same tool succeeds (t_77e29cbc). Root cause of the 1,122-row `serialized_dag`, the 3.3.0 de-dup behaviour, and the verification queries: `docs/metadata-db-retention.md` (t_7d7292c1) |
@@ -2091,6 +2091,22 @@ is a script rather than a dbt model:
   synthesizes an `error` row for every declared source the report omits —
   a vanished raw table is the failure most worth having history of, and it is
   exactly the one that yields no report row.
+* **The monitoring DAG is decoupled from the pipeline window (t_5cbddf8b).**
+  `grocery_freshness` used to share `grocery_complete_pipeline`'s `0 */6 * * *`
+  tick, and two races followed (measured on test/107): `check_source_freshness`
+  read `raw_transport.load_items` inside the ingest's TRUNCATE/INSERT window and
+  reported `ERROR STALE` on data that was landing at that instant (2027-01-01
+  00:00Z run, attempt 2 green two minutes later), and `record_source_freshness`
+  failed BOTH attempts two minutes apart with `JSONDecodeError` at the same char
+  offset on `target/sources.json` while `grocery_dbt` ran dbt in the same
+  project (12-31 00:00Z run, DAG red). Now: the schedule is `30 */6 * * *` (30
+  min out of the pipeline tick), `check_source_freshness` waits on
+  `wait_for_loads_at_rest` (the umbrella's own metadata-DB ingest interlock, so
+  an overrunning or manual ingest holds it), both freshness tasks use their own
+  `--target-path` (`dbt/grocery/target/freshness/`, still under the gitignored
+  `target/`), and the recorder's `load_json` re-reads an artifact that fails to
+  parse before raising. `dags/tests/test_freshness_history.py` cases 6a–6f pin
+  all three.
 
 Run the guards:
 

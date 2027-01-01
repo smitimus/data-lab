@@ -45,7 +45,11 @@ Cases:
   4b a manifest-only source becomes an explicit 'error' row
   4c the loader's status vocabulary matches dbt's FreshnessStatus exactly
   4d the history table is keyed so a source BLOCK rename cannot fork history
-  4e the loader's exit code treats a re-run of the same check as SUCCESS
+  4e  the loader's exit code treats a re-run of the same check as SUCCESS
+  6a grocery_freshness is NOT on the pipeline's 6-hourly tick          <- t_5cbddf8b
+  6b/6c check + recorder use the same PRIVATE --target-path (target/freshness)
+  6d check waits for no ingest in flight (wait_for_loads_at_rest)
+  6e load_json re-reads a torn (mid-write) artifact, then raises if still bad
   5  the DDL and the loader agree on the column list
 
 Run INSIDE the airflow-worker container (needs airflow, and psycopg2 for an
@@ -59,9 +63,11 @@ Paths are overridable so the suite can be pointed at a candidate tree
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import sys
+import tempfile
 
 DAGS_DIR = os.environ.get("DAGS_DIR", "/opt/airflow/dags")
 LOADER = os.environ.get("LOADER", os.path.join(DAGS_DIR, "tools",
@@ -259,6 +265,90 @@ def main():
     check("5 the status CHECK constraint covers all four dbt statuses",
           all(f"'{s}'" in ddl for s in DBT_STATUSES),
           "a new dbt status must fail loudly, not vanish")
+
+    # ------------------------------------------------- decoupling (t_5cbddf8b) --
+    # The monitoring DAG used to share grocery_complete_pipeline's `0 */6 * * *`
+    # tick and the transform's `target/`. On test/107 that read a raw table
+    # mid-reload (`ERROR STALE` on raw_transport.load_items during the ingest's
+    # TRUNCATE/INSERT) and a torn target/sources.json (JSONDecodeError at the
+    # same char offset on both attempts, while grocery_dbt ran dbt in the same
+    # project). Three decouplings, each pinned here.
+
+    # 6a: the monitoring check is not on the pipeline's tick.
+    fresh_schedule = getattr(fresh, "schedule", None)
+    check("6a grocery_freshness is NOT on the pipeline tick (0 */6 * * *)",
+          isinstance(fresh_schedule, str) and fresh_schedule != "0 */6 * * *",
+          f"schedule={fresh_schedule!r}")
+
+    chk_cmd = getattr(fresh.task_dict.get("check_source_freshness"),
+                      "bash_command", "") or ""
+    rec_fresh = fresh.task_dict.get("record_source_freshness")
+    rec_fresh_cmd = getattr(rec_fresh, "bash_command", "") or ""
+
+    def target_path_of(command):
+        m = re.search(r"--target-path\s+(\S+)", command)
+        return m.group(1) if m else None
+
+    chk_target = target_path_of(chk_cmd)
+    rec_target = target_path_of(rec_fresh_cmd)
+    # 6b: the check writes its artifacts to its OWN target directory, not to
+    # the project's `target/` (which grocery_dbt rewrites).
+    check("6b check_source_freshness uses its own --target-path (not the transform's target/)",
+          chk_target is not None and chk_target.rstrip("/").split("/")[-1] != "target",
+          f"--target-path={chk_target!r}")
+    # 6c: the recorder reads the SAME private directory the check just wrote.
+    check("6c record_source_freshness reads that same private --target-path",
+          rec_target is not None and rec_target == chk_target,
+          f"check={chk_target!r} record={rec_target!r}")
+
+    # 6d: the check cannot run while an ingest is in flight — a full-reload
+    # route is TRUNCATE then INSERT, so a check overlapping one reads a table
+    # that is legitimately empty.
+    chk_fresh = fresh.task_dict.get("check_source_freshness")
+    upstream = getattr(chk_fresh, "upstream_task_ids", set())
+    waiter = fresh.task_dict.get("wait_for_loads_at_rest")
+    check("6d check_source_freshness waits for no ingest in flight",
+          waiter is not None and "wait_for_loads_at_rest" in upstream,
+          f"upstream={sorted(upstream)}")
+
+    # 6e: an artifact torn mid-write is retried, and an artifact that is still
+    # malformed raises after the attempts are spent (never recorded as empty).
+    workdir = tempfile.mkdtemp(prefix="t_5cbddf8b_")
+    torn_path = os.path.join(workdir, "sources.json")
+    with open(torn_path, "w") as fh:
+        fh.write('{"metadata": {"generated_at": "2026-01-01T00:00:00Z"}, "resul')
+    calls = []
+
+    def complete_the_write(_delay):
+        calls.append(1)
+        with open(torn_path, "w") as fh:
+            fh.write('{"metadata": {"generated_at": "2026-01-01T00:00:00Z"}, '
+                     '"results": []}')
+
+    recovered = loader.load_json(torn_path, attempts=3, delay=0, sleep=complete_the_write)
+    check("6e a torn JSON artifact is re-read and parsed",
+          isinstance(recovered, dict) and "metadata" in recovered and len(calls) == 1,
+          f"reads_retried={len(calls)}")
+    still_torn = os.path.join(workdir, "still_torn.json")
+    with open(still_torn, "w") as fh:
+        fh.write('{"results": [')
+    raised = False
+    tries = []
+
+    def count_only(_delay):
+        tries.append(1)
+
+    try:
+        loader.load_json(still_torn, attempts=3, delay=0, sleep=count_only)
+    except json.JSONDecodeError:
+        raised = True
+    check("6e an always-malformed artifact still raises after the attempts",
+          raised and len(tries) == 2, f"sleeps={len(tries)} raised={raised}")
+
+    # 6f: the loader honours --target-path (the recorder's side of 6c).
+    check("6f record_source_freshness.py accepts --target-path",
+          "--target-path" in src and "target_path" in inspect_source(loader.record),
+          "flag + record(..., target_path=…)")
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:

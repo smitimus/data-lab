@@ -41,8 +41,9 @@ Two reasons, both about the history being useful exactly when the platform is un
   be recorded as `row_count IS NULL` + `count_error`. That is handled (and visible in
   `ops.edw_volume_daily.uncountable`), but a series with avoidable nulls in it is a worse
   measurement. At `:35` the load has normally committed (~15 min measured).
-* It is still clear of `grocery_freshness` (`0 */6`) and of `grocery_retention`
-  (`0 5 * * *`), so no two DAGs contend for the worker at the same minute.
+* It is still clear of `grocery_freshness` (`30 */6`, which no longer sits on the
+  pipeline tick either — t_5cbddf8b) and of `grocery_retention` (`0 5 * * *`), so no
+  two DAGs contend for the worker at the same minute.
 
 A collision is not a correctness risk even when one happens: `count(*)` takes ACCESS SHARE,
 so MVCC gives it the state before or after the load, never a half-loaded table. The sweep
