@@ -308,6 +308,34 @@
 #          5c0db07d897b… (still on Hub). The reviewed record and CVE clause are in
 #          docs/image-pins.lock; the dated re-scan is docs/cve-scan-20261231T1436Z.md.
 
+# 270101 (1) - THE FALLBACK MOVES TO 1.3.26 — SEEDED pos.price_history OWN DRIFT
+#          ACCUMULATES AND CARRIES ITS VARIANCE SHARE (t_e4472168; verisim card
+#          t_cc3bd1c3). 1.3.26 = Gitea main 1b6308e (release commit over c665bfa =
+#          fast-forward of branch t_cc3bd1c3-own-drift @ c665bfa: 99a66ef [fix] +
+#          c665bfa [doc reword], tree 326ce422… == merge-tree prediction, over 4d368fa;
+#          VERSION/pyproject 1.3.26). grocery/generator/elasticity.py sample_price_paths
+#          own drift now accumulates backward as a real cumulative drift and carries
+#          the documented (1 - price_market_factor_weight) variance share (~35% at the
+#          shipped 0.65) over the legacy 0.05 * (1 - w) total width; it had used
+#          own[min(own)] (always own[0] = 1.0) and applied (1 - w) twice. vs the 1.3.25
+#          bytes /app/generator/elasticity.py 5a504c0b… (was cdfb3899…),
+#          /app/generator/config.py 8527f061… (was 53ddc425…; doc comment only),
+#          /app/generator/tests/test_price_elasticity.py 4be15b48… (was f93e9ee0…;
+#          new own-drift test) and /app/config.yaml 37ceed4d… (was b750ce05…; comment
+#          only) moved; api/main.py 6c9beca8…, ui/app.py 448e5030…, generator/main.py
+#          d55c31c9…, entrypoint.sh 11093095…, schema.sql 9350e7aa…, check_cross_schema_
+#          integrity.sql 7a8e09a8…, migrations 001-009 and the package set unchanged.
+#          No schema DDL or API route change; seeded-value distribution only (seed
+#          runs only while pos.price_history is EMPTY — existing slots keep their old
+#          rows until a repeat TRUNCATE + restart, after a decision). Published by
+#          GitHub Actions `Verisim Grocery CI/CD` run 53128941845 (push 1b6308e,
+#          success 2027-01-01T11:08Z): tags `1.3.26` / `latest` (OCI labels version=1.3.26
+#          / revision=1b6308e38d5248ff1a0bc0fc49a3f54f213810a8; no bare-SHA tag, PR #123)
+#          answer index sha256:185735171d73… (amd64 child 397d3979a33a…, plus one
+#          unknown/unknown attestation 3b6a1745d51e… — no arm64). Rollback 1.3.25 =
+#          64bae740845b… (still on Hub). The reviewed record and CVE clause are in
+#          docs/image-pins.lock; the dated re-scan is docs/cve-scan-20270101T1125Z.md.
+
 services:
 
   verisim-grocery:
@@ -433,20 +461,19 @@ services:
     # actually run; do not infer it from this file.
     #
     # The default below is the last digest THIS REPO published and verified
-    # (verisim 4d368fa / release 1.3.25, 2026-12-31 — see the 261231 (2) note at the
-    # top of this file). 1.3.25 is the CI-published release whose SEMA-16 assertion is
-    # scoped to the originating store order's write clock — COALESCE(so.created_at,
-    # se.created_at) >= ip.supplier_assigned_at (joins inv.products ip, LEFT JOIN
-    # fulfillment.orders fo, LEFT JOIN ordering.store_orders so; verisim t_d51fc2ca):
-    # vs the 1.3.24 bytes /app/generator/sql/check_cross_schema_integrity.sql is
-    # 7a8e09a8… (was d72cf887…) and the integrity spec af8d5d7a… (was b85038b6…),
-    # test_supplier_assignment_stability.py c0fce1c1… (was bf0d69b8…), and
-    # cross_schema_relationship_map.md 75f5f19a… (was 978471c2…) moved; /app/api/main.py
-    # 6c9beca8…, /app/ui/app.py 448e5030…, /app/generator/main.py d55c31c9…,
-    # /entrypoint.sh 11093095…, /app/config.yaml b750ce05…, /app/generator/schema.sql
-    # 9350e7aa…, /app/generator/elasticity.py cdfb3899…, /app/migrations 001-009 and the
-    # package set unchanged — every contract property 1.3.9/1.3.10 introduced is
-    # unchanged.
+    # (verisim 1b6308e / release 1.3.26, 2027-01-01 — see the 270101 (1) note at the
+    # top of this file). 1.3.26 is the CI-published release whose seeded pos.price_history
+    # own drift accumulates backward and carries the documented (1 -
+    # price_market_factor_weight) variance share over the legacy 0.05 * (1 - w) total
+    # width (verisim t_cc3bd1c3): vs the 1.3.25 bytes /app/generator/elasticity.py is
+    # 5a504c0b… (was cdfb3899…), /app/generator/config.py 8527f061… (was 53ddc425…; doc
+    # comment only), /app/generator/tests/test_price_elasticity.py 4be15b48… (was
+    # f93e9ee0…; new own-drift test) and /app/config.yaml 37ceed4d… (was b750ce05…;
+    # comment only) moved; /app/api/main.py 6c9beca8…, /app/ui/app.py 448e5030…,
+    # /app/generator/main.py d55c31c9…, /entrypoint.sh 11093095…, /app/generator/schema.sql
+    # 9350e7aa…, /app/generator/sql/check_cross_schema_integrity.sql 7a8e09a8…,
+    # /app/migrations 001-009 and the package set unchanged — every contract property
+    # 1.3.9/1.3.10 introduced is unchanged.
     # It is what a clone
     # with no `.env` pin runs, so a fresh slot
     # still comes up on real, pullable bytes instead of failing at `compose config`.
@@ -462,7 +489,7 @@ services:
     # 41 TABLE_CONFIGS routes, and it carries 160c473 / 5849c64 / 76aae63 — the three
     # fixes that made the site-local override on dev/106 necessary in the first
     # place (t_b3be20ca), so that override has no reason to exist any more.
-    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:64bae740845b22663e09fc7176a58e5e46272cc4fb20ca855fd17d107d88babb}
+    image: docker.io/smiti/verisim-grocery@${VERISIM_IMAGE_DIGEST:-sha256:185735171d732c798a8fd6116e7adb794b3329e1279b79b05761c471d80e602f}
     # A digest pin is immutable, so a pull can only re-fetch the same bytes or fail:
     # `missing` keeps `compose up` from chasing a registry manifest that does not exist
     # on a host that already holds the pinned image. A host that does NOT hold them

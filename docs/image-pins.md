@@ -448,7 +448,7 @@ CHECK: PASS` at or above the 60-assertion floor plus that host's running-contain
 section. Failures page ntfy directly and via the job's `failure_deliver`; success is
 silent.
 
-## Current state (CVE re-pin batch 2026-12-28 + verisim 1.3.15 image-size, 1.3.16 support keyset-cursor 1.3.17 CI-published, 1.3.18 support voice-outbound, 1.3.19 support team-lead-routing, 1.3.20 support training-lifecycle, 1.3.21 support ticket-first-response and 1.3.22 grocery vendor-coverage 1.3.23 grocery SEMA-30 assignment-epoch re-pins + the slot-local hawser pin — newest scan cve-scan-20261231T1436Z.md; decision cve-decision-2026-12-28.md; objectstore RustFS 1.0.7 → 1.1.0 and aws-cli 2.43.5 → 2.44.8; dockhand v1.0.48 → v1.0.62; homepage v2.9.1 → v2.11.0; python:3.12-slim refreshed 3.12.16 build; verisim-grocery 1.3.17 (2026-12-29), verisim-grocery 1.3.22 (2026-12-30), verisim-grocery 1.3.23 (2026-12-30), verisim-grocery 1.3.24 (2026-12-31), verisim-grocery 1.3.25 (2026-12-31); verisim-support 1.3.17 (2026-12-29), verisim-support 1.3.18 (2026-12-30), verisim-support 1.3.19 (2026-12-30), verisim-support 1.3.20 (2026-12-30), verisim-support 1.3.21 (2026-12-30); Marmot catalog images added 2026-12-20; slot-local hawser added 2026-12-29)
+## Current state (CVE re-pin batch 2026-12-28 + verisim 1.3.15 image-size, 1.3.16 support keyset-cursor 1.3.17 CI-published, 1.3.18 support voice-outbound, 1.3.19 support team-lead-routing, 1.3.20 support training-lifecycle, 1.3.21 support ticket-first-response and 1.3.22 grocery vendor-coverage 1.3.23 grocery SEMA-30 assignment-epoch re-pins + the slot-local hawser pin — newest scan cve-scan-20270101T1125Z.md; decision cve-decision-2026-12-28.md; objectstore RustFS 1.0.7 → 1.1.0 and aws-cli 2.43.5 → 2.44.8; dockhand v1.0.48 → v1.0.62; homepage v2.9.1 → v2.11.0; python:3.12-slim refreshed 3.12.16 build; verisim-grocery 1.3.17 (2026-12-29), verisim-grocery 1.3.22 (2026-12-30), verisim-grocery 1.3.23 (2026-12-30), verisim-grocery 1.3.24 (2026-12-31), verisim-grocery 1.3.25 (2026-12-31), verisim-grocery 1.3.26 (2027-01-01); verisim-support 1.3.17 (2026-12-29), verisim-support 1.3.18 (2026-12-30), verisim-support 1.3.19 (2026-12-30), verisim-support 1.3.20 (2026-12-30), verisim-support 1.3.21 (2026-12-30); Marmot catalog images added 2026-12-20; slot-local hawser added 2026-12-29)
 
 | image | pin | registry | CVE (CRIT/HIGH) |
 |---|---|---|---|
@@ -456,7 +456,7 @@ silent.
 | `amazon/aws-cli` | `907b541299a1…` (2.44.8) | reachable (Docker Hub) | 0 / 0 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) |
 | `fnsys/dockhand` | `ec63e06a52b4…` (v1.0.62) | reachable (Docker Hub; `latest` == v1.0.62) | 0 / 1 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (was 4 / 54 on v1.0.48: the 4 CRITICAL are gone; 1 fixable HIGH, parse5 8.0.1 → 8.1.1) |
 | `ghcr.io/gethomepage/homepage` | `4a82cc6e2cd6…` (v2.11.0) | reachable (ghcr.io; `latest` == v2.11.0) | 0 / 26 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (was 0 / 36 on v2.9.1; 25 fixable base packages + 1 no-fix promzard) |
-| `docker.io/smiti/verisim-grocery` | `64bae740845b…` (1.3.25) | **reachable** (Docker Hub, published 2026-12-31T14:23Z by GitHub Actions run 52979796267 — grocery CI success after SEMA-16 is scoped to the originating store order's write clock (verisim t_d51fc2ca: `AND COALESCE(so.created_at, se.created_at) >= ip.supplier_assigned_at`), tags `1.3.25` + `latest` with OCI labels version=1.3.25 / revision=4d368fa; 1.3.24 `5c0db07d897b…` stays on Hub as the rollback; pinned literally since 261219 — estate registry lane retired) | 1 / 114 — [scan 20261231T1436Z](cve-scan-20261231T1436Z.md) (293 MEDIUM; same package set as 1.3.24 — 1 no-fix CRITICAL (libxml2 CVE-2026-6653) + 112 no-fix HIGH (106 Debian + 6 libxml2) + 2 fixable vendoring artefacts remain; the counts match 1.3.24's 114/293 scan) |
+| `docker.io/smiti/verisim-grocery` | `185735171d73…` (1.3.26) | **reachable** (Docker Hub, published 2027-01-01T11:08Z by GitHub Actions run 53128941845 — grocery CI success after the seeded `pos.price_history` own drift accumulates and carries its variance share (verisim t_cc3bd1c3: `sample_price_paths` own drift backward-cumulative, `(1 - w)` share of the seeded log-price variance), tags `1.3.26` + `latest` with OCI labels version=1.3.26 / revision=1b6308e; 1.3.25 `64bae740845b…` stays on Hub as the rollback; pinned literally since 261219 — estate registry lane retired) | 1 / 114 — [scan 20270101T1125Z](cve-scan-20270101T1125Z.md) (293 MEDIUM; same package set as 1.3.25 — 1 no-fix CRITICAL (libxml2 CVE-2026-6653) + 112 no-fix HIGH (106 Debian + 6 libxml2) + 2 fixable vendoring artefacts remain; the delta from 1.3.25's 114/293 scan is the Trivy DB moving) |
 | `smiti/verisim-support` | `a2f9fdfbf6a7…` (1.3.21) | **reachable** (Docker Hub, published 2026-12-30T11:31Z by GitHub Actions run 52740250976 — support CI success, tags `1.3.21` + `latest` with OCI labels version=1.3.21 / revision=9a34c1a; 1.3.20 `a8bfed36…` stays on Hub as the rollback) | 1 / 113 — [scan 2026-12-30T1137Z](cve-scan-2026-12-30T1137Z.md) (273 MEDIUM; same package set as 1.3.20 — 1 no-fix CRITICAL libxml2 CVE-2026-6653 + 111 Debian no-fix HIGH + 2 fixable vendoring artefacts t_4aad7821) |
 | `python:3.12-slim` | `df5f432edede…` (3.12.16) | reachable (Docker Hub; refreshed build 2026-12-23) | 0 / 53 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (12 fixable HIGH closed vs the `5e2bdb1b` build; 53 no-fix remain, accept-with-note) |
 | `ghcr.io/marmotdata/marmot` | `4be8ddd2c6d6…` (0.16.3) | reachable (ghcr.io, public) | 0 / 1 — [scan 2026-12-28T0630Z](cve-scan-2026-12-28T0630Z.md) (no-fix go-jose; accept-with-note in [the decision](cve-decision-2026-12-28.md); pin == latest) |
@@ -566,7 +566,31 @@ residual is the same 1 no-fix CRITICAL (libxml2 CVE-2026-6653) + 111 Debian no-f
 `latest` as index `7511efd3…` (OCI labels version=1.3.16 / revision=b447cea); 1.3.15
 (`5c66c48c…`) stays on Hub as the rollback. A count is a dated record; a re-pin re-scans.
 
-The newest record is [`cve-scan-20261231T1436Z.md`](cve-scan-20261231T1436Z.md)
+The newest record is [`cve-scan-20270101T1125Z.md`](cve-scan-20270101T1125Z.md)
+(Trivy 0.77.0 on prod/109, `--host root@192.168.3.9`, 2027-01-01T11:24:43Z), the re-scan
+taken when the grocery pin moved to **1.3.26** (t_e4472168; verisim t_cc3bd1c3 — seeded
+`pos.price_history` own drift now accumulates backward and carries the documented
+`(1 - price_market_factor_weight)` variance share (~35% at the shipped 0.65) over the legacy
+`0.05 * (1 - w)` total width, where `sample_price_paths` had used `own[min(own)]` and applied
+`(1 - w)` twice; own share of log-price variance median 0.356 / mean 0.545 across 200 seeds,
+`log(price) ~ log(market)` R² mean 0.661; no schema DDL or API route change — seeded-value
+distribution only; Gitea main `1b6308e`, VERSION 1.3.26): all 10 entries scanned,
+`not-scanned: 0`. The moved row reads **1 CRITICAL / 114 HIGH / 293 MEDIUM** —
+`verisim-grocery@185735171d73…` (`source=local-id`: the 1.3.26 bytes were pulled on prod/109
+before the scan; same package set as 1.3.25, [scan 20261231T1436Z](cve-scan-20261231T1436Z.md)
+read 1 / 114 / 293 — the delta is the Trivy DB moving). `Verisim Grocery CI/CD` run
+53128941845 succeeded at 2027-01-01T11:08Z on the mirror push of `1b6308e` and published
+`1.3.26` + `latest` as index `185735171d73…` (OCI labels version=1.3.26 / revision=1b6308e; no
+bare-SHA tag, PR #123); `1.3.25` (`64bae740845b…`) stays on Hub as the rollback. Existing
+slots keep their old seeded rows until a repeat `TRUNCATE pos.price_history` + generator
+restart (decision) — test/107's 1.3.24-reseeded rows carry the old own jitter, prod/109's are
+1.3.23-era. Residual unchanged and accepted in
+[`cve-decision-2026-12-28.md`](cve-decision-2026-12-28.md): 1 no-fix CRITICAL (libxml2
+CVE-2026-6653) + 112 no-fix HIGH (106 Debian + 6 libxml2) + 2 fixable vendoring artefacts
+(jaraco.context 5.3.0 CVE-2026-23949, wheel 0.45.1 CVE-2026-24049; `t_4aad7821`). A count is
+a dated record; a re-pin re-scans.
+
+The previous record is [`cve-scan-20261231T1436Z.md`](cve-scan-20261231T1436Z.md)
 (Trivy 0.77.0 on prod/109, `--host root@192.168.3.9`, 2026-12-31T14:36:20Z), the re-scan
 taken when the grocery pin moved to **1.3.25** (t_94c91ede; verisim t_d51fc2ca — SEMA-16 now
 scopes through the ORIGINATING store order: `AND COALESCE(so.created_at, se.created_at) >=
