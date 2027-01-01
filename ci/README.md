@@ -25,7 +25,7 @@ PR-level gate for data-lab. Card: **t_08134a54** (scaffolding) and its child
 | The guard's own suite | `ci/tests/test_check_manifest_vs_dag_docs.py` | yes | the guard itself going vacuous — a guard never seen failing is not a guard |
 | Slot/main test-set parity | `check_slot_test_parity.py` | **not in CI — see below** | a dbt test committed on main that is **absent from the slot**, so `dbt test` on the slot never selects it |
 | Slot tree freshness | `check_slot_tree_freshness.py` | **not in CI — runs from the deploy path** | a slot that staged main's files but is **not on main's commit** (ref never moved), and a **MODEL** main has that the slot lacks — the gap the test-set guard above cannot see |
-| `dbt build` against a throwaway postgres | `dbt-build-ci.sh` | yes | any model error, and any **error-severity** test failure. Step 6/6 also proves the `stg_inv_products` **degraded** arm on a second database whose `raw_inv.products` is the pre-1.3.23 shape (no `supplier_assigned_at` COLUMN): `dbt run --select stg_inv_products` must succeed and publish a typed `timestamp with time zone` NULL with `supplier_assigned_at_available = false` while the main fixture build took the real arm (`t_8f8f69c1`) |
+| `dbt build` against a throwaway postgres | `dbt-build-ci.sh` | yes | any model error, and any **error-severity** test failure. Step 6/7 also proves the `stg_inv_products` **degraded** arm on a second database whose `raw_inv.products` is the pre-1.3.23 shape (no `supplier_assigned_at` COLUMN): `dbt run --select stg_inv_products` must succeed and publish a typed `timestamp with time zone` NULL with `supplier_assigned_at_available = false` while the main fixture build took the real arm (`t_8f8f69c1`). Step 7/7 proves the three `not_null(fulfillment_id)` in-flight allowances both ways (`t_489e478a`): the green build must ADMIT >= 1 row with 0 in-scope NULLs per relation (the fixture's `SO02903` is `picking` and carries its fulfillment row; every other store order is `approved`), flipping `SOINFLIGHT` from `approved` to `picking` must turn all three tests `ERROR=3` with 1 row each, and restoring it must PASS |
 | Semantic layer column contract | `check_semantic_columns.py` | yes | a `dimension` / `measure` / `entity` naming a column the mart it binds to does not project — the failure that `dbt parse`, `dbt build` and `dbt docs` all report as healthy |
 | The column guard's negative control | `break_a_semantic_dimension.py` | yes | the guard itself going vacuous — a guard never seen failing is not a guard |
 | The elasticity gate's arms, against a FIXED fixture | `ci/tests/test_price_elasticity_gate.py` | yes | an elasticity gate whose ceiling was the current maximum in disguise: a real -20.8921 fit (t = -2.24) reddened `grocery_complete_pipeline` and, through `serve`, suppressed the whole `semantic.*` layer. It pins the ratio signature (|e| = 495) as a FAILURE, the one-day-share defect as a FAILURE, a substituted estimator as a FAILURE, and the -20.8921 row as a PASS at the chosen boundary. It also pins the `is_reliable` FLAG constant `elasticity_reliability_t` to (1.9999, 2.0000] from both sides and refuses to run if the test's inline default and `dbt_project.yml`'s var disagree, so the one constant the mart and its test share cannot move silently. It also pins "a statistic never outlives its estimate" — a suppressed row carrying t = 8.6e15 at df = 1 (aaaa0013) must FAIL while the same row with the statistic nulled (aaaa0010) stays quiet (t_948c53ff). The step carries two negative controls (ceiling raised to 500, and the flag constant moved to 1.5 / 2.0001 must each break it and name the boundary row) |
@@ -1318,14 +1318,29 @@ So `generate_raw_fixture.py` **generates** it, from the contract:
   `ordering.store_orders` row at `status='approved'` with NO
   `fulfillment.orders` row — the state an ingest cut lands in between a store
   order's approval and the warehouse pick pass that creates the fulfillment row
-  and moves the order to `picking` in the same pass. The marts
-  `int_fulfillment_enriched`, `mart_order_fulfillment_funnel` and
-  `mart_supply_chain_summary` carry
+  and moves the order to `picking` in the same pass. The intermediate model
+  `int_fulfillment_enriched` (schema `intermediate`) and the marts
+  `mart_order_fulfillment_funnel` and `mart_supply_chain_summary` carry
   `config.where: order_status is null or order_status not in ('pending', 'approved', 'cancelled')`
   (error severity kept; a NULL status stays in scope, and `picking` onward still
   has to resolve). Without the allowance all three tests fail 1 row each on
   `SOINFLIGHT`; with the control's status switched to `picking` they must fail
   again.
+* the POST-APPROVAL store order `SO{N_DAYS-1}03` — `SO02903` at the default
+  anchor — is written at `status='picking'` and carries its `fulfillment.orders`
+  row (`FO02903`, `packed`, no truck), so the allowance ADMITS rows in the
+  default CI build: measured 1 admitted row and 0 in-scope NULLs in each of
+  `intermediate.int_fulfillment_enriched`, `mart.mart_order_fulfillment_funnel`
+  and `mart.mart_supply_chain_summary`. Every other store order in the fixture
+  is `approved`, which the allowance excludes, so without this row the three
+  tests would evaluate ZERO rows and the assertion would be vacuous.
+* `ci/dbt-build-ci.sh` step 7 (`7a`/`7b`/`7c`) proves that boundary on every
+  run: the green build must admit >= 1 row and find 0 in-scope NULLs per
+  relation (`7a`); flipping `SOINFLIGHT` to `picking` (still no fulfillment
+  row), rebuilding the three models and re-running the three tests must give
+  `ERROR=3` with exactly 1 result each (`7b`); restoring `SOINFLIGHT` to
+  `approved` must PASS again and leaves the throwaway database green for the
+  steps that follow (`7c`).
 
 Deterministic: seeded (`SEED = 20260930`), dates relative to `--anchor-date`
 (default today). Same inputs, same rows, every run.

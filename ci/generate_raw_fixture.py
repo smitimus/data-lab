@@ -924,6 +924,19 @@ def build(fx: Fixture) -> None:
     fx.write("raw_timeclock", "events", tc)
 
     # ---- ordering.store_orders / items ---------------------------------
+    # ONE store order is written PAST approval and carries its fulfillment row
+    # (t_489e478a): `SO{N_DAYS-1}03`, the newest day's last order. The three
+    # `not_null(fulfillment_id)` tests in marts.yml carry an in-flight allowance
+    # that EXCLUDES `approved`, and every other store order here is `approved`
+    # — so without this one row the allowance would admit ZERO rows in the
+    # default CI build and the assertion would be vacuous (the fixture-pass
+    # class this file exists to avoid). `picking` is the first post-approval
+    # state and stays IN scope: its fulfillment row is FO{N_DAYS-1:03d}03
+    # (status 'packed' — pick finished, no truck), and no transport
+    # load_item points at it. A later widening of the exclusion list that
+    # swallows `picking` turns ci/dbt-build-ci.sh step 7b red; a fixture
+    # change that leaves nothing admitted turns step 7a red.
+    post_approval_oid = f"SO{N_DAYS - 1:03d}03"
     so, soi = [], []
     for d_i, d in enumerate(fx.dates):
         for j in range(4):
@@ -933,7 +946,9 @@ def build(fx: Fixture) -> None:
                 "warehouse_location_id": loc_ids[(j + 1) % N_LOCATIONS],
                 "created_by": emp_ids[j], "order_dt": fx.ts(d_i, 7),
                 "requested_delivery_dt": fx.ts(d_i + 1, 7), "approved_by": emp_ids[0],
-                "approved_dt": fx.ts(d_i, 8), "status": "approved", "notes": None,
+                "approved_dt": fx.ts(d_i, 8),
+                "status": "picking" if oid == post_approval_oid else "approved",
+                "notes": None,
                 "created_at": fx.ts(d_i, 7), "updated_at": fx.ts(d_i, 8),
                 "store_name": "Store", "warehouse_name": "Warehouse",
                 "line_items": "5",

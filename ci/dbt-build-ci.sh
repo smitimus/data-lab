@@ -48,10 +48,10 @@ grocery:
       connect_timeout: 10
 EOF
 
-say "0/6  dbt deps"
+say "0/7  dbt deps"
 dbt deps --project-dir "$REPO_ROOT/airflow/dbt/grocery" --profiles-dir "$PROFILES" >/dev/null
 
-say "1/6  generate the raw fixture"
+say "1/7  generate the raw fixture"
 # The fixture's table/column set comes from ci/raw_columns.py, dumped from the
 # live EDW — NOT from models/sources.yml, which documents only the columns that
 # carry tests. A source change that stops being tested still lands in the raw
@@ -59,16 +59,16 @@ say "1/6  generate the raw fixture"
 python3 "$REPO_ROOT/ci/generate_raw_fixture.py" --out "$FIXTURE_IN"
 wc -l "$FIXTURE_IN"
 
-say "2/6  create database $DB_NAME"
+say "2/7  create database $DB_NAME"
 psql -v ON_ERROR_STOP=1 -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d postgres \
   -tAc "select 1 from pg_database where datname='$DB_NAME'" | grep -q 1 \
   || psql -v ON_ERROR_STOP=1 -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d postgres \
        -c "create database $DB_NAME"
 
-say "3/6  load the fixture"
+say "3/7  load the fixture"
 python3 "$REPO_ROOT/ci/load_fixture.py" "$FIXTURE_IN"
 
-say "4/6  dbt build"
+say "4/7  dbt build"
 # No --warn-error, no --store-failures-only: dbt_project.yml sets
 # `+severity: error` as the default (t_03a3b9fd) and that is the gate CI must
 # enforce. `dbt build` runs models and tests interleaved in DAG order, which is
@@ -84,7 +84,7 @@ dbt build \
   --no-use-colors \
   2>&1 | tee "$WORK/dbt-build.log"
 
-say "5/6  test summary"
+say "5/7  test summary"
 # dbt exits non-zero on any error-severity failure, so reaching here means the
 # gate held. Print the numbers a reviewer wants to see anyway.
 #
@@ -112,7 +112,7 @@ for r in res:
         print(f"  [{r['status'].upper()}] {r['unique_id']} ({r.get('failures')} failing rows)")
 PY
 
-say "6/6  degraded-raw build: raw_inv.products WITHOUT supplier_assigned_at"
+say "6/7  degraded-raw build: raw_inv.products WITHOUT supplier_assigned_at"
 # WHY THIS STEP EXISTS (t_8f8f69c1). `stg_inv_products` probes raw_inv.products
 # for BOTH `supplier_id` and `supplier_assigned_at`, because the API projection
 # (`/grocery/inventory/products`) is the only way a column reaches the landzone:
@@ -204,5 +204,133 @@ DEG_ROW="$(psql -v ON_ERROR_STOP=1 -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$D
   exit 1
 }
 echo "degraded build ok: rows/unavailable/null-epoch/real-supplier-id = $DEG_ROW; column type $DEG_TYPE"
+
+say "7/7  in-flight allowance control: not_null(fulfillment_id) on the three marts"
+# WHY THIS STEP EXISTS (t_489e478a). The three not_null(fulfillment_id) tests
+# in marts.yml carry an in-flight allowance
+#   order_status is null or order_status not in ('pending', 'approved', 'cancelled')
+# because the warehouse pick pass creates the fulfillment.orders row and moves
+# the store order 'approved' -> 'picking' in the same pass. A cut that lands in
+# between sees an 'approved' order with no fulfillment row (measured on test/107
+# 2026-12-31 00:24-00:51 EST: 6 -> 3 -> 3 failing rows across three runs).
+#
+# A `where:` on a generic test can fail in two opposite ways that a green build
+# cannot see, so this step proves both halves on the database the build made:
+#   * it admits ZERO rows — the assertion is silenced, and any later widening
+#     of the excluded statuses stays green for ever;
+#   * it swallows a post-pick order that genuinely has no fulfillment row.
+#
+# 7a. the green build ADMITS rows and finds no NULL. `SO02903` is the fixture's
+#     ONE store order past approval that carries its fulfillment.orders row
+#     (status 'picking'); `SOINFLIGHT` is the control at 'approved' with none.
+#     admitted must be >= 1 and the in-scope NULLs 0 for all three relations.
+# 7b. the boundary BITES: flip SOINFLIGHT to 'picking' (still no fulfillment
+#     row), rebuild the three models and re-run the three tests — each must
+#     FAIL with exactly 1 result, the SOINFLIGHT row.
+# 7c. restore SOINFLIGHT to 'approved' and re-run: PASS again, so the throwaway
+#     database is left in the green state the later steps read.
+ALLOWANCE="order_status is null or order_status not in ('pending', 'approved', 'cancelled')"
+ALLOWANCE_MODELS=(int_fulfillment_enriched mart_order_fulfillment_funnel mart_supply_chain_summary)
+ALLOWANCE_TESTS=(
+  not_null_int_fulfillment_enriched_fulfillment_id
+  not_null_mart_order_fulfillment_funnel_fulfillment_id
+  not_null_mart_supply_chain_summary_fulfillment_id
+)
+ALLOWANCE_RELS=(
+  intermediate.int_fulfillment_enriched
+  mart.mart_order_fulfillment_funnel
+  mart.mart_supply_chain_summary
+)
+CONTROL_RESULTS="$REPO_ROOT/airflow/dbt/grocery/target/run_results.json"
+
+# 7a. the admitted population. The psql predicate mirrors the three `where:`
+#     clauses in marts.yml — 7b/7c are what prove the tests themselves.
+for REL in "${ALLOWANCE_RELS[@]}"; do
+  COUNTS="$(psql -v ON_ERROR_STOP=1 -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$DB_NAME" -tAc \
+    "select count(*) filter (where $ALLOWANCE)
+        || '/' || count(*) filter (where ($ALLOWANCE) and fulfillment_id is null)
+     from $REL")"
+  ADMITTED="${COUNTS%%/*}"
+  IN_SCOPE_NULLS="${COUNTS##*/}"
+  echo "green build $REL (admitted/null-in-scope): $COUNTS"
+  if [ "$ADMITTED" -lt 1 ] || [ "$IN_SCOPE_NULLS" != "0" ]; then
+    echo "::error title=in-flight allowance silenced or mis-scoped the fulfillment_id test::" >&2
+    echo "  $REL: admitted=$ADMITTED nulls-in-scope=$IN_SCOPE_NULLS, want admitted >= 1 and 0 nulls" >&2
+    echo "  admitted 0 means no fixture store order past approval is in scope:" >&2
+    echo "  SO02903 is status='picking' and SOINFLIGHT 'approved' — the allowance widened?" >&2
+    exit 1
+  fi
+done
+
+# 7b. flip the control past approval and rebuild the three models.
+psql -v ON_ERROR_STOP=1 -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$DB_NAME" \
+  -c "update raw_ordering.store_orders set status = 'picking' where order_id = 'SOINFLIGHT'"
+if ! dbt run --select "${ALLOWANCE_MODELS[@]}" \
+    --project-dir "$REPO_ROOT/airflow/dbt/grocery" --profiles-dir "$PROFILES" --no-use-colors \
+    > "$WORK/allowance-flip-run.log" 2>&1; then
+  echo "::error title=rebuilding the three models for the allowance control failed::" >&2
+  cat "$WORK/allowance-flip-run.log" >&2
+  exit 1
+fi
+
+if dbt test --select "${ALLOWANCE_TESTS[@]}" \
+     --project-dir "$REPO_ROOT/airflow/dbt/grocery" --profiles-dir "$PROFILES" --no-use-colors \
+     > "$WORK/allowance-flip-test.log" 2>&1; then
+  echo "::error title=the in-flight allowance swallowed a post-pick order::" >&2
+  echo "  SOINFLIGHT (no fulfillment.orders row) is 'picking' and the three not_null tests PASSED" >&2
+  cat "$WORK/allowance-flip-test.log" >&2
+  exit 1
+fi
+
+python3 - "$CONTROL_RESULTS" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+want = {
+    "not_null_int_fulfillment_enriched_fulfillment_id",
+    "not_null_mart_order_fulfillment_funnel_fulfillment_id",
+    "not_null_mart_supply_chain_summary_fulfillment_id",
+}
+path = Path(sys.argv[1])
+if not path.is_file():
+    print(f"::error title=no run_results.json after the allowance control:: {path}", file=sys.stderr)
+    raise SystemExit(1)
+results = json.loads(path.read_text())["results"]
+seen = {}
+for r in results:
+    parts = r["unique_id"].split(".")
+    name = parts[2] if len(parts) > 2 else r["unique_id"]
+    seen[name] = (r["status"], r.get("failures"))
+print("allowance control (flipped SOINFLIGHT -> picking):", seen)
+bad = []
+for name in sorted(want):
+    status, failures = seen.get(name, (None, None))
+    if status not in ("fail", "error") or failures != 1:
+        bad.append(f"{name}: status={status} failures={failures}")
+for line in bad:
+    print(f"::error title=allowance control did not bite::{line}", file=sys.stderr)
+raise SystemExit(1 if bad else 0)
+PY
+
+# 7c. restore the control and prove the green state is back.
+psql -v ON_ERROR_STOP=1 -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$DB_NAME" \
+  -c "update raw_ordering.store_orders set status = 'approved' where order_id = 'SOINFLIGHT'"
+if ! dbt run --select "${ALLOWANCE_MODELS[@]}" \
+    --project-dir "$REPO_ROOT/airflow/dbt/grocery" --profiles-dir "$PROFILES" --no-use-colors \
+    > "$WORK/allowance-restore-run.log" 2>&1; then
+  echo "::error title=rebuilding the three models after restoring the allowance control failed::" >&2
+  cat "$WORK/allowance-restore-run.log" >&2
+  exit 1
+fi
+if ! dbt test --select "${ALLOWANCE_TESTS[@]}" \
+       --project-dir "$REPO_ROOT/airflow/dbt/grocery" --profiles-dir "$PROFILES" --no-use-colors \
+       > "$WORK/allowance-restore-test.log" 2>&1; then
+  echo "::error title=the restored in-flight control still fails::" >&2
+  cat "$WORK/allowance-restore-test.log" >&2
+  exit 1
+fi
+echo "in-flight allowance control ok: SO02903 admitted (picking), SOINFLIGHT excluded at approved;"
+echo "  flipped to picking -> 3 ERROR x 1 row, restored -> PASS"
 
 say "dbt build PASSED"
