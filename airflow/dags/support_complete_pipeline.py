@@ -71,7 +71,8 @@ Why DAILY and not the grocery chain's 6-hourly cadence (t_f0d87e47)
 
 04:00 UTC sits clear of every other scheduled DAG: grocery's 6-hourly ticks
 (00/06/12/18 UTC), `airflow_metadata_maintenance` (03:45), `grocery_retention`
-(05:00) and `grocery_freshness` / `exec_report_s3_export` (06:00).
+(05:00), `grocery_freshness` (00:30/06:30/12:30/18:30 UTC — half an hour off the
+pipeline tick since t_5cbddf8b) and `exec_report_s3_export` (06:00).
 
 Backfill window (same contract as grocery's umbrella, see that DAG's comment)
 -----------------------------------------------------------------------------

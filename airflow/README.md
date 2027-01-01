@@ -2120,7 +2120,8 @@ bash e2e-testing/test-freshness-history-guard.sh
 ```
 
 Both are green as of 2027-01-01 on test/107: 30/30 property cases (the 23
-original ones plus 6a–6f for the pipeline decoupling, t_5cbddf8b), and all five
+original ones plus the seven checks 6a–6f — 6e carries two assertions — for the
+pipeline decoupling, t_5cbddf8b), and all five
 mutants (default trigger rule, recorder chained into the pipeline, loader
 trusting the report only, history keyed on `unique_id`, exit code keyed on rows
 inserted) drive the expected case red. The 2026-10-04 snapshot of the same run
